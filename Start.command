@@ -4,7 +4,7 @@
 #   ./Start.command show        this Mac and your settings
 #   ./Start.command check       check everything, start nothing
 #   ./Start.command start       start the game
-#   ./Start.command setup       build what is missing (asks before it downloads anything)
+#   ./Start.command setup       build what is missing (asks once, before it downloads anything)
 #   ./Start.command --help      everything else
 cd "${0:A:h}" || exit 1
 starter=(/usr/bin/python3 -I -B -S tools/starter/starter.py)
@@ -25,10 +25,10 @@ elif (( $# )); then
 fi
 
 if ! $starter ready; then
-  print "This Mac is not set up yet. Setup builds WinMac from this folder and asks before it downloads anything."
-  read -r "answer?Start setup now? Type y and press Enter [y/N] "
-  if [[ $answer == [yY]* ]]; then
-    $setup
+  print "This Mac is not set up yet. Setup builds WinMac from this folder. It asks once, before it downloads anything.\n"
+  if ! $setup; then
+    print "\nSetup is not finished. Open Start.command again whenever you like: it goes on where it stopped."
+    exit 1
   fi
   print
 fi

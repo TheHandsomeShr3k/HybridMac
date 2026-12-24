@@ -1027,10 +1027,11 @@ class Setup:
         return False
 
     def toolkit_bitten(self):
+        offen = os.environ.get('WINMAC_HYBRID_PAGE') == 'open'        # install.sh hat Apples Seite gerade schon geoeffnet
         self.r.sag('you', "Apple's Game Porting Toolkit is missing. Only you can download it, free with any Apple account: %s (tested with %s). %s" % (
-            GPTK_SEITE, GPTK_GEPRUEFT, 'The page opens in your browser now. Setup goes on by itself as soon as the file is in Downloads.' if self.r.terminal() else
-            'Leave the file in Downloads, then run Setup again.'), id='gptk')
-        if self.r.terminal():
+            GPTK_SEITE, GPTK_GEPRUEFT, 'Leave the file in Downloads, then run Setup again.' if not self.r.terminal() else
+            ('The page is open in your browser.' if offen else 'The page opens in your browser now.')+' Setup goes on by itself as soon as the file is in Downloads.'), id='gptk')
+        if self.r.terminal() and not offen:
             lauf('/usr/bin/open', GPTK_SEITE)
 
     def toolkit_warten(self):

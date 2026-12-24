@@ -4,15 +4,16 @@
 #
 #   /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
 #
-# It looks what is missing and asks before each step: Homebrew (which brings Apple's Command Line Tools), Rosetta 2, and this
-# repository in ~/WinMac-Hybrid. Then it goes on with Start.command there, which asks before every download as well.
-# Nothing else is installed, no setting is changed, nothing is overwritten. The same by hand: GUIDE.md, steps 2, 3 and 5.
+# It looks what is missing, names it and asks once: Homebrew (which brings Apple's Command Line Tools) and Rosetta 2. It loads this
+# repository into ~/WinMac-Hybrid and goes on with Start.command there: Setup names what it downloads and asks once as well.
+# Nothing else is installed, no setting is changed, nothing is overwritten. The same by hand: GUIDE.md.
 
 source=${WINMAC_HYBRID_SOURCE:-https://github.com/TheHandsomeShr3k/WinMac-Hybrid}
 folder=${WINMAC_HYBRID_FOLDER:-$HOME/WinMac-Hybrid}
 brew=${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew
 rosetta=/Library/Apple/usr/libexec/oah/libRosettaRuntime
 toolkit=https://developer.apple.com/games/game-porting-toolkit/
+state="$HOME/Library/Application Support/WinMac-Hybrid"
 
 stop() {
   print -r -- $'\n'"$1"
@@ -36,21 +37,35 @@ main() {
   local version=$(sw_vers -productVersion)
   (( ${version%%.*} >= 15 )) || stop "This Mac runs macOS $version. WinMac Hybrid needs macOS 15 or newer."
 
-  print -r -- "WinMac Hybrid on this Mac: $(sysctl -n machdep.cpu.brand_string 2> /dev/null), macOS $version"
-  print -r -- "
-There is no game in it. These things only you can get, best now while the rest is being installed:
-  - your own copy of the game: the folder with its .exe and shaders.rpf
-  - Apple's Game Porting Toolkit (.dmg), free with any Apple account: $toolkit"
-  if (( ${version%%.*} >= 27 )); then
-    print -r -- "  - CrossOver Preview from CodeWeavers, moved into Applications. Only the faster Hybrid mode needs it"
-  else
-    print -r -- "Hybrid mode needs macOS 27. On this Mac the Classic mode works."
+  if [[ -e $folder && ! -f $folder/Start.command ]]; then
+    stop "There is something else in $folder. Please rename it, then paste the line again. Nothing was changed there."
   fi
-  print
-  ask "Open Apple's page for the toolkit in the browser?" && open "$toolkit"
+
+  print -r -- "WinMac Hybrid on this Mac: $(sysctl -n machdep.cpu.brand_string 2> /dev/null), macOS $version"
+  (( ${version%%.*} >= 27 )) || print -r -- "The faster Hybrid mode needs macOS 27. On this Mac the Classic mode works."
+  print -r -- "There is no game in it. You need your own copy: the folder with its .exe and shaders.rpf."
+  local need=()
+  if [[ ! -x $brew ]]; then
+    need+=("Homebrew with Apple's Command Line Tools, by its own installer from brew.sh. It asks for your password")
+  elif ! tools_there; then
+    need+=("Apple's Command Line Tools. macOS opens a window, click Install there")
+  fi
+  [[ -e $rosetta ]] || need+=("Rosetta 2 from Apple, for the game's own code. Apple shows its licence")
+  if (( $#need )); then
+    print -r -- $'\n'"This Mac still needs:"
+    print -rl -- "  - "${^need}
+    ask "Install this now?" || stop "Nothing was installed. WinMac Hybrid cannot be built without it. Paste the line again whenever you like."
+  fi
+
+  if [[ ! -d $state/apple/gptk/lib ]]; then
+    print -r -- "
+One thing only you can get: Apple's Game Porting Toolkit (.dmg), free with any Apple account. Its page opens in your browser now.
+Download it meanwhile and leave it in Downloads. Setup finds it there by itself."
+    open "$toolkit"
+    export WINMAC_HYBRID_PAGE=open                       # Setup does not open it a second time
+  fi
 
   if [[ ! -x $brew ]]; then
-    ask "Homebrew is missing. Install it with its own installer from brew.sh? It asks for your password." || stop "Homebrew is needed to build WinMac Hybrid. Nothing was installed."
     local installer
     installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) && [[ -n $installer ]] || stop "Homebrew's installer could not be loaded. Is this Mac online?"
     /bin/bash -c "$installer" < /dev/tty
@@ -58,7 +73,6 @@ There is no game in it. These things only you can get, best now while the rest i
   fi
 
   if ! tools_there; then
-    ask "Apple's Command Line Tools are missing. Install them? macOS opens a window." || stop "The Command Line Tools are needed to build WinMac Hybrid."
     xcode-select --install 2> /dev/null
     print -r -- "Click Install in the window of macOS. This goes on by itself when it is done."
     until tools_there; do
@@ -67,15 +81,12 @@ There is no game in it. These things only you can get, best now while the rest i
   fi
 
   if [[ ! -e $rosetta ]]; then
-    ask "Rosetta 2 is missing. Install it from Apple? Apple shows its licence." || stop "Rosetta 2 is needed for the game's own code."
     softwareupdate --install-rosetta < /dev/tty
     [[ -e $rosetta ]] || stop "Rosetta 2 was not installed. Apple's messages are above."
   fi
 
-  if [[ -x $folder/Start.command && -d $folder/.git ]]; then
+  if [[ -f $folder/Start.command ]]; then
     print -r -- "WinMac Hybrid is already in $folder."
-  elif [[ -e $folder ]]; then
-    stop "There is something else in $folder. Please rename it, then paste the line again. Nothing was changed there."
   else
     print -r -- "Loading WinMac Hybrid into $folder"
     git clone --quiet "$source" "$folder" || stop "WinMac Hybrid could not be loaded. Is this Mac online?"

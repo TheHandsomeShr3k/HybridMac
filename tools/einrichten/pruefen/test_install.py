@@ -23,7 +23,8 @@ ATTRAPPEN = {
     'open': 'echo "open $*" >> "$D/log"',
     'sleep': ':',
     'curl': 'echo "curl $*" >> "$D/log"; [ -n "$OFFLINE" ] && exit 6; printf "%s\\n" "echo brew-installer >> $D/log; read x; mkdir -p $D/brew/bin $D/tools/usr/bin; touch $D/brew/bin/brew; chmod +x $D/brew/bin/brew; cp $D/bin/git $D/tools/usr/bin/git"',
-    'git': 'echo "git $*" >> "$D/log"; [ -n "$OFFLINE" ] && exit 128; mkdir -p "$4/.git"; printf "#!/bin/sh\\necho start-command >> $D/log\\nread x && echo \\"setup: \\$x\\" >> $D/log\\n" > "$4/Start.command"; chmod +x "$4/Start.command"',
+    'git': 'echo "git $*" >> "$D/log"; [ -n "$OFFLINE" ] && exit 128; mkdir -p "$4/.git"; cp "$D/bin/start" "$4/Start.command"',
+    'start': 'echo start-command >> "$D/log"; echo "page: $WINMAC_HYBRID_PAGE" >> "$D/log"; read x && echo "setup: $x" >> "$D/log"',      # was git laedt
 }
 
 
@@ -47,6 +48,8 @@ class Install(unittest.TestCase):
             shutil.copy(self.d/'bin/git', self.d/'tools/usr/bin/git')
         if 'rosetta' in was:
             (self.d/'rosetta').touch()
+        if 'toolkit' in was:
+            (self.d/'home/Library/Application Support/WinMac-Hybrid/apple/gptk/lib').mkdir(parents=True)
 
     def lauf(self, *antworten, macos='27.2.1', chip='1', text=None, frist=20, **mehr):
         """(Rueckgabe, Bildschirm, Aufrufe der Attrappen). Jede Frage bekommt die naechste Antwort."""
@@ -81,36 +84,42 @@ class Install(unittest.TestCase):
         return p.read_text(encoding='utf-8').splitlines() if p.is_file() else []
 
     def test_leerer_mac(self):
-        code, bild, log = self.lauf('n', 'y', 'password', 'y', 'A', 'y')
+        """Eine Liste, ein Ja. Was danach noch kommt, fragen Homebrew und Apple selbst"""
+        code, bild, log = self.lauf('y', 'password', 'A', 'y')
         self.assertEqual(code, 0, bild)
-        self.assertEqual([x.split()[0] for x in log], ['curl', 'brew-installer', 'softwareupdate', 'licence:', 'git', 'start-command', 'setup:'], bild)
-        self.assertEqual(log[4], 'git clone --quiet https://github.com/TheHandsomeShr3k/WinMac-Hybrid %s/home/WinMac-Hybrid' % self.d)
-        self.assertEqual(log[-1], 'setup: y')                              # Start.command fragt im selben Fenster weiter
-        self.assertIn('CrossOver Preview', bild)
+        self.assertEqual([x.split()[0] for x in log], ['open', 'curl', 'brew-installer', 'softwareupdate', 'licence:', 'git', 'start-command', 'page:', 'setup:'], bild)
+        self.assertEqual(log[5], 'git clone --quiet https://github.com/TheHandsomeShr3k/WinMac-Hybrid %s/home/WinMac-Hybrid' % self.d)
+        self.assertEqual(log[-2:], ['page: open', 'setup: y'])             # Start.command fragt im selben Fenster weiter und oeffnet Apples Seite nicht noch einmal
+        self.assertEqual(bild.count('[y/N]'), 1)
+        for x in ('  - Homebrew', '  - Rosetta 2', 'your own copy', 'leave it in Downloads'):
+            self.assertIn(x, bild)
 
     def test_nur_die_werkzeuge_fehlen(self):
-        self.fertig('brew', 'rosetta')
-        code, bild, log = self.lauf('n', 'y', 'n')
-        self.assertEqual((code, [x.split()[0] for x in log]), (0, ['xcode-select', 'git', 'start-command', 'setup:']), bild)
+        self.fertig('brew', 'rosetta', 'toolkit')
+        code, bild, log = self.lauf('y', 'n')
+        self.assertEqual((code, [x.split()[0] for x in log]), (0, ['xcode-select', 'git', 'start-command', 'page:', 'setup:']), bild)
+        self.assertEqual(('  - Homebrew' in bild, "  - Apple's Command Line Tools" in bild), (False, True))
 
     def test_alles_da(self):
+        """Fehlt nichts, fragt es nichts"""
         self.fertig('brew', 'tools', 'rosetta')
-        code, bild, log = self.lauf('y', 'y')
-        self.assertEqual((code, log[0].split()[0], log[1].split()[0]), (0, 'open', 'git'), bild)
-        code, bild, log = self.lauf('n', 'y')                              # noch einmal: nichts wird neu geladen
-        self.assertEqual(sum(x.startswith('git') for x in log), 1, bild)
+        code, bild, log = self.lauf('y')
+        self.assertEqual((code, [x.split()[0] for x in log][:3], bild.count('[y/N]')), (0, ['open', 'git', 'start-command'], 0), bild)
+        self.fertig('toolkit')
+        (self.d/'log').unlink()
+        code, bild, log = self.lauf('y')                                   # noch einmal: nichts wird neu geladen
+        self.assertEqual([x.split()[0] for x in log], ['start-command', 'page:', 'setup:'], bild)
         self.assertIn('already in', bild)
 
     def test_nein_laesst_alles_wie_es_ist(self):
-        code, bild, log = self.lauf('n', 'n')
-        self.assertEqual((code, log), (1, []), bild)
-        self.assertFalse((self.d/'home/WinMac-Hybrid').exists())
-        self.fertig('brew', 'tools')
-        code, bild, log = self.lauf('n', 'n')
-        self.assertEqual((code, log), (1, []), bild)
+        for da in ((), ('brew', 'tools')):
+            self.fertig(*da)
+            code, bild, log = self.lauf('n')
+            self.assertEqual((code, log, 'Nothing was installed' in bild), (1, [], True), bild)
+            self.assertFalse((self.d/'home/WinMac-Hybrid').exists())
 
     def test_fremder_ordner_bleibt(self):
-        self.fertig('brew', 'tools', 'rosetta')
+        """Das steht fest, bevor irgendetwas installiert wird"""
         (self.d/'home/WinMac-Hybrid').mkdir(parents=True)
         (self.d/'home/WinMac-Hybrid/mein.txt').write_text('x', encoding='utf-8')
         code, bild, log = self.lauf('n')
@@ -124,17 +133,19 @@ class Install(unittest.TestCase):
             self.assertEqual((code, log), (1, []), bild)
             self.assertIn(wort, bild)
 
-    def test_altes_macos_ohne_hybrid(self):
-        self.fertig('brew', 'tools', 'rosetta')
-        _, bild, _ = self.lauf('n', 'n', macos='26.4')
-        self.assertIn('Hybrid mode needs macOS 27', bild)
-        self.assertNotIn('CrossOver', bild)
+    def test_nirgends_crossover(self):
+        """Niemand braucht es: Setup nennt es nur dem, der es schon hat"""
+        self.fertig('brew', 'tools', 'rosetta', 'toolkit')
+        for macos in ('26.4', '27.3'):
+            _, bild, _ = self.lauf('n', macos=macos)
+            self.assertEqual(('Hybrid mode needs macOS 27' in bild, 'CrossOver' in bild), (macos == '26.4', False), bild)
 
     def test_ohne_netz(self):
-        code, bild, log = self.lauf('n', 'y', OFFLINE='1')
+        self.fertig('toolkit')
+        code, bild, log = self.lauf('y', OFFLINE='1')
         self.assertEqual((code, [x.split()[0] for x in log]), (1, ['curl']), bild)
         self.fertig('brew', 'tools', 'rosetta')
-        code, bild, _ = self.lauf('n', OFFLINE='1')
+        code, bild, _ = self.lauf(OFFLINE='1')
         self.assertEqual(code, 1, bild)
         self.assertIn('Is this Mac online?', bild)
 
@@ -144,20 +155,22 @@ class Install(unittest.TestCase):
             _, bild, log = self.lauf(text=TEXT[:ende], frist=5)
             self.assertEqual((log, '[y/N]' in bild), ([], False), ende)
 
-    def test_start_command_nimmt_eine_ganze_zeile(self):
-        """Das echte Start.command mit ausgedachtem Starter und Setup: y und Enter beantwortet genau eine Frage, nicht gleich noch die naechste mit Nein"""
+    def test_start_command_genuegt(self):
+        """Das echte Start.command mit ausgedachtem Starter und Setup: Doppelklick, Setup fragt selbst, danach geht das Fenster auf. Ohne fertiges Setup nicht"""
         o = self.d/'repo'
-        for name, tun in (('tools/starter/starter.py', 'import sys; sys.exit(1)'), ('tools/starter/app/build.sh', '#!/bin/sh\nexit 1'),
-                          ('tools/einrichten/einrichten.py', 'import time; time.sleep(.4); print("antwort: <%s>" % input("Download it? [y/N] "))')):
+        for name, tun in (('tools/starter/starter.py', 'import sys; from pathlib import Path; sys.exit(not Path(%r).exists())' % str(o/'fertig')), ('tools/starter/app/build.sh', '#!/bin/sh\nmkdir -p "aus/WinMac Hybrid.app"'),
+                          ('tools/einrichten/einrichten.py', 'import sys; from pathlib import Path; a = input("Download it? [y/N] "); print("antwort: <%s>" % a); a == "yes" and Path(' + repr(str(o/'fertig')) + ').touch(); sys.exit(a != "yes")')):
             (o/name).parent.mkdir(parents=True, exist_ok=True)
             (o/name).write_text(tun+'\n', encoding='utf-8')
             (o/name).chmod(0o755)
         shutil.copy(REPO/'Start.command', o/'Start.command')
         self.fertig('tools')
-        for antworten, soll in ((['y', 'yes'], 'antwort: <yes>'), (['n'], ''), ([''], '')):
-            _, bild, _ = self.lauf(*antworten, text='exec "$D/repo/Start.command"')
-            self.assertEqual(('antwort' in bild, soll in bild), (bool(soll), True), bild)
-            self.assertIn('press Enter', bild)
+        for antwort in ('no', ''):
+            code, bild, log = self.lauf(antwort, text='exec "$D/repo/Start.command"')
+            self.assertEqual((code, log, 'antwort: <%s>' % antwort in bild, 'goes on where it stopped' in bild), (1, [], True, True), bild)
+        code, bild, log = self.lauf('yes', text='exec "$D/repo/Start.command"')
+        self.assertEqual((code, 'antwort: <yes>' in bild, log), (0, True, ['open aus/WinMac Hybrid.app']), bild)
+        self.assertEqual(self.lauf(text='exec "$D/repo/Start.command"')[1].count('[y/N]'), 0)      # eingerichtet: gleich das Fenster
 
     def test_readme_nennt_dieselbe_zeile(self):
         zeile = re.search(r'^#   (/bin/zsh -c .*)$', TEXT, re.M)[1]
