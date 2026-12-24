@@ -8,18 +8,21 @@
   einrichten.py versions [--json]            list the built versions
   einrichten.py switch ID [--json]           use another built version
   einrichten.py remove ID [--json]           delete a built version that is not in use
+  einrichten.py private [PATH] [--json]      take over the private folder of another Mac (or say what is in yours)
 
 Options for run:
   --gptk PATH          Apple's Game Porting Toolkit you downloaded yourself: the .dmg, or the opened folder with redist/lib
   --wine own|crossover where Hybrid gets its Wine from: built here from Wine's own source code, or taken from your CrossOver Preview.
                        Without it: CrossOver Preview if you have it, otherwise the source code. Your choice is remembered.
   --crossover PATH     a CrossOver Preview app that is not in /Applications (optional; Hybrid does not need it)
+  --private PATH       your private folder from another Mac (nur-lokal, or a folder around it), if you have one. Most people have none
   --fsr4 PATH          a prepared FSR 4 runtime folder of your own (optional, M5 or newer)
   --title PATH         a private folder with titel.toml of your own (optional, never part of this repository)
   --replacements PATH  a private folder with replacement programs of your own (optional, never part of this repository)
   --only classic|hybrid
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download.
-FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal (README.md).
+FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
+puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
 
 Nothing is downloaded without a question that names what, from where and how big. Programs of Apple and others are not part
 of this repository; they come from their makers or from your own installations. You choose your copy of the game in the starter.
@@ -47,6 +50,7 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER))
+import eigenes                                                       # noqa: E402
 import ersatz                                                        # noqa: E402
 import lader                                                         # noqa: E402
 import wine_bau                                                      # noqa: E402
@@ -514,10 +518,10 @@ class Mac:
         da = [name for feld, (_, name) in PRIVAT.items() if feld in self.privat and (feld != 'ersatz' or strahlen in ('eigene', 'halb'))]
         da += ['hand-written shaders']*bool(self.eigene_shader)+['files of the original']*(self.heim/'nur-lokal/original').is_dir()
         dazu('private', 'Private folder (optional)', 'ok' if da else 'optional', 'Private folder found: %s.' % ', '.join(da) if da else
-             'None. FSR 4 and a few finer points need parts of your own in %s, see tools/einrichten/README.md.' % kurz(self.heim/'nur-lokal'))
+             'You have none, like most people. What it is and what goes without it: tools/einrichten/README.md.')
         fsr, self.fsr4_geht = self.eigenes('fsr4'), o['fsr4']['geht'] != 'nein'
         dazu('fsr4', 'FSR 4 (optional)', 'blocked' if o['fsr4']['geht'] == 'nein' else 'ok' if self.fsr4_ok(fsr) else 'optional', o['fsr4']['grund'] if o['fsr4']['geht'] == 'nein' else
-             'Your runtime folder is there.' if self.fsr4_ok(fsr) else 'Uses a prepared runtime folder of your own (--fsr4 PATH). Without it the starter uses MetalFX.')
+             'Your runtime folder is there.' if self.fsr4_ok(fsr) else "Needs AMD's runtime, which may not be passed on here. Without it MetalFX or the game itself scales the picture.")
         return dict(v=1, geraet=g, optionen=d['optionen'], teile=aus)
 
     def wine_satz(self, aus):
@@ -1129,6 +1133,90 @@ class Setup:
             if p and not any(Path(p).glob(muster)):
                 raise Abbruch('The folder given with --%s has no %s in it.' % (wort, muster))
 
+    # -- Der eigene Ordner von einem anderen Mac --
+    def privat_holen(self, gewaehlt):
+        """Fuehrt den gewaehlten Ordner mit dem hiesigen zusammen. Ueberschrieben oder geloescht wird nichts: Bei Unterschieden entscheidet die
+        Antwort, und was weichen muss, wird umbenannt. Rueckgabe: ein Satz, was dazukam und was blieb"""
+        ordner, toolkit = eigenes.finden(gewaehlt)
+        ziel, neu, blieb = self.heim/'nur-lokal', [], []
+        if ordner and ordner != ziel.resolve():
+            ohne, tausch = self.satz_regel(ordner/'ersatz', ziel/'ersatz')
+            fehlt, anders = eigenes.vergleich(ordner, ziel, ohne)
+            streit = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in anders)]
+            nehmen = streit and self.r.gefragt('private', 'Some parts are already here, but not the same: %s. Take the ones from the folder you chose? '
+                                               'What you have now is kept beside them under another name; nothing is deleted.' % eigenes.namen(streit),
+                                               title='Which ones should count?', yes='Take the chosen ones', no='Keep mine')
+            if nehmen:
+                for x in streit:
+                    if x in eigenes.GANZ:
+                        self.weglegen(ziel/x)
+                        fehlt = [n for n in fehlt if n.parts[0] != x]+eigenes.vergleich(ordner, ziel, [y for y in eigenes.TEILE if y != x])[0]
+                    else:
+                        for n in (n for n in anders if n.parts[0] == x):
+                            self.weglegen(ziel/n)
+                            fehlt.append(n)
+            else:
+                fehlt, blieb = [n for n in fehlt if not (n.parts[0] in streit and n.parts[0] in eigenes.GANZ)], streit
+            if tausch:                                                # unser hier gebauter Satz macht dem eigenen Platz, ohne Frage: Er ist jederzeit wieder gebaut
+                self.weglegen(ziel/'ersatz')
+                fehlt += eigenes.vergleich(ordner, ziel, [y for y in eigenes.TEILE if y != 'ersatz'])[0]
+            eigenes.kopieren(ordner, ziel, fehlt, lambda a, b: wine_bau.LIB.clonefile(os.fsencode(a), os.fsencode(b), 0) == 0)
+            neu = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in fehlt)]
+        tk = self.toolkit_dazu(toolkit) if toolkit and toolkit.resolve() != self.m.apple.resolve() else ''
+        self.m = Mac(self.wahl)
+        saetze = ['Taken over: %s.' % ', '.join([eigenes.namen(neu)]*bool(neu)+["Apple's toolkit "+tk]*bool(tk)) if neu or tk else
+                  'Everything in this folder is here already. Nothing was changed.' if not blieb else 'Nothing was changed.']
+        return ' '.join(saetze+['Kept as they are: %s.' % eigenes.namen(blieb)]*bool(blieb))
+
+    def satz_regel(self, quelle, ziel):
+        """(Teile, die nicht mitkommen, ob unser hier gebauter Satz Platz macht) fuer die Raytracing-Programme"""
+        def gebaut(o):
+            x = lies_json(o/GEBAUT)
+            return isinstance(x, dict) and not fremdes(o, x)
+        if not any(quelle.glob('*.dxil')) or not any(ziel.glob('*.dxil')):
+            return (), False
+        if gebaut(quelle) or (gebaut(ziel) and brauchbar(quelle) < STRAHLEN):      # was Setup gebaut hat, baut es auch hier; ein halber Satz ersetzt keinen ganzen
+            return ('ersatz',), False
+        return (('ersatz',), True) if gebaut(ziel) else ((), False)
+
+    def toolkit_dazu(self, quelle):
+        """Apples Toolkit neben dem gewaehlten Ordner. Rueckgabe: seine Version, wenn es uebernommen wurde"""
+        hier, dort = self.m.toolkit(), self.m.toolkit(quelle)
+        if not dort[0] or (hier[0] and (hier[1] == dort[1] or not self.r.gefragt(
+                'private-toolkit', "This Mac uses Apple's toolkit %s, the chosen folder has %s (tested with %s). Take the one from the folder? The one you have is kept under another name." % (
+                    hier[1], dort[1], GPTK_GEPRUEFT), title="Which version of Apple's toolkit?", yes='Take '+dort[1], no='Keep '+hier[1]))):
+            return ''
+        self.weglegen(self.m.apple)
+        self.toolkit_kopie(quelle)
+        return dort[1]
+
+    def nachher(self):
+        """(ein Satz, muss Setup laufen?): Was fehlt noch, damit alles aus dem eigenen Ordner wirkt?"""
+        teile = self.m.liste()                                        # sagt auch, was dieser Chip kann
+        k, geht = self.m.pfade.get('fassung'), {x['id']: x for x in teile['optionen']}
+        f = lies_json(self.heim/'fassungen'/str(k)/'fassung.json', {}) or {}
+        satz = 'FSR 4 stays unused on this Mac. %s ' % geht['fsr4']['grund'] if self.m.privat.get('fsr4') and geht['fsr4']['geht'] == 'nein' else ''
+        if not k or not fassung_ganz(self.heim/'fassungen'/str(k)):
+            return satz+'Next: run Setup. It uses all of it.', True
+        offen = (['the hand-written shaders']*(self.m.eigene_shader is not None and f.get('eigene_shader') != self.eigene_summe())+
+                 ['FSR 4']*(self.fsr4() is not None and not f.get('fsr4'))+
+                 ["Apple's toolkit"]*any(f.get(a) and not self.m.wine_da(a) for a in NAME))
+        if offen:
+            return satz+'Please run Setup once more: %s %s to be built in.' % (' and '.join(offen), 'has' if offen in (['FSR 4'], ["Apple's toolkit"]) else 'have'), True
+        return satz+'It counts from the next start on. Setup does not have to run again.', False
+
+    def privat_anbieten(self):
+        """Beim allerersten Mal im Terminal: Wer von einem anderen Mac kommt, muss nichts von Hand kopieren"""
+        if self.wahl.get('private'):
+            self.r.sag('note', self.privat_holen(self.wahl['private']))
+        elif not self.m.pfade.get('fassung') and not eigenes.teile(self.heim/'nur-lokal'):
+            p = self.r.pfad('Coming from another Mac with a private folder (nur-lokal)? Drag it here and press Return. Most people have none: just press Return.')
+            try:
+                if p:
+                    self.r.sag('note', self.privat_holen(p))
+            except eigenes.Fehler as e:
+                self.r.sag('note', '%s Setup goes on without it; you can choose it later in the starter.' % e)
+
     def arten(self, lage, alles):
         """Was gebaut wird. `run` nimmt alles, was dieser Mac kann. `build`, so ruft uns das Update, nimmt, was die benutzte Fassung hat:
         Ein Update baut und laedt nichts dazu, was der Mensch nicht wollte."""
@@ -1159,6 +1247,8 @@ class Setup:
         self.haken()
         lage = self.voraussetzungen()
         self.merke_wahl()
+        if nochmal:
+            self.privat_anbieten()
         self.privates()
         arten = self.arten(lage, alles=nochmal)
         self.toolkit()
@@ -1224,6 +1314,12 @@ def tun(a, r, wahl):
         return
     if a.tun in ('switch', 'umschalten', 'remove') and not a.id:
         raise Abbruch('Which version? "versions" lists them.')
+    if a.tun == 'private':
+        with allein(s.m) if a.id else contextlib.nullcontext():
+            satz = s.privat_holen(a.id) if a.id else 'Your private folder %s.' % ('has: '+eigenes.namen(eigenes.teile(s.heim/'nur-lokal')) if eigenes.teile(s.heim/'nur-lokal') else 'is empty')
+            dann, noetig = s.nachher()
+        r.sag('done', '%s %s' % (satz, dann) if a.id else satz, found=[eigenes.TEILE[x] for x in eigenes.teile(s.heim/'nur-lokal')], setup=noetig)
+        return
     with allein(s.m):
         if a.tun in ('run', 'build', 'bauen'):
             s.reste_weg()
@@ -1245,10 +1341,10 @@ def tun(a, r, wahl):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('tun', choices=['check', 'run', 'build', 'bauen', 'versions', 'fassungen', 'switch', 'umschalten', 'remove'], metavar='check|run|build|versions|switch|remove')
-    ap.add_argument('id', nargs='?')
+    ap.add_argument('tun', choices=['check', 'run', 'build', 'bauen', 'versions', 'fassungen', 'switch', 'umschalten', 'remove', 'private'], metavar='check|run|build|versions|switch|remove|private')
+    ap.add_argument('id', nargs='?', metavar='ID|PATH')
     ap.add_argument('--json', action='store_true', help='one JSON object per line')
-    orte = ('gptk', 'crossover', 'fsr4', 'title', 'replacements')
+    orte = ('gptk', 'crossover', 'private', 'fsr4', 'title', 'replacements')
     for n in orte:
         ap.add_argument('--'+n, metavar='PATH')
     ap.add_argument('--only', choices=['classic', 'hybrid'])
@@ -1266,7 +1362,7 @@ def main():
     except DuBistDran as e:
         r.sag('you', str(e))
         return 4
-    except (Abbruch, wine_bau.Kaputt) as e:
+    except (Abbruch, wine_bau.Kaputt, eigenes.Fehler) as e:
         r.sag('error', str(e))
         return 1
     except BrokenPipeError:

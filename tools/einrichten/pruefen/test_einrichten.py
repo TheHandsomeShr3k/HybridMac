@@ -23,6 +23,7 @@ HIER = Path(__file__).resolve().parent
 REPO = HIER.parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER.parent))
+import eigenes                                                       # noqa: E402
 import einrichten as e                                               # noqa: E402
 import ersatz                                                        # noqa: E402
 import geraet                                                        # noqa: E402
@@ -694,6 +695,155 @@ class EigenesWine(Ausgedacht):
         self.assertTrue((o/'spiel/ntdll.so').samefile(o/'lib/wine/aarch64-unix/ntdll.so'))
         self.assertTrue(all((o/n).exists() for n in ('bin/wine', 'bin/wine-app', 'bin/wineserver', 'lib/external/CrossArchitecture.framework', 'lib/wine/aarch64-unix/libcrossarchitecture.so',
                                                      'lib/wine/aarch64-windows/libcrossarchitecture.dll', 'share/wine/wine.inf', 'share/wine/nls')))
+
+
+class EigenerOrdner(Ausgedacht):
+    """Den privaten Ordner eines anderen Macs uebernehmen: zusammenfuehren, bei Unterschieden fragen, nie etwas ueberschreiben oder loeschen"""
+    INHALT = {'titel.toml': 't', 'schattenliste.txt': 's', 'nativ/bridge.patch.gz': 'n', 'fsr4/src/a.metal': 'a', 'fsr4/build/x/bindings.json': '{"b": 1, "initializer": "/dort"}',
+              'original/x/a.rs': 'r'}
+
+    def setUp(self):
+        super().setUp()
+        self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.aussen = Path(t.name).resolve()/'Mein WinMac fuer andere Macs'
+        self.quelle, self.ziel = self.aussen/'WinMac-Hybrid/nur-lokal', self.heim/'nur-lokal'
+        self.lege(self.quelle, self.INHALT)
+        self.satz(self.quelle/'ersatz', 64, 'dort')
+
+    @staticmethod
+    def lege(ort, dinge):
+        for n, x in dinge.items():
+            (ort/n).parent.mkdir(parents=True, exist_ok=True)
+            (ort/n).write_text(x)
+
+    def satz(self, ort, n, text, gebaut=False):
+        self.lege(ort, {'%d.compute%s' % (i, x): text for i in range(n) for x in ('.dxil', '.views')})
+        if gebaut:
+            e.schreib_json(ort/e.GEBAUT, dict(v=2, stand='x', dateien=e.satz(ort)))
+
+    def alles(self, ort):
+        return {p.relative_to(ort).as_posix(): p.read_text() for p in ort.rglob('*') if p.is_file()} if ort.is_dir() else {}
+
+    def hole(self, ort=None, antwort='', toolkit=None, **anders):
+        """(Code, letzte Meldung, Fragen). Prueft jedes Mal: Die Quelle bleibt, wie sie ist, und nichts Hiesiges geht verloren"""
+        dort, hier = self.alles(self.aussen), sorted(self.alles(self.ziel).values())
+        code, z, _ = self.setup(str(ort or self.aussen), tun='private', antwort=antwort, toolkit=toolkit or (lambda s, o=None: (None, '')), **anders)
+        self.assertEqual(self.alles(self.aussen), dort)
+        rest = sorted(self.alles(self.ziel).values())
+        for x in hier:
+            rest.remove(x)
+        self.assertFalse([p for p in self.heim.rglob('*.neu')])
+        return code, z[-1], [x for x in z if x['art'] == 'question']
+
+    def test_jede_der_drei_ebenen(self):
+        for ort in (self.quelle, self.quelle.parent, self.aussen, self.quelle/'fsr4', self.quelle/'titel.toml'):
+            code, z, fragen = self.hole(ort)
+            self.assertEqual((code, fragen, z['setup'], list(z['found'])), (0, [], True, list(eigenes.TEILE.values())), ort)
+            self.assertIn('Taken over: title notes, list for the shadows, ray tracing programs, FSR 4 runtime, hand-written shaders, files of the original WinMac.', z['text'])
+            self.assertEqual(self.alles(self.ziel), self.alles(self.quelle))
+            self.assertIn('Nothing was changed', self.hole(ort)[1]['text'])                      # noch einmal: es ist schon alles da
+            e.shutil.rmtree(self.ziel)
+        for ort in (self.ziel, self.heim):                                                       # der eigene Platz selbst
+            self.lege(self.ziel, self.INHALT)
+            self.assertIn('Nothing was changed', self.hole(ort)[1]['text'])
+
+    def test_etwas_anderes(self):
+        with tempfile.TemporaryDirectory() as t:
+            for ort, satz in ((t, 'not a private folder'), (t+'/fehlt', 'nothing at this place')):
+                code, z, _ = self.hole(ort)
+                self.assertEqual((code, z['art'], satz in z['text']), (1, 'error', True), z)
+        self.lege(self.aussen/'WinMac-Hybrid 2/nur-lokal', self.INHALT)
+        code, z, _ = self.hole()
+        self.assertEqual((code, 'WinMac-Hybrid, WinMac-Hybrid 2' in z['text']), (1, True), z)
+        self.assertEqual(self.alles(self.ziel), {})
+
+    def test_unterschiede(self):
+        eigen = {'titel.toml': 'meins', 'schattenliste.txt': 's', 'fsr4/src/a.metal': 'meins', 'fsr4/src/nur-hier': 'h', 'fsr4/build/x/bindings.json': '{"b": 1, "initializer": "/hier"}', 'mein.txt': 'm'}
+        self.lege(self.ziel, eigen)
+        code, z, fragen = self.hole(antwort='no\n')
+        self.assertEqual((code, len(fragen), fragen[0]['yes'], fragen[0]['no']), (0, 1, 'Take the chosen ones', 'Keep mine'))
+        self.assertIn('not the same: title notes, FSR 4 runtime.', fragen[0]['text'])
+        self.assertIn('Taken over: ray tracing programs, hand-written shaders, files of the original WinMac. Kept as they are: title notes, FSR 4 runtime.', z['text'])
+        self.assertEqual({k: v for k, v in self.alles(self.ziel).items() if k in eigen}, eigen)
+        code, z, fragen = self.hole(antwort='yes\n')
+        da = self.alles(self.ziel)
+        self.assertEqual((len(fragen), {k: da[k] for k in self.INHALT}), (1, self.INHALT))
+        self.assertIn('Taken over: title notes, FSR 4 runtime.', z['text'])
+        self.assertNotIn('fsr4/src/nur-hier', da)                                                 # FSR 4 ist ganz das eine oder ganz das andere; das alte liegt daneben
+        self.assertEqual(sorted(re.sub(r'\.before-[\d-]+', '.before', k) for k in da if '.before-' in k),
+                         ['fsr4.before/build/x/bindings.json', 'fsr4.before/src/a.metal', 'fsr4.before/src/nur-hier', 'titel.toml.before'])
+        self.assertEqual(self.hole()[2], [])                                                      # danach ist alles gleich
+
+    def test_nur_der_ort_im_fsr4_ist_anders(self):
+        self.lege(self.ziel, dict(self.INHALT, **{'fsr4/build/x/bindings.json': '{"b": 1, "initializer": "/hier"}'}))
+        self.assertEqual(self.hole()[2], [])
+        self.assertIn('/hier', self.alles(self.ziel)['fsr4/build/x/bindings.json'])
+
+    def test_raytracing_programme(self):
+        o = self.ziel/'ersatz'
+        for n, gebaut, soll, fragen in ((64, True, 'dort', 0), (64, False, 'hier', 1), (3, False, 'hier', 1)):
+            self.satz(o, n, 'hier', gebaut)
+            code, z, f = self.hole(antwort='no\n')
+            self.assertEqual((code, len(f), (o/'0.compute.dxil').read_text(), e.brauchbar(o)), (0, fragen, soll, 64), (n, gebaut, z))
+            self.assertEqual(len(list(self.ziel.glob('ersatz.before-*'))), int(gebaut))           # der hier gebaute Satz macht Platz, ein eigener nie ungefragt
+            e.shutil.rmtree(self.ziel)
+        e.shutil.rmtree(self.quelle/'ersatz')
+        for n, gebaut in ((3, False), (64, True)):                                                # ein halber oder dort gebauter Satz ersetzt keinen ganzen
+            self.satz(self.quelle/'ersatz', n, 'dort', gebaut)
+            self.satz(o, 64, 'hier', True)
+            code, z, f = self.hole()
+            self.assertEqual((code, f, (o/'0.compute.dxil').read_text(), list(self.ziel.glob('ersatz.before-*'))), (0, [], 'hier', []))
+            e.shutil.rmtree(self.quelle/'ersatz')
+
+    def test_toolkit_kommt_mit(self):
+        def version(s, o=None):
+            p = (o or s.apple)/'external/D3DMetal.framework/version'
+            return (o or s.apple, p.read_text()) if p.is_file() else (None, '')
+
+        def kopie(s, quelle):
+            self.lege(s.m.apple, {'external/D3DMetal.framework/version': version(s.m, quelle)[1]})
+        hier, dort = (o/'apple/gptk/lib/external/D3DMetal.framework/version' for o in (self.heim, self.quelle.parent))
+        self.lege(self.quelle.parent, {'apple/gptk/lib/external/D3DMetal.framework/version': '4.0b4'})
+        with mock.patch.object(e.Setup, 'toolkit_kopie', kopie):
+            code, z, fragen = self.hole(toolkit=version)
+            self.assertEqual((code, fragen, hier.read_text()), (0, [], '4.0b4'))
+            self.assertIn("Apple's toolkit 4.0b4", z['text'])
+            dort.write_text('5.0')
+            for antwort, soll in (('no\n', '4.0b4'), ('yes\n', '5.0')):
+                code, z, fragen = self.hole(toolkit=version, antwort=antwort)
+                self.assertEqual((code, len(fragen), hier.read_text()), (0, 1, soll))
+            self.assertEqual([p.read_text() for p in self.heim.glob('apple/gptk/lib.before-*/external/D3DMetal.framework/version')], ['4.0b4'])
+            e.shutil.rmtree(self.quelle)                                                          # nur das Toolkit, sonst nichts
+            e.shutil.rmtree(self.heim/'apple')
+            self.assertIn("Taken over: Apple's toolkit 5.0.", self.hole(toolkit=version)[1]['text'])
+
+    def test_muss_setup_noch_einmal(self):
+        f = self.heim/'fassungen/alt/fassung.json'
+        self.lege(self.heim, {'pfade.json': '{"fassung": "alt"}', 'fassungen/alt/winmac.exe': 'x', 'fassungen/alt/fassung.json': '{}'})
+        with mock.patch.object(e, 'fassung_ganz', lambda o: True):
+            code, z, _ = self.hole()
+            self.assertEqual((z['setup'], 'Please run Setup once more: the hand-written shaders and FSR 4 have to be built in.' in z['text']), (True, True), z)
+            f.write_text(json.dumps(dict(fsr4=True, eigene_shader=e.pruefsumme(self.ziel/'nativ/bridge.patch.gz'))))
+            code, z, _ = self.hole()
+            self.assertEqual((z['setup'], 'does not have to run again' in z['text']), (False, True), z)
+            code, z, _ = self.hole(mac='Apple M4 Pro,24,27.2.1')                                  # dieser Chip kann kein FSR 4
+            self.assertIn('FSR 4 stays unused on this Mac. Needs an M5 chip.', z['text'])
+
+    def test_beim_ersten_einrichten(self):
+        """Im Terminal darf man den Ordner gleich hineinziehen, bevor Setup nach dem Toolkit fragt. Als JSON fragt es das nicht."""
+        code, z, gebaut = self.setup('--private', str(self.aussen), tun='run')
+        self.assertTrue(any('Taken over: title notes' in x['text'] for x in z), z)
+        self.assertEqual(eigenes.teile(self.ziel), list(eigenes.TEILE))
+        e.shutil.rmtree(self.ziel)
+        gefragt = []
+        with mock.patch.object(e.Reden, 'pfad', lambda s, t: gefragt.append(t) or self.aussen):
+            s = e.Setup(e.Reden(True))
+            with redirect_stdout(io.StringIO()):
+                s.privat_anbieten()
+                s.privat_anbieten()
+        self.assertEqual((len(gefragt), 'Most people have none' in gefragt[0], eigenes.teile(self.ziel)), (1, True, list(eigenes.TEILE)))
 
 
 class Startprogramm(unittest.TestCase):
