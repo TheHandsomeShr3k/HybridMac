@@ -87,6 +87,7 @@ class Alle(unittest.TestCase):
         self.assertTrue(b >= 1280 and h >= 720, (wahl, a))
         self.assertEqual((e['WINMAC_M4_RESID_WARTEN'], e['WINMAC_M4_FLUG'], e['WINMAC_M4_NOTBREMSE']), ('5', '1', '6'))
         self.assertEqual((e['WINMAC_METALFX_FG'], e['WINMAC_SHADER_HINWEIS']), ('0', '1'))
+        self.assertEqual((e['LANG'], [n for n in e if n.startswith('LC_')]), ('C', []))      # die Sprache des Macs, Zahlen mit Punkt
         for nie in ('WINMAC_M4_PASS_PROFILE', 'WINMAC_METAL_GPU_TIMES'):
             self.assertEqual(e.get(nie, '0'), '0')
         if wahl['console'] == 's':

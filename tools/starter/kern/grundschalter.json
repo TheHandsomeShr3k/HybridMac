@@ -286,7 +286,6 @@
  },
  "system": {
   "LANG": "C",
-  "LC_ALL": "C",
   "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
   "RAYON_NUM_THREADS": "8",
   "ROSETTA_ADVERTISE_AVX": "1",

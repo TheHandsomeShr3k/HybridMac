@@ -161,6 +161,8 @@ def bauen(wahl, lage, lauf=None):
     wahl = o.fertig(wahl)
     konsole = 'series-s' if wahl['console'] == 's' else 'series-x'
     ich = pwd.getpwuid(os.getuid()).pw_name
+    # LANG=C ohne LC_ALL: Wine nimmt dann die Sprache dieses Macs, und die Bruecke liest und schreibt Zahlen weiter mit Punkt. Mit LC_ALL=C waere
+    # immer Englisch eingestellt. Das Wine-Profil zaehlt dafuer nicht, Wine traegt die Sprache bei jedem Start neu dort ein
     e = dict(GRUND['system'], USER=ich, LOGNAME=ich)
     e.update(GRUND['grund'])
     e.update(GRUND['umbauten'])
