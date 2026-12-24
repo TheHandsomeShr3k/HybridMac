@@ -10,6 +10,9 @@
 #[cfg(windows)]
 pub mod apu;
 pub mod audio;
+#[cfg(all(test, windows))]
+mod audio_beat;
+pub(crate) mod audio_watch;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;
@@ -29,6 +32,15 @@ pub mod media;
 pub mod net;
 #[cfg(windows)]
 pub mod frame_waits;
+#[cfg(windows)]
+pub mod job_waits;
+#[cfg(windows)]
+pub mod clock_direct;
+#[cfg(windows)]
+pub mod fmodf_direct;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod crt_direct;
+pub mod sleep_direct;
 pub mod read_stats;
 pub mod rpcrt4;
 pub mod speech;
@@ -93,8 +105,35 @@ pub(crate) fn all() -> Vec<HleModule> {
     }
     // macOS port, diagnostics: the title's waits counted by place (off unless asked for).
     #[cfg(windows)]
-    if frame_waits::on() {
+    if frame_waits::any_on() {
         all.push(frame_waits::module());
+        if !frame_waits::hooks_sleep() && (sleep_direct::on() || audio_watch::on()) {
+            all.push(sleep_direct::module());
+        }
+    } else if sleep_direct::on() || audio_watch::on() {
+        // macOS port: the title's Sleep without Wine's yield (frame_waits passes its own through).
+        all.push(sleep_direct::module());
+    }
+    // macOS port: the title's QueryPerformanceCounter without Wine (off unless asked for).
+    #[cfg(windows)]
+    if clock_direct::on() {
+        all.push(clock_direct::module());
+    }
+    // macOS port: the title's fmodf by one division (off unless asked for).
+    #[cfg(windows)]
+    if fmodf_direct::on() {
+        all.push(fmodf_direct::module());
+    }
+    // macOS port: the title's exp2f, expf, sinf, cosf and atan2f without Wine (off unless asked for).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if crt_direct::on() {
+        all.push(crt_direct::module());
+    }
+    // mac: the title's job threads at a priority of the switch's
+    // (`WINMAC_THREAD_CLASS` with `job=`), but not while the diagnostics have the waits.
+    #[cfg(windows)]
+    if job_waits::on() && !frame_waits::any_on() {
+        all.push(job_waits::module());
     }
     all
 }

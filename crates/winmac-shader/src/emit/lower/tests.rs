@@ -161,6 +161,153 @@ fn lower_mac(
     })
 }
 
+/// A register expression that only becomes a constant during cleanup can
+/// bypass the literal shortcuts. Check the real three users of zero tests.
+#[test]
+fn m5_daz_survives_late_constant_folding() {
+    use super::{Bin, Lower, Mac, Term, V, exchange};
+    use crate::emit::{bitcode::opt::check, clean};
+
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 256,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Cs(ComputeIo {
+            rsrc2: 4,
+            threads: [1, 1, 1],
+        }),
+        code: S_ENDPGM.to_le_bytes().to_vec(),
+    };
+    let p = ir::build(&native.code, false, 256).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let parts = Parts {
+        native: &native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: vec![],
+        outputs: vec![],
+        prims: vec![],
+        mesh_stride: 0,
+        atomic_locks: false,
+        atomic_lock_rounds: false,
+        atomic_umax: false,
+        bias_as_gradients: false,
+        host_wave32: false,
+        narrow_waves: false,
+        halves_local: Default::default(),
+        mac: Mac {
+            m5_exact: true,
+            fast_math: true,
+            fast_flush: true,
+            ..Default::default()
+        },
+        view_marks: false,
+    };
+    let bad = Default::default();
+    let kept = exchange::Kept::default();
+    let mut l = Lower::new(&parts, &bad, None, &kept, None, None);
+    let b = l.cur;
+    let sink = l.s.m.global("daz", l.s.t.i32, 3);
+    let delayed = |l: &mut Lower<'_>, bits: u32| -> V {
+        let k = 0x4000_0000;
+        let a = l.s.m.i32(bits ^ k);
+        let b = l.s.m.i32(k);
+        let word = l.s.m.bin(l.cur, Bin::Xor, a, b);
+        l.as_float(word)
+    };
+    let mut expected = Vec::new();
+    let mut emit = |l: &mut Lower<'_>, v: V, bits: u32| {
+        let word = l.as_int(v);
+        l.s.m.store(l.cur, sink, word);
+        expected.push(bits);
+    };
+    for sign in [0, 0x8000_0000] {
+        for mag in [
+            0,
+            1,
+            0x0040_0000,
+            0x007f_ffff,
+            0x0080_0000,
+            0x0080_0001,
+            0x7f80_0000,
+            0x7f80_0001,
+            0x7fc0_1234,
+        ] {
+            let a = delayed(&mut l, sign | mag);
+            let f = l.ftz(a);
+            let tiny = mag < 0x0080_0000;
+            emit(&mut l, f, if tiny { sign } else { sign | mag });
+            if tiny {
+                // Both operand orders. A wrong fold selects NaN or -0.
+                for other in [0x7f80_0000, 0xff80_0000, 0x7fc0_1000, 0xbf80_0000] {
+                    let x = delayed(&mut l, other);
+                    let left = l.legacy_mul(a, x);
+                    let right = l.legacy_mul(x, a);
+                    emit(&mut l, left, 0);
+                    emit(&mut l, right, 0);
+                }
+                // The OR of the two bit patterns also folds to a subnormal.
+                let opposite = delayed(&mut l, (sign ^ 0x8000_0000) | 1);
+                let high = l.max_min(true, a, opposite);
+                let low = l.max_min(false, a, opposite);
+                emit(&mut l, high, 0);
+                emit(&mut l, low, 0x8000_0000);
+            }
+        }
+    }
+    // Generic VOPC never goes through the three m5_zero_input callers.
+    // The XOR delay makes the two bitcasts constants during cleanup.
+    for (opcode, op, x, y, want) in [
+        (2u32, "eq_f32", 1u32, 0u32, true),
+        (2, "eq_f32", 0x8000_0001, 0x0000_0001, true),
+        (2, "eq_f32", 0x807f_ffff, 0x8000_0000, true),
+        (1, "lt_f32", 0x8000_0001, 0, false),
+        (4, "gt_f32", 0x007f_ffff, 0, false),
+        (5, "lg_f32", 0x007f_ffff, 0x8000_0001, false),
+        (2, "eq_f32", 0x0080_0000, 0, false),
+        (2, "eq_f32", 0x7f80_0001, 0, false),
+        (2, "eq_f32", 0xff80_0000, 0xff80_0000, true),
+        (2, "eq_f32", 0x8000_0000, 0, true),
+    ] {
+        let vopc = 0x7c00_0000 | (opcode << 17) | (2 << 9) | 257;
+        let words = [vopc, S_ENDPGM];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let cmp = ir::build(&bytes, false, 256).unwrap();
+        let inst = &cmp.blocks[0].insts[0];
+        assert_eq!(inst.name().strip_prefix("v_cmp_"), Some(op));
+        let fx = delayed(&mut l, x);
+        let fy = delayed(&mut l, y);
+        l.floats.insert(inst.read(ir::Reg::V(1)).unwrap(), fx);
+        l.floats.insert(inst.read(ir::Reg::V(2)).unwrap(), fy);
+        l.compare(inst, op).unwrap();
+        let bit = l.lane_bits[&inst.write(ir::Reg::S(ir::VCC)).unwrap()];
+        let one = l.s.m.f32(1.0f32.to_bits());
+        let zero = l.s.m.f32(0);
+        let probe = l.s.m.select(b, bit, one, zero);
+        emit(&mut l, probe, if want { 1.0f32.to_bits() } else { 0 });
+    }
+    l.s.m.terminate(b, Term::Ret);
+    let observe = |m: &super::Module| {
+        let (events, cut) = check::run_m5_daz(m);
+        assert!(!cut);
+        assert_eq!(events.last().unwrap().0, "ret");
+        events
+            .iter()
+            .filter(|(name, _)| name == "store")
+            .map(|(_, args)| args[1] as u32)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(observe(&l.s.m), expected, "before cleanup");
+    l.s.m.optimise(clean::M5_EXACT);
+    assert_eq!(observe(&l.s.m), expected, "after cleanup");
+}
+
 /// Root parameter `slot` in user SGPRs from `user_data` on.
 fn root(root: RootType, user_data: u8, slot: u8) -> RootParam {
     RootParam {
@@ -288,6 +435,43 @@ fn typed_store_words(soffset: u8) -> Vec<u32> {
         S_ENDPGM,
     ]);
     words
+}
+
+#[test]
+fn checked_heap_metadata_is_read_once_per_typed_view() {
+    // Read a typed heap SRV and store through its UAV. Both integer and
+    // float paths must remain, with or without a typed offset.
+    let mut words = typed_store_words(128);
+    words[3] |= 32;
+    let at = words.len() - 3;
+    words.splice(at..at, [0xE00C_2000, 0x8002_0100, 0xBF8C_3F70]);
+    for typed_gap in [false, true] {
+        let run = |m5_exact| {
+            let layout = vec![
+                root(RootType::Constants, 0, 0),
+                root(RootType::ResourceHeap, 1, 1),
+            ];
+            let mac = super::Mac {
+                typed_gap,
+                m5_exact,
+                ..Default::default()
+            };
+            lower_mac(&words, layout, vec![], false, mac).unwrap()
+        };
+        let (off, on) = (run(false), run(true));
+        assert_eq!(on.raw_loads[0].len(), 2, "one guard word per SRV/UAV");
+        assert!(on.raw_loads[0].len() < off.raw_loads[0].len());
+        assert!(on.shape.instructions < off.shape.instructions);
+        for calls in [&off.typed_buffer_calls, &on.typed_buffer_calls] {
+            for pair in [&calls.loads, &calls.stores] {
+                assert_eq!((pair[0].len(), pair[1].len()), (1, 1));
+                assert_ne!(
+                    pair[0], pair[1],
+                    "the two overloads remain mutually exclusive"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -2316,4 +2500,108 @@ fn wave64_halves_hoist_exec_ballots_out_of_divergent_branches() {
             lowered.wave_ballot_blocks
         );
     }
+}
+
+/// Load v1 from title memory and store v0 so the instruction under test stays live.
+fn norm_class_valu(body: &[u32], m5_norm_class_opt: bool) -> Lowered {
+    let mut words = vec![0x7E04_0280]; // v_mov_b32 v2, 0
+    words.extend(global(0x0C, 1, 2, 0, 0)); // global_load_dword v1, v2, s[0:1]
+    words.push(0xBF8C_0000); // s_waitcnt
+    words.extend_from_slice(body);
+    words.extend([0xE070_0000, 0x8002_0000]); // buffer_store_dword v0, off, s[8:11], 0
+    lower_memory_mac(&words, super::Mac { m5_norm_class_opt, ..Default::default() })
+}
+
+#[test]
+fn metal_class_masks_must_include_both_signs() {
+    for mask in [516, 504, 4, 512] {
+        let body = [
+            0xD488_006A, 257 | (255 << 9), mask, // v_cmp_class_f32 vcc, v1, mask
+            0xD501_0000, 128 | (129 << 9) | (106 << 18), // v_cndmask_b32 v0, 0, 1, vcc
+        ];
+        let (base, fast) = (norm_class_valu(&body, false), norm_class_valu(&body, true));
+        if matches!(mask, 516 | 504) {
+            assert!(fast.shape.instructions < base.shape.instructions);
+        } else {
+            assert!(fast.dxil == base.dxil);
+        }
+    }
+}
+
+fn flush_prod_valu(body: &[u32], m5_flush_prod: bool) -> Lowered {
+    let mut words = vec![0x7E04_0280]; // v_mov_b32 v2, 0
+    words.extend(global(0x0C, 1, 2, 0, 0)); // global_load_dword v1, v2, s[0:1]
+    words.push(0xBF8C_0000); // s_waitcnt
+    words.extend_from_slice(body);
+    words.extend([0xE070_0000, 0x8002_0000]); // buffer_store_dword v0, off, s[8:11], 0
+    lower_memory_mac(
+        &words,
+        super::Mac {
+            m5_exact: true,
+            fast_math: true,
+            fast_flush: true,
+            m5_float_opt: 2,
+            m5_flush_prod,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn flush_prod_drops_dead_trig_select_and_propagates_flushed_producers() {
+    // 1) v_cos_f32 v0, v1 (unflushed v1): dead OEQ(x, 0.0) select dropped.
+    let cos_body = [0x7E00_6D01]; // v_cos_f32 v0, v1
+    let (base, fast) = (flush_prod_valu(&cos_body, false), flush_prod_valu(&cos_body, true));
+    assert!(fast.shape.instructions < base.shape.instructions, "v_cos_f32 should shorten");
+
+    // 2) v_sin_f32 v0, v1 (unflushed v1): MUST keep OEQ(x, 0.0) select to preserve -denorm sign.
+    let sin_unflushed = [0x7E00_6B01]; // v_sin_f32 v0, v1
+    let (base, fast) = (
+        flush_prod_valu(&sin_unflushed, false),
+        flush_prod_valu(&sin_unflushed, true),
+    );
+    assert_eq!(
+        fast.dxil, base.dxil,
+        "unflushed v_sin_f32 must remain byte-identical"
+    );
+
+    // 3) v_sqrt_f32 v1, v1; v_sin_f32 v0, v1 (flushed v1): drops dead OEQ(x, 0.0) select.
+    let sin_flushed = [
+        0x7E02_6701, // v_sqrt_f32 v1, v1
+        0x7E00_6B01, // v_sin_f32 v0, v1
+    ];
+    let (base, fast) = (
+        flush_prod_valu(&sin_flushed, false),
+        flush_prod_valu(&sin_flushed, true),
+    );
+    assert!(
+        fast.shape.instructions < base.shape.instructions,
+        "flushed v_sin_f32 should shorten"
+    );
+
+    // 4) v_cndmask_b32 propagates flushed+nonneg across as_int/as_float into v_max_f32.
+    let cnd_body = [
+        0x7E02_6701,                                 // v_sqrt_f32 v1, v1
+        0xD404_006A, 257 | (128 << 9),               // v_cmp_gt_f32 vcc, v1, 0
+        0xD501_0103, 257 | (242 << 9) | (106 << 18), // v_cndmask_b32 v3, |v1|, 1.0, vcc
+        0xD510_0000, 259 | (257 << 9),               // v_max_f32 v0, v3, v1
+    ];
+    let (base, fast) = (flush_prod_valu(&cnd_body, false), flush_prod_valu(&cnd_body, true));
+    assert!(
+        fast.shape.instructions < base.shape.instructions,
+        "v_cndmask_b32 flushed propagation should drop redundant ftz in v_max_f32"
+    );
+
+    // 5) tbuffer_load_format_xy (8_8_8_8_UNORM = format 56) marks both channels flushed+nonneg,
+    //    eliminating ftz + signed-zero fixup in downstream v_max_f32 v0, v1, v3.
+    let tbuf_body = [
+        (0x3a << 26) | (56 << 19) | (1 << 16), 0x8002_0100, // tbuffer_load_format_xy v[1:2], off, s[8:11], 0
+        0xBF8C_0000,                                        // s_waitcnt
+        0xD510_0000, 257 | (258 << 9),                      // v_max_f32 v0, v1, v2
+    ];
+    let (base, fast) = (flush_prod_valu(&tbuf_body, false), flush_prod_valu(&tbuf_body, true));
+    assert!(
+        fast.shape.instructions < base.shape.instructions,
+        "UNORM format_load flushed+nonneg propagation should shorten downstream v_max_f32"
+    );
 }

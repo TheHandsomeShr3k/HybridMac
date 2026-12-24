@@ -52,6 +52,7 @@
 //! One line a minute says the budget, the target, the use and what was let
 //! go ([`line`]).
 
+use std::ffi::OsStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -145,6 +146,35 @@ fn reset_room() -> u64 {
     })
 }
 
+/// Evaluates `WINMAC_TEX_HEAPS_RECLAIM`, falling back to `WINMAC_CITY_TEX_TRIM`
+/// when unset so explicit `=0` on `WINMAC_TEX_HEAPS_RECLAIM` always wins.
+pub(crate) fn reclaim_switch_is_on(primary: Option<&OsStr>, legacy: Option<&OsStr>) -> bool {
+    match primary {
+        Some(v) => crate::switch::value_is_on(Some(v)),
+        None => crate::switch::value_is_on(legacy),
+    }
+}
+
+/// `WINMAC_TEX_HEAPS_RECLAIM=1` (off unless set): safe `P10-2B` dead-texture
+/// (`live_slots == 0 && !target && age >= 30`), idle upload-chunk, and `mips::Store`
+/// `KEPT` (`users == 0`) LRU reclamation driven by real private-heap slack
+/// (`tex_heaps` / `buf_heaps`) without touching `memory.rs` or virtual buffer wraps.
+pub(crate) fn tex_heaps_reclaim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = reclaim_switch_is_on(
+            std::env::var_os("WINMAC_TEX_HEAPS_RECLAIM").as_deref(),
+            std::env::var_os("WINMAC_CITY_TEX_TRIM").as_deref(),
+        );
+        if on {
+            tracing::info!(
+                "WINMAC_TEX_HEAPS_RECLAIM=1: safe tex_heaps dead-texture (age >= 30) + idle staging chunk + KEPT mip LRU reclamation active"
+            );
+        }
+        on
+    })
+}
+
 /// The last look: the system's working set (0: no look yet) and the use.
 static SYSTEM: AtomicU64 = AtomicU64::new(0);
 static USED: AtomicU64 = AtomicU64::new(0);
@@ -152,6 +182,125 @@ static USED: AtomicU64 = AtomicU64::new(0);
 static GROWN: AtomicU64 = AtomicU64::new(0);
 /// A texture made since the last look took the use past the target.
 static ASKED_PASS: AtomicBool = AtomicBool::new(false);
+/// Latest 15-frame private-heap snapshot (`tex_heaps` / `buf_heaps`) for `P10-2B`.
+static LAST_HEAP_FRAME: AtomicU64 = AtomicU64::new(0);
+static TEX_HEAP_BYTES: AtomicU64 = AtomicU64::new(0);
+static TEX_HEAP_USED: AtomicU64 = AtomicU64::new(0);
+static BUF_HEAP_BYTES: AtomicU64 = AtomicU64::new(0);
+static BUF_HEAP_USED: AtomicU64 = AtomicU64::new(0);
+static RESIDENCY_BYTES: AtomicU64 = AtomicU64::new(0);
+static FOOTPRINT_BYTES: AtomicU64 = AtomicU64::new(0);
+static DEVICE_ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
+static WORKING_SET_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// `WINMAC_FOOTPRINT_BRAKE=1` (default OFF): drives lossless `Store::kept`,
+/// staging-chunk, and empty-heap trimming from real `TASK_VM_INFO.phys_footprint`.
+pub(crate) fn footprint_brake_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_FOOTPRINT_BRAKE");
+        if on {
+            tracing::info!(
+                "WINMAC_FOOTPRINT_BRAKE=1: phys_footprint-driven lossless pressure brake enabled (15.2/15.8/16.3/16.8 GiB @ 24 GiB)"
+            );
+        }
+        on
+    })
+}
+
+fn record_pool_heaps(frame: u64, pools: &super::bridge::MemoryArgs) {
+    TEX_HEAP_BYTES.store(pools.tex, Relaxed);
+    TEX_HEAP_USED.store(pools.tex_used, Relaxed);
+    BUF_HEAP_BYTES.store(pools.buf, Relaxed);
+    BUF_HEAP_USED.store(pools.buf_used, Relaxed);
+    RESIDENCY_BYTES.store(pools.residency, Relaxed);
+    FOOTPRINT_BYTES.store(pools.phys_footprint, Relaxed);
+    DEVICE_ALLOC_BYTES.store(pools.allocated, Relaxed);
+    WORKING_SET_BYTES.store(pools.working_set, Relaxed);
+    LAST_HEAP_FRAME.store(frame, Relaxed);
+}
+
+/// Latest process `TASK_VM_INFO.phys_footprint` bytes reported by the bridge.
+pub(crate) fn footprint_bytes() -> u64 {
+    FOOTPRINT_BYTES.load(Relaxed)
+}
+
+/// Latest `device.currentAllocatedSize` bytes reported by the bridge.
+pub(crate) fn device_alloc_bytes() -> u64 {
+    DEVICE_ALLOC_BYTES.load(Relaxed)
+}
+
+/// Latest GPU `recommendedMaxWorkingSetSize` bytes reported by the bridge.
+pub(crate) fn working_set_bytes() -> u64 {
+    WORKING_SET_BYTES.load(Relaxed)
+}
+
+pub(crate) fn scale_footprint_threshold(base_bytes: u64, working_set: u64) -> u64 {
+    crate::mips::scale_footprint_threshold(base_bytes, working_set)
+}
+
+/// Pure pressure-tier mapping matching `metal-bridge.sh::bridge_footprint_pressure`.
+/// Levels: `0: <15.2 GiB`, `1: >=15.2`, `2: >=15.8`, `3: >=16.3`, `4: >=16.8` (scaled off 24 GiB baseline).
+pub(crate) fn footprint_pressure_level_for(footprint: u64, working_set: u64) -> u8 {
+    if footprint == 0 {
+        return 0;
+    }
+    if footprint >= scale_footprint_threshold(17_203 << 20, working_set) {
+        4
+    } else if footprint >= scale_footprint_threshold(16_691 << 20, working_set) {
+        3
+    } else if footprint >= scale_footprint_threshold(16_179 << 20, working_set) {
+        2
+    } else if footprint >= scale_footprint_threshold(15_565 << 20, working_set) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Current `WINMAC_FOOTPRINT_BRAKE` pressure tier (`0` when the switch is off).
+pub(crate) fn footprint_pressure_level() -> u8 {
+    if !footprint_brake_on() {
+        return 0;
+    }
+    footprint_pressure_level_for(FOOTPRINT_BYTES.load(Relaxed), WORKING_SET_BYTES.load(Relaxed))
+}
+
+/// Latest physical resident-set size (`MTLResidencySet.allocatedSize`) reported by the bridge.
+pub(crate) fn residency_bytes() -> u64 {
+    RESIDENCY_BYTES.load(Relaxed)
+}
+
+/// Current `tex_heaps` allocated bytes and unused slack `(tex - tex_used)` from
+/// the latest 15-frame private-heap look (`(0, 0)` when `WINMAC_TEX_HEAPS_RECLAIM` is off).
+pub(crate) fn tex_heap_stats() -> (u64, u64) {
+    let total = TEX_HEAP_BYTES.load(Relaxed);
+    let used = TEX_HEAP_USED.load(Relaxed);
+    (total, total.saturating_sub(used))
+}
+
+/// Unused slack `(buf - buf_used)` in `buf_heaps` from the latest 15-frame look.
+pub(crate) fn buf_heap_slack() -> u64 {
+    BUF_HEAP_BYTES.load(Relaxed).saturating_sub(BUF_HEAP_USED.load(Relaxed))
+}
+
+/// Samples private-heap pool occupancy (`detail = true`) at `evict_unused` cadence
+/// (at most once every 15 frames) when `WINMAC_TEX_HEAPS_RECLAIM=1` is active,
+/// without enabling `WINMAC_METAL_GOVERNOR` or altering `reset_refusal()`.
+pub(crate) fn sample_heaps(frame: u64) {
+    if (!tex_heaps_reclaim_on() && !footprint_brake_on()) || frame == 0 {
+        return;
+    }
+    let prev = LAST_HEAP_FRAME.load(Relaxed);
+    if prev != 0 && frame.saturating_sub(prev) < 15 {
+        return;
+    }
+    let Some(m) = super::metal() else { return };
+    let memory = m.memory(target_now(), true);
+    if memory.working_set != 0 {
+        record_pool_heaps(frame, &memory);
+    }
+}
 
 /// The figures of the last look; `None` before the first, and with the
 /// governor off.
@@ -226,14 +375,27 @@ pub(crate) fn look(frame: u64) -> bool {
     if !on() {
         return false;
     }
+    if SYSTEM.load(Relaxed) != 0 && !frame.is_multiple_of(EVICT_EVERY) && !ASKED_PASS.load(Relaxed) {
+        return false;
+    }
     let Some(m) = super::metal() else { return false };
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let due = said.at.is_none_or(|at| at.elapsed() >= LINE_EVERY);
+    let want_pools = due
+        || ((tex_heaps_reclaim_on() || footprint_brake_on())
+            && frame > 0
+            && (LAST_HEAP_FRAME.load(Relaxed) == 0
+                || frame.saturating_sub(LAST_HEAP_FRAME.load(Relaxed)) >= 15));
     // The target as the last look had it: the bridge gives empty heaps back above it.
     let target = figures().map_or(0, |f| f.target());
-    let memory = m.memory(target, due);
+    let memory = m.memory(target, want_pools);
     if memory.working_set == 0 {
         return false;
+    }
+    if want_pools {
+        record_pool_heaps(frame, &memory);
+    } else {
+        RESIDENCY_BYTES.store(memory.residency, Relaxed);
     }
     SYSTEM.store(memory.working_set, Relaxed);
     USED.store(memory.allocated, Relaxed);
@@ -419,5 +581,31 @@ mod tests {
         assert!(line.contains("textures 2560 MiB (2400 used)"), "{line}");
         let named = Figures::new(17_800 * MIB, 10 * GIB, 12 * GIB);
         assert!(super::line(named, 0, 0, &[0; COUNTS], &pools).contains("of a budget of 12.00 GiB (WINMAC_METAL_GOVERNOR_GB; the system's 17.38)"));
+    }
+
+    #[test]
+    fn reclaim_switch_defaults_off_and_primary_overrides_legacy_alias() {
+        assert!(!reclaim_switch_is_on(None, None));
+        assert!(!reclaim_switch_is_on(Some(OsStr::new("0")), None));
+        assert!(reclaim_switch_is_on(Some(OsStr::new("1")), None));
+        assert!(reclaim_switch_is_on(None, Some(OsStr::new("1"))));
+        assert!(!reclaim_switch_is_on(None, Some(OsStr::new("0"))));
+        assert!(!reclaim_switch_is_on(Some(OsStr::new("0")), Some(OsStr::new("1"))));
+        assert!(reclaim_switch_is_on(Some(OsStr::new("1")), Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn footprint_pressure_levels_match_24gb_thresholds_and_scale() {
+        let ws24 = 17_800 * MIB;
+        assert_eq!(footprint_pressure_level_for(0, ws24), 0);
+        assert_eq!(footprint_pressure_level_for(15_564 * MIB, ws24), 0);
+        assert_eq!(footprint_pressure_level_for(15_565 * MIB, ws24), 1);
+        assert_eq!(footprint_pressure_level_for(16_179 * MIB, ws24), 2);
+        assert_eq!(footprint_pressure_level_for(16_691 * MIB, ws24), 3);
+        assert_eq!(footprint_pressure_level_for(17_203 * MIB, ws24), 4);
+        // Doubled working set scales thresholds up proportionally.
+        let ws48 = 35_840 * MIB;
+        assert_eq!(footprint_pressure_level_for(17_203 * MIB, ws48), 0);
+        assert_eq!(footprint_pressure_level_for(32_358 * MIB, ws48), 2);
     }
 }

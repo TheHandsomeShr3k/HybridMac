@@ -1468,7 +1468,7 @@ extern "system" fn resolve_queries(
 }
 
 /// IUnknown 3, object 4, device child 1, allocator 2.
-static ALLOCATOR_FUNCTIONS: Table<24> = {
+pub(crate) static ALLOCATOR_FUNCTIONS: Table<24> = {
     let mut f = object::d3d12_object(object::missing_table::<ALLOCATOR, 24>());
     f[0] = allocator_query as *const ();
     f[2] = allocator_release as *const ();
@@ -1601,7 +1601,7 @@ impl Upload {
         }
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
         let mut requirements = MEM_ADDRESS_REQUIREMENTS {
-            LowestStartingAddress: (1usize << 32) as *mut _,
+            LowestStartingAddress: crate::watch::title_floor() as *mut _,
             HighestEndingAddress: ((1usize << 40) - 1) as *mut _,
             Alignment: 0,
         };
@@ -1732,7 +1732,23 @@ extern "system" fn sample_mask_x(this: This, mask: u64) {
     }
 }
 
+static DEPTH_BOUNDS_NON01: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn depth_bounds_non01() -> u64 {
+    DEPTH_BOUNDS_NON01.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+pub(super) fn note_depth_bounds_non01(min: f32, max: f32) {
+    if !(min == 0.0 && max == 1.0) {
+        DEPTH_BOUNDS_NON01.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
+    if !(min == 0.0 && max == 1.0) {
+        DEPTH_BOUNDS_NON01.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(windows)]
     with_state(this, |list, s| s.set_depth_bounds(list, min, max));
     #[cfg(not(windows))]
@@ -2117,15 +2133,41 @@ fn count_dispatch() {
 extern "system" fn dispatch(_: This) {
     count_dispatch();
 }
+pub(super) fn local_draw_counts_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_LOCAL_DRAW_COUNTS"))
+}
+
+#[cfg(windows)]
+pub(super) fn add_title_draws(n: u64) {
+    if n != 0 {
+        TITLE_DRAWS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn add_dispatches(n: u64) {
+    if n != 0 {
+        DISPATCHES.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TITLE_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_TITLE_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Draws (any kind, mesh and indirect included) and compute dispatches
 /// recorded since the last call.
 pub(crate) fn take_counts() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
-    (DRAWS.swap(0, Relaxed), DISPATCHES.swap(0, Relaxed))
+    if local_draw_counts_on() {
+        let cur = TITLE_DRAWS.load(Relaxed);
+        let prev = LAST_TITLE_DRAWS.swap(cur, Relaxed);
+        (cur.saturating_sub(prev), DISPATCHES.swap(0, Relaxed))
+    } else {
+        (DRAWS.swap(0, Relaxed), DISPATCHES.swap(0, Relaxed))
+    }
 }
 
 /// Cumulative draws recorded by the title (used under `WINMAC_GPU=metal`
@@ -2351,13 +2393,13 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 #[cfg(windows)]
-static METAL_LIST_FUNCTIONS: Table<160> = Table(metal::table(false));
+pub(crate) static METAL_LIST_FUNCTIONS: Table<160> = Table(metal::table(false));
 #[cfg(windows)]
-static METAL_NEWER_LIST_FUNCTIONS: Table<160> = Table(metal::table(true));
+pub(crate) static METAL_NEWER_LIST_FUNCTIONS: Table<160> = Table(metal::table(true));
 #[cfg(not(windows))]
-static METAL_LIST_FUNCTIONS: Table<160> = Table(list_table(false));
+pub(crate) static METAL_LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 #[cfg(not(windows))]
-static METAL_NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
+pub(crate) static METAL_NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 
 fn metal_lists() -> bool {
     #[cfg(windows)]

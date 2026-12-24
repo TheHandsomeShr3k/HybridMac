@@ -1,0 +1,84 @@
+# Starter
+
+`Start.command` in the top folder opens the window. The window is built once on your Mac, in less than a minute; Apple's Command Line Tools are
+enough, Xcode is not needed. It only shows things: every setting, check and start goes through `starter.py`, so the terminal can do exactly
+the same. Until everything is ready it shows the steps that are left, and **Guide** (or **Help > WinMac Hybrid Guide**) opens [GUIDE.md](../../GUIDE.md) in
+a window of its own.
+
+```sh
+./Start.command show                          # this Mac, your settings, what works here and what is untested
+./Start.command check                         # check everything and print the exact command; starts nothing
+./Start.command start                         # start the game with the last settings
+./Start.command start --profile max --traffic 0.3
+./Start.command game "/path/to/the game.exe"  # choose your own copy of the game
+./Start.command shaders all                   # prepare the shaders for exactly this graphics chip
+./Start.command update check                  # look for changes; nothing is loaded or built without "install"
+./Start.command --help
+```
+
+## Profiles
+
+All profiles and the rules for the recommendation are in `profiles.json`. Only **Standard** was tested, on an M5 Pro with 24 GB; every other
+one is an estimate and says so. A setting that this Mac cannot do is grey, with the reason. A new profile needs only an entry in that file;
+`pruefen/test_optionen.py` then checks it on twelve simulated Macs.
+
+## Your private folder
+
+Some parts can never be in this repo. If you have them, copy the folder that holds them to a new Mac yourself (AirDrop or a USB stick), as
+`~/Library/Application Support/WinMac-Hybrid/nur-lokal`, before you run Setup. Nothing has to be entered; `./Start.command check` names what it found:
+
+| In the folder | Name in the starter | What it allows |
+|---|---|---|
+| `titel.toml`, `schattenliste.txt` | title notes | FSR 4 and the larger inner picture with Series X |
+| `ersatz/` | replacements | our finer versions of the ray tracing programs. Without it Setup builds those the original publishes, if you allow the download |
+| `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge |
+| `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If you add it later, run Setup again: the graphics bridge is built with it. |
+
+The FSR 4 runtime names the place of its weights with a full path. The starter corrects that path when the folder comes from another Mac.
+
+## What happens at a start
+
+1. The checks: your game, Wine, the graphics bridge with its hang protection, free memory and disk space, no second start.
+2. Fresh copies of the Wine profile, your save and the prepared shaders. The game plays only on these copies; `sandbox-exec` closes the
+   network and, for writing, everything else on your Mac. For the original WinMac it closes only the network.
+3. The guard watches the graphics chip. If it hangs, the game is closed before the whole Mac freezes, and the starter stays locked until you
+   restart the Mac. This cannot be switched off. Only the original WinMac has no such guard.
+4. After the game your progress is kept as a copy, with the last ten sessions to go back to. Your original save is never changed.
+
+## Session log
+
+Off by default. Low, Medium and High record more and more; the starter says what each level costs. The result is one ZIP file. Names, paths,
+serial numbers, network and mail addresses are replaced before packing, and a second look refuses the file if something is left. Nothing is
+sent without your click. `tools/logs/analyze.py LOG.zip [OTHER.zip]` reads one log or compares two.
+
+While you play, the raw log takes at most 200 MB (it grows by about 2.5 MB per minute). In a session of more than about 70 minutes its middle is
+left out, and the summary says so. After a clean end it is deleted.
+
+## Where things are
+
+`~/Library/Application Support/WinMac-Hybrid/`: `pfade.json` (written by Setup), `auswahl.json` (your settings), `Saves/`, `Session Logs/`,
+`Sessions.noindex/` (the folder of a running game, removed afterwards), `fassungen/` (built versions), `original/` (the original WinMac, if installed).
+
+| File | What it does |
+|---|---|
+| `kern/optionen.py` | every option, its values, where its switch is in the source, and whether it was tested |
+| `kern/umgebung.py`, `kern/grundschalter.json` | from your choice to the switches of the program |
+| `kern/lage.py`, `kern/profile.py` | what this Mac can do, and which profile suits it |
+| `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
+| `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
+| `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
+| `app/` | the window (SwiftUI) |
+| `../update/` | updates of this repo and of the original WinMac |
+
+## Tests
+
+They start no game, need no network and change nothing outside a temporary folder:
+
+```sh
+cd tools/starter/pruefen
+for t in test_*.py; do /usr/bin/python3 -I -B $t; done
+```
+
+`test_lauf.py` plays whole sessions with a stand-in for Wine: a clean end, a crash, a hang, a full emergency stop, the app closed in the middle.
+`test_fenster.py` clicks through the window without showing it, with the same stand-in. `test_belege.py` looks up every switch in the source of
+this repo. `test_optionen.py` calculates every allowed combination. `bilder.sh` builds a small tool that draws the window into a picture file.

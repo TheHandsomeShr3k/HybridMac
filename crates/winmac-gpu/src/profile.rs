@@ -55,6 +55,8 @@ mod report;
 mod sampler;
 #[cfg(windows)]
 mod walk;
+#[cfg(target_arch = "arm64ec")]
+pub(crate) use walk::callers;
 
 /// The switches, read once.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,0 +1,5 @@
+[
+  {"path": "apps/winmac/src/mips.rs", "bytes": 115567, "sha256": "3c3a8facaaef5bc85b2ca5932f5ac30500df0fd3d8d1135d2c2f4bfee4ffecf0", "patch": "mips.patch", "sha256_danach": "8c5747c7976e03b8b717c73b0029d31da71a564a7ba6ee4862421db9efd2d6e0", "why": "It writes functions of the game down again (WINMAC_MIPS_ON_CARD)."},
+  {"path": "apps/winmac/src/pager.rs", "bytes": 14238, "sha256": "5e04d504ba91cd1a3e671e4870d9be29be67e70c2595c96ac234ea222ecb84d0", "patch": null, "sha256_danach": "5e04d504ba91cd1a3e671e4870d9be29be67e70c2595c96ac234ea222ecb84d0", "why": "One of its functions follows a function of the game step by step (WINMAC_PAGER_ARENA)."},
+  {"path": "crates/winmac-formats/src/bcpack-tables.bin", "bytes": 77982, "sha256": "1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b", "patch": null, "sha256_danach": "1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b", "why": "The constant tables of a console's texture format. Nobody can derive them, so it is not clear whose they are."}
+]

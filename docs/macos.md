@@ -23,6 +23,10 @@ The workspace also builds natively on macOS (aarch64), for development. The Wind
 
 ## Setup
 
+**WinMac Hybrid** is set up by `Start.command`; what it builds, downloads and asks is in
+[tools/einrichten/README.md](../tools/einrichten/README.md). It keeps everything outside of the repository. The rest of this section is
+the original's: its `setup.sh` built into `target/`, where the scripts in `tools/macos` still look first. Any other Wine is named by `WINE=`.
+
 Run `./setup.sh` from the top of the repository (the requirements are in the [README](../README.md#requirements)). It checks the Mac, installs the Homebrew tools, builds checksum-verified x86_64 GMP, Nettle, GnuTLS, FreeType and SDL2, builds CrossOver Wine into `target/wine-cx` (`tools/macos/build-crossover-wine.sh`), adds D3DMetal from the Game Porting Toolkit `.dmg` in your Downloads folder, and builds WinMac. The only manual step is downloading the toolkit from Apple. The first run takes about an hour and needs about 15 GB; later runs skip finished steps.
 
 Wine built with a macOS 27 SDK used to crash on macOS 26 at its first start, in `server_pipe`: configure found `pipe2`, which only macOS 27 exports (of the 33 functions Wine's configure checks for, it is the only one that macOS 27 has and the macOS 26.5 SDK lacks). `build-crossover-wine.sh` tells configure that `pipe2` is missing, so Wine falls back to `pipe` and `fcntl`. A Wine that crashes this way has to be built again: remove `target/crossover/build` and `target/wine-cx`, then run `./setup.sh`.

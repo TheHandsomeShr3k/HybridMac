@@ -1,5 +1,9 @@
 # Tuning guide
 
+> This guide comes from the original WinMac and is about its scripts and switches, which this fork still has. In WinMac
+> Hybrid you choose the common settings in the window of `Start.command`. Replacement shaders are not part of this fork:
+> where the guide speaks of bundled ones, think of a folder of your own ([asset-policy.md](asset-policy.md)).
+
 How to set WinMac up for your Mac before the first start, and what to change while you play. Every setting has a working default; this page says what each one trades.
 
 Three places hold settings, and the higher one wins:
@@ -59,9 +63,9 @@ On the native Metal backend the title's own lighting can be ray traced: lamps li
 
 | Setting | Lighting | Needs |
 |---|---|---|
-| nothing (bundled shaders only) | The stand-ins: the translated shaders with an even fill light in place of the rays, flatter at night | nothing |
-| **`RAYS=compute`** | The title's own ray programs, unchanged: its structure builder runs on the Mac and its ray passes walk the structures as translated compute (`tools/macos/rays-compute.sh`). No Metal ray queries | Includes [eight compute shaders](../shaders/replace/README.md) by default. Set `WINMAC_COMPUTE_PACK=0` to disable them |
-| **`RAYS=1`** | Metal hardware ray tracing with [64 bundled tracing shaders](../shaders/replace/README.md) and eight compute helpers | Native Metal backend. Also selected automatically with top-level `.compute.views` files or `WINMAC_SHADER_REPLACE_DIR` |
+| nothing | The stand-ins: the translated shaders with an even fill light in place of the rays, flatter at night | nothing |
+| **`RAYS=compute`** | The title's own ray programs, unchanged: its structure builder runs on the Mac and its ray passes walk the structures as translated compute (`tools/macos/rays-compute.sh`). No Metal ray queries | Nothing more. With a folder of your own that has them, eight compute helpers are used, too (`WINMAC_COMPUTE_PACK=0`: not) |
+| **`RAYS=1`** | Metal hardware ray tracing with 64 tracing shaders and eight compute helpers | A folder of your own with these shaders; this fork has none. Native Metal backend. Also selected automatically with top-level `.compute.views` files or `WINMAC_SHADER_REPLACE_DIR` |
 | **`RAYS=0`** | The stand-ins even with local tracing replacements installed | |
 | `RAYS_PLUS=1` | With hardware ray tracing: takes all replacements in `shaders/replace` and `shaders/replace/rt` | as above |
 
@@ -88,7 +92,7 @@ The first column estimates GPU milliseconds per rendered frame, counting all dis
 
 ### Compute ray measurements on the M5 Pro
 
-The following runs used a 24 GB M5 Pro, the same nighttime save, 1280×720 rendering, 1920×1080 output and frame generation off. The eight bundled shaders were active throughout. `tools/macos/score-window.py 76 105` selected about 25 seconds of gameplay per log. The camera angle matched, traffic varied and all four runs reported zero GPU errors.
+The following runs used a 24 GB M5 Pro, the same nighttime save, 1280×720 rendering, 1920×1080 output and frame generation off. The original's eight compute helpers, which this fork leaves out, were active throughout. `tools/macos/score-window.py 76 105` selected about 25 seconds of gameplay per log. The camera angle matched, traffic varied and all four runs reported zero GPU errors.
 
 | Run | Rendered FPS | GPU ms/frame |
 |---|---:|---:|
@@ -143,7 +147,7 @@ modes = [[1280, 720], [1664, 936], [1920, 1080]]                           # the
 
 The run checks that each place holds those instructions and compares every byte before it writes any; one that differs leaves the title as it is (`resolution not applied`, with the reason). The start-up lines say which profile was read (`title profile`) and what came of it (`resolution on: the title's output is 1280x720`).
 
-**After adding replacement shaders, build WinMac again.** Shader sources (`<hash>.<stage>.hlsl`) put in `shaders/replace` are compiled only when WinMac is built, into `target/shader-replace`. Run `./setup.sh` again (finished steps are skipped) or `tools/macos/winmac.sh --version`, then start the game. A folder of compiled replacements (`.dxil` with their `.views` files) named by `WINMAC_SHADER_REPLACE_DIR` needs no build; give it as a `Z:\...` path, and name the programs to replace with `WINMAC_SHADER_REPLACE=<hash>,<hash>,...` (the launcher lists them by itself only from `shaders/replace`).
+**After adding replacement shaders, build WinMac again.** Shader sources (`<hash>.<stage>.hlsl`) put in `shaders/replace` are compiled only when WinMac is built, into `target/shader-replace`. Run `tools/macos/winmac.sh --version`, then start the game. A folder of compiled replacements (`.dxil` with their `.views` files) named by `WINMAC_SHADER_REPLACE_DIR` needs no build; give it as a `Z:\...` path, and name the programs to replace with `WINMAC_SHADER_REPLACE=<hash>,<hash>,...` (the launcher lists them by itself only from `shaders/replace`).
 
 ---
 
@@ -204,7 +208,7 @@ If memory is tight or textures turn to coloured noise:
 | `WINMAC_TRAFFIC_DENSITY` | `0.5` | The same for vehicles, on the road and parked |
 | `WINMAC_DRAW_SCALE` | `0.7` | How far the world's detail is drawn, as a part of the title's own, 0.2 to 1.5. Lower is lighter, and far things appear later. `1` leaves it alone |
 
-**Textures packed in BCPack.** Many of the title's textures are stored in Microsoft's BCPack format. WinMac unpacks them with the format's constant tables, built in (`crates/winmac-formats/src/bcpack-tables.bin`). `WINMAC_BCPACK_TABLES=<file>` reads another copy of the tables instead (a macOS or `Z:\...` path); you should not need it.
+**Textures packed in BCPack.** Many of the title's textures are stored in Microsoft's BCPack format. WinMac unpacks them with the format's constant tables, which are built in (`crates/winmac-formats/src/bcpack-tables.bin`; in this fork the file is not part of the repository, [Setup gets it](asset-policy.md)). `WINMAC_BCPACK_TABLES=<file>` reads another copy of the tables instead (a macOS or `Z:\...` path); you should not need it.
 
 Shader cache: the first start, and the first start after an update that changes the translator, translates every shader again: 10 minutes or more at 1 to 15 fps, with things such as water missing until their shaders are done. Quit when the counter's `Shaders N left` reaches 0 and start again. `WINMAC_METAL_CACHE=<folder>` moves the cache; `WINMAC_METAL_NO_CACHE=1` bypasses it.
 

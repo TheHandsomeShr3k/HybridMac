@@ -40,6 +40,10 @@ pub(crate) struct Raster {
     pub(crate) fill: u64,
     pub(crate) bias: [f32; 3],
     pub(crate) clip: u64,
+    /// Opaque scene geometry the title draws with conservative rasterization (three or more colour targets
+    /// and depth, no blending, stencil off or only keep, zero or replace): overhead wires and rails, which
+    /// `WINMAC_WIRE_OVERLAY` draws again after the upscale ([`scene_wire`]).
+    pub(crate) scene_wire: bool,
 }
 
 /// A title pipeline on Metal.
@@ -65,10 +69,63 @@ pub(crate) struct MetalPipeline {
     /// is a rectangle-list pipeline with an input layout (expanded to triangles
     /// by `crate::primitive::expand_rects` on `DrawInstanced`).
     pub(crate) rect_inputs: Vec<(u32, u32, u32)>,
+    /// True when a no-VB `RECTANGLE_LIST` pipeline (`WINMAC_RECT_DIRECT_VS=1`, R14)
+    /// was compiled as a direct 1-stage 6-vertex-per-rect `MTLPrimitiveTypeTriangle`
+    /// vertex pipeline without geometry-shader (`Object+Mesh`) emulation.
+    pub(crate) rect_direct_vs: bool,
+    /// True for the compute pipelines `WINMAC_M4_EARLY_COMPUTE_OPT` applies to
+    /// (`crate::title_programs::Lists::early`): no synthetic barrier between
+    /// their dispatches, and sorted by pipeline within an epoch.
+    pub(crate) no_auto_barrier: bool,
+    /// A full barrier is recorded after each of its dispatches ([`ordered_after`]).
+    pub(crate) ordered_cs: bool,
+    /// The tier (`0`: none) `WINMAC_M4_MID_COMPUTE_OPT` and `WINMAC_M4_IND_COMPUTE_OPT`
+    /// know it in (`crate::title_programs::Lists::tiers`).
+    pub(crate) mid_no_auto_tier: u8,
+    /// mac (`WINMAC_HAIR_ATOMIC64`): one of its programs keeps its locks for 64-bit image atomics while others
+    /// have none: it draws in passes of its own (`crate::hair_atomic`).
+    pub(crate) locks_alone: bool,
+    /// Precomputed `crate::shader_replace::walks(&cs_hash)` so `list::metal::arguments_into`
+    /// never locks a global `Mutex<HashMap<String, bool>>` on every compute dispatch.
+    pub(crate) walks_rt: bool,
     /// Per-stage GPU address of its static samplers' table (in `stages` order,
     /// matching `layout.root.for_stage(v).samplers`), which the converter reads
     /// after that stage's root arguments (0: none).
     pub(crate) static_samplers: Vec<u64>,
+    /// `WINMAC_WIRE_OVERLAY`: a wire pipeline's first program, for its overlay variant
+    /// ([`MetalPipeline::wire_overlay`]); taken when that is made.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    overlay_src: std::sync::Mutex<Option<Box<OverlaySrc>>>,
+    overlay: std::sync::OnceLock<Option<Handle>>,
+    /// `WINMAC_BIND_PLAN`: each stage's plan ([`MetalPipeline::plan`]).
+    plans: std::sync::OnceLock<Box<[Option<super::plan::StagePlan>]>>,
+}
+
+/// A wire pipeline's first program (a container with its root signature), made again with the bridge's
+/// coverage fragment program (`crate::metal::wire_overlay`).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct OverlaySrc {
+    first: Vec<u8>,
+    mesh: bool,
+    topology: u64,
+}
+
+/// Stencil operations a second draw of the same geometry repeats harmlessly: keep, zero, replace.
+fn replay_safe_stencil(f: &D3D12_DEPTH_STENCILOP_DESC) -> bool {
+    [f.StencilFailOp, f.StencilDepthFailOp, f.StencilPassOp].iter().all(|op| matches!(op.0, 1..=3))
+}
+
+/// Whether a pipeline draws opaque scene geometry with conservative rasterization: at least three colour
+/// targets and a depth target, no blending, and stencil off or only replay-safe ([`replay_safe_stencil`]).
+fn scene_wire(g: &GraphicsState, blend: &D3D12_BLEND_DESC, stencil_on: bool) -> bool {
+    let independent = blend.IndependentBlendEnable.as_bool();
+    let d = &g.depth;
+    g.rasterizer.ConservativeRaster.0 != 0
+        && g.targets.NumRenderTargets >= 3
+        && g.depth_format.0 != 0
+        && (!stencil_on || [&d.FrontFace, &d.BackFace].iter().all(|f| replay_safe_stencil(f)))
+        && (0..(g.targets.NumRenderTargets as usize).min(8))
+            .all(|i| !blend.RenderTarget[if independent { i } else { 0 }].BlendEnable.as_bool())
 }
 
 /// An input layout as the bridge takes it, its slots, and per-vertex
@@ -120,7 +177,7 @@ impl Drop for MetalPipeline {
     // Lists recorded or running may still use it (command buffers keep no
     // references): released frames on (`metal::memory::bury`).
     fn drop(&mut self) {
-        for h in [self.handle, self.depth] {
+        for h in [self.handle, self.depth].into_iter().chain(self.overlay.get().copied().flatten()) {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
@@ -251,6 +308,7 @@ fn graphics(g: &GraphicsState) -> Result<(RenderTargets, DepthArgs, bool, Raster
         fill: u64::from(r.FillMode == D3D12_FILL_MODE_WIREFRAME),
         bias: [r.DepthBias as f32, r.SlopeScaledDepthBias, r.DepthBiasClamp],
         clip: u64::from(!r.DepthClipEnable.as_bool()),
+        scene_wire: scene_wire(g, &blend, stencil_on),
     };
     Ok((t, depth, depth_on || stencil_on, raster))
 }
@@ -285,7 +343,151 @@ fn dump_compute(hash: &str, container: &[u8], host: &winmac_shader::emit::HostSh
     let _ = std::fs::write(dir.join(format!("{hash}.compute.txt")), text);
 }
 
+/// `WINMAC_WIRE_OVERLAY` (Windows side: the module that draws the overlay).
+fn wire_overlay_on() -> bool {
+    #[cfg(windows)]
+    {
+        crate::metal::wire_overlay::on()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether `list` names the compute program `cs`: hashes of 16 hex digits, parted by commas.
+fn named_in(list: &str, cs: u64) -> bool {
+    cs != 0 && list.split(',').map(str::trim).any(|s| s.len() == 16 && u64::from_str_radix(s, 16) == Ok(cs))
+}
+
+/// `WINMAC_METAL_BARRIER_AFTER_PIPES=<hashes>` (unset: the title profile's `[compute] barrier_after`) and
+/// `WINMAC_METAL_BARRIER_AFTER_MORE=<hashes>`: a full barrier is recorded after every call of the compute program `cs`,
+/// direct or indirect, and none is left out before or after it, for a program whose results the next one reads too
+/// early. No list: nothing changes. This never removes a barrier.
+fn ordered_after(cs: u64) -> bool {
+    static LISTS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    let lists = LISTS.get_or_init(|| {
+        [
+            std::env::var("WINMAC_METAL_BARRIER_AFTER_PIPES").unwrap_or_else(|_| crate::title_programs::lists().barrier_after.join(",")),
+            std::env::var("WINMAC_METAL_BARRIER_AFTER_MORE").unwrap_or_default(),
+        ]
+    });
+    let named = lists.iter().any(|list| !list.is_empty() && named_in(list, cs));
+    if named {
+        tracing::info!("WINMAC_METAL_BARRIER_AFTER_PIPES: a full barrier after every call of {cs:016x}");
+    }
+    named
+}
+
+#[test]
+fn ordered_programs_are_named_by_whole_hashes() {
+    // Invented hashes.
+    let list = "0123456789abcdef, FEDCBA9876543210,,76543210";
+    assert!(named_in(list, 0x0123_4567_89ab_cdef) && named_in(list, 0xfedc_ba98_7654_3210));
+    for cs in [0, 0x7654_3210, 0x0123_4567_89ab_cdee, u64::MAX] {
+        assert!(!named_in(list, cs), "{cs:x}");
+    }
+    assert!(!named_in("", 1) && !named_in("0000000000000000", 0));
+}
+
+#[cfg(test)]
 impl MetalPipeline {
+    /// A pipeline of `stages` with no Metal pipeline behind it, for tests of how its root arguments are made.
+    pub(crate) fn for_test(compute: bool, stages: Vec<(Arc<Shader>, Visibility)>, static_samplers: Vec<u64>) -> MetalPipeline {
+        let translated: Vec<_> = stages.iter().map(|(s, v)| (&s.translated().expect("a translation").host, *v)).collect();
+        let layout = super::layout::layout(&translated, compute, true);
+        MetalPipeline {
+            compute,
+            mesh: false,
+            handle: 0,
+            threads: [1; 3],
+            depth: 0,
+            raster: Raster::default(),
+            layout,
+            stages,
+            geometry: None,
+            vertex_slots: 0,
+            rect_inputs: Vec::new(),
+            rect_direct_vs: false,
+            no_auto_barrier: false,
+            ordered_cs: false,
+            mid_no_auto_tier: 0,
+            walks_rt: false,
+            static_samplers,
+            overlay_src: Default::default(),
+            overlay: Default::default(),
+            plans: Default::default(),
+            locks_alone: false,
+        }
+    }
+}
+
+impl MetalPipeline {
+    /// How stage `stage`'s root arguments are made, worked out for all stages at the first draw; `None` for a stage gone
+    /// through as before (`super::plan`).
+    #[inline]
+    pub(crate) fn plan(&self, stage: usize) -> Option<&super::plan::StagePlan> {
+        self.plans.get_or_init(|| self.make_plans()).get(stage)?.as_ref()
+    }
+
+    #[cold]
+    fn make_plans(&self) -> Box<[Option<super::plan::StagePlan>]> {
+        let plan = |(k, (shader, visibility)): (usize, &(Arc<Shader>, Visibility))| {
+            // A program that walks the console's structures may be dropped.
+            if self.compute && self.walks_rt {
+                return None;
+            }
+            super::plan::StagePlan::of(shader.translated()?, &self.layout, k, *visibility, self.static_samplers.get(k).copied().unwrap_or(0))
+        };
+        self.stages.iter().enumerate().map(plan).collect()
+    }
+
+    /// `WINMAC_WIRE_OVERLAY`: this wire pipeline's first program with the bridge's coverage fragment program,
+    /// drawing into one `R16Float` target with additive blending; made at its first replay.
+    #[cfg(windows)]
+    pub(crate) fn wire_overlay(&self) -> Option<Handle> {
+        if let Some(h) = self.overlay.get() {
+            return *h;
+        }
+        let mut src = self.overlay_src.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = self.overlay.get() {
+            return *h;
+        }
+        let Some(src) = src.take() else {
+            let _ = self.overlay.set(None);
+            return None;
+        };
+        let started = std::time::Instant::now();
+        let h = match crate::metal::metal().map(|m| m.wire_overlay_pipeline(&src.first, src.mesh, src.topology)) {
+            Some(Ok(h)) => {
+                tracing::info!(
+                    first = %self.stages.first().map_or("", |(s, _)| s.hash.as_str()),
+                    mesh = src.mesh,
+                    build_ms = started.elapsed().as_millis() as u64,
+                    "WINMAC_WIRE_OVERLAY: overlay pipeline made"
+                );
+                Some(h)
+            }
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, mesh = src.mesh, "WINMAC_WIRE_OVERLAY: overlay pipeline refused");
+                None
+            }
+            None => None,
+        };
+        let _ = self.overlay.set(h);
+        h
+    }
+
+    /// Whether this pipeline's draws are kept for `WINMAC_WIRE_OVERLAY` (it has, or may still get, an overlay
+    /// variant).
+    #[cfg(windows)]
+    pub(crate) fn has_wire_overlay(&self) -> bool {
+        match self.overlay.get() {
+            Some(h) => h.is_some(),
+            None => self.overlay_src.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+        }
+    }
+
     /// A Metal pipeline for one compute shader, or vertex (or mesh) and
     /// pixel shaders with the graphics state `g`; `None` (said once per
     /// reason, counted in [`refused`]) when it cannot be made.
@@ -318,8 +520,16 @@ impl MetalPipeline {
         // Mesh outputs over Metal's 32 KiB: translated again together with
         // the pixel shader, as the D3D12 path does.
         if let Some(ms) = mesh.filter(|_| super::link_mesh_outputs())
-            && let Some(bytes) = winmac_shader::emit::mesh_outputs(&ms.translated()?.host.dxil).map(|o| o.bytes())
-            && bytes > super::link_mesh_over()
+            && winmac_shader::emit::mesh_outputs(ms.translated()?.dxil()).is_some_and(|o| {
+                let ps = find("pixel");
+                super::should_link_mesh_pair(
+                    &o,
+                    ps.is_some(),
+                    super::link_mesh_over(),
+                    super::mesh_prune_opt(),
+                    || super::mesh_pair_vertex_savings(ms, ps.map(Arc::as_ref)),
+                )
+            })
             && let Some((ms, ps)) = super::translate_linked(ms, find("pixel").map(Arc::as_ref))
         {
             stages = vec![(ms, Visibility::Mesh)];
@@ -333,6 +543,28 @@ impl MetalPipeline {
                 *s = with;
             }
         }
+        // `WINMAC_RECT_DIRECT_VS=1` (R14): rewrite eligible no-VB `RECTANGLE_LIST` vertex
+        // shaders into direct 6-vertex-per-rect triangle vertex shaders before building the
+        // root layout & containers, bypassing MSC `Object+Mesh` geometry emulation.
+        let mut rect_direct_vs = false;
+        if compute.is_none()
+            && crate::mac_switches::rect_direct_vs()
+            && let Some(gs) = g
+            && gs.inputs.is_empty()
+            && gs.topology.0 == RECTANGLES
+            && stages[0].1 == Visibility::Vertex
+        {
+            let ps_dxil = stages
+                .get(1)
+                .and_then(|(s, _)| s.translated())
+                .map(super::Translated::dxil);
+            if !ps_dxil.is_some_and(winmac_shader::emit::needs_vertex_deltas)
+                && let Some(direct_vs) = super::translate_rect_direct_vs(&stages[0].0, ps_dxil)
+            {
+                stages[0].0 = direct_vs;
+                rect_direct_vs = true;
+            }
+        }
         let host: Vec<(&winmac_shader::emit::HostShader, Visibility)> =
             stages.iter().map(|(s, v)| Some((&s.translated()?.host, *v))).collect::<Option<_>>()?;
         let layout = layout(&host, compute.is_some(), true);
@@ -340,11 +572,10 @@ impl MetalPipeline {
             let s = layout.root.for_stage(v).samplers;
             if s.is_empty() { 0 } else { crate::descriptor::metal::static_sampler_table(&s).unwrap_or(0) }
         };
-        let container = |shader: &winmac_shader::emit::HostShader, v: Visibility| {
-            with_root_signature(&shader.dxil, &layout.root.for_stage(v).serialize())
-        };
+        let code = |i: usize| stages.get(i)?.0.translated().map(super::Translated::dxil);
         if compute.is_some() {
-            let c = match container(host[0].0, Visibility::All) {
+            let root_bytes = layout.root.for_stage(Visibility::All).serialize();
+            let c = match with_root_signature(code(0)?, &root_bytes) {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: a translated container would not take its root signature");
@@ -353,12 +584,17 @@ impl MetalPipeline {
             };
             let compute_samplers = vec![stage_samplers(Visibility::All)];
             dump_compute(&shaders[0].hash, &c, host[0].0);
-            return match m.compute_pipeline(&c) {
+            let cs_hash = u64::from_str_radix(&shaders[0].hash, 16).unwrap_or(0);
+            return match m.compute_pipeline_tagged(&c, cs_hash) {
                 Ok(p) => {
                     // With the bridge's GPU times: which program a pipeline it names is.
                     if names_handles() {
                         tracing::info!(handle = format_args!("{:#x}", p.handle), ?shaders, threads = ?p.threads, "metal: compute pipeline made");
                     }
+                    let no_auto_barrier = stages.first().is_some_and(|(s, _)| s.early_compute_no_auto);
+                    let mid_no_auto_tier = stages.first().map_or(0, |(s, _)| s.mid_compute_no_auto);
+                    let walks_rt = crate::shader_replace::walks(&shaders[0].hash);
+                    let ordered_cs = ordered_after(cs_hash);
                     Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,
@@ -371,7 +607,16 @@ impl MetalPipeline {
                     geometry: None,
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
+                    rect_direct_vs: false,
+                    no_auto_barrier,
+                    ordered_cs,
+                    mid_no_auto_tier,
+                    locks_alone: false,
+                    walks_rt,
                     static_samplers: compute_samplers,
+                    overlay_src: Default::default(),
+                    overlay: Default::default(),
+                    plans: Default::default(),
                 }))
                 }
                 Err(e) => {
@@ -392,14 +637,22 @@ impl MetalPipeline {
         // those whose pixel shader reads non-provoking vertex values too).
         // Rectangle lists with input layouts run as plain vertex pipelines and
         // expand rectangles into triangles at submission (`primitive::expand_rects`).
-        let geometry = if inputs.is_empty() && g.topology.0 == RECTANGLES {
+        let geometry = if inputs.is_empty() && g.topology.0 == RECTANGLES && !rect_direct_vs {
             if stages[0].1 != Visibility::Vertex {
                 return refuse(1, "a rectangle list without a vertex shader", shaders);
             }
-            if host.get(1).is_some_and(|(ps, _)| winmac_shader::emit::needs_vertex_deltas(&ps.dxil)) {
+            if code(1).is_some_and(winmac_shader::emit::needs_vertex_deltas) {
                 return refuse(1, "non-provoking vertex values in a rectangle list", shaders);
             }
-            match winmac_shader::emit::rectangle_gs(&host[0].0.dxil) {
+            let gs_res = if crate::mac_switches::rect_strip() {
+                winmac_shader::emit::rectangle_gs_strip(
+                    code(0)?,
+                    code(1),
+                )
+            } else {
+                winmac_shader::emit::rectangle_gs(code(0)?)
+            };
+            match gs_res {
                 Ok(gs) => Some(gs),
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: no rectangle geometry shader");
@@ -413,7 +666,9 @@ impl MetalPipeline {
             Ok(t) => t,
             Err(why) => return refuse(2, why, shaders),
         };
-        let containers: Option<Vec<Vec<u8>>> = host.iter().map(|&(s, v)| container(s, v).ok()).collect();
+        let containers: Option<Vec<Vec<u8>>> = stages.iter().map(|(s, v)| {
+            with_root_signature(s.translated()?.dxil(), &layout.root.for_stage(*v).serialize()).ok()
+        }).collect();
         let Some(containers) = containers else {
             return refuse(2, "container", shaders);
         };
@@ -424,7 +679,11 @@ impl MetalPipeline {
             None if is_mesh => Program::Mesh(&containers[0]),
             None => Program::Vertex(&containers[0]),
         };
-        let pipeline = match m.render_pipeline(first, fragment, &targets, &inputs) {
+        let r_hash = shaders
+            .last()
+            .and_then(|s| u64::from_str_radix(&s.hash, 16).ok())
+            .unwrap_or(0);
+        let pipeline = match m.render_pipeline_tagged(first, fragment, &targets, &inputs, r_hash) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "metal: render pipeline refused");
@@ -437,6 +696,17 @@ impl MetalPipeline {
         }
         let depth = if depth_used { m.depth_state(depth_args).unwrap_or(0) } else { 0 };
         let static_samplers = stages.iter().map(|&(_, v)| stage_samplers(v)).collect();
+        // `WINMAC_WIRE_OVERLAY`: wires with no input layout and no geometry program, that write no UAV or
+        // title memory (atomics, counters are not scene geometry), keep their first program for the overlay.
+        let writes = stages.iter().any(|(s, _)| {
+            s.translated().is_none_or(|t| t.host.memory_writes || t.host.heap_writes || !t.host.root_uavs.is_empty())
+        });
+        let raster = Raster { scene_wire: raster.scene_wire && !writes, ..raster };
+        let overlay_src = (raster.scene_wire && wire_overlay_on() && geometry.is_none() && inputs.is_empty() && !rect_direct_vs)
+            .then(|| Box::new(OverlaySrc { first: containers[0].clone(), mesh: is_mesh, topology: targets.topology }));
+        if rect_direct_vs {
+            super::note_rect_direct_pipeline();
+        }
         Some(count_made(if geometry.is_some() { 3 } else if is_mesh { 2 } else { 1 }, MetalPipeline {
             compute: false,
             mesh: is_mesh,
@@ -445,11 +715,20 @@ impl MetalPipeline {
             depth,
             raster,
             layout,
+            locks_alone: stages.iter().any(|(s, _)| crate::hair_atomic::keeps_locks(&s.full_hash)),
             stages,
             geometry: geometry.map(|_| pipeline.threads),
             vertex_slots,
             rect_inputs,
+            rect_direct_vs,
+            no_auto_barrier: false,
+            ordered_cs: false,
+            mid_no_auto_tier: 0,
+            walks_rt: false,
             static_samplers,
+            overlay_src: std::sync::Mutex::new(overlay_src),
+            overlay: Default::default(),
+            plans: Default::default(),
         }))
     }
 }
@@ -461,6 +740,7 @@ fn names_handles() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var_os("WINMAC_METAL_GPU_TIMES").is_some()
+            || crate::switch::on("WINMAC_M4_PASS_PROFILE")
             || std::env::var("WINMAC_METAL_FRAME_LEVELS").as_deref() == Ok("2")
     })
 }

@@ -5760,6 +5760,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             "compute",
             crate::pipeline::Translated {
                 host: host_shader,
+                packed: None,
                 used: used_entries,
                 format: false,
             },

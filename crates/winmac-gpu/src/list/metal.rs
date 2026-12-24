@@ -32,12 +32,15 @@ use crate::descriptor::RtvRecord;
 use crate::draw::{IndexView, VertexView};
 use crate::hold::ValueWait;
 use crate::metal::stream::{Attachment, RenderStage};
-use crate::metal::texture::MetalTexture;
+use crate::metal::texture::{MetalTexture, PoolHeapSpan};
 use crate::metal::{Handle, Stream, format};
 use crate::object::This;
 use crate::queue::Written;
 use winmac_shader::emit::root::{ParamKind, Visibility};
 use winmac_shader::native::RootType;
+
+#[path = "bind.rs"]
+pub(crate) mod bind;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
@@ -175,6 +178,8 @@ pub(crate) struct Segment {
     /// Title memory ranges written directly on the GPU (`copy_memory`, `t2b`),
     /// notified to `crate::watch` once the segment finishes.
     gpu_writes: Vec<(usize, usize)>,
+    /// `WINMAC_M4_ERHOLUNG`: its copies of four or eight bytes in title memory.
+    pub(crate) small_copies: Vec<crate::metal::recovery::Small>,
     /// Temporary GPU buffers (e.g. uncompressed <-> BC texture copies).
     temp_buffers: Vec<TempBuffer>,
     /// List upload allocations (0x4a0) kept alive until this segment finishes on the GPU.
@@ -188,6 +193,13 @@ pub(crate) struct Segment {
     /// was recorded (0: no commands yet). When unchanged at submission and
     /// `!pins.had_miss`, no title address in `stream` could have moved.
     pub(crate) move_epoch: u64,
+    /// mac: `memory::added_epoch()` captured with it (`metal::again`).
+    pub(crate) added_epoch: u64,
+    /// `WINMAC_WIRE_OVERLAY`: the wire draws it recorded, drawn again after the next upscale in submission
+    /// order (`metal::queue`).
+    pub(crate) wire_captures: Vec<Arc<crate::metal::wire_overlay::Capture>>,
+    /// `WINMAC_WIRE_OVERLAY`: it ends with an upscale; the wires kept so far are drawn over its output.
+    pub(crate) wire_replay: Option<crate::metal::wire_overlay::Target>,
 }
 
 impl Segment {
@@ -222,17 +234,27 @@ impl Segment {
 
     /// Copies any unwrapped texture-to-buffer staging downloads back into title
     /// memory once the GPU has finished running this segment, and notifies
-    /// `crate::watch` of any GPU writes into title memory.
-    pub(crate) fn finish_downloads(&self) {
+    /// `crate::watch` of any GPU writes into title memory. `lost`: the GPU may
+    /// have filled none of them (`WINMAC_M4_ERHOLUNG`), so none is copied.
+    pub(crate) fn finish_downloads(&self, lost: bool) {
         for d in &self.buffer_downloads {
-            if d.len > 0 {
+            if d.len > 0 && !lost {
                 let _writing = crate::watch::writing(d.dst_va as usize, d.len);
                 crate::host::copy_mapped(d.dst_va as *mut u8, d.src_ptr, d.len, true);
             }
         }
+        if !lost {
+            crate::metal::rt::late::handed_back(&self.structures);
+        }
         for &(at, len) in &self.gpu_writes {
             crate::watch::notify_written(at, len);
         }
+    }
+
+    /// Title memory the GPU writes by its copies, fills, clears and downloads: address and length.
+    pub(crate) fn gpu_work(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let direct = self.gpu_writes.iter().map(|&(at, len)| (at as u64, len as u64));
+        direct.chain(self.buffer_downloads.iter().map(|d| (d.dst_va, d.len as u64)))
     }
 }
 
@@ -283,6 +305,132 @@ struct PendingClear {
 // SAFETY: `resource` is only used for pointer identity comparison, never dereferenced.
 unsafe impl Send for PendingClear {}
 
+/// A texture subresource range whose contents were explicitly discarded
+/// (`DiscardResource` or Enhanced Barrier `DISCARD`/`LAYOUT_UNDEFINED`),
+/// eligible for `MTLLoadActionDontCare` (`load = 2`) on the next render pass.
+#[derive(Clone, Copy, Debug)]
+struct DiscardedTarget {
+    resource: usize,
+    handle: Handle,
+    mip_start: u16,
+    mip_end: u16,
+    slice_start: u16,
+    slice_end: u16,
+    /// Bit 0 = color or depth plane, bit 1 = stencil plane.
+    planes: u8,
+}
+
+/// An attachment written by the most recently opened `K_PASS` in the current segment,
+/// eligible for retroactive `MTLStoreActionDontCare` (`store = 1`) if discarded or
+/// full-cleared before any subsequent draw, dispatch, copy, depth-twin sync, or close.
+#[derive(Clone, Copy, Debug)]
+struct PassStoreRecord {
+    resource: usize,
+    handle: Handle,
+    level: u16,
+    slice: u16,
+    slice_count: u32,
+    action_word_idx: usize,
+    /// Bit 0 = color or depth plane, bit 1 = stencil plane.
+    plane_bit: u8,
+}
+
+/// Decoded discard range from `DiscardResource` or `D3D12_TEXTURE_BARRIER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiscardRange {
+    resource: usize,
+    mip_start: u16,
+    mip_end: u16,
+    slice_start: u16,
+    slice_end: u16,
+    planes: u8,
+}
+
+/// `WINMAC_TBDR_DISCARD_OPT=1` (off by default): lossless Apple Silicon TBDR tile-bandwidth
+/// elision using explicit D3D12 discard/clear contracts:
+/// 1. `DiscardResource` (slot 55) + Enhanced Barrier `DISCARD`/`LAYOUT_UNDEFINED` ->
+///    `MTLLoadActionDontCare` (`load = 2`) on the next render pass.
+/// 2. Scoped `PendingClear` survival across `Barrier()` (avoids 0-draw `Clear+Store+Reload`
+///    passes without relaxing any barrier).
+/// 3. Retroactive intra-segment `MTLStoreActionDontCare` (`store = 1`) when a prior `K_PASS`
+///    attachment is discarded or full-cleared before any read/draw/dispatch/copy/close.
+fn tbdr_discard_opt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_TBDR_DISCARD_OPT");
+        if on {
+            tracing::info!(
+                "WINMAC_TBDR_DISCARD_OPT=1: TBDR LoadActionDontCare + retroactive StoreActionDontCare + scoped PendingClear survival enabled"
+            );
+        }
+        on
+    })
+}
+
+/// `WINMAC_METAL4_TBDR_OVERLAP=1` (off by default): Tier 1B `SyncAfter`-aware fragment-only
+/// `K_BARRIER` (`BARRIER_FRAG_WORD`, bit 32 = 1) when D3D12 `SyncAfter` excludes all vertex,
+/// mesh, index, indirect, and all-stage consumers — enabling Metal 4 TBDR `TA || 3D` overlap.
+fn tbdr_overlap_opt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL4_TBDR_OVERLAP");
+        if on {
+            tracing::info!(
+                "WINMAC_METAL4_TBDR_OVERLAP=1: emitting SyncAfter-scoped fragment-only K_BARRIER (BARRIER_FRAG_WORD) for TBDR TA || 3D overlap"
+            );
+        }
+        on
+    })
+}
+
+/// `WINMAC_M4_CLAMP_HOIST_DIAG=1` (off by default): tags `K_BARRIER` headers (bits 36..63)
+/// with D3D12 origin, `SyncAfter` union, and `AccessAfter` allowlist status so
+/// Metal 4's `clamp_hoist` scanner counts exact stop reasons without altering any barrier behavior.
+fn clamp_hoist_diag_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_M4_CLAMP_HOIST_DIAG");
+        if on {
+            tracing::info!(
+                "WINMAC_M4_CLAMP_HOIST_DIAG=1: tagging K_BARRIER headers (bits 36..63) for clamp_hoist stop-reason profiling"
+            );
+        }
+        on
+    })
+}
+
+/// Counters: `[loads_dont_care, stores_dont_care, frag_only_barriers]`.
+static TBDR_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn note_tbdr_stat(idx: usize) {
+    let n = TBDR_STATS[idx].fetch_add(1, Ordering::Relaxed) + 1;
+    let report = if idx < 2 {
+        matches!(n, 1 | 10 | 100 | 1_000 | 10_000 | 50_000)
+    } else {
+        matches!(n, 1 | 1_000 | 50_000)
+    };
+    if report {
+        tracing::info!(
+            loads_dont_care = TBDR_STATS[0].load(Ordering::Relaxed),
+            stores_dont_care = TBDR_STATS[1].load(Ordering::Relaxed),
+            frag_only_barriers = TBDR_STATS[2].load(Ordering::Relaxed),
+            "TBDR opt stats"
+        );
+    }
+}
+
+/// Lock-free pre-filter: returns `true` only if `resource` can possibly own a depth/stencil
+/// twin (`ALLOW_DEPTH_STENCIL` flag for typeless depth, or explicit depth pixel format).
+/// Eliminates `TEXTURES.read()` lock acquisitions on color UAV barriers (`99%+` of calls).
+#[inline]
+fn resource_may_have_depth_twin(resource: This) -> bool {
+    const ALLOW_DEPTH_STENCIL: u32 = 0x2;
+    crate::resource::texture_memory(resource).is_some_and(|(_, desc)| {
+        desc.flags & ALLOW_DEPTH_STENCIL != 0
+            || format::has_depth(format::pixel(crate::resource::pc_format(desc.format)))
+    })
+}
+
 /// `WINMAC_METAL_GPU_TIMES=3`: says what made a clear of a large target run
 /// as a pass of its own.
 fn big_clear_log() -> bool {
@@ -312,6 +460,9 @@ pub(crate) struct Recording {
     /// Segments closed before the current one (cut at waits), in order.
     done: Vec<Arc<Segment>>,
     current: Segment,
+    /// `WINMAC_STREAM_ROOM`: the room the current segment's stream started with, and the one the next recording's first
+    /// segment gets, by what this recording's first held.
+    room: [crate::metal::stream::room::Room; 2],
     /// The root views the last [`Recording::arguments`] put in its bytes.
     arg_fixes: ArgFixes,
     pipeline: usize,
@@ -340,13 +491,20 @@ pub(crate) struct Recording {
     /// The title's vertex buffers by slot (pipelines with input layouts).
     vertex: [Option<VertexView>; 16],
     /// Depth/stencil textures used in the current segment (keyed by `Arc::as_ptr`).
-    twin_uses: std::collections::HashMap<usize, TwinUse>,
+    twin_uses: crate::map_fold::FoldMap<usize, TwinUse>,
     /// Depth/stencil table descriptors discovered in `arguments()` for the current call.
     pending_twin_uses: Vec<(Arc<MetalTexture>, bool)>,
     /// `WINMAC_TEXTURE_BACK` textures written in the current segment, downloaded on segment close.
     texback_targets: Vec<crate::texback::MetalTarget>,
     /// Deferred full-target RTV/DSV clears merged into the next matching render pass.
     pending_clears: Vec<PendingClear>,
+    /// Explicitly discarded texture subresources eligible for `MTLLoadActionDontCare`.
+    discarded_targets: Vec<DiscardedTarget>,
+    /// Attachments written by the most recently emitted `K_PASS`, eligible for retroactive
+    /// `MTLStoreActionDontCare` if discarded or full-cleared before any read/draw/dispatch/copy.
+    last_pass_stores: Vec<PassStoreRecord>,
+    /// The open pass holds draws whose programs keep locks others go without (`crate::hair_atomic`).
+    locks_alone: bool,
     /// Render state already emitted in the open pass (reset when a pass opens/ends).
     pass_rpipe: Option<(Handle, Handle)>,
     pass_raster: Option<(u64, u64, u64, [u32; 3], u64)>,
@@ -364,6 +522,34 @@ pub(crate) struct Recording {
     wrap_cache_next: usize,
     root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
+    /// Non-atomic per-list draw & dispatch counters (`WINMAC_LOCAL_DRAW_COUNTS=1`),
+    /// flushed in `close_with` and `reset`.
+    draws: u64,
+    dispatches: u64,
+    /// `WINMAC_ALIAS_UAV_DISCARD_DIAG=1`: strictly separate from `discarded_targets` / TBDR!
+    pending_uav_discards: Vec<TrackedUavDiscard>,
+    /// `WINMAC_DEPTH_BOUNDS_DIAG=1`: last `OMSetDepthBounds(min, max)` set on this list.
+    cur_depth_bounds: Option<(f32, f32)>,
+    /// `WINMAC_DRAIN_SCOPE_DIAG=1`: per-list producer state since last cut (`0=start, 1=cut4fb4, 2=render, 3=compute/copy`).
+    drain_scope_state: u8,
+    /// `WINMAC_DRAIN_SCOPE_DIAG=1`: `(records_va, len, count_va)` of the preceding `4fb4` cut.
+    last_4fb4_indirect: (u64, u64, Option<u64>),
+    /// `WINMAC_SUBMIT_TRACE=1`: when the title closed the list (0: not traced).
+    closed: u64,
+}
+
+impl Recording {
+    #[inline]
+    fn flush_counts(&mut self) {
+        let draws = std::mem::take(&mut self.draws);
+        let dispatches = std::mem::take(&mut self.dispatches);
+        if draws != 0 {
+            super::add_title_draws(draws);
+        }
+        if dispatches != 0 {
+            super::add_dispatches(dispatches);
+        }
+    }
 }
 
 /// Root views by what went wrong (no wrap holds the address, its wrap ends
@@ -399,6 +585,7 @@ fn with(this: This, f: impl FnOnce(&mut Recording)) {
     let epoch = crate::metal::memory::move_epoch();
     if r.current.move_epoch == 0 {
         r.current.move_epoch = epoch;
+        r.current.added_epoch = crate::metal::memory::added_epoch();
         r.cache_epoch = epoch;
     } else if r.cache_epoch != epoch {
         r.wrap_cache = [None; 8];
@@ -418,6 +605,511 @@ pub(crate) fn segments(this: This) -> Vec<Arc<Segment>> {
     let list = unsafe { &*this.cast::<List>() };
     let r = list.metal.lock().unwrap_or_else(|e| e.into_inner());
     r.as_ref().map(|r| r.done.clone()).unwrap_or_default()
+}
+
+/// When the title closed the list, for `WINMAC_SUBMIT_TRACE` (0: not traced).
+pub(crate) fn closed_at(this: This) -> u64 {
+    // SAFETY: the queue passes lists the title submits.
+    let list = unsafe { &*this.cast::<List>() };
+    let r = list.metal.lock().unwrap_or_else(|e| e.into_inner());
+    r.as_ref().map_or(0, |r| r.closed)
+}
+
+/// `WINMAC_RAGE_SYNC_CLEAR_OPT=1` (off by default): two changes of the draw stream that lose nothing: (1) console
+/// syncs at the top of the pipe whose flags only renew caches are left out (the flags: the title profile's
+/// `[console_sync]`; Apple GPUs share memory with the CPU, whose writes they see at the next pass); (2) adjacent
+/// `PendingClear`s of distinct textures with matching `(size, layers)` become one pass with several attachments (up to
+/// 8 color + 1 depth).
+fn rage_sync_clear_opt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_RAGE_SYNC_CLEAR_OPT");
+        if on {
+            tracing::info!(
+                sync_flags = format_args!("{:#x}", crate::title_programs::lists().sync_top_cache_only),
+                "WINMAC_RAGE_SYNC_CLEAR_OPT=1: cache-only top-of-pipe syncs left out + clears bundled into one pass"
+            );
+        }
+        on
+    })
+}
+
+/// `[passes_saved, clears_bundled, sync_top_elided]` telemetry for `WINMAC_RAGE_SYNC_CLEAR_OPT=1`.
+static RAGE_OPT_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Pure predicate: whether a `PendingClear` with `(size, layers, handle, depth)` can join an
+/// open multi-attachment clear pass without exceeding 8 color targets, 1 depth target, or
+/// aliasing an already-bound base texture handle.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_fits_batch(
+    batch_count: usize,
+    batch_size: (u32, u32),
+    batch_layers: u32,
+    color_count: usize,
+    has_depth: bool,
+    seen_handles: &[Handle],
+    size: (u32, u32),
+    layers: u32,
+    handle: Handle,
+    depth: bool,
+) -> bool {
+    batch_count == 0
+        || (size == batch_size
+            && layers == batch_layers
+            && !seen_handles.contains(&handle)
+            && if depth { !has_depth } else { color_count < 8 })
+}
+
+fn clear_can_bundle(c: &PendingClear) -> bool {
+    c.tex.kind != crate::metal::texture::kind::THREE
+        && c.tex.samples <= 1
+        && c.slice_count >= 1
+        && (c.slice_count == 1 || c.a.slice == 0)
+}
+
+/// `[deferred_compute, deferred_pass, merged_load_clear, flushed_conflict]` telemetry
+/// for `WINMAC_M4_DEFER_CLEARS=1`.
+static DEFER_CLEAR_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn note_defer_clear_stat(idx: usize, delta: u64) {
+    if delta == 0 {
+        return;
+    }
+    let n = DEFER_CLEAR_STATS[idx].fetch_add(delta, Ordering::Relaxed) + delta;
+    if idx == 2 && (n == delta || n == 256 || n % 25_000 < delta) {
+        tracing::info!(
+            merged_load_clear = n,
+            deferred_compute = DEFER_CLEAR_STATS[0].load(Ordering::Relaxed),
+            deferred_pass = DEFER_CLEAR_STATS[1].load(Ordering::Relaxed),
+            flushed_conflict = DEFER_CLEAR_STATS[3].load(Ordering::Relaxed),
+            "WINMAC_M4_DEFER_CLEARS: D3D12 barrier-aware pending-clear deferral stats"
+        );
+    }
+}
+
+/// Returns `true` iff two non-empty half-open guest virtual-memory byte spans `[a.0, a.1)`
+/// and `[b.0, b.1)` overlap.
+#[inline]
+fn byte_spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
+}
+
+/// Half-open byte range overlap inside the SAME `PoolHeap` (`a.0 == b.0 && a.0 != 0`).
+#[inline]
+fn pool_heap_spans_overlap(a: Option<PoolHeapSpan>, b: Option<PoolHeapSpan>) -> bool {
+    match (a, b) {
+        (Some((ha, sa, ea)), Some((hb, sb, eb))) => {
+            ha != 0 && ha == hb && sa < ea && sb < eb && sa < eb && sb < ea
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TargetConflictWay {
+    None = 0,
+    VaOnly = 1,
+    HeapOnly = 2,
+    BothVaAndHeap = 3,
+    SameResOrHandle = 4,
+}
+
+impl TargetConflictWay {
+    /// Whether this classification triggers a flush under stage `mode` (`0`, `1`, or `2`).
+    #[inline]
+    fn triggers_flush(self, mode: u8, both_in_pool_heap: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::SameResOrHandle | Self::BothVaAndHeap => true,
+            Self::VaOnly => !(mode >= 2 && both_in_pool_heap),
+            Self::HeapOnly => mode >= 1,
+        }
+    }
+
+    #[inline]
+    fn stat_index(self) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::SameResOrHandle => Some(0),
+            Self::VaOnly => Some(1),
+            Self::HeapOnly => Some(2),
+            Self::BothVaAndHeap => Some(3),
+        }
+    }
+}
+
+/// Pure 4-way classifier for `(PendingClear, Target)`:
+/// 1. `SameResOrHandle` | 2. `VaOnly` | 3. `HeapOnly` | 4. `BothVaAndHeap` (or `None`).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn classify_clear_conflict(
+    c_res: usize,
+    c_handle: Handle,
+    c_va_span: (usize, usize),
+    c_heap_span: Option<PoolHeapSpan>,
+    t_res: usize,
+    t_handle: Handle,
+    t_va_span: (usize, usize),
+    t_heap_span: Option<PoolHeapSpan>,
+) -> TargetConflictWay {
+    if (t_res != 0 && c_res == t_res) || (c_handle != 0 && c_handle == t_handle) {
+        return TargetConflictWay::SameResOrHandle;
+    }
+    let va = byte_spans_overlap(c_va_span, t_va_span);
+    let heap = pool_heap_spans_overlap(c_heap_span, t_heap_span);
+    match (va, heap) {
+        (false, false) => TargetConflictWay::None,
+        (true, false) => TargetConflictWay::VaOnly,
+        (false, true) => TargetConflictWay::HeapOnly,
+        (true, true) => TargetConflictWay::BothVaAndHeap,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_conflicts_target_staged(
+    mode: u8,
+    c_res: usize,
+    c_handle: Handle,
+    c_va_span: (usize, usize),
+    c_heap_span: Option<PoolHeapSpan>,
+    t_res: usize,
+    t_handle: Handle,
+    t_va_span: (usize, usize),
+    t_heap_span: Option<PoolHeapSpan>,
+) -> (bool, TargetConflictWay) {
+    let way = classify_clear_conflict(
+        c_res,
+        c_handle,
+        c_va_span,
+        c_heap_span,
+        t_res,
+        t_handle,
+        t_va_span,
+        t_heap_span,
+    );
+    let both_in_pool = c_heap_span.is_some() && t_heap_span.is_some();
+    (way.triggers_flush(mode, both_in_pool), way)
+}
+
+/// Pure `R13` batch predicate with optional `PoolHeap` overlap enforcement (`enforce_heap = mode >= 1`).
+/// Returns `(fits, had_pool_heap_overlap)`.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_fits_batch_staged(
+    enforce_heap: bool,
+    batch_count: usize,
+    batch_size: (u32, u32),
+    batch_layers: u32,
+    color_count: usize,
+    has_depth: bool,
+    seen_handles: &[Handle],
+    seen_pool_spans: &[PoolHeapSpan],
+    size: (u32, u32),
+    layers: u32,
+    handle: Handle,
+    pool_span: Option<PoolHeapSpan>,
+    depth: bool,
+) -> (bool, bool) {
+    if batch_count == 0 {
+        return (true, false);
+    }
+    let shape_and_handle_ok = size == batch_size
+        && layers == batch_layers
+        && !seen_handles.contains(&handle)
+        && if depth { !has_depth } else { color_count < 8 };
+    if !shape_and_handle_ok {
+        return (false, false);
+    }
+    let heap_overlap = pool_span.is_some_and(|sp| {
+        seen_pool_spans
+            .iter()
+            .copied()
+            .any(|prev| pool_heap_spans_overlap(Some(prev), Some(sp)))
+    });
+    let fits = !(enforce_heap && heap_overlap);
+    (fits, heap_overlap)
+}
+
+#[derive(Clone, Copy)]
+struct ClearTargetKey {
+    res: usize,
+    handle: Handle,
+    va_span: (usize, usize),
+    heap_span: Option<PoolHeapSpan>,
+    fmt: u64,
+    dims: (u32, u32),
+    mips: u32,
+}
+
+impl ClearTargetKey {
+    fn from_resource(res: This) -> Self {
+        let tex = crate::metal::texture::texture(res);
+        match tex.as_ref() {
+            Some(t) => Self {
+                res: res as usize,
+                handle: t.handle,
+                va_span: t.byte_span(),
+                heap_span: t.pool_heap_span(),
+                fmt: t.format,
+                dims: (t.width, t.height),
+                mips: t.mips,
+            },
+            None => Self {
+                res: res as usize,
+                handle: 0,
+                va_span: (0, 0),
+                heap_span: None,
+                fmt: 0,
+                dims: (0, 0),
+                mips: 0,
+            },
+        }
+    }
+
+    fn from_tex(res: usize, t: &MetalTexture) -> Self {
+        Self {
+            res,
+            handle: t.handle,
+            va_span: t.byte_span(),
+            heap_span: t.pool_heap_span(),
+            fmt: t.format,
+            dims: (t.width, t.height),
+            mips: t.mips,
+        }
+    }
+}
+
+/// `[same_res_handle, va_only, heap_only, both]` pair counts (each checked pair counted once).
+static POOL_CLEAR_PAIR_WAYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// `[same_res_handle, va_only, heap_only, both]` per affected `PendingClear` by highest `TargetConflictWay`.
+static POOL_CLEAR_AFFECTED_WAYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static R13_POOL_HEAP_OVERLAPS: AtomicU64 = AtomicU64::new(0);
+static HEAP_ONLY_DETAIL_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+/// Pure predicate (kept for existing unit tests): whether a deferred `PendingClear` conflicts
+/// with a target resource by pointer, Metal handle, or overlapping guest VA byte spans.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_conflicts_target(
+    c_res: usize,
+    c_handle: Handle,
+    _c_pool: bool,
+    c_span: (usize, usize),
+    t_res: usize,
+    t_handle: Handle,
+    _t_pool: bool,
+    t_span: (usize, usize),
+) -> bool {
+    (t_res != 0 && c_res == t_res)
+        || (c_handle != 0 && c_handle == t_handle)
+        || byte_spans_overlap(c_span, t_span)
+}
+
+/// Strictly the 2 `PengVIn` pool-UAV classes (one of skin, one of lens flares).
+/// Never includes full-res HDR buffers (`> 960x540`) and never touches `TBDR_DISCARD_OPT`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PengvinUavClass {
+    Rgba16fMip4 = 1,
+    Rg11b10fQuarterMip1 = 2,
+}
+
+impl PengvinUavClass {
+    #[inline]
+    fn idx(self) -> usize {
+        match self {
+            Self::Rgba16fMip4 => 0,
+            Self::Rg11b10fQuarterMip1 => 1,
+        }
+    }
+
+    #[inline]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rgba16fMip4 => "rgba16f_mip4",
+            Self::Rg11b10fQuarterMip1 => "rg11b10f_q_mip1",
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn classify_pengvin_uav_fields(
+    in_pool_heap: bool,
+    kind: u64,
+    samples: u32,
+    usage: u64,
+    mtl_format: u64,
+    mips: u32,
+    width: u32,
+    height: u32,
+) -> (Option<PengvinUavClass>, bool) {
+    if !in_pool_heap || kind != crate::metal::texture::kind::TWO || samples > 1 || (usage & 2) == 0 {
+        return (None, false);
+    }
+    match (mtl_format, mips) {
+        (format::mtl::RGBA16_FLOAT, 4) => (Some(PengvinUavClass::Rgba16fMip4), false),
+        (format::mtl::RG11B10_FLOAT, 1) if width <= 960 && height <= 540 => {
+            (Some(PengvinUavClass::Rg11b10fQuarterMip1), false)
+        }
+        (format::mtl::RG11B10_FLOAT, 1) => (None, true),
+        _ => (None, false),
+    }
+}
+
+#[inline]
+fn classify_pengvin_pool_uav(t: &MetalTexture) -> Option<(PengvinUavClass, PoolHeapSpan)> {
+    let span = t.pool_heap_span()?;
+    let (cls, fullres_rg11) = classify_pengvin_uav_fields(
+        true,
+        t.kind,
+        t.samples,
+        t.usage,
+        t.format,
+        t.mips,
+        t.width,
+        t.height,
+    );
+    if fullres_rg11 {
+        RG11B10F_FULLRES_SEEN.fetch_add(1, Ordering::Relaxed);
+    }
+    cls.map(|c| (c, span))
+}
+
+struct TrackedUavDiscard {
+    resource: usize,
+    handle: Handle,
+    class: PengvinUavClass,
+    dims: (u32, u32),
+    mips: u8,
+    discarded_mip_mask: u8,
+    cleared_mip_mask: u8,
+    uav_written: bool,
+    heap_span: PoolHeapSpan,
+    via_barrier: bool,
+}
+
+static RG11B10F_FULLRES_SEEN: AtomicU64 = AtomicU64::new(0);
+static UAV_DISCARD_SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static UAV_DISCARD_ZEROED_CALLS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static UAV_DISCARD_ZEROED_MIPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// `[cleared_before_read, uav_write_first, srv_read_unwritten, late_clear, unconsumed_at_close]`
+static UAV_DISCARD_SEQ: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static UAV_DISCARD_LOG_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+static ZERO_GROUP_SKIPS: AtomicU64 = AtomicU64::new(0);
+
+/// `[calls_total, calls_non01, draws_total, draws_non01, draws_non01_with_dsv]`
+static DEPTH_BOUNDS_DIAG_STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static DEPTH_BOUNDS_DIAG_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+/// `[stream_start, b2b_disjoint_va, b2b_overlap_va, after_render_only, after_compute_producer, with_wait]`
+static DRAIN_SCOPE_STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// Checks all 4 pairwise overlaps between `(records_va, len, count_va)` of two consecutive
+/// `WINMAC_DRAIN_BEFORE` indirect dispatches (`rec↔rec`, `rec↔cnt`, `cnt↔rec`, `cnt↔cnt`).
+#[inline]
+fn drain_va_ranges_overlap(prev: (u64, u64, Option<u64>), curr: (u64, u64, Option<u64>)) -> bool {
+    let ov = |a: (u64, u64), b: (u64, u64)| -> bool {
+        a.1 > 0 && b.1 > 0 && a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+    };
+    let p_rec = (prev.0, prev.1);
+    let c_rec = (curr.0, curr.1);
+    let p_cnt = prev.2.map(|a| (a, 4u64));
+    let c_cnt = curr.2.map(|a| (a, 4u64));
+    ov(p_rec, c_rec)
+        || c_cnt.is_some_and(|cc| ov(p_rec, cc))
+        || p_cnt.is_some_and(|pc| ov(pc, c_rec))
+        || match (p_cnt, c_cnt) {
+            (Some(pc), Some(cc)) => ov(pc, cc),
+            _ => false,
+        }
+}
+
+/// Periodic `B.3c` diagnostic summary (called from `poolheap::frame` every 1500 frames).
+/// Emits only active diagnostics under `target: "winmac_gpu::metal"`.
+pub(crate) fn report_b3c_diag_stats(frame: u64) {
+    let heap_mode = crate::mac_switches::m4_defer_clears_heap_mode();
+    let p_same = POOL_CLEAR_PAIR_WAYS[0].load(Ordering::Relaxed);
+    let p_va = POOL_CLEAR_PAIR_WAYS[1].load(Ordering::Relaxed);
+    let p_heap = POOL_CLEAR_PAIR_WAYS[2].load(Ordering::Relaxed);
+    let p_both = POOL_CLEAR_PAIR_WAYS[3].load(Ordering::Relaxed);
+    let r13_ov = R13_POOL_HEAP_OVERLAPS.load(Ordering::Relaxed);
+    if heap_mode > 0 || p_heap > 0 || r13_ov > 0 || (crate::mac_switches::m4_defer_clears() && (p_same | p_va | p_both) > 0) {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            frame,
+            mode = heap_mode,
+            pair_same = p_same,
+            pair_va_only = p_va,
+            pair_heap_only = p_heap,
+            pair_both = p_both,
+            aff_same = POOL_CLEAR_AFFECTED_WAYS[0].load(Ordering::Relaxed),
+            aff_va_only = POOL_CLEAR_AFFECTED_WAYS[1].load(Ordering::Relaxed),
+            aff_heap_only = POOL_CLEAR_AFFECTED_WAYS[2].load(Ordering::Relaxed),
+            aff_both = POOL_CLEAR_AFFECTED_WAYS[3].load(Ordering::Relaxed),
+            r13_pool_heap_overlaps = r13_ov,
+            "DEFER_CLEARS_HEAP stats"
+        );
+    }
+    if crate::mac_switches::alias_uav_discard_diag() || crate::mac_switches::alias_uav_discard_zero() != 0 {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            frame,
+            diag = crate::mac_switches::alias_uav_discard_diag(),
+            zero_mask = crate::mac_switches::alias_uav_discard_zero(),
+            seen_rgba16f_m4 = UAV_DISCARD_SEEN[0].load(Ordering::Relaxed),
+            seen_rg11b10f_q1 = UAV_DISCARD_SEEN[1].load(Ordering::Relaxed),
+            fullres_rg11b10f_seen_untouched = RG11B10F_FULLRES_SEEN.load(Ordering::Relaxed),
+            zero_calls_rgba16f = UAV_DISCARD_ZEROED_CALLS[0].load(Ordering::Relaxed),
+            zero_mips_rgba16f = UAV_DISCARD_ZEROED_MIPS[0].load(Ordering::Relaxed),
+            zero_calls_rg11b10f = UAV_DISCARD_ZEROED_CALLS[1].load(Ordering::Relaxed),
+            zero_mips_rg11b10f = UAV_DISCARD_ZEROED_MIPS[1].load(Ordering::Relaxed),
+            seq_cleared_before_read = UAV_DISCARD_SEQ[0].load(Ordering::Relaxed),
+            seq_uav_write_first = UAV_DISCARD_SEQ[1].load(Ordering::Relaxed),
+            seq_srv_read_unwritten = UAV_DISCARD_SEQ[2].load(Ordering::Relaxed),
+            seq_late_clear = UAV_DISCARD_SEQ[3].load(Ordering::Relaxed),
+            seq_unconsumed_at_close = UAV_DISCARD_SEQ[4].load(Ordering::Relaxed),
+            "ALIAS_UAV_DISCARD stats"
+        );
+    }
+    if crate::mac_switches::metal_zero_group_skip() {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            frame,
+            zero_group_skips = ZERO_GROUP_SKIPS.load(Ordering::Relaxed),
+            "WINMAC_METAL_ZERO_GROUP_SKIP stats"
+        );
+    }
+    if crate::mac_switches::depth_bounds_diag() {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            frame,
+            calls_total = DEPTH_BOUNDS_DIAG_STATS[0].load(Ordering::Relaxed),
+            calls_non01 = DEPTH_BOUNDS_DIAG_STATS[1].load(Ordering::Relaxed),
+            draws_total = DEPTH_BOUNDS_DIAG_STATS[2].load(Ordering::Relaxed),
+            draws_non01 = DEPTH_BOUNDS_DIAG_STATS[3].load(Ordering::Relaxed),
+            draws_non01_with_dsv = DEPTH_BOUNDS_DIAG_STATS[4].load(Ordering::Relaxed),
+            "WINMAC_DEPTH_BOUNDS_DIAG stats"
+        );
+    }
+    if crate::mac_switches::drain_scope_diag() {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            frame,
+            stream_start = DRAIN_SCOPE_STATS[0].load(Ordering::Relaxed),
+            b2b_disjoint_va = DRAIN_SCOPE_STATS[1].load(Ordering::Relaxed),
+            b2b_overlap_va = DRAIN_SCOPE_STATS[2].load(Ordering::Relaxed),
+            after_render_only = DRAIN_SCOPE_STATS[3].load(Ordering::Relaxed),
+            after_compute_producer = DRAIN_SCOPE_STATS[4].load(Ordering::Relaxed),
+            with_wait = DRAIN_SCOPE_STATS[5].load(Ordering::Relaxed),
+            "WINMAC_DRAIN_SCOPE_DIAG stats"
+        );
+    }
 }
 
 impl Recording {
@@ -495,6 +1187,9 @@ impl Recording {
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
             self.reset_pass_state();
+            if std::mem::take(&mut self.locks_alone) {
+                self.current.stream.barrier();
+            }
         }
     }
 
@@ -527,6 +1222,9 @@ impl Recording {
         let first = a.slice;
         let layered = c.slice_count > 1 && c.tex.kind != crate::metal::texture::kind::THREE;
         if c.depth {
+            if crate::mac_switches::m4_defer_clears() {
+                self.use_depth_twin(&c.tex, crate::metal::texture::DEPTH, true);
+            }
             let has_stencil = format::has_stencil(c.tex.format);
             let emit = |stream: &mut crate::metal::Stream, base: Attachment, layers: u32| {
                 let d = Attachment { load: if c.flags & 1 != 0 { 1 } else { 0 }, ..base };
@@ -571,19 +1269,346 @@ impl Recording {
         self.current.keep.push(c.tex);
     }
 
+    /// `WINMAC_DEPTH_TWIN_LAZY`: whole slices of one level of depth/stencil texture `t` cleared to `bits` (`float`: a
+    /// float's) through an unordered view while `t` has no writable twin: the texture itself is cleared, as by
+    /// `ClearDepthStencilView`, and no twin is made. False, with nothing done: the clear is to go to the twin.
+    fn clear_without_twin(
+        &mut self,
+        resource: This,
+        t: &Arc<MetalTexture>,
+        plane: usize,
+        (level, first, count): (u32, u32, u32),
+        bits: u32,
+        float: bool,
+    ) -> bool {
+        if t.usage & 4 == 0 || !t.twin_missing() {
+            return false;
+        }
+        let (flags, dval, sval) = match (plane, t.cleared_depth(bits, float)) {
+            (0, Some(depth)) => (1, depth, 0),
+            (1, _) if format::has_stencil(t.format) => (2, 0.0, bits as u8),
+            _ => return false,
+        };
+        let (level, slices) = (level.min(t.mips.max(1) - 1), t.depth_or_layers.max(1));
+        let first = first.min(slices - 1);
+        self.use_depth_twin(t, crate::metal::texture::DEPTH, true);
+        // The title orders a write of a compute shader's stage here, and this is a render pass's.
+        self.current.stream.barrier();
+        self.emit_clear(
+            PendingClear {
+                resource,
+                a: Attachment { texture: t.handle, level: level as u16, slice: first as u16, load: 0, store: 0 },
+                tex: t.clone(),
+                size: ((t.width >> level).max(1), (t.height >> level).max(1)),
+                slice_count: count.min(slices - first).max(1),
+                view_format: t.format,
+                depth: true,
+                flags,
+                color: [0.0; 4],
+                dval,
+                sval,
+            },
+            "an unordered clear of a depth texture without a twin",
+        );
+        self.current.stream.barrier();
+        crate::metal::texture::CLEARED_WITHOUT_TWIN.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn emit_clear_batch(&mut self, clears: Vec<PendingClear>, why: &'static str) {
+        if clears.is_empty() {
+            return;
+        }
+        if !rage_sync_clear_opt() || clears.len() == 1 {
+            for c in clears {
+                self.emit_clear(c, why);
+            }
+            return;
+        }
+        if crate::mac_switches::m4_defer_clears() {
+            for c in &clears {
+                if c.depth {
+                    self.use_depth_twin(&c.tex, crate::metal::texture::DEPTH, true);
+                }
+            }
+        }
+        let mut batch_size: (u32, u32) = (0, 0);
+        let mut batch_layers: u32 = 0;
+        let mut colors: Vec<(Attachment, [f32; 4])> = Vec::with_capacity(8);
+        let mut depth: Option<((Attachment, f32), Option<(Attachment, u8)>)> = None;
+        let mut seen_handles: Vec<Handle> = Vec::with_capacity(9);
+        let mut seen_pool_spans: Vec<PoolHeapSpan> = Vec::with_capacity(9);
+        let mut kept: Vec<Arc<MetalTexture>> = Vec::with_capacity(9);
+        let mut batch_count: usize = 0;
+        let heap_mode = crate::mac_switches::m4_defer_clears_heap_mode();
+
+        let flush_batch = |stream: &mut crate::metal::Stream,
+                           keep: &mut Vec<Arc<MetalTexture>>,
+                           colors: &mut Vec<(Attachment, [f32; 4])>,
+                           depth: &mut Option<((Attachment, f32), Option<(Attachment, u8)>)>,
+                           seen_handles: &mut Vec<Handle>,
+                           seen_pool_spans: &mut Vec<PoolHeapSpan>,
+                           kept: &mut Vec<Arc<MetalTexture>>,
+                           batch_size: (u32, u32),
+                           batch_layers: u32,
+                           batch_count: &mut usize| {
+            if *batch_count == 0 {
+                return;
+            }
+            stream.pass(
+                colors,
+                depth.map(|(d, _)| d),
+                depth.and_then(|(_, s)| s),
+                batch_size,
+                1,
+                batch_layers,
+            );
+            stream.end_pass();
+            keep.append(kept);
+            if *batch_count > 1 {
+                let delta = (*batch_count - 1) as u64;
+                let saved = RAGE_OPT_STATS[0].fetch_add(delta, Ordering::Relaxed) + delta;
+                let bundled = RAGE_OPT_STATS[1].fetch_add(*batch_count as u64, Ordering::Relaxed)
+                    + *batch_count as u64;
+                if saved == delta || saved % 10_000 < delta {
+                    tracing::info!(
+                        passes_saved = saved,
+                        clears_bundled = bundled,
+                        sync_top_elided = RAGE_OPT_STATS[2].load(Ordering::Relaxed),
+                        "WINMAC_RAGE_SYNC_CLEAR_OPT: multi-attachment clear bundling & sync_top stats"
+                    );
+                }
+            }
+            colors.clear();
+            *depth = None;
+            seen_handles.clear();
+            seen_pool_spans.clear();
+            *batch_count = 0;
+        };
+
+        for c in clears {
+            if !clear_can_bundle(&c) {
+                flush_batch(
+                    &mut self.current.stream,
+                    &mut self.current.keep,
+                    &mut colors,
+                    &mut depth,
+                    &mut seen_handles,
+                    &mut seen_pool_spans,
+                    &mut kept,
+                    batch_size,
+                    batch_layers,
+                    &mut batch_count,
+                );
+                self.emit_clear(c, why);
+                continue;
+            }
+            let layers = c.slice_count.max(1);
+            let c_pool_span = c.tex.pool_heap_span();
+            let (fits, heap_ov) = clear_fits_batch_staged(
+                heap_mode >= 1,
+                batch_count,
+                batch_size,
+                batch_layers,
+                colors.len(),
+                depth.is_some(),
+                &seen_handles,
+                &seen_pool_spans,
+                c.size,
+                layers,
+                c.tex.handle,
+                c_pool_span,
+                c.depth,
+            );
+            if heap_ov {
+                R13_POOL_HEAP_OVERLAPS.fetch_add(1, Ordering::Relaxed);
+                if HEAP_ONLY_DETAIL_SAMPLES.fetch_add(1, Ordering::Relaxed) < 8 {
+                    tracing::info!(
+                        target: "winmac_gpu::metal",
+                        why,
+                        mode = heap_mode,
+                        c_fmt = c.tex.format,
+                        c_size = ?c.size,
+                        c_mips = c.tex.mips,
+                        c_va = ?c.tex.byte_span(),
+                        c_heap = ?c_pool_span,
+                        seen_pool_spans = ?seen_pool_spans,
+                        "DEFER_CLEARS_HEAP R13 batch PoolHeap overlap sample"
+                    );
+                }
+            }
+            if !fits {
+                flush_batch(
+                    &mut self.current.stream,
+                    &mut self.current.keep,
+                    &mut colors,
+                    &mut depth,
+                    &mut seen_handles,
+                    &mut seen_pool_spans,
+                    &mut kept,
+                    batch_size,
+                    batch_layers,
+                    &mut batch_count,
+                );
+            }
+            if c.size.0 >= 1280 && big_clear_log() {
+                static N: AtomicU64 = AtomicU64::new(0);
+                if N.fetch_add(1, Ordering::Relaxed) < 24 {
+                    tracing::info!(why, depth = c.depth, size = ?c.size, format = c.tex.format, frame = crate::frame::current(), "metal: a large clear ran in a bundled pass");
+                }
+            }
+            if batch_count == 0 {
+                batch_size = c.size;
+                batch_layers = layers;
+            }
+            seen_handles.push(c.tex.handle);
+            if let Some(sp) = c_pool_span {
+                seen_pool_spans.push(sp);
+            }
+            let mut a = c.a;
+            if c.depth {
+                let has_stencil = format::has_stencil(c.tex.format);
+                let d = Attachment { load: if c.flags & 1 != 0 { 1 } else { 0 }, ..a };
+                let s = Attachment { load: if c.flags & 2 != 0 { 1 } else { 0 }, ..a };
+                depth = Some(((d, c.dval), has_stencil.then_some((s, c.sval))));
+            } else {
+                a.load = 1;
+                colors.push((a, c.color));
+            }
+            kept.push(c.tex);
+            batch_count += 1;
+        }
+        flush_batch(
+            &mut self.current.stream,
+            &mut self.current.keep,
+            &mut colors,
+            &mut depth,
+            &mut seen_handles,
+            &mut seen_pool_spans,
+            &mut kept,
+            batch_size,
+            batch_layers,
+            &mut batch_count,
+        );
+    }
+
     fn flush_pending_clears(&mut self, why: &'static str) {
         if self.pending_clears.is_empty() {
             return;
         }
         self.end_pass();
         let pending = std::mem::take(&mut self.pending_clears);
-        for c in pending {
-            self.emit_clear(c, why);
+        self.emit_clear_batch(pending, why);
+    }
+
+    /// Single-pass staged conflict classifier & flusher for `WINMAC_M4_DEFER_CLEARS=1`.
+    /// Counts every `(PendingClear, target)` pair and affected clear exactly once (never double-counted).
+    fn flush_conflicting_clears(&mut self, targets: &[ClearTargetKey], why: &'static str, close_open_pass: bool) {
+        if self.pending_clears.is_empty() || targets.is_empty() {
+            return;
         }
+        let mode = crate::mac_switches::m4_defer_clears_heap_mode();
+        let n = self.pending_clears.len();
+        let mut mask64: u64 = 0;
+        let mut mask_vec: Vec<bool> = if n > 64 { vec![false; n] } else { Vec::new() };
+        let mut any_flush = false;
+
+        for (i, c) in self.pending_clears.iter().enumerate() {
+            let c_res = c.resource as usize;
+            let c_handle = c.tex.handle;
+            let c_va = c.tex.byte_span();
+            let c_heap = c.tex.pool_heap_span();
+            let mut max_way = TargetConflictWay::None;
+            let mut should_flush = false;
+            let mut sample_target: Option<ClearTargetKey> = None;
+
+            for &t in targets {
+                let (flush, way) = clear_conflicts_target_staged(
+                    mode,
+                    c_res,
+                    c_handle,
+                    c_va,
+                    c_heap,
+                    t.res,
+                    t.handle,
+                    t.va_span,
+                    t.heap_span,
+                );
+                if let Some(idx) = way.stat_index() {
+                    POOL_CLEAR_PAIR_WAYS[idx].fetch_add(1, Ordering::Relaxed);
+                }
+                if way > max_way {
+                    max_way = way;
+                    if way == TargetConflictWay::HeapOnly {
+                        sample_target = Some(t);
+                    }
+                }
+                should_flush |= flush;
+            }
+            if let Some(idx) = max_way.stat_index() {
+                POOL_CLEAR_AFFECTED_WAYS[idx].fetch_add(1, Ordering::Relaxed);
+            }
+            if max_way == TargetConflictWay::HeapOnly
+                && let Some(t) = sample_target
+                && HEAP_ONLY_DETAIL_SAMPLES.fetch_add(1, Ordering::Relaxed) < 8
+            {
+                tracing::info!(
+                    target: "winmac_gpu::metal",
+                    why,
+                    mode,
+                    c_fmt = c.tex.format,
+                    c_size = ?c.size,
+                    c_mips = c.tex.mips,
+                    c_va = ?c_va,
+                    c_heap = ?c_heap,
+                    t_fmt = t.fmt,
+                    t_size = ?t.dims,
+                    t_mips = t.mips,
+                    t_va = ?t.va_span,
+                    t_heap = ?t.heap_span,
+                    "DEFER_CLEARS_HEAP HeapOnly conflict sample"
+                );
+            }
+            if should_flush {
+                any_flush = true;
+                if n <= 64 {
+                    mask64 |= 1u64 << i;
+                } else {
+                    mask_vec[i] = true;
+                }
+            }
+        }
+        if !any_flush {
+            return;
+        }
+        if close_open_pass {
+            self.end_pass();
+        }
+        let mut flushed = Vec::new();
+        let mut keep = Vec::new();
+        for (i, c) in std::mem::take(&mut self.pending_clears).into_iter().enumerate() {
+            let hit = if n <= 64 { (mask64 & (1u64 << i)) != 0 } else { mask_vec[i] };
+            if hit {
+                flushed.push(c);
+            } else {
+                keep.push(c);
+            }
+        }
+        self.pending_clears = keep;
+        note_defer_clear_stat(3, flushed.len() as u64);
+        self.emit_clear_batch(flushed, why);
+        // Strictly order the flushed standalone clear pass ahead of subsequent
+        // passes/dispatches (deduplicated by `Stream::barrier` if a barrier follows).
+        self.current.stream.barrier();
     }
 
     fn flush_clears_for(&mut self, resource: This) {
         if self.pending_clears.is_empty() {
+            return;
+        }
+        if crate::mac_switches::m4_defer_clears() {
+            let key = ClearTargetKey::from_resource(resource);
+            self.flush_conflicting_clears(&[key], "its resource is used", true);
             return;
         }
         if !self.pending_clears.iter().any(|c| c.resource == resource) {
@@ -602,9 +1627,245 @@ impl Recording {
         self.pending_clears = keep;
     }
 
+    /// Under `WINMAC_M4_DEFER_CLEARS=1`, flushes every pending clear colliding with any
+    /// resource in `resources` as a single bundled batch (`emit_clear_batch`) so multi-MRT
+    /// barrier flushes preserve `R13` bundling.
+    fn flush_clears_for_any(&mut self, resources: &[This]) {
+        if self.pending_clears.is_empty() || resources.is_empty() {
+            return;
+        }
+        if resources.len() == 1 {
+            self.flush_clears_for(resources[0]);
+            return;
+        }
+        let targets: Vec<ClearTargetKey> = resources.iter().copied().map(ClearTargetKey::from_resource).collect();
+        self.flush_conflicting_clears(&targets, "barrier leaves target", true);
+    }
+
+    /// Under `WINMAC_M4_DEFER_CLEARS=1`, flushes any pending clear colliding with a depth-twin
+    /// texture bound by the current compute dispatch before `apply_pending_twin_uses()`.
+    fn flush_clears_for_pending_twins(&mut self) {
+        if self.pending_clears.is_empty() || self.pending_twin_uses.is_empty() {
+            return;
+        }
+        let targets: Vec<ClearTargetKey> = self
+            .pending_twin_uses
+            .iter()
+            .map(|(t, _)| ClearTargetKey::from_tex(0, t))
+            .collect();
+        self.flush_conflicting_clears(&targets, "compute depth-twin use", false);
+    }
+
+    fn zero_discarded_pengvin_uav(&mut self, t: &Arc<MetalTexture>, range: DiscardRange) -> u32 {
+        let mip_from = u32::from(range.mip_start).min(t.mips);
+        let mip_to = u32::from(range.mip_end).min(t.mips);
+        if mip_from >= mip_to {
+            return 0;
+        }
+        // `Stream::clear_uav` opens a compute encoder in `metal-bridge.sh`; close any open render pass first.
+        self.end_pass();
+        let mut cleared_mips = 0u32;
+        for level in mip_from..mip_to {
+            let Some(v) = t.view((t.format, crate::metal::texture::kind::TWO, level, 1, 0, 1, 0)) else {
+                continue;
+            };
+            let mip_w = (t.width >> level).max(1);
+            let mip_h = (t.height >> level).max(1);
+            // `op_mode = 1` = 2D float UAV clear (`base = 1, type_off = 0`).
+            self.current.stream.clear_uav(
+                1,
+                v.handle,
+                0,
+                u64::from(mip_w) | (u64::from(mip_h) << 32),
+                1,
+                [0; 4],
+            );
+            cleared_mips += 1;
+        }
+        if cleared_mips > 0 {
+            self.current.keep.push(t.clone());
+            self.current.stream.barrier();
+        }
+        cleared_mips
+    }
+
+    fn handle_pengvin_uav_discards(&mut self, ranges: &[DiscardRange], via_barrier: bool) {
+        if ranges.is_empty() {
+            return;
+        }
+        let diag_on = crate::mac_switches::alias_uav_discard_diag();
+        let zero_mask = crate::mac_switches::alias_uav_discard_zero();
+        if !diag_on && zero_mask == 0 {
+            return;
+        }
+        for &range in ranges {
+            let Some(t) = crate::metal::texture::texture(range.resource as This) else {
+                continue;
+            };
+            let Some((class, heap_span)) = classify_pengvin_pool_uav(&t) else {
+                continue;
+            };
+            let cidx = class.idx();
+            UAV_DISCARD_SEEN[cidx].fetch_add(1, Ordering::Relaxed);
+            let mip_from = u32::from(range.mip_start).min(t.mips).min(8);
+            let mip_to = u32::from(range.mip_end).min(t.mips).min(8);
+            if mip_from >= mip_to {
+                continue;
+            }
+            let mut mip_mask = 0u8;
+            for lvl in mip_from..mip_to {
+                mip_mask |= 1u8 << lvl;
+            }
+            let do_zero = (zero_mask & (class as u8)) != 0;
+            if do_zero {
+                let cleared = self.zero_discarded_pengvin_uav(&t, range);
+                if cleared > 0 {
+                    UAV_DISCARD_ZEROED_CALLS[cidx].fetch_add(1, Ordering::Relaxed);
+                    UAV_DISCARD_ZEROED_MIPS[cidx].fetch_add(u64::from(cleared), Ordering::Relaxed);
+                    if diag_on {
+                        UAV_DISCARD_SEQ[0].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                continue;
+            }
+            if diag_on {
+                self.pending_uav_discards.retain(|e| e.resource != range.resource && e.handle != t.handle);
+                if self.pending_uav_discards.len() >= 32 {
+                    let evicted = self.pending_uav_discards.remove(0);
+                    if !evicted.uav_written {
+                        UAV_DISCARD_SEQ[4].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                self.pending_uav_discards.push(TrackedUavDiscard {
+                    resource: range.resource,
+                    handle: t.handle,
+                    class,
+                    dims: (t.width, t.height),
+                    mips: t.mips.min(255) as u8,
+                    discarded_mip_mask: mip_mask,
+                    cleared_mip_mask: 0,
+                    uav_written: false,
+                    heap_span,
+                    via_barrier,
+                });
+            }
+        }
+    }
+
+    fn note_uav_discard_cleared(&mut self, resource: usize, handle: Handle, mip_mask: u8) {
+        if self.pending_uav_discards.is_empty() || mip_mask == 0 {
+            return;
+        }
+        self.pending_uav_discards.retain_mut(|e| {
+            let matches = (resource != 0 && e.resource == resource) || (handle != 0 && e.handle == handle);
+            if !matches {
+                return true;
+            }
+            if e.uav_written {
+                UAV_DISCARD_SEQ[3].fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            e.cleared_mip_mask |= mip_mask;
+            if (e.cleared_mip_mask & e.discarded_mip_mask) == e.discarded_mip_mask {
+                UAV_DISCARD_SEQ[0].fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            true
+        });
+    }
+
+    fn note_uav_discard_table_use(&mut self, at: u64, shader_hash: &str, stage: Visibility) {
+        if self.pending_uav_discards.is_empty() {
+            return;
+        }
+        let Some(view) = crate::descriptor::view(at) else {
+            return;
+        };
+        match &*view {
+            crate::descriptor::View::Shader(res, desc) => {
+                let res = *res;
+                let read_mask = match desc {
+                    Some(d) if d[1] == 4 => {
+                        let first = d[2].min(8);
+                        let count = if d[3] == u32::MAX || d[3] == 0 { 8 } else { d[3].min(8) };
+                        let end = first.saturating_add(count).min(8);
+                        let mut m = 0u8;
+                        for lvl in first..end {
+                            m |= 1u8 << lvl;
+                        }
+                        m
+                    }
+                    _ => u8::MAX,
+                };
+                self.pending_uav_discards.retain(|e| {
+                    if e.resource != res {
+                        return true;
+                    }
+                    let unwritten = read_mask & e.discarded_mip_mask & !e.cleared_mip_mask;
+                    if unwritten != 0 {
+                        UAV_DISCARD_SEQ[2].fetch_add(1, Ordering::Relaxed);
+                        if UAV_DISCARD_LOG_SAMPLES.fetch_add(1, Ordering::Relaxed) < 16 {
+                            tracing::info!(
+                                target: "winmac_gpu::metal",
+                                class = e.class.name(),
+                                shader = shader_hash,
+                                stage = ?stage,
+                                dims = ?e.dims,
+                                mips = e.mips,
+                                heap_span = ?e.heap_span,
+                                unwritten_mask = format_args!("{unwritten:#04x}"),
+                                uav_written_before = e.uav_written,
+                                via_barrier = e.via_barrier,
+                                "ALIAS_UAV_DISCARD_DIAG: SRV read on unwritten discarded pool UAV"
+                            );
+                        }
+                        return false;
+                    }
+                    true
+                });
+            }
+            crate::descriptor::View::Unordered(res, _, desc) => {
+                let res = *res;
+                let bound_mip = desc.map_or(0, |d| d[2]);
+                for e in &mut self.pending_uav_discards {
+                    if e.resource == res && !e.uav_written {
+                        e.uav_written = true;
+                        UAV_DISCARD_SEQ[1].fetch_add(1, Ordering::Relaxed);
+                        if UAV_DISCARD_LOG_SAMPLES.fetch_add(1, Ordering::Relaxed) < 16 {
+                            tracing::info!(
+                                target: "winmac_gpu::metal",
+                                class = e.class.name(),
+                                shader = shader_hash,
+                                stage = ?stage,
+                                dims = ?e.dims,
+                                mips = e.mips,
+                                bound_mip,
+                                discarded_mask = format_args!("{:#04x}", e.discarded_mip_mask),
+                                via_barrier = e.via_barrier,
+                                "ALIAS_UAV_DISCARD_DIAG: UAV write first after discard"
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn close_with(&mut self, uploads: Vec<Arc<super::Upload>>) {
+        self.flush_counts();
         self.flush_pending_clears("close_with");
         self.end_pass();
+        self.last_pass_stores.clear();
+        self.discarded_targets.clear();
+        if !self.pending_uav_discards.is_empty() {
+            for e in self.pending_uav_discards.drain(..) {
+                if !e.uav_written {
+                    UAV_DISCARD_SEQ[4].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        self.drain_scope_state = 0;
         if !self.texback_targets.is_empty() {
             self.current.stream.barrier();
             for target in self.texback_targets.drain(..) {
@@ -622,16 +1883,34 @@ impl Recording {
         segment.twin_uses = self.twin_uses.drain().map(|(_, u)| u).collect();
         segment.uploads = uploads;
         segment.stream.sealed();
+        let next = crate::metal::stream::room::closed(std::mem::take(&mut self.room[0]), &segment.stream);
+        if self.done.is_empty() {
+            self.room[1] = next;
+        }
         self.done.push(Arc::new(segment));
+    }
+
+    /// The list is reset: a new recording, with the scratch buffers of the last one.
+    fn again(&mut self, pipeline: usize) {
+        let arg_buf = std::mem::take(&mut self.arg_buf);
+        let stage_args = std::mem::take(&mut self.stage_args);
+        let mut arg_places = std::mem::take(&mut self.arg_places);
+        arg_places.clear();
+        let room = self.room[1];
+        *self = Recording { pipeline, arg_buf, arg_places, stage_args, room: [room, room], ..Default::default() };
+        self.current.stream = Stream::with_room(room);
     }
 
     /// Tracks a use of depth/stencil texture `t` on `side` (`DEPTH` or `TWIN`),
     /// recording an intra-segment sync when an earlier write in this segment
     /// left the other side newer.
     fn use_depth_twin(&mut self, t: &Arc<MetalTexture>, side: u8, writes: bool) {
-        use crate::metal::texture::{BOTH, DEPTH};
+        use crate::metal::texture::{BOTH, DEPTH, TWIN};
         if !format::has_depth(t.format) {
             return;
+        }
+        if crate::mac_switches::depth_twin_diag() && side == TWIN && writes {
+            crate::metal::texture::note_depth_twin_diag(t, 0);
         }
         let key = Arc::as_ptr(t) as usize;
         let copy = match self.twin_uses.entry(key) {
@@ -661,9 +1940,142 @@ impl Recording {
         };
         if let Some(to_depth) = copy {
             self.end_pass();
+            self.last_pass_stores.clear();
+            if to_depth {
+                self.invalidate_discard_handle(0, t.handle);
+            }
             if t.record_twin_sync(to_depth, &mut self.current.stream) {
+                if crate::mac_switches::depth_twin_diag() {
+                    crate::metal::texture::note_depth_twin_diag(t, if to_depth { 2 } else { 3 });
+                }
                 self.current.keep.push(t.clone());
             }
+        }
+    }
+
+    fn note_discard_with_handle(&mut self, range: DiscardRange, handle: Handle) {
+        if range.planes == 0 || range.mip_start >= range.mip_end || range.slice_start >= range.slice_end {
+            return;
+        }
+        // Only patch a prior pass's store action when no render pass is currently open.
+        if self.pass.is_none() {
+            self.try_store_dont_care_range(range, handle);
+        }
+        if let Some(existing) = self.discarded_targets.iter_mut().find(|d| {
+            d.handle == handle
+                && d.mip_start == range.mip_start
+                && d.mip_end == range.mip_end
+                && d.slice_start == range.slice_start
+                && d.slice_end == range.slice_end
+        }) {
+            existing.planes |= range.planes;
+            return;
+        }
+        if self.discarded_targets.len() >= 64 {
+            self.discarded_targets.remove(0);
+        }
+        self.discarded_targets.push(DiscardedTarget {
+            resource: range.resource,
+            handle,
+            mip_start: range.mip_start,
+            mip_end: range.mip_end,
+            slice_start: range.slice_start,
+            slice_end: range.slice_end,
+            planes: range.planes,
+        });
+    }
+
+    fn note_discard(&mut self, range: DiscardRange) {
+        let Some(handle) = crate::metal::texture::texture(range.resource as This).map(|t| t.handle) else {
+            return;
+        };
+        self.note_discard_with_handle(range, handle);
+    }
+
+    /// Consumes a discard covering `(handle, level, slice..slice+slice_count, plane_bit)`.
+    /// Returns `true` iff the entire requested subresource range and plane were discarded.
+    fn consume_discard(&mut self, handle: Handle, level: u16, slice: u16, slice_count: u32, plane_bit: u8) -> bool {
+        let slice_end = u32::from(slice).saturating_add(slice_count.max(1)).min(u32::from(u16::MAX)) as u16;
+        let mut matched = false;
+        self.discarded_targets.retain_mut(|d| {
+            if d.handle != handle {
+                return true;
+            }
+            let mip_overlap = level >= d.mip_start && level < d.mip_end;
+            let slice_overlap = slice < d.slice_end && slice_end > d.slice_start;
+            if !mip_overlap || !slice_overlap || (d.planes & plane_bit) == 0 {
+                return true;
+            }
+            if slice >= d.slice_start && slice_end <= d.slice_end {
+                matched = true;
+            }
+            // Clear the consumed plane bit so a subsequent pass without a new discard
+            // always falls back to MTLLoadActionLoad.
+            d.planes &= !plane_bit;
+            d.planes != 0
+        });
+        matched
+    }
+
+    fn invalidate_discard_handle(&mut self, resource: usize, handle: Handle) {
+        self.discarded_targets.retain(|d| {
+            (resource == 0 || d.resource != resource) && (handle == 0 || d.handle != handle)
+        });
+    }
+
+    fn invalidate_discard_resource(&mut self, resource: This) {
+        let res = resource as usize;
+        let handle = crate::metal::texture::texture(resource).map_or(0, |t| t.handle);
+        self.invalidate_discard_handle(res, handle);
+    }
+
+    fn invalidate_discard_subresource(
+        &mut self,
+        resource: usize,
+        handle: Handle,
+        level: u16,
+        slice: u16,
+        slice_count: u32,
+        planes: u8,
+    ) {
+        let slice_end = u32::from(slice).saturating_add(slice_count.max(1)).min(u32::from(u16::MAX)) as u16;
+        self.discarded_targets.retain_mut(|d| {
+            let same = (resource != 0 && d.resource == resource) || (handle != 0 && d.handle == handle);
+            if !same {
+                return true;
+            }
+            let mip_overlap = level >= d.mip_start && level < d.mip_end;
+            let slice_overlap = slice < d.slice_end && slice_end > d.slice_start;
+            if mip_overlap && slice_overlap {
+                d.planes &= !planes;
+            }
+            d.planes != 0
+        });
+    }
+
+    fn try_store_dont_care_range(&mut self, range: DiscardRange, handle: Handle) {
+        if self.last_pass_stores.is_empty() || self.pass.is_some() {
+            return;
+        }
+        let mut patched = 0usize;
+        self.last_pass_stores.retain(|rec| {
+            let same = (range.resource != 0 && rec.resource == range.resource) || (handle != 0 && rec.handle == handle);
+            if !same || (range.planes & rec.plane_bit) == 0 {
+                return true;
+            }
+            let rec_slice_end = u32::from(rec.slice).saturating_add(rec.slice_count.max(1)).min(u32::from(u16::MAX)) as u16;
+            let covers_mip = rec.level >= range.mip_start && rec.level < range.mip_end;
+            let covers_slice = rec.slice >= range.slice_start && rec_slice_end <= range.slice_end;
+            if covers_mip && covers_slice {
+                if self.current.stream.set_pass_store_dont_care(rec.action_word_idx) {
+                    patched += 1;
+                }
+                return false;
+            }
+            true
+        });
+        for _ in 0..patched {
+            note_tbdr_stat(1);
         }
     }
 
@@ -717,9 +2129,9 @@ impl Recording {
         })
     }
 
-    /// Stage `stage`'s root arguments into `out` and `arg_fixes` (cleared and
-    /// reused by the caller to avoid per-draw/dispatch heap allocations).
-    fn arguments_into(
+    /// [`Recording::arguments_into`] by going through the pipeline's root
+    /// parameters and the shader's words and resources.
+    fn arguments_walked(
         &mut self,
         p: &crate::pipeline::metal::MetalPipeline,
         stage: usize,
@@ -735,7 +2147,7 @@ impl Recording {
         let t = &translated.host;
         // `WINMAC_METAL_RT=only`: a program that walks the console's structures, with no replacement taken (a
         // replacement that traces declares its structure slots), has nothing to walk: dropped and counted.
-        if compute && crate::mac_switches::metal_rt_only() && walks_cached(&shader.hash) && !t.root_srvs.iter().any(|s| crate::shader_replace::structure_view(t, *s).is_some()) {
+        if compute && crate::mac_switches::metal_rt_only() && p.walks_rt && !t.root_srvs.iter().any(|s| crate::shader_replace::structure_view(t, *s).is_some()) {
             crate::metal::rt::walk_dropped(&shader.hash);
             return false;
         }
@@ -941,10 +2353,70 @@ impl Recording {
             out.resize(out.len().next_multiple_of(8), 0);
             out.extend(p.static_samplers.get(stage).copied().unwrap_or(0).to_le_bytes());
         }
+        self.tables_into(p, stage, compute, None);
+        // `WINMAC_METAL_VIEW_BYTES=<hash>:<root parameter>:<byte offset>` (a diagnostic): what a program's buffer
+        // view holds in title memory.
+        if let Some((slot, offset)) = view_bytes_of(&shader.hash)
+            && let Some(&Root::Table(table)) = self.roots[roots_i].get(usize::from(slot))
+            && let Some(view) = crate::descriptor::view(table + offset)
+            && let Some((at, len)) = crate::descriptor::host::buffer_range(&view)
+        {
+            let mut bytes = vec![0u8; len.min(16 << 20) as usize];
+            if crate::host::read_into(at as *const u8, &mut bytes) {
+                let mut counts = [0u64; 256];
+                for b in &bytes {
+                    counts[usize::from(*b)] += 1;
+                }
+                let mut most: Vec<(u64, usize)> = counts.iter().copied().zip(0..).filter(|c| c.0 > 0).collect();
+                most.sort_by(|a, b| b.cmp(a));
+                let text: Vec<String> = most.iter().take(6).map(|(n, v)| format!("{v:#04x} x {n}")).collect();
+                // `WINMAC_METAL_VIEW_BYTES_FILE=<path>`: the bytes as they are now, written over each time.
+                if let Ok(path) = std::env::var("WINMAC_METAL_VIEW_BYTES_FILE") {
+                    let _ = std::fs::write(path, &bytes);
+                }
+                tracing::info!(hash = %shader.hash, "view bytes: {len} bytes at {at:#x}, the byte values most seen: {}", text.join(", "));
+            }
+        }
+        // A replaced program (`WINMAC_SHADER_REPLACE`): the views its tables hold, said once.
+        if t.root_srvs.contains(&crate::shader_replace::SLOT_TABLES) && crate::shader_replace::logs_views(&shader.hash) {
+            let views: Vec<String> = translated
+                .used
+                .iter()
+                .filter(|u| u.root == RootType::Table)
+                .filter_map(|u| {
+                    let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(u.slot)) else { return None };
+                    let (start, _, step, twin) = self.heap_spans.into_iter().flatten().find(|s| handle >= s.0 && handle < s.1)?;
+                    let index = ((handle + u64::from(u.table_offset_dwords) * 4 - start) / step) as usize;
+                    let (entry, stride) = twin.peek(index)?;
+                    Some(format!(
+                        "{}+{:#x}:{:?} slot {index} stride {stride:#x} buffer {} typed {} bytes {}",
+                        u.slot,
+                        u.table_offset_dwords * 4,
+                        u.kind,
+                        entry.gpu != 0,
+                        entry.view != 0,
+                        entry.metadata & 0xffff_ffff
+                    ))
+                })
+                .collect();
+            tracing::info!(
+                hash = %shader.hash,
+                views = %views.join("; "),
+                "shader replacement views: root parameter+byte offset:kind, the twin's slot, its view-stride dword (bit 31: an integer format) and entry, at the program's 64th bind"
+            );
+        }
+        true
+    }
+
+    /// The slots of the tables the stage reads, one by one.
+    fn tables_walked(&mut self, translated: &crate::pipeline::Translated, hash: &str, visibility: Visibility, compute: bool) {
+        let roots_i = usize::from(compute);
         // Each table the stage reads: batch-mirror any newly written slots
         // (sharing one `BUILDING` read lock, `WrapCacheGuard`, stripe lock,
         // `VIEWS` read lock, and `USES` update) and record depth-twin uses.
         let mut last_slot: Option<(u8, u64, u64, u64, u64, &'static crate::descriptor::metal::MetalHeap)> = None;
+        // mac (`WINMAC_SLOT_LATE`): slots of buffer views are the submission's.
+        let late = crate::descriptor::metal::late();
         let mut dirty_twin: Option<&'static crate::descriptor::metal::MetalHeap> = None;
         let mut dirty_stack = [(0u32, 0u64); 32];
         let mut dirty_len = 0usize;
@@ -971,7 +2443,13 @@ impl Recording {
             if let Some((handle, start, end, step, twin)) = resolved {
                 let at = handle + u64::from(u.table_offset_dwords) * 4;
                 if at >= start && at < end {
+                    if !self.pending_uav_discards.is_empty() {
+                        self.note_uav_discard_table_use(at, hash, visibility);
+                    }
                     let index = ((at - start) / step) as u32;
+                    if twin.left(late, start, index, at) {
+                        continue;
+                    }
                     if twin.needs_mirror(index, at) {
                         if dirty_twin.is_some_and(|dt| !std::ptr::eq(dt, twin)) {
                             let prev = dirty_twin.unwrap();
@@ -1043,58 +2521,6 @@ impl Recording {
                 }
             }
         }
-        // `WINMAC_METAL_VIEW_BYTES=<hash>:<root parameter>:<byte offset>` (a diagnostic): what a program's buffer
-        // view holds in title memory.
-        if let Some((slot, offset)) = view_bytes_of(&shader.hash)
-            && let Some(&Root::Table(table)) = self.roots[roots_i].get(usize::from(slot))
-            && let Some(view) = crate::descriptor::view(table + offset)
-            && let Some((at, len)) = crate::descriptor::host::buffer_range(&view)
-        {
-            let mut bytes = vec![0u8; len.min(16 << 20) as usize];
-            if crate::host::read_into(at as *const u8, &mut bytes) {
-                let mut counts = [0u64; 256];
-                for b in &bytes {
-                    counts[usize::from(*b)] += 1;
-                }
-                let mut most: Vec<(u64, usize)> = counts.iter().copied().zip(0..).filter(|c| c.0 > 0).collect();
-                most.sort_by(|a, b| b.cmp(a));
-                let text: Vec<String> = most.iter().take(6).map(|(n, v)| format!("{v:#04x} x {n}")).collect();
-                // `WINMAC_METAL_VIEW_BYTES_FILE=<path>`: the bytes as they are now, written over each time.
-                if let Ok(path) = std::env::var("WINMAC_METAL_VIEW_BYTES_FILE") {
-                    let _ = std::fs::write(path, &bytes);
-                }
-                tracing::info!(hash = %shader.hash, "view bytes: {len} bytes at {at:#x}, the byte values most seen: {}", text.join(", "));
-            }
-        }
-        // A replaced program (`WINMAC_SHADER_REPLACE`): the views its tables hold, said once.
-        if t.root_srvs.contains(&crate::shader_replace::SLOT_TABLES) && crate::shader_replace::logs_views(&shader.hash) {
-            let views: Vec<String> = translated
-                .used
-                .iter()
-                .filter(|u| u.root == RootType::Table)
-                .filter_map(|u| {
-                    let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(u.slot)) else { return None };
-                    let (start, _, step, twin) = self.heap_spans.into_iter().flatten().find(|s| handle >= s.0 && handle < s.1)?;
-                    let index = ((handle + u64::from(u.table_offset_dwords) * 4 - start) / step) as usize;
-                    let (entry, stride) = twin.peek(index)?;
-                    Some(format!(
-                        "{}+{:#x}:{:?} slot {index} stride {stride:#x} buffer {} typed {} bytes {}",
-                        u.slot,
-                        u.table_offset_dwords * 4,
-                        u.kind,
-                        entry.gpu != 0,
-                        entry.view != 0,
-                        entry.metadata & 0xffff_ffff
-                    ))
-                })
-                .collect();
-            tracing::info!(
-                hash = %shader.hash,
-                views = %views.join("; "),
-                "shader replacement views: root parameter+byte offset:kind, the twin's slot, its view-stride dword (bit 31: an integer format) and entry, at the program's 64th bind"
-            );
-        }
-        true
     }
 
     fn root_view_value(&self, dword: u32, place: Option<crate::metal::memory::Place>) -> Option<u32> {
@@ -1179,7 +2605,9 @@ impl Recording {
             return true;
         }
         self.end_pass();
-        let mut color_meta: Vec<Option<(Attachment, Arc<MetalTexture>, u32, u64)>> = Vec::with_capacity(self.colors.len());
+        // A new render pass's shaders have the bindless heap bound and may read any prior target.
+        self.last_pass_stores.clear();
+        let mut color_meta: Vec<Option<(This, Attachment, Arc<MetalTexture>, u32, u64)>> = Vec::with_capacity(self.colors.len());
         let mut size = (0, 0);
         let mut layers = u32::MAX;
         let mut back_colors = Vec::new();
@@ -1196,7 +2624,7 @@ impl Recording {
                     if crate::texback::wanted(res) {
                         back_colors.push(res);
                     }
-                    color_meta.push(Some((a, t, slice_count, view_format)));
+                    color_meta.push(Some((res, a, t, slice_count, view_format)));
                 }
                 None => color_meta.push(None),
             }
@@ -1208,27 +2636,43 @@ impl Recording {
             let (_, words) = r.key();
             let (a, t, dims, slice_count, view_format) = attachment(&r, true)?;
             let has_stencil = format::has_stencil(t.format);
-            let read_only = words[0] != 0 && (words[3] & 1 != 0) && (!has_stencil || (words[3] & 2 != 0));
-            Some((a, t, dims, slice_count, view_format, has_stencil, !read_only))
+            let depth_read_only = words[0] != 0 && (words[3] & 1 != 0);
+            let stencil_read_only = !has_stencil || (words[0] != 0 && (words[3] & 2 != 0));
+            let read_only = depth_read_only && stencil_read_only;
+            Some((r.resource, a, t, dims, slice_count, view_format, has_stencil, !read_only, depth_read_only, stencil_read_only))
         });
-        if let Some((_, ref t, _, _, _, _, writes)) = depth {
-            self.use_depth_twin(t, crate::metal::texture::DEPTH, writes);
+        if let Some((_, ref da, ref t, _, _, _, _, writes, _, _)) = depth {
+            let clear_writes = crate::mac_switches::m4_defer_clears()
+                && self.pending_clears.iter().any(|c| {
+                    c.depth && (c.a.texture == da.texture || c.tex.handle == t.handle)
+                });
+            self.use_depth_twin(t, crate::metal::texture::DEPTH, writes || clear_writes);
         }
-        let mut depth = depth.map(|(a, t, dims, slice_count, view_format, stencil, _)| {
+        let mut depth = depth.map(|(res, a, t, dims, slice_count, view_format, stencil, _, depth_ro, stencil_ro)| {
             size = smallest(size, dims);
             let eff_layers = if t.kind == crate::metal::texture::kind::THREE && a.slice > 0 { 1 } else { slice_count };
             layers = layers.min(eff_layers);
-            (a, t, view_format, stencil)
+            (res, a, t, view_format, stencil, depth_ro, stencil_ro)
         });
         if layers == u32::MAX || layers == 0 {
             layers = 1;
         }
+        let discard_opt = tbdr_discard_opt();
+        let defer_clears = crate::mac_switches::m4_defer_clears();
+        let track_bound = defer_clears && !self.pending_clears.is_empty();
+        let mut bound_targets: Vec<ClearTargetKey> =
+            if track_bound { Vec::with_capacity(color_meta.len() + 1) } else { Vec::new() };
         let mut colors = Vec::with_capacity(color_meta.len());
-        for entry in color_meta {
+        let mut pending_stores: Vec<PassStoreRecord> = Vec::new();
+        for (i, entry) in color_meta.into_iter().enumerate() {
             let (a, clear_color) = match entry {
-                Some((mut a, t, slice_count, view_format)) => {
+                Some((res, mut a, t, slice_count, view_format)) => {
                     let orig_tex = a.texture;
+                    let base_tex = t.handle;
                     let orig_slice = a.slice;
+                    if track_bound {
+                        bound_targets.push(ClearTargetKey::from_tex(res as usize, &t));
+                    }
                     let mut cval = [0.0; 4];
                     if let Some(pos) = self.pending_clears.iter().position(|c| {
                         !c.depth
@@ -1241,6 +2685,33 @@ impl Recording {
                         let c = self.pending_clears.remove(pos);
                         a.load = 1;
                         cval = c.color;
+                        if defer_clears {
+                            note_defer_clear_stat(2, 1);
+                        }
+                        if !self.pending_uav_discards.is_empty() {
+                            self.note_uav_discard_cleared(
+                                res as usize,
+                                base_tex,
+                                1u8.checked_shl(u32::from(a.level)).unwrap_or(0),
+                            );
+                        }
+                        if discard_opt {
+                            self.invalidate_discard_subresource(res as usize, base_tex, a.level, orig_slice, layers, 0b01);
+                        }
+                    } else if discard_opt && self.consume_discard(base_tex, a.level, orig_slice, layers, 0b01) {
+                        a.load = 2;
+                        note_tbdr_stat(0);
+                    }
+                    if discard_opt && i < 8 && !crate::texback::wanted(res) {
+                        pending_stores.push(PassStoreRecord {
+                            resource: res as usize,
+                            handle: base_tex,
+                            level: a.level,
+                            slice: orig_slice,
+                            slice_count: layers,
+                            action_word_idx: 5 * i + 2,
+                            plane_bit: 0b01,
+                        });
                     }
                     if layers > 1 && a.slice > 0 {
                         if let Some(v) = t.view((view_format, t.kind, 0, t.mips, u32::from(a.slice), layers, 0)) {
@@ -1257,9 +2728,13 @@ impl Recording {
             };
             colors.push((a, clear_color));
         }
-        let depth = depth.take().map(|(mut a, t, view_format, stencil)| {
+        let depth = depth.take().map(|(res, mut a, t, view_format, stencil, depth_ro, stencil_ro)| {
             let orig_tex = a.texture;
+            let base_tex = t.handle;
             let orig_slice = a.slice;
+            if track_bound {
+                bound_targets.push(ClearTargetKey::from_tex(res as usize, &t));
+            }
             let mut d_load = 0u8;
             let mut s_load = 0u8;
             let mut dval = 1.0f32;
@@ -1280,6 +2755,49 @@ impl Recording {
                     s_load = 1;
                     sval = c.sval;
                 }
+                if defer_clears && (d_load == 1 || s_load == 1) {
+                    note_defer_clear_stat(2, 1);
+                }
+            }
+            if discard_opt {
+                if d_load == 0 && !depth_ro && self.consume_discard(base_tex, a.level, orig_slice, layers, 0b01) {
+                    d_load = 2;
+                    note_tbdr_stat(0);
+                } else {
+                    self.invalidate_discard_subresource(res as usize, base_tex, a.level, orig_slice, layers, 0b01);
+                }
+                if stencil {
+                    if s_load == 0 && !stencil_ro && self.consume_discard(base_tex, a.level, orig_slice, layers, 0b10) {
+                        s_load = 2;
+                        note_tbdr_stat(0);
+                    } else {
+                        self.invalidate_discard_subresource(res as usize, base_tex, a.level, orig_slice, layers, 0b10);
+                    }
+                }
+                if !crate::texback::wanted(res) {
+                    if !depth_ro {
+                        pending_stores.push(PassStoreRecord {
+                            resource: res as usize,
+                            handle: base_tex,
+                            level: a.level,
+                            slice: orig_slice,
+                            slice_count: layers,
+                            action_word_idx: 42,
+                            plane_bit: 0b01,
+                        });
+                    }
+                    if stencil && !stencil_ro {
+                        pending_stores.push(PassStoreRecord {
+                            resource: res as usize,
+                            handle: base_tex,
+                            level: a.level,
+                            slice: orig_slice,
+                            slice_count: layers,
+                            action_word_idx: 46,
+                            plane_bit: 0b10,
+                        });
+                    }
+                }
             }
             if layers > 1 && a.slice > 0 {
                 if let Some(v) = t.view((view_format, t.kind, 0, t.mips, u32::from(a.slice), layers, 0)) {
@@ -1295,10 +2813,21 @@ impl Recording {
             (d, dval, stencil.then_some((s, sval)))
         });
         // Flush any remaining unmatched pending clears before starting this pass.
+        // Under `WINMAC_M4_DEFER_CLEARS=1`, keep unrelated RT/DSW clears parked so their own
+        // pass merges them into `MTLLoadActionClear` (`[CS]`), flushing only clears that collide
+        // with a bound attachment's resource, handle, or alias-pool byte span.
         if !self.pending_clears.is_empty() {
-            let rest = std::mem::take(&mut self.pending_clears);
-            for c in rest {
-                self.emit_clear(c, "another pass opens");
+            if defer_clears {
+                self.flush_conflicting_clears(&bound_targets, "bound attachment subresource conflict", false);
+                if !self.pending_clears.is_empty() {
+                    note_defer_clear_stat(1, self.pending_clears.len() as u64);
+                }
+            } else {
+                let rest = std::mem::take(&mut self.pending_clears);
+                self.emit_clear_batch(rest, "another pass opens");
+                // Order flushed clears before the pass that follows them so TBDR overlap
+                // can never run a bindless reader concurrently with an unmatched clear pass.
+                self.current.stream.barrier();
             }
         }
         if colors.iter().all(|(a, _)| a.texture == 0) && depth.is_none() {
@@ -1309,7 +2838,7 @@ impl Recording {
             colors.clear();
             layers = 1;
         }
-        self.current.stream.pass(
+        let pass_op_base = self.current.stream.pass(
             &colors,
             depth.as_ref().map(|&(d, dval, _)| (d, dval)),
             depth.as_ref().and_then(|&(_, _, s)| s),
@@ -1317,6 +2846,12 @@ impl Recording {
             1,
             layers,
         );
+        if discard_opt && !pending_stores.is_empty() {
+            for rec in &mut pending_stores {
+                rec.action_word_idx += pass_op_base;
+            }
+            self.last_pass_stores = pending_stores;
+        }
         self.pass = Some(key);
         self.reset_pass_state();
         true
@@ -1327,11 +2862,39 @@ impl Recording {
         self.bind_draw_rects(None)
     }
 
+    /// `WINMAC_WIRE_OVERLAY`: keeps a wire draw of `p` (its non-fragment arguments as just bound, and the draw
+    /// `emit` records) on this segment, to be drawn again after the upscale. The draw itself stays in the
+    /// G-buffer. Call right after `bind_draw`.
+    fn capture_wire(&mut self, p: &'static crate::pipeline::metal::MetalPipeline, emit: &dyn Fn(&mut crate::metal::Stream)) {
+        if !p.raster.scene_wire || !crate::metal::wire_overlay::on() || !p.has_wire_overlay() {
+            return;
+        }
+        let heaps = self.heap_handles();
+        let mut s = crate::metal::Stream::default();
+        for (stage, args, fixes) in &self.stage_args[..p.stages.len()] {
+            if *stage != RenderStage::Fragment {
+                s.args(*stage, heaps, args);
+                s.fix_bytes(fixes);
+            }
+        }
+        emit(&mut s);
+        self.current.wire_captures.push(Arc::new(crate::metal::wire_overlay::Capture {
+            pipeline: p,
+            viewports: self.viewports.clone(),
+            stream: s,
+        }));
+    }
+
     /// Records the draw's state and arguments; when `expand` is `Some((rects, first))`,
     /// expands per-vertex input-layout rectangle buffers (`p.rect_inputs`) into shared
     /// Metal staging buffers for a triangle-list draw of `rects * 6` vertices from 0.
     fn bind_draw_rects(&mut self, expand: Option<(u32, u32)>) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
         let p = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| !p.compute)?;
+        // mac (`WINMAC_HAIR_ATOMIC64`): never set without it.
+        if p.locks_alone != self.locks_alone {
+            self.end_pass();
+            self.current.stream.barrier();
+        }
         self.pending_twin_uses.clear();
         let heaps = self.heap_handles();
         let n_stages = p.stages.len();
@@ -1365,6 +2928,7 @@ impl Recording {
             self.stage_args = stages;
             return None;
         }
+        self.locks_alone = p.locks_alone;
         // Prepare any expanded rectangle vertex buffers before writing into stream.
         let mut expanded_slots: Vec<(u32, Handle, u32)> = Vec::new();
         if let Some((rects, first)) = expand {
@@ -1488,6 +3052,39 @@ impl Recording {
             s.fix_bytes(fixes);
         }
         self.stage_args = stages;
+        if crate::mac_switches::depth_bounds_diag() {
+            DEPTH_BOUNDS_DIAG_STATS[2].fetch_add(1, Ordering::Relaxed);
+            if let Some((mn, mx)) = self.cur_depth_bounds
+                && !(mn == 0.0 && mx == 1.0)
+            {
+                DEPTH_BOUNDS_DIAG_STATS[3].fetch_add(1, Ordering::Relaxed);
+                let has_dsv = self.depth.is_some();
+                if has_dsv {
+                    DEPTH_BOUNDS_DIAG_STATS[4].fetch_add(1, Ordering::Relaxed);
+                }
+                if DEPTH_BOUNDS_DIAG_SAMPLES.fetch_add(1, Ordering::Relaxed) < 12 {
+                    let ps = p
+                        .stages
+                        .iter()
+                        .find(|(_, v)| *v == Visibility::Pixel)
+                        .map_or("none", |(s, _)| s.hash.as_str());
+                    let rtv_n = self.colors.iter().flatten().count();
+                    tracing::info!(
+                        target: "winmac_gpu::metal",
+                        min = mn,
+                        max = mx,
+                        has_dsv,
+                        rtv_n,
+                        ps,
+                        mesh = p.mesh,
+                        "WINMAC_DEPTH_BOUNDS_DIAG: draw under non-[0,1] depth bounds"
+                    );
+                }
+            }
+        }
+        if crate::mac_switches::drain_scope_diag() && self.drain_scope_state != 3 {
+            self.drain_scope_state = 2;
+        }
         if crate::ambient_estimate::on()
             && crate::pipeline::ambient_role(self.pipeline as This) & crate::ambient::DRAWS_SKY != 0
             && let Some(Some(sky)) = self.colors.first()
@@ -1713,8 +3310,16 @@ fn list_uploads(this: This) -> Vec<Arc<super::Upload>> {
 }
 
 extern "system" fn close(this: This) -> crate::object::HRESULT {
+    crate::thread_class::enter(crate::thread_class::Group::Recorder);
+    // mac: the heap slots its draws passed by, before the submission asks for them.
+    if crate::descriptor::metal::late() == crate::descriptor::metal::Late::Close {
+        crate::descriptor::sync_closing();
+    }
     let uploads = list_uploads(this);
-    with_state(this, |r| r.close_with(uploads));
+    with_state(this, |r| {
+        r.close_with(uploads);
+        r.closed = crate::metal::submit_trace::start();
+    });
     crate::object::S_OK
 }
 
@@ -1725,11 +3330,8 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     let old = std::mem::take(&mut *uploads.lock().unwrap_or_else(|e| e.into_inner()));
     with_state(this, |r| {
-        let arg_buf = std::mem::take(&mut r.arg_buf);
-        let stage_args = std::mem::take(&mut r.stage_args);
-        let mut arg_places = std::mem::take(&mut r.arg_places);
-        arg_places.clear();
-        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, ..Default::default() };
+        r.flush_counts();
+        r.again(pipeline as usize);
     });
     drop(old);
     crate::object::S_OK
@@ -1790,6 +3392,17 @@ extern "system" fn stencil_ref(this: This, reference: u32) {
         r.stencil = reference;
         r.pass_sref_dirty = true;
     });
+}
+
+extern "system" fn depth_bounds_metal(this: This, min: f32, max: f32) {
+    super::note_depth_bounds_non01(min, max);
+    if crate::mac_switches::depth_bounds_diag() {
+        DEPTH_BOUNDS_DIAG_STATS[0].fetch_add(1, Ordering::Relaxed);
+        if !(min == 0.0 && max == 1.0) {
+            DEPTH_BOUNDS_DIAG_STATS[1].fetch_add(1, Ordering::Relaxed);
+        }
+        with_state(this, |r| r.cur_depth_bounds = Some((min, max)));
+    }
 }
 
 extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
@@ -1941,16 +3554,31 @@ impl Recording {
 }
 
 extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, first_instance: u32) {
-    super::count_draw();
+    let local = super::local_draw_counts_on();
+    if !local {
+        super::count_draw();
+    }
     with(this, |r| {
+        if local {
+            r.draws += 1;
+        }
         if r.topology == RECTANGLE_LIST
-            && crate::pipeline::metal_pipeline(r.pipeline as This).is_some_and(|p| !p.rect_inputs.is_empty())
+            && let Some(p) = crate::pipeline::metal_pipeline(r.pipeline as This)
         {
-            let rects = vertices / 3;
-            if rects > 0 && instances > 0 && r.bind_draw_rects(Some((rects, first))).is_some() {
-                r.current.stream.draw(3, 0, rects * 6, instances, first_instance);
+            if p.rect_direct_vs {
+                let rects = vertices / 3;
+                if rects > 0 && instances > 0 && r.bind_draw().is_some() {
+                    r.current.stream.draw(3, (first / 3) * 6, rects * 6, instances, first_instance);
+                }
+                return;
             }
-            return;
+            if !p.rect_inputs.is_empty() {
+                let rects = vertices / 3;
+                if rects > 0 && instances > 0 && r.bind_draw_rects(Some((rects, first))).is_some() {
+                    r.current.stream.draw(3, 0, rects * 6, instances, first_instance);
+                }
+                return;
+            }
         }
         let Ok(geometry) = r.geometry_draw() else {
             return;
@@ -1958,18 +3586,37 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
         let Some(kind) = primitive(r.topology).or(geometry.map(|_| 3)) else {
             return;
         };
-        if r.bind_draw().is_some() {
+        if let Some(p) = r.bind_draw() {
             match geometry {
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
-                None => r.current.stream.draw(kind, first, vertices, instances, first_instance),
+                None => {
+                    let emit = |s: &mut crate::metal::Stream| s.draw(kind, first, vertices, instances, first_instance);
+                    emit(&mut r.current.stream);
+                    r.capture_wire(p, &emit);
+                }
             }
         }
     });
 }
 
 extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) {
-    super::count_draw();
+    let local = super::local_draw_counts_on();
+    if !local {
+        super::count_draw();
+    }
     with(this, |r| {
+        if local {
+            r.draws += 1;
+        }
+        if r.topology == RECTANGLE_LIST
+            && crate::pipeline::metal_pipeline(r.pipeline as This).is_some_and(|p| p.rect_direct_vs)
+        {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("WINMAC_RECT_DIRECT_VS: unexpected DrawIndexedInstanced on direct rect-VS pipeline; skipping");
+            }
+            return;
+        }
         let Ok(geometry) = r.geometry_draw() else {
             return;
         };
@@ -1981,7 +3628,7 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
         // R16_UINT (57) or R32_UINT (42).
         let wide = format == 42;
         let Some(place) = r.translate_cached(address, u64::from(size)) else { return };
-        if r.bind_draw().is_some() {
+        if let Some(p) = r.bind_draw() {
             match geometry {
                 // The converter's emulation reads the indices from their
                 // start, at the first index.
@@ -1993,8 +3640,12 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
                 None => {
                     let skip = u64::from(first) * if wide { 4 } else { 2 };
                     let offset = place.offset + skip;
-                    r.current.stream.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
-                    r.current.stream.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
+                    let emit = |s: &mut crate::metal::Stream| {
+                        s.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
+                        s.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
+                    };
+                    emit(&mut r.current.stream);
+                    r.capture_wire(p, &emit);
                 }
             }
         }
@@ -2002,10 +3653,18 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
 }
 
 extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
-    super::count_draw();
+    let local = super::local_draw_counts_on();
+    if !local {
+        super::count_draw();
+    }
     with(this, |r| {
+        if local {
+            r.draws += 1;
+        }
         if let Some(p) = r.bind_draw().filter(|p| p.mesh) {
-            r.current.stream.draw_mesh([x, y, z], p.threads);
+            let emit = |s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads);
+            emit(&mut r.current.stream);
+            r.capture_wire(p, &emit);
         }
     });
 }
@@ -2072,19 +3731,6 @@ fn view_bytes_of(hash: &str) -> Option<(u8, u64)> {
     (asked == hash && BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 128 == 127).then_some((*slot, *offset))
 }
 
-/// [`crate::shader_replace::walks`], kept by hash.
-fn walks_cached(hash: &str) -> bool {
-    static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, bool>>> = std::sync::Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let known = known.get_or_insert_with(Default::default);
-    if let Some(&w) = known.get(hash) {
-        return w;
-    }
-    let w = crate::shader_replace::walks(hash);
-    known.insert(hash.to_owned(), w);
-    w
-}
-
 /// `WINMAC_METAL_RT=only`: the GPU writes `len` bytes of title memory at `va` on list `list` (an answer
 /// to the title's ask for a compacted size): told to the watch when the segment has run, as a copy's.
 pub(crate) fn title_written(list: This, va: u64, len: usize) {
@@ -2104,6 +3750,9 @@ pub(crate) fn structures(list: This, f: impl FnOnce(&mut Stream) -> Vec<crate::m
     }
     with(list, |r| {
         r.end_pass();
+        if crate::mac_switches::drain_scope_diag() {
+            r.drain_scope_state = 3;
+        }
         r.current.stream.barrier();
         let kept = f(&mut r.current.stream);
         r.current.stream.barrier();
@@ -2220,6 +3869,22 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             desc.flags,
         );
         r.current.stream.barrier();
+        // `WINMAC_WIRE_OVERLAY`: the wires kept so far are drawn over the output right after this upscale,
+        // in submission order (`metal::queue`), so before any pass recorded after it in this list.
+        let wire_replay = crate::metal::wire_overlay::on()
+            && depth.as_ref().is_some_and(|d| d.usage & 1 != 0 && d.resource_id != 0)
+            && target.usage & 3 == 3;
+        if wire_replay && let Some(ref d) = depth {
+            r.current.wire_replay = Some(crate::metal::wire_overlay::Target {
+                dst: target.handle,
+                depth_resource_id: d.resource_id,
+                input: desc.input_size,
+                output: desc.output_size,
+                jitter: desc.jitter,
+                reversed: desc.flags & 0x8 != 0,
+                near: desc.near_plane,
+            });
+        }
         target.gpu_wrote();
         r.current.keep.push(color);
         if let Some(d) = depth { r.current.keep.push(d); }
@@ -2228,12 +3893,19 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
         if let Some(rx) = reactive { r.current.keep.push(rx); }
         r.current.keep.push(target);
         r.note_texback(desc.output);
+        if wire_replay {
+            r.close_with(Vec::new());
+        }
     });
     true
 }
 
 fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
+    let local = super::local_draw_counts_on();
     with(this, |r| {
+        if local {
+            r.dispatches += 1;
+        }
         if held_back(r.pipeline as This) {
             return;
         }
@@ -2253,14 +3925,26 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
                 }
             }
         }
+        if groups.contains(&0) && crate::mac_switches::metal_zero_group_skip() {
+            ZERO_GROUP_SKIPS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let Some(p) = crate::metal::metal()
             .and(form.or_else(|| crate::pipeline::metal_pipeline(r.pipeline as This)))
             .filter(|p| p.compute)
         else {
             return;
         };
-        r.flush_pending_clears("dispatch_with");
+        let defer_clears = crate::mac_switches::m4_defer_clears();
+        if !defer_clears {
+            r.flush_pending_clears("dispatch_with");
+        } else if !r.pending_clears.is_empty() {
+            note_defer_clear_stat(0, r.pending_clears.len() as u64);
+        }
         r.end_pass();
+        // Bindless compute shaders can read or UAV-write any texture.
+        r.last_pass_stores.clear();
+        r.discarded_targets.clear();
         r.thread_counts = threads;
         r.pending_twin_uses.clear();
         let heaps = r.heap_handles();
@@ -2294,9 +3978,52 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
                 return;
             }
         }
+        if defer_clears {
+            r.flush_clears_for_pending_twins();
+        }
         r.apply_pending_twin_uses();
-        r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
+        let early_mode = crate::mac_switches::early_compute_opt();
+        let mid_mode = crate::mac_switches::mid_compute_opt();
+        if p.ordered_cs {
+            // Ordered work must stay outside the optionally sorted early-compute epoch.
+            r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
+        } else if early_mode >= 1 && p.no_auto_barrier {
+            static EARLY_TAGGED: AtomicU64 = AtomicU64::new(0);
+            let n = EARLY_TAGGED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n == 200 || n == 5_000 {
+                let (reordered_epochs, sorted_dispatches) = crate::metal::stream::early_compute_sort_stats();
+                tracing::info!(
+                    mode = early_mode,
+                    tagged = n,
+                    reordered_epochs,
+                    sorted_dispatches,
+                    "WINMAC_M4_EARLY_COMPUTE_OPT: early-compute dispatch stats"
+                );
+            }
+            r.current.stream.dispatch_early(p.handle, p.threads, heaps, &args, groups, true, early_mode >= 2);
+        } else if early_mode >= 1 && ((mid_mode >= 1 && p.mid_no_auto_tier > 0 && p.mid_no_auto_tier <= mid_mode) || (crate::mac_switches::ind_compute_opt() && p.mid_no_auto_tier == 4)) {
+            static MID_TAGGED: AtomicU64 = AtomicU64::new(0);
+            let n = MID_TAGGED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n == 200 || n == 5_000 {
+                tracing::info!(
+                    mode = mid_mode,
+                    ind = crate::mac_switches::ind_compute_opt(),
+                    tagged = n,
+                    "WINMAC_M4_MID_COMPUTE_OPT: mid/late-compute no-auto-barrier dispatch stats"
+                );
+            }
+            // Strictly order-preserving (`sort_epoch = false`): elides synthetic bar_auto only.
+            r.current.stream.dispatch_early(p.handle, p.threads, heaps, &args, groups, true, false);
+        } else {
+            r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
+        }
         r.current.stream.fix_bytes(&arg_fixes);
+        if p.ordered_cs {
+            r.current.stream.barrier();
+        }
+        if crate::mac_switches::drain_scope_diag() {
+            r.drain_scope_state = 3;
+        }
         r.arg_buf = args;
         r.arg_fixes = arg_fixes;
         r.ambient(p);
@@ -2305,12 +4032,16 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
 }
 
 extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
-    super::count_dispatch();
+    if !super::local_draw_counts_on() {
+        super::count_dispatch();
+    }
     dispatch_with(this, [x, y, z], 0);
 }
 
 extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
-    super::count_dispatch();
+    if !super::local_draw_counts_on() {
+        super::count_dispatch();
+    }
     dispatch_with(this, [x, y, z], flags);
 }
 
@@ -2321,6 +4052,10 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
     // Why it is global, for the log: 1 none given, 2 aliasing, 4 no resource, 8 a depth twin.
     let mut global_why = u8::from(global_barrier);
     let mut need_barrier = global_barrier;
+    // Fragment-only legacy transition tracking for WINMAC_METAL4_TBDR_OVERLAP=1.
+    // Only true when every active transition targets strictly Fragment/ROP/Depth states.
+    const LEGACY_FRAG_ONLY_STATES: u32 = 0x4 | 0x10 | 0x20 | 0x80; // RT | DSW | DSR | PSR
+    let mut frag_only = !global_barrier;
     if count > 0 && !barriers.is_null() {
         const BEGIN_ONLY: u32 = 1;
         const UAV: u32 = 0x8;
@@ -2337,6 +4072,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
             if b.kind != 0 {
                 // Aliasing (1) or UAV (2) barrier.
                 need_barrier = true;
+                frag_only = false;
                 if b.kind == 1 || b.first.is_null() {
                     global_why |= if b.kind == 1 { 2 } else { 4 };
                     global_barrier = true;
@@ -2351,9 +4087,13 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                 continue;
             }
             need_barrier = true;
+            if after == 0 || (after & !LEGACY_FRAG_ONLY_STATES) != 0 {
+                frag_only = false;
+            }
             if b.first.is_null() {
                 global_why |= 4;
                 global_barrier = true;
+                frag_only = false;
                 continue;
             }
             touched.push(b.first);
@@ -2362,7 +4102,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
             if before_uav != after_uav
                 && let Some(t) = crate::metal::texture::texture(b.first)
                 && format::has_depth(t.format)
-                && t.depth_twin().is_some()
+                && t.twin_at_barrier(before_uav)
             {
                 let to_depth = before_uav && !after_uav;
                 static LOG_TWIN: AtomicU64 = AtomicU64::new(0);
@@ -2398,6 +4138,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         "barrier: none given, aliasing, no resource",
         "barrier: depth twin",
     ];
+    let diag_tag = if clamp_hoist_diag_on() {
+        if !syncs.is_empty() { BAR_DIAG_ORIG_DEPTH_TWIN } else { BAR_DIAG_ORIG_LEGACY_RB }
+    } else {
+        0
+    };
     barrier_apply(
         this,
         global_barrier.then_some(WHY[usize::from(global_why.min(8))]),
@@ -2406,13 +4151,22 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         syncs,
         false,
         false,
+        frag_only && !global_barrier,
+        &[],
+        &[],
+        &[],
+        diag_tag,
     );
     0
 }
 
 /// What a barrier does to the recording: `global` (and why, for the log) when it may be about anything, else
 /// about the resources `touched`. `ends_pass`: the open pass ends whatever its targets are. `clears_wait`: a
-/// clear waiting for the next pass on one of `touched` goes on waiting.
+/// clear waiting for the next pass on one of `touched` goes on waiting (except any resource in `clear_flush`,
+/// which is transitioning out of render-target/depth-write access and must execute before this barrier).
+/// `frag_only`: under `WINMAC_METAL4_TBDR_OVERLAP=1`, emits `BARRIER_FRAG_WORD` so the next `K_PASS` waits at
+/// `MTLStageFragment` instead of `M4_RENDER_ALL`. `discards`: texture ranges discarded by this barrier.
+#[allow(clippy::too_many_arguments)]
 fn barrier_apply(
     this: This,
     global: Option<&'static str>,
@@ -2421,13 +4175,34 @@ fn barrier_apply(
     syncs: Vec<(Arc<MetalTexture>, bool)>,
     ends_pass: bool,
     clears_wait: bool,
+    frag_only: bool,
+    discards: &[DiscardRange],
+    uav_discards: &[DiscardRange],
+    clear_flush: &[This],
+    diag_tag: u64,
 ) {
     with_state(this, |r| {
         if let Some(why) = global {
             r.flush_pending_clears(why);
             r.end_pass();
+            r.last_pass_stores.clear();
         } else {
-            let hits_target = r.pass.is_some()
+            if !r.pending_clears.is_empty() {
+                if !clears_wait {
+                    for &res in touched {
+                        r.flush_clears_for(res);
+                    }
+                } else if crate::mac_switches::m4_defer_clears() {
+                    r.flush_clears_for_any(clear_flush);
+                } else {
+                    for &res in clear_flush {
+                        r.flush_clears_for(res);
+                    }
+                }
+            }
+            if ends_pass {
+                r.end_pass();
+            } else if r.pass.is_some()
                 && touched.iter().any(|&res| {
                     let direct = r.colors.iter().flatten().any(|c| c.resource == res)
                         || r.depth.is_some_and(|d| d.resource == res);
@@ -2444,22 +4219,35 @@ fn barrier_apply(
                         || r.depth.is_some_and(|d| {
                             crate::metal::texture::texture(d.resource).is_some_and(|t| t.handle == th)
                         })
-                });
-            if !clears_wait {
-                for &res in touched {
-                    r.flush_clears_for(res);
-                }
-            }
-            if hits_target || ends_pass {
+                })
+            {
                 r.end_pass();
             }
         }
+        if !discards.is_empty() {
+            for &d in discards {
+                r.note_discard(d);
+            }
+        }
         if need_barrier {
-            r.current.stream.barrier();
+            let emit_frag = frag_only && syncs.is_empty() && tbdr_overlap_opt();
+            if diag_tag != 0 {
+                r.current.stream.barrier_with_diag(emit_frag, diag_tag);
+            } else if emit_frag {
+                r.current.stream.barrier_frag_only();
+            } else {
+                r.current.stream.barrier();
+            }
+            if emit_frag {
+                note_tbdr_stat(2);
+            }
         }
         for (t, to_depth) in syncs {
             let side = if to_depth { crate::metal::texture::DEPTH } else { crate::metal::texture::TWIN };
             r.use_depth_twin(&t, side, !to_depth);
+        }
+        if !uav_discards.is_empty() {
+            r.handle_pengvin_uav_discards(uav_discards, true);
         }
     });
 }
@@ -2479,6 +4267,36 @@ fn barrier_groups_read() -> bool {
     *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_BARRIER_GROUPS"))
 }
 
+/// `WINMAC_METAL_ENHANCED_BARRIER_OPT=1` (off by default): reads `SyncBefore/After`, `AccessBefore/After` and `Flags`
+/// of the D3D12 enhanced barrier groups, and the flags of the console's pipeline syncs. The names and values are those of
+/// Microsoft's public Enhanced Barriers specification (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS, `d3d12.h`).
+///
+/// What it leaves out loses nothing:
+/// 1. Never a RAW, WAR, WAW, UAV or acceleration structure write, a `COMMON (0)` access, a `NO_ACCESS (0x8000_0000)`
+///    aliasing barrier with non-zero syncs, a split barrier (`0x8000_0000`), a `DISCARD` barrier with non-zero syncs, or
+///    a UAV transition of a depth twin.
+/// 2. A single record only when `SyncBefore == NONE (0)` or `SyncAfter == NONE (0)` (no execution dependency by the
+///    specification; aliasing barriers set both syncs) or when both `AccessBefore` and `AccessAfter` only read (`!= 0`,
+///    no write/COMMON/NO_ACCESS bits, no `DISCARD` flag).
+/// 3. When every record of a call is left out (and no depth twin needs a sync), so are `K_BARRIER`, `end_pass()` and
+///    `flush_pending_clears()`.
+/// 4. When the records left are strictly compute/copy `GROUP_BUFFER` barriers without a graphics sync stage, `K_BARRIER`
+///    is recorded without `ends_pass = true`.
+/// 5. Of the console's pipeline syncs only those without flags, or whose flags only renew caches (the title profile's
+///    `[console_sync]`).
+fn enhanced_barrier_opt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_ENHANCED_BARRIER_OPT");
+        if on {
+            tracing::info!(
+                "WINMAC_METAL_ENHANCED_BARRIER_OPT=1: filtering provably no-op D3D12 Enhanced Barriers and cache-only console syncs"
+            );
+        }
+        on
+    })
+}
+
 /// `D3D12_BARRIER_GROUP` as the title builds it.
 #[repr(C)]
 struct BarrierGroup {
@@ -2487,13 +4305,93 @@ struct BarrierGroup {
     records: *const u8,
 }
 const _: () = assert!(size_of::<BarrierGroup>() == 16);
+const GROUP_GLOBAL: u32 = 0;
 const GROUP_TEXTURE: u32 = 1;
 const GROUP_BUFFER: u32 = 2;
-/// A record's size and where its resource is: `D3D12_TEXTURE_BARRIER` (sync, access and layout before and
-/// after, the resource, the subresource range, the flags) and `D3D12_BUFFER_BARRIER` (sync and access before
-/// and after, the resource, offset, size).
+/// Record sizes and field offsets, as `d3d12.h` lays the structs out:
+/// - `D3D12_GLOBAL_BARRIER`  (16 B): SyncBefore(+0), SyncAfter(+4), AccessBefore(+8), AccessAfter(+12).
+/// - `D3D12_TEXTURE_BARRIER` (64 B): header(+0..16), LayoutBefore(+16), LayoutAfter(+20), pResource(+24), Subresources(+32..56), Flags(+56).
+/// - `D3D12_BUFFER_BARRIER`  (40 B): header(+0..16), pResource(+16), Offset(+24), Size(+32).
+const GLOBAL_RECORD_LEN: usize = 16;
 const TEXTURE_RECORD: (usize, usize) = (64, 24);
+const TEXTURE_FLAGS_OFFSET: usize = 56;
 const BUFFER_RECORD: (usize, usize) = (40, 16);
+/// `D3D12_BARRIER_SYNC` constants.
+const BARRIER_SYNC_NONE: u32 = 0;
+/// Any sync stage that can touch an open graphics render pass (plus `ALL` and `SPLIT`).
+const BARRIER_SYNC_GRAPHICS_OR_SPLIT: u32 = 0x1 // ALL
+    | 0x2 // DRAW
+    | 0x4 // INDEX_INPUT
+    | 0x8 // VERTEX_SHADING
+    | 0x10 // PIXEL_SHADING
+    | 0x20 // DEPTH_STENCIL
+    | 0x40 // RENDER_TARGET
+    | 0x1000 // ALL_SHADING
+    | 0x2000 // NON_PIXEL_SHADING
+    | 0x8000_0000; // SPLIT
+/// `D3D12_BARRIER_ACCESS` constants.
+const BARRIER_ACCESS_UAV: u32 = 0x10;
+/// Strictly read-only access bits (excludes `COMMON=0`, `NO_ACCESS=0x8000_0000`, and every write bit).
+const BARRIER_ACCESS_READ_ONLY: u32 = 0x1 // VERTEX_BUFFER
+    | 0x2 // CONSTANT_BUFFER
+    | 0x4 // INDEX_BUFFER
+    | 0x40 // DEPTH_STENCIL_READ
+    | 0x80 // SHADER_RESOURCE
+    | 0x200 // INDIRECT_ARGUMENT / PREDICATION
+    | 0x800 // COPY_SOURCE
+    | 0x2000 // RESOLVE_SOURCE
+    | 0x4000 // RAYTRACING_ACCELERATION_STRUCTURE_READ
+    | 0x1_0000; // SHADING_RATE_SOURCE
+/// `D3D12_TEXTURE_BARRIER_FLAG_DISCARD`.
+const TEXTURE_BARRIER_FLAG_DISCARD: u32 = 0x1;
+/// `D3D12_BARRIER_LAYOUT` constants.
+const BARRIER_LAYOUT_UNDEFINED: u32 = 0xffff_ffff;
+const BARRIER_LAYOUT_RENDER_TARGET: u32 = 2;
+const BARRIER_LAYOUT_DEPTH_STENCIL_WRITE: u32 = 4;
+/// `D3D12_BARRIER_ACCESS_RENDER_TARGET (0x8) | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE (0x20)`.
+const BARRIER_ACCESS_RT_OR_DSW: u32 = 0x8 | 0x20;
+/// `D3D12_BARRIER_ACCESS_NO_ACCESS`.
+const BARRIER_ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+/// `D3D12_BARRIER_SYNC` allowlist of post-geometry stages that NEVER read from a subsequent
+/// render pass's vertex/mesh/object/index/indirect (`TA`) stage. Any `SyncAfter` bit outside
+/// this allowlist (including `ALL`, `DRAW`, `INDEX_INPUT`, `VERTEX_SHADING`, `EXECUTE_INDIRECT`,
+/// `ALL_SHADING`, `NON_PIXEL_SHADING`, `PREDICATION`, `SPLIT`, or a bit the specification does not name)
+/// conservatively forces a full `M4_RENDER_ALL` barrier.
+const BARRIER_SYNC_FRAG_SAFE: u32 = 0x10 // PIXEL_SHADING
+    | 0x20 // DEPTH_STENCIL
+    | 0x40 // RENDER_TARGET
+    | 0x80 // COMPUTE_SHADING
+    | 0x100 // RAYTRACING
+    | 0x200 // COPY
+    | 0x400; // RESOLVE
+/// `D3D12_BARRIER_SYNC` bits that may synchronize an `ExecuteIndirect` argument read (`ALL`, `EXECUTE_INDIRECT`, `SPLIT`).
+const BARRIER_SYNC_INDIRECT_UNSAFE: u32 = 0x1 | 0x800 | 0x8000_0000;
+/// Strict `D3D12_BARRIER_ACCESS` allowlist: known non-indirect-argument access bits.
+/// Strictly excludes `COMMON (0)`, `INDIRECT_ARGUMENT / PREDICATION (0x200)`, and any undocumented bits.
+const BARRIER_ACCESS_NO_INDIRECT_SAFE: u32 = 0x1 // VERTEX_BUFFER
+    | 0x2 // CONSTANT_BUFFER
+    | 0x4 // INDEX_BUFFER
+    | 0x8 // RENDER_TARGET
+    | 0x10 // UNORDERED_ACCESS
+    | 0x20 // DEPTH_STENCIL_WRITE
+    | 0x40 // DEPTH_STENCIL_READ
+    | 0x80 // SHADER_RESOURCE
+    | 0x100 // STREAM_OUTPUT
+    | 0x400 // COPY_DEST
+    | 0x800 // COPY_SOURCE
+    | 0x1000 // RESOLVE_DEST
+    | 0x2000 // RESOLVE_SOURCE
+    | 0x4000 // RAYTRACING_ACCELERATION_STRUCTURE_READ
+    | 0x8000 // RAYTRACING_ACCELERATION_STRUCTURE_WRITE
+    | 0x1_0000 // SHADING_RATE_SOURCE
+    | 0x8000_0000; // NO_ACCESS
+
+const BAR_DIAG_ORIG_ENHANCED: u64 = 1;
+const BAR_DIAG_ORIG_ENH_UNREAD: u64 = 2;
+const BAR_DIAG_ORIG_LEGACY_RB: u64 = 3;
+const BAR_DIAG_ORIG_SYNC_TOP: u64 = 4;
+const BAR_DIAG_ORIG_SYNC_BOT: u64 = 5;
+const BAR_DIAG_ORIG_DEPTH_TWIN: u64 = 6;
 /// Groups and records a call is read up to (the title's batch holds 256 groups); more, and it is about
 /// everything.
 const GROUPS_READ: u32 = 256;
@@ -2501,6 +4399,517 @@ const RECORDS_READ: u32 = 4096;
 
 /// Barrier group calls, those read as about named resources only, and their texture and buffer records.
 static GROUP_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Enhanced barrier records left out, whole `Barrier()` calls left out, and console syncs left out.
+static ENHANCED_ELIDED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Pure predicate: whether a single D3D12 Enhanced Barrier record requires zero GPU barrier on Metal.
+#[inline]
+fn enhanced_record_is_noop(
+    sync_before: u32,
+    sync_after: u32,
+    access_before: u32,
+    access_after: u32,
+    tex_flags: u32,
+) -> bool {
+    // Enhanced Barriers specification: `SYNC_NONE` on either side means that nothing is waited for or
+    // nothing waits (e.g. a layout-only transition). Aliasing barriers always set both syncs, so they
+    // are never left out here.
+    if sync_before == BARRIER_SYNC_NONE || sync_after == BARRIER_SYNC_NONE {
+        return true;
+    }
+    if tex_flags & TEXTURE_BARRIER_FLAG_DISCARD != 0 {
+        return false;
+    }
+    let pure_read = |a: u32| a != 0 && (a & !BARRIER_ACCESS_READ_ONLY) == 0;
+    pure_read(access_before) && pure_read(access_after)
+}
+
+/// Decodes a `D3D12_BARRIER_SUBRESOURCE_RANGE` (24 bytes at offset 32 of `D3D12_TEXTURE_BARRIER`)
+/// into a conservative `DiscardRange`.
+fn discard_range_from_subresources(
+    resource: This,
+    index_or_first_mip: u32,
+    num_mips: u32,
+    first_slice: u32,
+    num_slices: u32,
+    first_plane: u32,
+    num_planes: u32,
+) -> Option<DiscardRange> {
+    let res = resource as usize;
+    if num_mips == 0 {
+        if index_or_first_mip == u32::MAX {
+            return Some(DiscardRange {
+                resource: res,
+                mip_start: 0,
+                mip_end: u16::MAX,
+                slice_start: 0,
+                slice_end: u16::MAX,
+                planes: 0b11,
+            });
+        }
+        let t = crate::metal::texture::texture(resource)?;
+        let mips = t.mips.max(1);
+        let layers = if t.kind == crate::metal::texture::kind::THREE { 1 } else { t.depth_or_layers.max(1) };
+        let plane_stride = mips.saturating_mul(layers).max(1);
+        let plane = index_or_first_mip / plane_stride;
+        let rem = index_or_first_mip % plane_stride;
+        let mip = u16::try_from(rem % mips).ok()?;
+        let slice = u16::try_from(rem / mips).ok()?;
+        let planes = match plane {
+            0 => 0b01,
+            1 => 0b10,
+            _ => return None,
+        };
+        return Some(DiscardRange {
+            resource: res,
+            mip_start: mip,
+            mip_end: mip.saturating_add(1),
+            slice_start: slice,
+            slice_end: slice.saturating_add(1),
+            planes,
+        });
+    }
+    let mip_start = u16::try_from(index_or_first_mip).ok()?;
+    let mip_end = index_or_first_mip.saturating_add(num_mips).min(u32::from(u16::MAX)) as u16;
+    let slice_start = u16::try_from(first_slice).ok()?;
+    let slice_end = if num_slices == 0 || num_slices == u32::MAX {
+        u16::MAX
+    } else {
+        first_slice.saturating_add(num_slices).min(u32::from(u16::MAX)) as u16
+    };
+    let np = if num_planes == 0 { 1 } else { num_planes.min(2) };
+    let mut planes = 0u8;
+    if first_plane == 0 {
+        planes |= 0b01;
+        if np >= 2 {
+            planes |= 0b10;
+        }
+    } else if first_plane == 1 {
+        planes |= 0b10;
+    }
+    if planes == 0 || mip_start >= mip_end || slice_start >= slice_end {
+        return None;
+    }
+    Some(DiscardRange { resource: res, mip_start, mip_end, slice_start, slice_end, planes })
+}
+
+/// Decodes a `D3D12_DISCARD_REGION` passed to `DiscardResource(resource, region)`.
+/// Rejects partial-rect discards (`NumRects != 0`) so untouched pixels are never lost.
+unsafe fn discard_range_from_region(resource: This, region: *const u32) -> Option<DiscardRange> {
+    let res = resource as usize;
+    if region.is_null() {
+        return Some(DiscardRange {
+            resource: res,
+            mip_start: 0,
+            mip_end: u16::MAX,
+            slice_start: 0,
+            slice_end: u16::MAX,
+            planes: 0b11,
+        });
+    }
+    #[repr(C)]
+    struct DiscardRegion {
+        num_rects: u32,
+        _pad: u32,
+        _rects: *const super::Rect,
+        first_subresource: u32,
+        num_subresources: u32,
+    }
+    // SAFETY: caller passed a valid `D3D12_DISCARD_REGION`.
+    let r = unsafe { region.cast::<DiscardRegion>().read_unaligned() };
+    if r.num_rects != 0 || r.num_subresources == 0 {
+        return None;
+    }
+    if r.num_subresources == 1 {
+        return discard_range_from_subresources(resource, r.first_subresource, 0, 0, 0, 0, 0);
+    }
+    let t = crate::metal::texture::texture(resource)?;
+    let mips = t.mips.max(1);
+    let layers = if t.kind == crate::metal::texture::kind::THREE { 1 } else { t.depth_or_layers.max(1) };
+    let plane_stride = mips.saturating_mul(layers).max(1);
+    let total_planes = if format::has_stencil(t.format) { 2 } else { 1 };
+    if r.first_subresource == 0 && r.num_subresources >= plane_stride.saturating_mul(total_planes) {
+        return Some(DiscardRange {
+            resource: res,
+            mip_start: 0,
+            mip_end: u16::MAX,
+            slice_start: 0,
+            slice_end: u16::MAX,
+            planes: 0b11,
+        });
+    }
+    if r.first_subresource == 0 && r.num_subresources == plane_stride {
+        return Some(DiscardRange {
+            resource: res,
+            mip_start: 0,
+            mip_end: u16::MAX,
+            slice_start: 0,
+            slice_end: u16::MAX,
+            planes: 0b01,
+        });
+    }
+    if total_planes == 2 && r.first_subresource == plane_stride && r.num_subresources == plane_stride {
+        return Some(DiscardRange {
+            resource: res,
+            mip_start: 0,
+            mip_end: u16::MAX,
+            slice_start: 0,
+            slice_end: u16::MAX,
+            planes: 0b10,
+        });
+    }
+    // Contiguous mip range inside a single slice & plane.
+    let plane = r.first_subresource / plane_stride;
+    let rem = r.first_subresource % plane_stride;
+    let slice = rem / mips;
+    let mip = rem % mips;
+    if plane < total_planes && mip.saturating_add(r.num_subresources) <= mips {
+        let mip_start = u16::try_from(mip).ok()?;
+        let mip_end = u16::try_from(mip + r.num_subresources).ok()?;
+        let s = u16::try_from(slice).ok()?;
+        return Some(DiscardRange {
+            resource: res,
+            mip_start,
+            mip_end,
+            slice_start: s,
+            slice_end: s.saturating_add(1),
+            planes: if plane == 0 { 0b01 } else { 0b10 },
+        });
+    }
+    None
+}
+
+struct EnhancedGroupPlan {
+    textures: Vec<This>,
+    records: [u64; 2],
+    need_barrier: bool,
+    global: Option<&'static str>,
+    ends_pass: bool,
+    elided_records: u64,
+    syncs: Vec<(Arc<MetalTexture>, bool)>,
+    frag_only: bool,
+    discards: Vec<DiscardRange>,
+    /// Separate pool-UAV discard list for `WINMAC_ALIAS_UAV_DISCARD_*` (never touches `TBDR_DISCARD_OPT`).
+    uav_discards: Vec<DiscardRange>,
+    /// Textures transitioning out of RT/DSW write access whose deferred `PendingClear` must flush
+    /// before this barrier executes so downstream bindless readers never race with a deferred clear.
+    clear_flush: Vec<This>,
+    /// True when any `D3D12_GLOBAL_BARRIER` (`GROUP_GLOBAL`) is present, requiring every parked
+    /// `PendingClear` to flush before the barrier so bindless readers/writers never race.
+    clear_flush_all: bool,
+    /// Optional 28-bit `K_BARRIER` diagnostic tag (`WINMAC_M4_CLAMP_HOIST_DIAG=1`; 0 when off).
+    diag_tag: u64,
+}
+
+/// Pure predicate: whether a `D3D12_TEXTURE_BARRIER` record requires flushing any deferred
+/// `PendingClear` on `resource` (or its alias-pool overlap) BEFORE the barrier executes.
+#[inline]
+fn barrier_flushes_pending_clear(
+    access_after: u32,
+    layout_before: u32,
+    layout_after: u32,
+    flags: u32,
+    defer_clears: bool,
+) -> bool {
+    if access_after != BARRIER_ACCESS_NO_ACCESS
+        && (access_after == 0 || (access_after & !BARRIER_ACCESS_RT_OR_DSW) != 0)
+    {
+        return true;
+    }
+    if !defer_clears {
+        return false;
+    }
+    if flags & TEXTURE_BARRIER_FLAG_DISCARD != 0 || layout_before == BARRIER_LAYOUT_UNDEFINED {
+        return true;
+    }
+    access_after == BARRIER_ACCESS_NO_ACCESS
+        && !matches!(
+            layout_after,
+            BARRIER_LAYOUT_RENDER_TARGET | BARRIER_LAYOUT_DEPTH_STENCIL_WRITE
+        )
+}
+
+/// Parses all `D3D12_BARRIER_GROUP` entries (Global, Texture, Buffer).
+/// - When `elide_noops` is true (`WINMAC_METAL_ENHANCED_BARRIER_OPT=1`), elides provably no-op
+///   `SYNC_NONE` and read-to-read records while keeping every active hazard and depth-twin sync.
+/// - When `elide_noops` is false (`WINMAC_TBDR_DISCARD_OPT=1` / `WINMAC_METAL4_TBDR_OVERLAP=1` /
+///   `WINMAC_M4_DEFER_CLEARS=1`), preserves every barrier conservatively while still tracking
+///   `frag_only`, `discards`, and scoped `PendingClear` survival.
+///
+/// # Safety
+/// Each group's `records` is null or points to `count` valid records of its declared kind.
+#[cfg_attr(not(test), allow(dead_code))]
+unsafe fn analyze_barrier_groups(
+    groups: &[BarrierGroup],
+    elide_noops: bool,
+    collect_discards: bool,
+) -> Result<EnhancedGroupPlan, &'static str> {
+    // SAFETY: forwarded directly from caller.
+    unsafe { analyze_barrier_groups_with(groups, elide_noops, collect_discards, false) }
+}
+
+/// Inner implementation of [`analyze_barrier_groups`] with explicit `defer_clears` hardening.
+///
+/// # Safety
+/// Each group's `records` is null or points to `count` valid records of its declared kind.
+#[cfg_attr(not(test), allow(dead_code))]
+unsafe fn analyze_barrier_groups_with(
+    groups: &[BarrierGroup],
+    elide_noops: bool,
+    collect_discards: bool,
+    defer_clears: bool,
+) -> Result<EnhancedGroupPlan, &'static str> {
+    // SAFETY: forwarded directly from caller.
+    unsafe { analyze_barrier_groups_diag(groups, elide_noops, collect_discards, defer_clears, false) }
+}
+
+/// Inner implementation with optional `WINMAC_M4_CLAMP_HOIST_DIAG=1` barrier tagging.
+///
+/// # Safety
+/// Each group's `records` is null or points to `count` valid records of its declared kind.
+#[cfg_attr(not(test), allow(dead_code))]
+unsafe fn analyze_barrier_groups_diag(
+    groups: &[BarrierGroup],
+    elide_noops: bool,
+    collect_discards: bool,
+    defer_clears: bool,
+    diag_on: bool,
+) -> Result<EnhancedGroupPlan, &'static str> {
+    // SAFETY: forwarded directly from caller.
+    unsafe { analyze_barrier_groups_full(groups, elide_noops, collect_discards, false, defer_clears, diag_on) }
+}
+
+/// Inner implementation with optional `WINMAC_M4_CLAMP_HOIST_DIAG=1` and separate `uav_discards`.
+///
+/// # Safety
+/// Each group's `records` is null or points to `count` valid records of its declared kind.
+unsafe fn analyze_barrier_groups_full(
+    groups: &[BarrierGroup],
+    elide_noops: bool,
+    collect_discards: bool,
+    collect_uav_discards: bool,
+    defer_clears: bool,
+    diag_on: bool,
+) -> Result<EnhancedGroupPlan, &'static str> {
+    let mut plan = EnhancedGroupPlan {
+        textures: Vec::new(),
+        records: [0; 2],
+        need_barrier: false,
+        global: None,
+        ends_pass: false,
+        elided_records: 0,
+        syncs: Vec::new(),
+        frag_only: true,
+        discards: Vec::new(),
+        uav_discards: Vec::new(),
+        clear_flush: Vec::new(),
+        clear_flush_all: false,
+        diag_tag: 0,
+    };
+    let mut sa_or = 0u32;
+    let mut has_sa0 = false;
+    let mut has_global = false;
+    let mut has_com_ind = false;
+    let mut has_dtwin = false;
+    let mut b35_cand = true;
+    let read_u32 = |base: *const u8, off: usize| -> u32 {
+        // SAFETY: caller validated record length covers `off + 4`.
+        unsafe { base.add(off).cast::<u32>().read_unaligned() }
+    };
+    for g in groups {
+        if g.count == 0 {
+            continue;
+        }
+        if g.records.is_null() || g.count > RECORDS_READ {
+            return Err("barrier group: not read");
+        }
+        match g.kind {
+            GROUP_GLOBAL => {
+                for i in 0..g.count as usize {
+                    // SAFETY: `g.count` records of `GLOBAL_RECORD_LEN` (16) bytes.
+                    let rec = unsafe { g.records.add(i * GLOBAL_RECORD_LEN) };
+                    let (sb, sa, ab, aa) = (read_u32(rec, 0), read_u32(rec, 4), read_u32(rec, 8), read_u32(rec, 12));
+                    if defer_clears {
+                        plan.clear_flush_all = true;
+                    }
+                    if !defer_clears && elide_noops && enhanced_record_is_noop(sb, sa, ab, aa, 0) {
+                        plan.elided_records += 1;
+                    } else {
+                        plan.need_barrier = true;
+                        plan.ends_pass = true;
+                        plan.clear_flush_all = true;
+                        if sa == 0 || (sa & !BARRIER_SYNC_FRAG_SAFE) != 0 {
+                            plan.frag_only = false;
+                        }
+                        if plan.global.is_none() {
+                            plan.global = Some("barrier group: global");
+                        }
+                        if diag_on {
+                            has_global = true;
+                            b35_cand = false;
+                            sa_or |= sa;
+                            if sa == 0 {
+                                has_sa0 = true;
+                            }
+                            if aa == 0 || (aa & !BARRIER_ACCESS_NO_INDIRECT_SAFE) != 0 {
+                                has_com_ind = true;
+                            }
+                        }
+                    }
+                }
+            }
+            GROUP_TEXTURE => {
+                plan.records[0] += u64::from(g.count);
+                for i in 0..g.count as usize {
+                    // SAFETY: `g.count` records of `TEXTURE_RECORD.0` (64) bytes.
+                    let rec = unsafe { g.records.add(i * TEXTURE_RECORD.0) };
+                    let (sb, sa, ab, aa) = (read_u32(rec, 0), read_u32(rec, 4), read_u32(rec, 8), read_u32(rec, 12));
+                    let layout_before = read_u32(rec, 16);
+                    let layout_after = read_u32(rec, 20);
+                    let flags = read_u32(rec, TEXTURE_FLAGS_OFFSET);
+                    // SAFETY: `pResource` lies at offset 24 inside `D3D12_TEXTURE_BARRIER`.
+                    let resource = unsafe { rec.add(TEXTURE_RECORD.1).cast::<This>().read_unaligned() };
+                    if resource.is_null() {
+                        return Err("barrier group: no resource");
+                    }
+                    if (collect_discards || collect_uav_discards)
+                        && (flags & TEXTURE_BARRIER_FLAG_DISCARD != 0 || layout_before == BARRIER_LAYOUT_UNDEFINED)
+                    {
+                        let (i0, nm, fs, ns, fp, np) = (
+                            read_u32(rec, 32),
+                            read_u32(rec, 36),
+                            read_u32(rec, 40),
+                            read_u32(rec, 44),
+                            read_u32(rec, 48),
+                            read_u32(rec, 52),
+                        );
+                        if let Some(range) = discard_range_from_subresources(resource, i0, nm, fs, ns, fp, np) {
+                            if collect_discards {
+                                plan.discards.push(range);
+                            }
+                            if collect_uav_discards {
+                                plan.uav_discards.push(range);
+                            }
+                        }
+                    }
+                    let before_uav = ab & BARRIER_ACCESS_UAV != 0;
+                    let after_uav = aa & BARRIER_ACCESS_UAV != 0;
+                    let mut depth_twin_sync = false;
+                    if before_uav != after_uav
+                        && resource_may_have_depth_twin(resource)
+                        && let Some(t) = crate::metal::texture::texture(resource)
+                        && format::has_depth(t.format)
+                        && t.twin_at_barrier(before_uav)
+                    {
+                        plan.syncs.push((t, before_uav && !after_uav));
+                        plan.global = Some("barrier: depth twin");
+                        plan.need_barrier = true;
+                        plan.ends_pass = true;
+                        plan.frag_only = false;
+                        depth_twin_sync = true;
+                    }
+                    if defer_clears
+                        && barrier_flushes_pending_clear(aa, layout_before, layout_after, flags, true)
+                        && !plan.clear_flush.contains(&resource)
+                    {
+                        plan.clear_flush.push(resource);
+                    }
+                    if elide_noops && !depth_twin_sync && enhanced_record_is_noop(sb, sa, ab, aa, flags) {
+                        plan.elided_records += 1;
+                        continue;
+                    }
+                    plan.need_barrier = true;
+                    plan.ends_pass = true;
+                    if sa == 0 || (sa & !BARRIER_SYNC_FRAG_SAFE) != 0 {
+                        plan.frag_only = false;
+                    }
+                    if diag_on {
+                        if depth_twin_sync {
+                            has_dtwin = true;
+                            b35_cand = false;
+                        }
+                        sa_or |= sa;
+                        if sa == 0 {
+                            has_sa0 = true;
+                            b35_cand = false;
+                        }
+                        if (sa & BARRIER_SYNC_INDIRECT_UNSAFE) != 0 {
+                            b35_cand = false;
+                        }
+                        if aa == 0 || (aa & !BARRIER_ACCESS_NO_INDIRECT_SAFE) != 0 {
+                            has_com_ind = true;
+                            b35_cand = false;
+                        }
+                    }
+                    // If `AccessAfter` leaves RT/DSW write access (e.g. SRV/UAV/COPY/DEPTH_READ/COMMON),
+                    // flush any deferred clear on `resource` BEFORE emitting this `K_BARRIER` so the
+                    // barrier strictly orders the clear ahead of downstream readers.
+                    if !defer_clears
+                        && barrier_flushes_pending_clear(aa, layout_before, layout_after, flags, false)
+                        && !plan.clear_flush.contains(&resource)
+                    {
+                        plan.clear_flush.push(resource);
+                    }
+                    // `barrier_apply` skips `touched` whenever `ends_pass && clears_wait`; only
+                    // allocate `plan.textures` when `elide_noops` is active (used by diagnostics/tests).
+                    if elide_noops && !plan.textures.contains(&resource) {
+                        plan.textures.push(resource);
+                    }
+                }
+            }
+            GROUP_BUFFER => {
+                plan.records[1] += u64::from(g.count);
+                for i in 0..g.count as usize {
+                    // SAFETY: `g.count` records of `BUFFER_RECORD.0` (40) bytes.
+                    let rec = unsafe { g.records.add(i * BUFFER_RECORD.0) };
+                    let (sb, sa, ab, aa) = (read_u32(rec, 0), read_u32(rec, 4), read_u32(rec, 8), read_u32(rec, 12));
+                    // SAFETY: `pResource` lies at offset 16 inside `D3D12_BUFFER_BARRIER`.
+                    let resource = unsafe { rec.add(BUFFER_RECORD.1).cast::<This>().read_unaligned() };
+                    if resource.is_null() {
+                        return Err("barrier group: no resource");
+                    }
+                    if elide_noops && enhanced_record_is_noop(sb, sa, ab, aa, 0) {
+                        plan.elided_records += 1;
+                        continue;
+                    }
+                    plan.need_barrier = true;
+                    if sa == 0 || (sa & !BARRIER_SYNC_FRAG_SAFE) != 0 {
+                        plan.frag_only = false;
+                    }
+                    if diag_on {
+                        sa_or |= sa;
+                        if sa == 0 {
+                            has_sa0 = true;
+                            b35_cand = false;
+                        }
+                        if (sa & BARRIER_SYNC_INDIRECT_UNSAFE) != 0 {
+                            b35_cand = false;
+                        }
+                        if aa == 0 || (aa & !BARRIER_ACCESS_NO_INDIRECT_SAFE) != 0 {
+                            has_com_ind = true;
+                            b35_cand = false;
+                        }
+                    }
+                    if !elide_noops || (sb | sa) & BARRIER_SYNC_GRAPHICS_OR_SPLIT != 0 {
+                        plan.ends_pass = true;
+                    }
+                }
+            }
+            _ => return Err("barrier group: unknown"),
+        }
+    }
+    if diag_on && plan.need_barrier {
+        let orig = if has_dtwin { BAR_DIAG_ORIG_DEPTH_TWIN } else { BAR_DIAG_ORIG_ENHANCED };
+        plan.diag_tag = orig
+            | (u64::from(has_sa0) << 3)
+            | (u64::from(b35_cand) << 4)
+            | (u64::from(has_com_ind) << 5)
+            | (u64::from(has_global) << 6)
+            | (u64::from(sa_or & 0x000F_FFFF) << 7)
+            | (u64::from((sa_or & 0xFFF0_0000) != 0) << 27);
+    }
+    Ok(plan)
+}
 
 /// Since the last call: barrier group calls, those read, and their texture and buffer records.
 pub(crate) fn barrier_group_counts() -> [u64; 4] {
@@ -2547,6 +4956,109 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
 
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     GROUP_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    let enhanced_on = enhanced_barrier_opt();
+    let discard_on = tbdr_discard_opt();
+    let uav_discard_on =
+        crate::mac_switches::alias_uav_discard_diag() || crate::mac_switches::alias_uav_discard_zero() != 0;
+    let overlap_on = tbdr_overlap_opt();
+    let defer_clears_on = crate::mac_switches::m4_defer_clears();
+    let diag_on = clamp_hoist_diag_on();
+    let unread_diag = if diag_on { BAR_DIAG_ORIG_ENH_UNREAD } else { 0 };
+    if enhanced_on || discard_on || uav_discard_on || overlap_on || defer_clears_on {
+        if count == 0 {
+            if enhanced_on {
+                ENHANCED_ELIDED[1].fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
+        if count > GROUPS_READ || groups.is_null() {
+            barrier_apply(this, Some("barrier group: not read"), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag);
+            return;
+        }
+        // SAFETY: the title passes `count` valid `D3D12_BARRIER_GROUP` entries.
+        let analyzed = unsafe {
+            analyze_barrier_groups_full(
+                std::slice::from_raw_parts(groups.cast::<BarrierGroup>(), count as usize),
+                enhanced_on,
+                discard_on,
+                uav_discard_on,
+                defer_clears_on,
+                diag_on,
+            )
+        };
+        match analyzed {
+            Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag),
+            Ok(plan) => {
+                GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+                GROUP_COUNTS[2].fetch_add(plan.records[0], Ordering::Relaxed);
+                GROUP_COUNTS[3].fetch_add(plan.records[1], Ordering::Relaxed);
+                if plan.elided_records != 0 {
+                    ENHANCED_ELIDED[0].fetch_add(plan.elided_records, Ordering::Relaxed);
+                }
+                if !plan.need_barrier && plan.syncs.is_empty() {
+                    if !plan.discards.is_empty()
+                        || !plan.uav_discards.is_empty()
+                        || !plan.clear_flush.is_empty()
+                        || plan.clear_flush_all
+                    {
+                        with_state(this, |r| {
+                            if !r.pending_clears.is_empty() && (plan.clear_flush_all || !plan.clear_flush.is_empty()) {
+                                let before = r.pending_clears.len();
+                                if plan.clear_flush_all {
+                                    r.flush_pending_clears("barrier group: global");
+                                } else if defer_clears_on {
+                                    r.flush_clears_for_any(&plan.clear_flush);
+                                } else {
+                                    for &res in &plan.clear_flush {
+                                        r.flush_clears_for(res);
+                                    }
+                                }
+                                if r.pending_clears.len() != before {
+                                    // Order any flushed standalone clear pass ahead of subsequent
+                                    // passes/dispatches (prevents TBDR_OVERLAP / TBDR_R2R race).
+                                    r.current.stream.barrier();
+                                }
+                            }
+                            for &d in &plan.discards {
+                                r.note_discard(d);
+                            }
+                            if !plan.uav_discards.is_empty() {
+                                r.handle_pengvin_uav_discards(&plan.uav_discards, true);
+                            }
+                        });
+                    }
+                    if enhanced_on {
+                        let calls_elided = ENHANCED_ELIDED[1].fetch_add(1, Ordering::Relaxed) + 1;
+                        if calls_elided == 1 || calls_elided == 1_000 || calls_elided == 50_000 {
+                            tracing::info!(
+                                calls_elided,
+                                records_elided = ENHANCED_ELIDED[0].load(Ordering::Relaxed),
+                                syncs_elided = ENHANCED_ELIDED[2].load(Ordering::Relaxed),
+                                "WINMAC_METAL_ENHANCED_BARRIER_OPT: elided no-op enhanced barriers"
+                            );
+                        }
+                    }
+                    return;
+                }
+                let global_why = plan.global.or_else(|| plan.clear_flush_all.then_some("barrier group: global"));
+                barrier_apply(
+                    this,
+                    global_why,
+                    plan.need_barrier,
+                    &plan.textures,
+                    plan.syncs,
+                    plan.ends_pass,
+                    true,
+                    plan.frag_only,
+                    &plan.discards,
+                    &plan.uav_discards,
+                    &plan.clear_flush,
+                    plan.diag_tag,
+                );
+            }
+        }
+        return;
+    }
     if !barrier_groups_read() || count == 0 || count > GROUPS_READ || groups.is_null() {
         barrier(this, 0, std::ptr::null());
         return;
@@ -2559,7 +5071,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         ))
     };
     match read {
-        Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false),
+        Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag),
         Ok((textures, records)) => {
             GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
             GROUP_COUNTS[2].fetch_add(records[0], Ordering::Relaxed);
@@ -2569,9 +5081,50 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             // is open while one waits (a clear ends it): whatever reads the target runs the clear first, a
             // pass that opens, a dispatch, a copy, the segment's end. A barrier reads nothing, so a clear of
             // a texture it names goes on waiting.
-            barrier_apply(this, None, true, &textures, Vec::new(), true, true);
+            barrier_apply(this, None, true, &textures, Vec::new(), true, true, false, &[], &[], &[], unread_diag);
         }
     }
+}
+
+/// `ID3D12GraphicsCommandList::DiscardResource(resource, region)` (slot 55, `0x1b8`):
+/// preserves `WINMAC_DEPTH_TOUCH_LOG=1` diagnostics and, under `WINMAC_TBDR_DISCARD_OPT=1`,
+/// feeds full-subresource discards into TBDR `MTLLoadActionDontCare` and retroactive
+/// `MTLStoreActionDontCare`. Independently supports `WINMAC_ALIAS_UAV_DISCARD_DIAG/ZERO`.
+extern "system" fn discard_resource(this: This, resource: This, region: *const u32) {
+    if crate::depth_touch::on() {
+        crate::depth_touch::discard(this, resource, region);
+    }
+    if crate::mac_switches::m4_defer_clears() && !resource.is_null() {
+        with_state(this, |r| {
+            r.flush_clears_for(resource);
+        });
+    }
+    let discard_on = tbdr_discard_opt();
+    let uav_discard_on =
+        crate::mac_switches::alias_uav_discard_diag() || crate::mac_switches::alias_uav_discard_zero() != 0;
+    if (!discard_on && !uav_discard_on) || resource.is_null() {
+        return;
+    }
+    // SAFETY: `region` is null or a valid `D3D12_DISCARD_REGION`.
+    let Some(range) = (unsafe { discard_range_from_region(resource, region) }) else {
+        return;
+    };
+    with_state(this, |r| {
+        if discard_on {
+            // If `resource` is bound in an open render pass, close that pass first so
+            // `note_discard` never alters an in-progress pass's store action prematurely.
+            if r.pass.is_some()
+                && (r.colors.iter().flatten().any(|c| c.resource == resource)
+                    || r.depth.is_some_and(|d| d.resource == resource))
+            {
+                r.end_pass();
+            }
+            r.note_discard(range);
+        }
+        if uav_discard_on {
+            r.handle_pengvin_uav_discards(&[range], false);
+        }
+    });
 }
 
 /// `WINMAC_METAL_INT_CLEARS=1`: a render target of an integer format is cleared with
@@ -2631,6 +5184,29 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
             // D3D saturates to all ones) is written as integers, the way a clear of rectangles is.
             let inexact = type_off != 0 && colour.iter().any(|c| !(c.abs() < 16_777_216.0));
             let whole = [super::Rect { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }];
+            if full_clear && !r.pending_uav_discards.is_empty() {
+                r.note_uav_discard_cleared(
+                    record.resource as usize,
+                    t.handle,
+                    1u8.checked_shl(u32::from(a.level)).unwrap_or(0),
+                );
+            }
+            if tbdr_discard_opt() {
+                r.invalidate_discard_subresource(record.resource as usize, t.handle, a.level, first, slice_count, 0b01);
+                if full_clear {
+                    r.try_store_dont_care_range(
+                        DiscardRange {
+                            resource: record.resource as usize,
+                            mip_start: a.level,
+                            mip_end: a.level.saturating_add(1),
+                            slice_start: first,
+                            slice_end: u32::from(first).saturating_add(slice_count.max(1)).min(u32::from(u16::MAX)) as u16,
+                            planes: 0b01,
+                        },
+                        t.handle,
+                    );
+                }
+            }
             if (!full_clear || inexact) && format::shader_writable(view_format) && t.usage & 2 != 0 {
                 let rects: &[super::Rect] = if full_clear { &whole } else { rects };
                 r.flush_clears_for(record.resource);
@@ -2705,17 +5281,38 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
     with_state(this, |r| {
         r.end_pass();
         if let Some((a, t, size, slice_count, view_format)) = attachment(&record, true) {
-            if !rects.is_empty()
-                && !(rects.len() == 1
+            let full_clear = rects.is_empty()
+                || (rects.len() == 1
                     && rects[0].left <= 0
                     && rects[0].top <= 0
                     && rects[0].right >= size.0 as i32
-                    && rects[0].bottom >= size.1 as i32)
-            {
+                    && rects[0].bottom >= size.1 as i32);
+            if !full_clear {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| tracing::warn!(count = rects.len(), ?size, "metal: partial-rect clear_dsv cleared whole target"));
             }
-            r.use_depth_twin(&t, crate::metal::texture::DEPTH, true);
+            if tbdr_discard_opt() {
+                let clear_planes = (flags & 3) as u8;
+                if clear_planes != 0 {
+                    r.invalidate_discard_subresource(record.resource as usize, t.handle, a.level, a.slice, slice_count, clear_planes);
+                    if full_clear {
+                        r.try_store_dont_care_range(
+                            DiscardRange {
+                                resource: record.resource as usize,
+                                mip_start: a.level,
+                                mip_end: a.level.saturating_add(1),
+                                slice_start: a.slice,
+                                slice_end: u32::from(a.slice).saturating_add(slice_count.max(1)).min(u32::from(u16::MAX)) as u16,
+                                planes: clear_planes,
+                            },
+                            t.handle,
+                        );
+                    }
+                }
+            }
+            if !crate::mac_switches::m4_defer_clears() {
+                r.use_depth_twin(&t, crate::metal::texture::DEPTH, true);
+            }
             // Merge with an existing pending clear on the exact same DSV subresource
             // (e.g. separate depth clear followed by stencil clear).
             if let Some(prev) = r.pending_clears.iter_mut().find(|c| {
@@ -2768,6 +5365,12 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
             return;
         }
         r.end_pass();
+        if crate::mac_switches::drain_scope_diag() {
+            r.drain_scope_state = 3;
+        }
+        // Raw VA memory copies can read or overwrite backing storage of recently-rendered targets.
+        r.last_pass_stores.clear();
+        r.discarded_targets.clear();
         // Metal blit encoders execute copies strictly in order and automatically
         // synchronize via the bridge fence when switching to/from compute or render
         // encoders, so consecutive buffer copies coalesce into one blit encoder.
@@ -2775,6 +5378,9 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
         r.current.stream.fix_place(0, 1, src, bytes);
         r.current.stream.fix_place(2, 3, dst, bytes);
         r.current.gpu_writes.push((dst as usize, bytes as usize));
+        if bytes <= 8 && crate::metal::recovery::on() {
+            r.current.small_copies.extend(crate::metal::recovery::Small::of(dst, src, bytes));
+        }
     });
 }
 
@@ -2829,6 +5435,20 @@ impl Recording {
                 None => return why(3, "count outside wrap"),
             },
         };
+        if crate::metal::memory::dual_va_diag_on() {
+            let prog = || {
+                crate::pipeline::metal_pipeline(self.pipeline as This)
+                    .map_or(self.pipeline as u64, |p| p.handle)
+            };
+            if records_va != 0 && crate::metal::memory::has_owned_span(records_va, len) {
+                crate::metal::memory::note_dual_va_hit(3, prog(), records_va, len);
+            }
+            if let Some(va) = count_va
+                && crate::metal::memory::has_owned_span(va, 4)
+            {
+                crate::metal::memory::note_dual_va_hit(0, prog(), va, 4);
+            }
+        }
         // Resolved again at submission: the records (operands 1 and 2) and
         // the count (5 and 6).
         let fix_indirect = |s: &mut crate::metal::Stream| {
@@ -2845,8 +5465,16 @@ impl Recording {
             let Some(p) = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| p.compute) else {
                 return true;
             };
-            self.flush_pending_clears("indirect");
+            let defer_clears = crate::mac_switches::m4_defer_clears();
+            if !defer_clears {
+                self.flush_pending_clears("indirect");
+            } else if !self.pending_clears.is_empty() {
+                note_defer_clear_stat(0, self.pending_clears.len() as u64);
+            }
             self.end_pass();
+            // Bindless indirect compute shaders can read or UAV-write any texture.
+            self.last_pass_stores.clear();
+            self.discarded_targets.clear();
             // Group counts come from the records: user data reads 0, every lane.
             self.thread_counts = [0; 3];
             self.pending_twin_uses.clear();
@@ -2858,18 +5486,96 @@ impl Recording {
                 self.arg_fixes = arg_fixes;
                 return true;
             }
-            self.apply_pending_twin_uses();
-            if let Some(wait) = drain_before(self.pipeline as This) {
-                self.current.stream.drain(wait);
+            if defer_clears {
+                self.flush_clears_for_pending_twins();
             }
-            let what = Indirect::Dispatch { pipeline: p.handle, threads: p.threads, heaps, arguments: &arguments };
+            self.apply_pending_twin_uses();
+            let drained = if let Some(wait) = drain_before(self.pipeline as This) {
+                if crate::mac_switches::drain_scope_diag() {
+                    if wait {
+                        DRAIN_SCOPE_STATS[5].fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let idx = match self.drain_scope_state {
+                            0 => 0,
+                            1 => {
+                                if drain_va_ranges_overlap(self.last_4fb4_indirect, (records_va, len, count_va)) {
+                                    2
+                                } else {
+                                    1
+                                }
+                            }
+                            2 => 3,
+                            _ => 4,
+                        };
+                        DRAIN_SCOPE_STATS[idx].fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.drain_scope_state = 1;
+                    self.last_4fb4_indirect = (records_va, len, count_va);
+                }
+                self.current.stream.drain(wait);
+                true
+            } else {
+                false
+            };
+            if !drained && crate::mac_switches::drain_scope_diag() {
+                self.drain_scope_state = 3;
+            }
+            let mut threads = p.threads;
+            if !p.ordered_cs
+                && crate::mac_switches::early_compute_opt() >= 1
+                && crate::mac_switches::ind_compute_opt()
+                && p.mid_no_auto_tier == 3
+            {
+                static IND_TAGGED: AtomicU64 = AtomicU64::new(0);
+                let n = IND_TAGGED.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n == 200 || n == 5_000 {
+                    tracing::info!(
+                        tagged = n,
+                        "WINMAC_M4_IND_COMPUTE_OPT: indirect-compute no-auto-barrier dispatch stats"
+                    );
+                }
+                threads[2] |= crate::metal::stream::Stream::DISPATCH_NO_AUTO_BARRIER;
+            }
+            let what = Indirect::Dispatch { pipeline: p.handle, threads, heaps, arguments: &arguments };
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);
             self.current.stream.fix_bytes(&arg_fixes);
+            if p.ordered_cs {
+                self.current.stream.barrier();
+            }
             self.arg_buf = arguments;
             self.arg_fixes = arg_fixes;
             self.ambient(p);
             self.alpha_light(p);
+            return true;
+        }
+        // Direct 1-stage VS+PS RECTANGLE_LIST indirect draws (`WINMAC_RECT_DIRECT_VS=1`, R14):
+        // bypasses Object+Mesh geometry-shader emulation; bridge clamps vertexCount/first
+        // via `(v / 3) * 6` and dispatches hardware `drawPrimitives:MTLPrimitiveTypeTriangle`.
+        if kind == 0
+            && self.topology == RECTANGLE_LIST
+            && crate::pipeline::metal_pipeline(self.pipeline as This).is_some_and(|p| p.rect_direct_vs)
+        {
+            let Some(_p) = self.bind_draw() else { return true };
+            self.current.stream.indirect(
+                Indirect::RectDirectDraw { primitive: 3 },
+                at,
+                stride,
+                max,
+                counted,
+                widest,
+            );
+            fix_indirect(&mut self.current.stream);
+            return true;
+        }
+        if kind == 1
+            && self.topology == RECTANGLE_LIST
+            && crate::pipeline::metal_pipeline(self.pipeline as This).is_some_and(|p| p.rect_direct_vs)
+        {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("WINMAC_RECT_DIRECT_VS: unexpected indirect indexed draw on direct rect-VS pipeline; skipping");
+            }
             return true;
         }
         // Indirect RECTANGLE_LIST draws (indexed or non-indexed) with a vertex input layout:
@@ -2993,23 +5699,35 @@ impl Recording {
             (3, _, _, _) if p.mesh => Indirect::Mesh { threads: p.threads },
             _ => return why(7, "topology or non-mesh mismatch"),
         };
-        self.current.stream.indirect(what, at, stride, max, counted, widest);
-        fix_indirect(&mut self.current.stream);
-        // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
-        if let Some((_, _, _, _, va, len)) = index {
-            if geometry.is_some() {
-                self.current.stream.fix_gpu(12, va, len);
-            } else {
-                self.current.stream.fix_place(10, 11, va, len);
+        let emit = |s: &mut crate::metal::Stream| {
+            s.indirect(what, at, stride, max, counted, widest);
+            fix_indirect(s);
+            // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
+            if let Some((_, _, _, _, va, len)) = index {
+                if geometry.is_some() {
+                    s.fix_gpu(12, va, len);
+                } else {
+                    s.fix_place(10, 11, va, len);
+                }
             }
+        };
+        emit(&mut self.current.stream);
+        if geometry.is_none() {
+            self.capture_wire(p, &emit);
         }
         true
     }
 }
 
 extern "system" fn execute_indirect(this: This, signature: This, max: u32, records: This, offset: u64, count: This, count_offset: u64) {
-    super::count_draw();
+    let local = super::local_draw_counts_on();
+    if !local {
+        super::count_draw();
+    }
     with(this, |r| {
+        if local {
+            r.draws += 1;
+        }
         let _ = r.indirect(signature, max, records, offset, count, count_offset);
     });
 }
@@ -3091,6 +5809,16 @@ fn footprint_span(f: &crate::resource::PlacedFootprint, at: [u32; 3], size: [u32
     Some((offset, bytes, pitch, image))
 }
 
+/// Whether Metal 4 texture-blit bookend `s.barrier()` calls may be omitted so
+/// `submit_metal4_impl`'s subresource `m4_blit_need_bar` overlaps consecutive
+/// disjoint `CopyTextureRegion(X)` / `CopyResource(X)` blits (`WINMAC_M4_TEX_BLIT_OV=1`).
+/// Strictly gated on `WINMAC_METAL4=1` so Metal 3 stays 100% unchanged.
+#[inline]
+fn m4_omit_tex_copy_bookends() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::mac_switches::m4_tex_blit_ov() && crate::switch::on("WINMAC_METAL4"))
+}
+
 impl Recording {
     /// Brings copy source `t` up to date with what the title wrote into its
     /// memory, as before a draw reads it (bypassing the once-per-frame check
@@ -3120,6 +5848,8 @@ impl Recording {
     ) -> bool {
         self.flush_clears_for(src.resource);
         self.flush_clears_for(dst.resource);
+        self.last_pass_stores.clear();
+        self.invalidate_discard_resource(dst.resource);
         const FOOTPRINT: u32 = 1;
         let plain = |t: &MetalTexture| !format::has_depth(t.format) && !format::has_stencil(t.format);
         match (src.kind == FOOTPRINT, dst.kind == FOOTPRINT) {
@@ -3250,15 +5980,24 @@ impl Recording {
                 self.fresh(&from);
                 self.use_depth_twin(&from, crate::metal::texture::DEPTH, false);
                 self.use_depth_twin(&to, crate::metal::texture::DEPTH, true);
+                let omit = m4_omit_tex_copy_bookends();
+                let do_bracket = bracket && !omit;
                 let s = &mut self.current.stream;
-                if bracket {
+                if do_bracket {
                     s.barrier();
                 }
                 s.copy_texture((source, level, slice), origin, size, (to.handle, to_level, to_slice), at);
-                if bracket {
+                if do_bracket {
                     s.barrier();
                 }
                 to.gpu_wrote();
+                if !self.pending_uav_discards.is_empty() {
+                    self.note_uav_discard_cleared(
+                        dst.resource as usize,
+                        to.handle,
+                        1u8.checked_shl(to_level).unwrap_or(0),
+                    );
+                }
                 self.current.keep.extend([from, to]);
                 self.note_texback(dst.resource);
                 true
@@ -3276,24 +6015,33 @@ impl Recording {
                 if !plain(&to) {
                     return false;
                 }
+                let omit = m4_omit_tex_copy_bookends();
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
                     self.end_pass();
                     let s = &mut self.current.stream;
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     s.upload(place.handle, place.offset, pitch, image, to.handle, level, slice, at, size);
                     s.fix_place(0, 1, base as u64 + offset, bytes);
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                 } else {
                     let alloc = (bytes as usize).next_multiple_of(65536);
-                    let Some(buf) = crate::metal::metal().and_then(|m| m.new_buffer(alloc)) else {
+                    let Some(buf) = crate::metal::metal().and_then(|m| m.new_buffer_unzeroed(alloc)) else {
                         return false;
                     };
                     self.end_pass();
                     let s = &mut self.current.stream;
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     s.upload(buf.handle, 0, pitch, image, to.handle, level, slice, at, size);
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     self.current.buffer_uploads.push(BufferUpload {
                         src_va: base as u64 + offset,
                         dst_ptr: buf.cpu as *mut u8,
@@ -3302,6 +6050,13 @@ impl Recording {
                     });
                 }
                 to.gpu_wrote();
+                if !self.pending_uav_discards.is_empty() {
+                    self.note_uav_discard_cleared(
+                        dst.resource as usize,
+                        to.handle,
+                        1u8.checked_shl(level).unwrap_or(0),
+                    );
+                }
                 self.current.keep.push(to);
                 true
             }
@@ -3318,33 +6073,45 @@ impl Recording {
                 if !plain(&from) {
                     return false;
                 }
+                let omit = m4_omit_tex_copy_bookends();
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
                     self.end_pass();
                     self.fresh(&from);
                     let s = &mut self.current.stream;
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     s.download(from.handle, level, slice, origin, size, place.handle, place.offset, pitch, image);
                     s.fix_place(9, 10, base as u64 + offset, bytes);
                     self.current.gpu_writes.push(((base as u64 + offset) as usize, bytes as usize));
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                 } else {
                     let alloc = (bytes as usize).next_multiple_of(65536);
-                    let Some(buf) = crate::metal::metal().and_then(|m| m.new_buffer(alloc)) else {
+                    let Some(buf) = crate::metal::metal().and_then(|m| m.new_buffer_unzeroed(alloc)) else {
                         return false;
                     };
                     self.end_pass();
                     self.fresh(&from);
                     let s = &mut self.current.stream;
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     s.download(from.handle, level, slice, origin, size, buf.handle, 0, pitch, image);
-                    s.barrier();
+                    if !omit {
+                        s.barrier();
+                    }
                     self.current.buffer_downloads.push(BufferDownload {
                         dst_va: base as u64 + offset,
                         src_ptr: buf.cpu as *const u8,
                         len: bytes as usize,
                         handle: buf.handle,
                     });
+                }
+                if crate::mac_switches::drain_scope_diag() {
+                    self.drain_scope_state = 3;
                 }
                 self.current.keep.push(from);
                 true
@@ -3367,8 +6134,16 @@ impl Recording {
         };
         self.flush_clears_for(src);
         self.flush_clears_for(dst);
+        self.last_pass_stores.clear();
+        self.invalidate_discard_resource(dst);
+        if !self.pending_uav_discards.is_empty() {
+            self.note_uav_discard_cleared(dst as usize, to.handle, u8::MAX);
+        }
+        let omit = m4_omit_tex_copy_bookends();
         self.end_pass();
-        self.current.stream.barrier();
+        if !omit {
+            self.current.stream.barrier();
+        }
         let mut all = true;
         for slice in 0..layers {
             for level in 0..mips {
@@ -3376,7 +6151,9 @@ impl Recording {
                 all &= self.copy_region_inner(&location(dst, d), [0; 3], &location(src, s), None, false);
             }
         }
-        self.current.stream.barrier();
+        if !omit {
+            self.current.stream.barrier();
+        }
         all
     }
 }
@@ -3536,6 +6313,9 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
                 }
             }
             r.current.gpu_writes.push((va as usize, avail as usize));
+            if crate::mac_switches::drain_scope_diag() {
+                r.drain_scope_state = 3;
+            }
             return;
         }
         let Some((resource, desc)) = tex_target else { return };
@@ -3546,6 +6326,8 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         let Some(t) = t else { return };
         r.flush_clears_for(resource);
         r.end_pass();
+        r.last_pass_stores.clear();
+        r.invalidate_discard_handle(resource as usize, t.handle);
         crate::metal::texture::note_unordered(&t);
         r.note_texback(resource);
         let all = |n: u32, of: u32| if n == u32::MAX || n == 0 { of } else { n };
@@ -3567,8 +6349,14 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         };
         let pc = if dxgi == 0 { 0 } else { crate::resource::pc_format(dxgi) };
         let (dst_tex, view_format, int_kind) = if format::has_depth(t.format) || format::has_stencil(t.format) {
+            if rects.is_empty() && r.clear_without_twin(resource, &t, plane, (level, first_slice, slice_count), vals[0], float) {
+                return;
+            }
             let Some(twin) = t.depth_twin() else { return };
             let Some(pt) = twin.planes.get(plane) else { return };
+            if crate::mac_switches::depth_twin_diag() {
+                crate::metal::texture::note_depth_twin_diag(&t, 1);
+            }
             r.use_depth_twin(&t, crate::metal::texture::TWIN, true);
             let vf = if plane == 1 {
                 format::mtl::R8_UINT
@@ -3639,6 +6427,13 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
             )
         });
         if rects.is_empty() {
+            if !r.pending_uav_discards.is_empty() {
+                r.note_uav_discard_cleared(
+                    resource as usize,
+                    t.handle,
+                    1u8.checked_shl(level).unwrap_or(0),
+                );
+            }
             r.current.stream.clear_uav(
                 base + type_off,
                 v.handle,
@@ -3668,6 +6463,9 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         r.current.keep.push(dst_tex);
         if !Arc::ptr_eq(&t, r.current.keep.last().unwrap()) {
             r.current.keep.push(t);
+        }
+        if crate::mac_switches::drain_scope_diag() {
+            r.drain_scope_state = 3;
         }
     });
 }
@@ -3713,16 +6511,50 @@ fn wait(this: This, wait: ValueWait) {
     });
 }
 
-extern "system" fn sync(this: This, _flags: u32, _control: u32, _address: u64, _size: u64) {
+extern "system" fn sync_top(this: This, flags: u32, _control: u32, _address: u64, _size: u64) {
+    static SYNCS_TOP: AtomicU64 = AtomicU64::new(0);
+    let n = SYNCS_TOP.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || n == 100 || n == 10_000 {
+        tracing::info!(n, flags = format_args!("{flags:#x}"), "metal: console top-of-pipe sync recorded");
+    }
+    if rage_sync_clear_opt() && crate::title_programs::lists().sync_top_is_noop(flags) {
+        RAGE_OPT_STATS[2].fetch_add(1, Ordering::Relaxed);
+        ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if enhanced_barrier_opt() && crate::title_programs::lists().sync_is_noop(flags) {
+        ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    with_state(this, |r| {
+        r.flush_pending_clears("sync_top");
+        r.end_pass();
+        if clamp_hoist_diag_on() {
+            r.current.stream.barrier_with_diag(false, BAR_DIAG_ORIG_SYNC_TOP);
+        } else {
+            r.current.stream.barrier();
+        }
+    });
+}
+
+extern "system" fn sync(this: This, flags: u32, _control: u32, _address: u64, _size: u64) {
     static SYNCS: AtomicU64 = AtomicU64::new(0);
     let n = SYNCS.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 1 || n == 100 || n == 10_000 {
-        tracing::info!(n, "metal: console pipeline sync recorded");
+        tracing::info!(n, flags = format_args!("{flags:#x}"), "metal: console pipeline sync recorded");
+    }
+    if enhanced_barrier_opt() && crate::title_programs::lists().sync_is_noop(flags) {
+        ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        return;
     }
     with_state(this, |r| {
         r.flush_pending_clears("sync");
         r.end_pass();
-        r.current.stream.barrier();
+        if clamp_hoist_diag_on() {
+            r.current.stream.barrier_with_diag(false, BAR_DIAG_ORIG_SYNC_BOT);
+        } else {
+            r.current.stream.barrier();
+        }
     });
 }
 
@@ -3752,7 +6584,7 @@ extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u
 
 /// The Metal method table: [`super::list_table`]'s, with these in their slots.
 pub(super) const fn table(newer: bool) -> [*const (); 160] {
-    const METHODS: [(usize, *const ()); 44] = [
+    const METHODS: [(usize, *const ()); 46] = [
         (9, close as *const ()),
         (10, reset as *const ()),
         (12, draw as *const ()),
@@ -3790,8 +6622,10 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (52, clear_rtv as *const ()),
         (53, clear_unordered_uint as *const ()),
         (54, clear_unordered_float as *const ()),
+        (55, discard_resource as *const ()),
         (59, execute_indirect as *const ()),
         (60, copy_memory as *const ()),
+        (68, depth_bounds_metal as *const ()),
         (69, write32 as *const ()),
         (70, write64 as *const ()),
         (71, wait32 as *const ()),
@@ -3803,7 +6637,7 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (84, copy_resource_x as *const ()),
         (98, dispatch_mesh_x as *const ()),
         (127, dispatch_mesh as *const ()),
-        (129, sync as *const ()),
+        (129, sync_top as *const ()),
         (130, sync as *const ()),
         (137, reset_x as *const ()),
         (146, barrier_groups as *const ()),
@@ -3827,7 +6661,24 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
 mod tests {
     use super::*;
     use super::super::CopyLocation;
-    use crate::resource::{PlacedFootprint, buffer_bytes, test_buffer, test_texture, texture_memory};
+    use crate::resource::{PlacedFootprint, buffer_bytes, test_buffer, test_texture, test_texture_for, texture_memory};
+
+    /// `WINMAC_STREAM_ROOM`: a reset list's next recording starts with the room given to it; without the switch with none.
+    #[test]
+    fn a_reset_list_keeps_its_room() {
+        use crate::metal::stream::room::{Room, tests::{places, record}};
+        let mut r = Recording::default();
+        record(&mut r.current.stream, 40, 64);
+        let used = r.current.stream.room();
+        r.close();
+        assert_eq!((r.done.len(), r.room), (1, [Room::default(); 2]));
+        r.room[1] = used;
+        r.again(7);
+        assert_eq!((r.pipeline, r.done.len(), r.room), (7, 0, [used; 2]));
+        let at = places(&r.current.stream);
+        record(&mut r.current.stream, 40, 64);
+        assert_eq!((places(&r.current.stream), r.current.stream.room()), (at, used));
+    }
 
     #[test]
     fn stage_constants_keep_offsets_and_clear_reused_words() {
@@ -3890,6 +6741,404 @@ mod tests {
         let unread = [BarrierGroup { kind: GROUP_BUFFER, count: 1, records: std::ptr::null() }];
         // SAFETY: as above.
         assert!(unsafe { group_textures(&unread) }.is_err());
+    }
+
+    #[test]
+    fn enhanced_barrier_filter_elides_only_provably_noop_sync_and_read_transitions() {
+        const SYNC_CS: u32 = 0x80;
+        const SYNC_RT: u32 = 0x40;
+        const SYNC_COPY: u32 = 0x200;
+        const SYNC_SPLIT: u32 = 0x8000_0000;
+        const ACC_COMMON: u32 = 0;
+        const ACC_RT: u32 = 0x8;
+        const ACC_UAV: u32 = 0x10;
+        const ACC_DSW: u32 = 0x20;
+        const ACC_DSR: u32 = 0x40;
+        const ACC_SRV: u32 = 0x80;
+        const ACC_INDIRECT: u32 = 0x200;
+        const ACC_COPY_DST: u32 = 0x400;
+        const ACC_COPY_SRC: u32 = 0x800;
+        const ACC_AS_READ: u32 = 0x4000;
+        const ACC_AS_WRITE: u32 = 0x8000;
+        const ACC_NO_ACCESS: u32 = 0x8000_0000;
+
+        // 1. Provably no-op barriers (zero execution dependency or pure read-to-read).
+        assert!(enhanced_record_is_noop(0, SYNC_RT, ACC_NO_ACCESS, ACC_RT, 0));
+        assert!(enhanced_record_is_noop(SYNC_RT, 0, ACC_RT, ACC_NO_ACCESS, 0));
+        assert!(enhanced_record_is_noop(0, 0, ACC_COMMON, ACC_COMMON, TEXTURE_BARRIER_FLAG_DISCARD));
+        assert!(enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_SRV, ACC_SRV, 0));
+        assert!(enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_DSR, ACC_SRV, 0));
+        assert!(enhanced_record_is_noop(SYNC_COPY, SYNC_CS, ACC_COPY_SRC, ACC_INDIRECT | ACC_SRV, 0));
+        assert!(enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_AS_READ, ACC_SRV, 0));
+
+        // 2. Active hazards that MUST NEVER be elided.
+        assert!(!enhanced_record_is_noop(SYNC_RT, SYNC_CS, ACC_RT, ACC_SRV, 0), "RAW RT->SRV");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_SRV, ACC_UAV, 0), "WAR SRV->UAV");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_UAV, ACC_UAV, 0), "WAW UAV->UAV");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_UAV, ACC_SRV, 0), "RAW UAV->SRV");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_DSW, ACC_DSR, 0), "RAW DSW->DSR");
+        assert!(!enhanced_record_is_noop(SYNC_COPY, SYNC_CS, ACC_COPY_DST, ACC_SRV, 0), "RAW CopyDst->SRV");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_AS_WRITE, ACC_AS_READ, 0), "RAW RT AS");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_COMMON, ACC_SRV, 0), "COMMON before");
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_CS, ACC_SRV, ACC_COMMON, 0), "COMMON after");
+        // Enhanced aliasing barrier: both syncs non-zero, NO_ACCESS before!
+        assert!(
+            !enhanced_record_is_noop(SYNC_RT, SYNC_COPY, ACC_NO_ACCESS, ACC_COPY_SRC, 0),
+            "Aliasing barrier must NEVER be elided"
+        );
+        // Split barrier with write hazard.
+        assert!(!enhanced_record_is_noop(SYNC_CS, SYNC_SPLIT, ACC_UAV, ACC_SRV, 0), "Split UAV->SRV");
+        // Discard barrier with non-zero syncs.
+        assert!(
+            !enhanced_record_is_noop(SYNC_CS, SYNC_RT, ACC_SRV, ACC_SRV, TEXTURE_BARRIER_FLAG_DISCARD),
+            "DISCARD with non-zero syncs kept conservatively"
+        );
+    }
+
+    #[test]
+    fn enhanced_barrier_groups_collapse_noop_batches_and_preserve_active_hazards() {
+        fn global_rec(sb: u32, sa: u32, ab: u32, aa: u32) -> [u8; 16] {
+            let mut r = [0u8; 16];
+            r[0..4].copy_from_slice(&sb.to_le_bytes());
+            r[4..8].copy_from_slice(&sa.to_le_bytes());
+            r[8..12].copy_from_slice(&ab.to_le_bytes());
+            r[12..16].copy_from_slice(&aa.to_le_bytes());
+            r
+        }
+        fn tex_rec(sb: u32, sa: u32, ab: u32, aa: u32, res: usize, flags: u32) -> [u8; 64] {
+            let mut r = [0u8; 64];
+            r[0..4].copy_from_slice(&sb.to_le_bytes());
+            r[4..8].copy_from_slice(&sa.to_le_bytes());
+            r[8..12].copy_from_slice(&ab.to_le_bytes());
+            r[12..16].copy_from_slice(&aa.to_le_bytes());
+            r[24..32].copy_from_slice(&res.to_le_bytes());
+            r[56..60].copy_from_slice(&flags.to_le_bytes());
+            r
+        }
+        fn buf_rec(sb: u32, sa: u32, ab: u32, aa: u32, res: usize) -> [u8; 40] {
+            let mut r = [0u8; 40];
+            r[0..4].copy_from_slice(&sb.to_le_bytes());
+            r[4..8].copy_from_slice(&sa.to_le_bytes());
+            r[8..12].copy_from_slice(&ab.to_le_bytes());
+            r[12..16].copy_from_slice(&aa.to_le_bytes());
+            r[16..24].copy_from_slice(&res.to_le_bytes());
+            r[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+            r
+        }
+
+        // 1. All-noop mixed batch (Global SYNC_NONE + Texture SRV->SRV + Buffer SYNC_NONE) collapses completely.
+        let g_noop = global_rec(0, 0x80, 0, 0x80);
+        let t_noop = tex_rec(0x80, 0x80, 0x80, 0x40, 0x1000, 0);
+        let b_noop = buf_rec(0x80, 0, 0x10, 0x80, 0x2000);
+        let groups_noop = [
+            BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: g_noop.as_ptr() },
+            BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_noop.as_ptr() },
+            BarrierGroup { kind: GROUP_BUFFER, count: 1, records: b_noop.as_ptr() },
+        ];
+        // SAFETY: valid test records above.
+        let plan = unsafe { analyze_barrier_groups(&groups_noop, true, false) }.unwrap();
+        assert!(!plan.need_barrier);
+        assert!(!plan.ends_pass);
+        assert!(plan.global.is_none());
+        assert!(plan.textures.is_empty());
+        assert_eq!(plan.elided_records, 3);
+
+        // 2. Compute-only buffer UAV barrier keeps `need_barrier=true` without forcing `ends_pass=true`.
+        let b_uav = buf_rec(0x80, 0x80, 0x10, 0x80, 0x3000);
+        let groups_cs = [BarrierGroup { kind: GROUP_BUFFER, count: 1, records: b_uav.as_ptr() }];
+        // SAFETY: valid test record above.
+        let plan_cs = unsafe { analyze_barrier_groups(&groups_cs, true, false) }.unwrap();
+        assert!(plan_cs.need_barrier);
+        assert!(!plan_cs.ends_pass);
+        assert!(plan_cs.global.is_none());
+
+        // 3. Aliasing texture barrier (RT -> COPY, NO_ACCESS -> COPY_SOURCE) is strictly preserved.
+        let t_alias = tex_rec(0x40, 0x200, 0x8000_0000, 0x800, 0x4000, 0);
+        let groups_alias = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_alias.as_ptr() }];
+        // SAFETY: valid test record above.
+        let plan_alias = unsafe { analyze_barrier_groups(&groups_alias, true, false) }.unwrap();
+        assert!(plan_alias.need_barrier);
+        assert!(plan_alias.ends_pass);
+        assert_eq!(plan_alias.textures, [0x4000 as This]);
+        assert_eq!(plan_alias.elided_records, 0);
+
+        // 4. Active global UAV barrier sets global + need_barrier + ends_pass.
+        let g_uav = global_rec(0x80, 0x80, 0x10, 0x10);
+        let groups_g = [BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: g_uav.as_ptr() }];
+        // SAFETY: valid test record above.
+        let plan_g = unsafe { analyze_barrier_groups(&groups_g, true, false) }.unwrap();
+        assert!(plan_g.need_barrier);
+        assert!(plan_g.ends_pass);
+        assert!(plan_g.global.is_some());
+    }
+
+    #[test]
+    fn tbdr_overlap_frag_only_and_discard_extraction_respect_d3d12_sync_after() {
+        fn tex_rec_full(sb: u32, sa: u32, ab: u32, aa: u32, lb: u32, res: usize, i0: u32, nm: u32, flags: u32) -> [u8; 64] {
+            let mut r = [0u8; 64];
+            r[0..4].copy_from_slice(&sb.to_le_bytes());
+            r[4..8].copy_from_slice(&sa.to_le_bytes());
+            r[8..12].copy_from_slice(&ab.to_le_bytes());
+            r[12..16].copy_from_slice(&aa.to_le_bytes());
+            r[16..20].copy_from_slice(&lb.to_le_bytes());
+            r[24..32].copy_from_slice(&res.to_le_bytes());
+            r[32..36].copy_from_slice(&i0.to_le_bytes());
+            r[36..40].copy_from_slice(&nm.to_le_bytes());
+            r[56..60].copy_from_slice(&flags.to_le_bytes());
+            r
+        }
+
+        // 1. RT -> PIXEL_SHADING (0x10) | DEPTH_STENCIL (0x20) | RENDER_TARGET (0x40): frag_only = true!
+        let t_frag = tex_rec_full(0x40, 0x10 | 0x20 | 0x40, 0x8, 0x80, 0, 0x5000, u32::MAX, 0, 0);
+        let g_frag = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_frag.as_ptr() }];
+        let p_frag = unsafe { analyze_barrier_groups(&g_frag, false, true) }.unwrap();
+        assert!(p_frag.need_barrier);
+        assert!(p_frag.frag_only, "PIXEL_SHADING/DEPTH/RT SyncAfter allows MTLStageFragment wait");
+        assert!(p_frag.discards.is_empty());
+        assert_eq!(
+            p_frag.clear_flush,
+            [0x5000 as This],
+            "RT -> SRV (0x80) must flush any deferred PendingClear before K_BARRIER"
+        );
+
+        // Staying in RT (0x8), DSW (0x20), or NO_ACCESS (0x8000_0000) keeps PendingClear deferred.
+        for stay_acc in [0x8u32, 0x20, 0x8 | 0x20, 0x8000_0000] {
+            let t_stay = tex_rec_full(0x40, 0x40, 0x8, stay_acc, 0, 0x5100, u32::MAX, 0, 0);
+            let g_stay = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_stay.as_ptr() }];
+            let p_stay = unsafe { analyze_barrier_groups(&g_stay, false, false) }.unwrap();
+            assert!(p_stay.clear_flush.is_empty(), "AccessAfter {stay_acc:#x} must not force clear_flush");
+        }
+        // Transitioning to COMMON (0) MUST flush PendingClear before K_BARRIER.
+        let t_common = tex_rec_full(0x40, 0x10, 0x8, 0, 0, 0x5200, u32::MAX, 0, 0);
+        let g_common = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_common.as_ptr() }];
+        let p_common = unsafe { analyze_barrier_groups(&g_common, false, false) }.unwrap();
+        assert_eq!(p_common.clear_flush, [0x5200 as This]);
+
+        // 2. SYNC_NONE (0) and every vertex/mesh/index/indirect/all/predication/split/unknown SyncAfter MUST force frag_only = false!
+        for vertex_sync in [0u32, 0x1, 0x2, 0x4, 0x8, 0x800, 0x1000, 0x2000, 0x4000, 0x10_0000, 0x8000_0000] {
+            let t_v = tex_rec_full(0x40, vertex_sync, 0x8, 0x80, 0, 0x5000, u32::MAX, 0, 0);
+            let g_v = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_v.as_ptr() }];
+            let p_v = unsafe { analyze_barrier_groups(&g_v, false, false) }.unwrap();
+            assert!(!p_v.frag_only, "SyncAfter {vertex_sync:#x} must force full M4_RENDER_ALL wait");
+        }
+        // Global and Buffer records with SyncAfter == 0 (when elide_noops=false) MUST also force frag_only = false!
+        let mut g_sa0 = [0u8; 16];
+        g_sa0[0..4].copy_from_slice(&0x40u32.to_le_bytes());
+        let p_gsa0 = unsafe {
+            analyze_barrier_groups(&[BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: g_sa0.as_ptr() }], false, false)
+        }
+        .unwrap();
+        assert!(!p_gsa0.frag_only, "Global SyncAfter=0 must force full M4_RENDER_ALL wait");
+        let mut b_sa0 = [0u8; 40];
+        b_sa0[0..4].copy_from_slice(&0x40u32.to_le_bytes());
+        b_sa0[16..24].copy_from_slice(&0x5300usize.to_le_bytes());
+        let p_bsa0 = unsafe {
+            analyze_barrier_groups(&[BarrierGroup { kind: GROUP_BUFFER, count: 1, records: b_sa0.as_ptr() }], false, false)
+        }
+        .unwrap();
+        assert!(!p_bsa0.frag_only, "Buffer SyncAfter=0 must force full M4_RENDER_ALL wait");
+
+        // 3. LAYOUT_UNDEFINED (0xffffffff) and TEXTURE_BARRIER_FLAG_DISCARD (0x1) extract DiscardRange!
+        let t_undef = tex_rec_full(0, 0x40, 0x8000_0000, 0x8, BARRIER_LAYOUT_UNDEFINED, 0x6000, u32::MAX, 0, 0);
+        let g_undef = [BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_undef.as_ptr() }];
+        let p_undef = unsafe { analyze_barrier_groups(&g_undef, true, true) }.unwrap();
+        assert!(!p_undef.need_barrier, "SYNC_NONE barrier elided when elide_noops=true");
+        assert_eq!(p_undef.discards.len(), 1, "UNDEFINED layout still records discard range");
+        assert_eq!(p_undef.discards[0].resource, 0x6000);
+        assert_eq!(p_undef.discards[0].planes, 0b11);
+
+        // 4. Partial-rect DiscardResource MUST be rejected; null region accepts whole resource.
+        #[repr(C)]
+        struct TestRegion { num_rects: u32, _pad: u32, rects: usize, first: u32, count: u32 }
+        let partial = TestRegion { num_rects: 1, _pad: 0, rects: 0x1000, first: 0, count: 1 };
+        assert!(unsafe { discard_range_from_region(0x7000 as This, (&raw const partial).cast()) }.is_none());
+        let whole = unsafe { discard_range_from_region(0x7000 as This, std::ptr::null()) }.unwrap();
+        assert_eq!(whole.planes, 0b11);
+        assert_eq!((whole.mip_start, whole.mip_end), (0, u16::MAX));
+    }
+
+    #[test]
+    fn defer_clears_barrier_and_alias_conflict_rules_are_airtight() {
+        const ACC_COMMON: u32 = 0;
+        const ACC_RT: u32 = 0x8;
+        const ACC_UAV: u32 = 0x10;
+        const ACC_DSW: u32 = 0x20;
+        const ACC_DSR: u32 = 0x40;
+        const ACC_SRV: u32 = 0x80;
+        const ACC_COPY_SRC: u32 = 0x800;
+        const ACC_NO_ACCESS: u32 = BARRIER_ACCESS_NO_ACCESS;
+        const LAY_COMMON: u32 = 0;
+        const LAY_RT: u32 = BARRIER_LAYOUT_RENDER_TARGET;
+        const LAY_DSW: u32 = BARRIER_LAYOUT_DEPTH_STENCIL_WRITE;
+        const LAY_SRV: u32 = 6;
+        const LAY_UNDEF: u32 = BARRIER_LAYOUT_UNDEFINED;
+
+        // 1. Staying in RT/DSW write access keeps pending clear parked.
+        assert!(!barrier_flushes_pending_clear(ACC_RT, LAY_RT, LAY_RT, 0, true));
+        assert!(!barrier_flushes_pending_clear(ACC_DSW, LAY_DSW, LAY_DSW, 0, true));
+        assert!(!barrier_flushes_pending_clear(ACC_NO_ACCESS, LAY_RT, LAY_RT, 0, true));
+        assert!(!barrier_flushes_pending_clear(ACC_NO_ACCESS, LAY_DSW, LAY_DSW, 0, true));
+
+        // 2. Any transition out of RT/DSW (SRV/UAV/DSR/COPY/COMMON), DISCARD, LAYOUT_UNDEFINED,
+        //    or NO_ACCESS layout transition out of RT/DSW MUST flush pending clears.
+        for aa in [ACC_COMMON, ACC_SRV, ACC_UAV, ACC_DSR, ACC_COPY_SRC, ACC_RT | ACC_SRV] {
+            assert!(barrier_flushes_pending_clear(aa, LAY_RT, LAY_SRV, 0, true), "aa={aa:#x}");
+        }
+        assert!(barrier_flushes_pending_clear(ACC_RT, LAY_UNDEF, LAY_RT, 0, true), "UNDEFINED alias-in");
+        assert!(
+            barrier_flushes_pending_clear(ACC_RT, LAY_RT, LAY_RT, TEXTURE_BARRIER_FLAG_DISCARD, true),
+            "DISCARD flag"
+        );
+        assert!(barrier_flushes_pending_clear(ACC_NO_ACCESS, LAY_RT, LAY_COMMON, 0, true), "NO_ACCESS->COMMON");
+        assert!(barrier_flushes_pending_clear(ACC_NO_ACCESS, LAY_RT, LAY_SRV, 0, true), "NO_ACCESS->SRV");
+        assert!(barrier_flushes_pending_clear(ACC_NO_ACCESS, LAY_DSW, LAY_UNDEF, 0, true), "NO_ACCESS->UNDEF");
+
+        // 3. `analyze_barrier_groups_with(..., defer_clears = true)` populates `clear_flush` even on
+        //    SYNC_NONE no-op records when transitioning out of RT/DSW or from UNDEFINED, while
+        //    leaving pure RT->RT / DSW->DSW clear_flush empty.
+        let make_tex = |sb: u32, sa: u32, ab: u32, aa: u32, lb: u32, la: u32, res: usize, fl: u32| -> [u8; 64] {
+            let mut r = [0u8; 64];
+            r[0..4].copy_from_slice(&sb.to_le_bytes());
+            r[4..8].copy_from_slice(&sa.to_le_bytes());
+            r[8..12].copy_from_slice(&ab.to_le_bytes());
+            r[12..16].copy_from_slice(&aa.to_le_bytes());
+            r[16..20].copy_from_slice(&lb.to_le_bytes());
+            r[20..24].copy_from_slice(&la.to_le_bytes());
+            r[24..32].copy_from_slice(&res.to_le_bytes());
+            r[56..60].copy_from_slice(&fl.to_le_bytes());
+            r
+        };
+        let t_stay = make_tex(0x40, 0x40, ACC_RT, ACC_RT, LAY_RT, LAY_RT, 0x1100, 0);
+        let p_stay = unsafe {
+            analyze_barrier_groups_with(
+                &[BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_stay.as_ptr() }],
+                false,
+                false,
+                true,
+            )
+        }
+        .unwrap();
+        assert!(p_stay.clear_flush.is_empty(), "RT->RT must not flush deferred clear");
+
+        let t_noacc = make_tex(0x40, 0, ACC_RT, ACC_NO_ACCESS, LAY_RT, LAY_COMMON, 0x2200, 0);
+        let p_noacc = unsafe {
+            analyze_barrier_groups_with(
+                &[BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: t_noacc.as_ptr() }],
+                true,
+                false,
+                true,
+            )
+        }
+        .unwrap();
+        assert_eq!(p_noacc.clear_flush, vec![0x2200 as This], "SYNC_NONE NO_ACCESS->COMMON must still flush");
+
+        // Global split/no-op barrier MUST NOT be elided when `defer_clears == true` so pending clears flush.
+        let mut g_split = [0u8; 16];
+        g_split[0..4].copy_from_slice(&0x40u32.to_le_bytes()); // SyncBefore = RT, SyncAfter = NONE
+        g_split[12..16].copy_from_slice(&ACC_NO_ACCESS.to_le_bytes());
+        let p_glob = unsafe {
+            analyze_barrier_groups_with(
+                &[BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: g_split.as_ptr() }],
+                true,
+                false,
+                true,
+            )
+        }
+        .unwrap();
+        assert!(
+            p_glob.need_barrier && p_glob.global.is_some() && p_glob.clear_flush_all,
+            "GROUP_GLOBAL must set clear_flush_all and flush clears under defer_clears"
+        );
+        // Active non-noop GROUP_GLOBAL (e.g. RT -> SRV/UAV bindless sync) also sets clear_flush_all.
+        let mut g_active = [0u8; 16];
+        g_active[0..4].copy_from_slice(&0x40u32.to_le_bytes()); // SyncBefore = RT
+        g_active[4..8].copy_from_slice(&0x10u32.to_le_bytes()); // SyncAfter = COMPUTE
+        g_active[8..12].copy_from_slice(&ACC_RT.to_le_bytes());
+        g_active[12..16].copy_from_slice(&ACC_UAV.to_le_bytes());
+        let p_glob_act = unsafe {
+            analyze_barrier_groups_with(
+                &[BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: g_active.as_ptr() }],
+                true,
+                false,
+                true,
+            )
+        }
+        .unwrap();
+        assert!(p_glob_act.clear_flush_all && p_glob_act.global.is_some());
+
+        // 4. `byte_spans_overlap` and `clear_conflicts_target` alias-pool checks.
+        assert!(byte_spans_overlap((0x1000, 0x3000), (0x2000, 0x4000)));
+        assert!(!byte_spans_overlap((0x1000, 0x2000), (0x2000, 0x3000)));
+        assert!(!byte_spans_overlap((0, 0), (0x1000, 0x2000)));
+        // Same resource pointer -> conflict.
+        assert!(clear_conflicts_target(0x10, 1, false, (0, 0), 0x10, 2, false, (0, 0)));
+        // Same Metal handle (different resource wrapper) -> conflict.
+        assert!(clear_conflicts_target(0x10, 77, false, (0, 0), 0x20, 77, false, (0, 0)));
+        // Overlapping alias-pool byte spans -> conflict.
+        assert!(clear_conflicts_target(0x10, 1, true, (0x1000, 0x4000), 0x20, 2, true, (0x3000, 0x5000)));
+        // Disjoint alias-pool byte spans -> safe.
+        assert!(!clear_conflicts_target(0x10, 1, true, (0x1000, 0x2000), 0x20, 2, true, (0x2000, 0x3000)));
+        // Overlapping non-pool placed-memory byte spans -> conflict (catches non-alias-pool VA aliasing).
+        assert!(clear_conflicts_target(0x10, 1, false, (0x1000, 0x4000), 0x20, 2, false, (0x1000, 0x4000)));
+        // Disjoint non-pool byte spans -> safe.
+        assert!(!clear_conflicts_target(0x10, 1, false, (0x1000, 0x2000), 0x20, 2, false, (0x4000, 0x5000)));
+    }
+
+    #[test]
+    fn tbdr_recording_consumes_discards_once_and_patches_store_dont_care_per_plane() {
+        let mut r = Recording::default();
+        let whole = DiscardRange {
+            resource: 0x9000,
+            mip_start: 0,
+            mip_end: u16::MAX,
+            slice_start: 0,
+            slice_end: u16::MAX,
+            planes: 0b11,
+        };
+        // LoadActionDontCare is consumed once per plane; subsequent pass falls back to Load.
+        r.note_discard_with_handle(whole, 42);
+        assert!(r.consume_discard(42, 0, 0, 1, 0b01));
+        assert!(!r.consume_discard(42, 0, 0, 1, 0b01), "second bind must use LoadActionLoad");
+        assert!(r.consume_discard(42, 0, 0, 1, 0b10), "stencil plane still discarded until consumed");
+        assert!(!r.consume_discard(42, 0, 0, 1, 0b10));
+
+        // Retroactive MTLStoreActionDontCare patches only the matching plane after pass ends.
+        let c0 = Attachment { texture: 42, level: 0, slice: 0, load: 0, store: 0 };
+        let d = Attachment { texture: 43, level: 0, slice: 0, load: 0, store: 0 };
+        let st = Attachment { texture: 43, level: 0, slice: 0, load: 0, store: 0 };
+        let base = r.current.stream.pass(&[(c0, [0.0; 4])], Some((d, 1.0)), Some((st, 0)), (1280, 720), 1, 1);
+        r.current.stream.end_pass();
+        r.last_pass_stores = vec![
+            PassStoreRecord { resource: 0x9000, handle: 42, level: 0, slice: 0, slice_count: 1, action_word_idx: base + 2, plane_bit: 0b01 },
+            PassStoreRecord { resource: 0x9001, handle: 43, level: 0, slice: 0, slice_count: 1, action_word_idx: base + 42, plane_bit: 0b01 },
+            PassStoreRecord { resource: 0x9001, handle: 43, level: 0, slice: 0, slice_count: 1, action_word_idx: base + 46, plane_bit: 0b10 },
+        ];
+        // Depth-only clear/discard patches depth (base+42) while leaving stencil (base+46) stored!
+        let depth_only = DiscardRange { resource: 0x9001, mip_start: 0, mip_end: 1, slice_start: 0, slice_end: 1, planes: 0b01 };
+        r.try_store_dont_care_range(depth_only, 43);
+        assert_eq!(r.current.stream.words()[base + 2], 0, "color untouched");
+        assert_eq!(r.current.stream.words()[base + 42], 1 << 8, "depth patched to StoreActionDontCare");
+        assert_eq!(r.current.stream.words()[base + 46], 0, "stencil remains StoreActionStore");
+    }
+
+    #[test]
+    fn clear_batching_respects_safety_invariants() {
+        // Multi-attachment clear batching packs up to 8 colors + 1 depth of matching
+        // (size, layers) with distinct handles, and splits on 9th color, 2nd depth, duplicate
+        // handle, or mismatched size/layers.
+        let mut seen: Vec<Handle> = (1..=8).collect();
+        // 8 colors + 1 depth -> fits!
+        assert!(clear_fits_batch(8, (1280, 720), 1, 8, false, &seen, (1280, 720), 1, 9, true));
+        // 9th color -> splits!
+        assert!(!clear_fits_batch(8, (1280, 720), 1, 8, false, &seen, (1280, 720), 1, 9, false));
+        // 2nd depth -> splits!
+        assert!(!clear_fits_batch(2, (1280, 720), 1, 1, true, &seen[..2], (1280, 720), 1, 9, true));
+        // Duplicate base handle -> splits!
+        assert!(!clear_fits_batch(2, (1280, 720), 1, 2, false, &seen[..2], (1280, 720), 1, 1, false));
+        // Mismatched size or layers -> splits!
+        seen.truncate(1);
+        assert!(!clear_fits_batch(1, (1280, 720), 1, 1, false, &seen, (1920, 1080), 1, 2, false));
+        assert!(!clear_fits_batch(1, (1280, 720), 1, 1, false, &seen, (1280, 720), 4, 2, false));
     }
 
     /// Texture copies as the recorder records them, run on the GPU (under
@@ -4123,5 +7372,408 @@ mod tests {
             assert_eq!(words[i], if i % 2 == 0 { 0x11223344 } else { 0x55667788 }, "word {i}");
         }
         m.release(buf.handle);
+    }
+
+    /// `WINMAC_DEPTH_TWIN_LAZY=1`: an unordered clear of whole slices of a depth texture that has no twin goes to the
+    /// texture itself and makes none; a twin made afterwards gets from it, to the bit, what the clear named.
+    #[test]
+    fn an_unordered_clear_without_a_twin_leaves_the_same_texels() {
+        let name = "an_unordered_clear_without_a_twin_leaves_the_same_texels";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        let lazy = crate::mac_switches::depth_twin_lazy();
+        // One the title made without the depth flag is no pass's: its clear goes to the twin.
+        let plain = test_texture(16, 16, 55, 1);
+        let t = crate::metal::texture::texture(plain).expect("a texture");
+        assert!(!Recording::default().clear_without_twin(plain, &t, 0, (0, 0, 1), 0, false), "not a depth target");
+        // What a depth texture holds after `clear` recorded one: the least and the most of its texels' bits.
+        let texels = |dxgi: u32, clear: &dyn Fn(&mut Recording, This, &Arc<MetalTexture>)| {
+            let title = test_texture_for(16, 16, dxgi, 1, 2 | 4);
+            let t = crate::metal::texture::texture(title).expect("a depth texture");
+            let mut r = Recording::default();
+            clear(&mut r, title, &t);
+            assert!(!t.has_twin(), "the clear made no twin");
+            let s = &mut r.current.stream;
+            s.barrier();
+            let plane = t.depth_twin().expect("a twin").planes[0].clone();
+            assert!(t.record_twin_sync(false, s));
+            s.barrier();
+            let out = m.new_buffer(65536).expect("a readback buffer");
+            s.download(plane.handle, 0, 0, [0, 0, 0], [16, 16, 1], out.handle, 0, 256, 256 * 16);
+            let serial = m.submit(s).expect("submit");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
+            assert_eq!(m.errors(), 0, "a GPU error for dxgi={dxgi}");
+            let (mut least, mut most) = (u32::MAX, 0);
+            for (x, y) in (0..256usize).map(|i| (i % 16, i / 16)) {
+                // SAFETY: inside the buffer; the GPU is done.
+                let got = unsafe {
+                    if dxgi == 55 {
+                        u32::from(((out.cpu + y * 256 + x * 2) as *const u16).read_unaligned())
+                    } else {
+                        ((out.cpu + y * 256 + x * 4) as *const u32).read_unaligned()
+                    }
+                };
+                (least, most) = (least.min(got), most.max(got));
+            }
+            m.release(out.handle);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            (least, most)
+        };
+        let half = 0.5f32.to_bits();
+        let named = [0u32, 1, 2, 3, 5, 0x1234, 0x7fff, 0x8000, 0x8001, 0xfffd, 0xfffe, 0xffff];
+        let cases: Vec<(u32, u32)> = named
+            .into_iter()
+            .chain((1..=32u32).map(|i| i.wrapping_mul(0x9e37_79b9) >> 16))
+            .map(|k| (55, k))
+            .chain([0, half, half + 1, 0x3e80_0001, 1.0f32.to_bits()].map(|bits| (40, bits)))
+            .collect();
+        let (mut other, mut cut) = (Vec::new(), Vec::new());
+        for &(dxgi, bits) in &cases {
+            let title = test_texture_for(16, 16, dxgi, 1, 2 | 4);
+            let t = crate::metal::texture::texture(title).expect("a depth texture");
+            let mut r = Recording::default();
+            assert!(!r.clear_without_twin(title, &t, 0, (0, 0, 1), 2.0f32.to_bits(), true), "no depth clear writes 2.0");
+            assert_eq!(r.clear_without_twin(title, &t, 0, (0, 0, 1), bits, false), lazy);
+            if !lazy {
+                continue;
+            }
+            let got = texels(dxgi, &|r, title, t| assert!(r.clear_without_twin(title, t, 0, (0, 0, 1), bits, false)));
+            if got != (bits, bits) {
+                other.push((dxgi, bits, got));
+            }
+            // What Metal makes of `k / 65535` itself (`crate::metal::texture::depth_of_u16`).
+            if dxgi == 55 {
+                let got = texels(dxgi, &|r, resource, t| {
+                    let a = Attachment { texture: t.handle, level: 0, slice: 0, load: 0, store: 0 };
+                    let (tex, view_format) = (t.clone(), t.format);
+                    let c = PendingClear {
+                        resource, a, tex, size: (16, 16), slice_count: 1, view_format, depth: true, flags: 1, color: [0.0; 4], dval: bits as f32 / 65535.0, sval: 0,
+                    };
+                    r.emit_clear(c, name);
+                });
+                if got != (bits, bits) {
+                    cut.push((bits, got));
+                }
+            }
+        }
+        println!("{name}: lazy {lazy}, {} values; k / 65535 itself gives other texels for {}: {:?}", cases.len(), cut.len(), &cut[..cut.len().min(6)]);
+        assert!(other.is_empty(), "dxgi, bits, (least, most) texel: {other:x?}");
+    }
+
+    /// The depth of a clear stands for `k` whether Metal cuts it down to 16 bits or rounds it, for every `k`.
+    #[test]
+    fn a_16_bit_clears_depth_stands_for_its_texel_cut_or_rounded() {
+        let mut below = 0;
+        for k in 0..=u16::MAX {
+            let depth = f64::from(crate::metal::texture::depth_of_u16(k)) * 65535.0;
+            assert_eq!((depth.floor(), depth.round()), (f64::from(k), f64::from(k)), "{k}");
+            below += u32::from(f64::from(f32::from(k) / 65535.0) * 65535.0 < f64::from(k));
+        }
+        assert!(below > 0, "k / 65535 itself lies below k for {below}");
+    }
+
+    #[test]
+    fn clamp_hoist_diag_allowlist_rejects_common_indirect_global_and_sa0() {
+        assert!(!clamp_hoist_diag_on());
+        let dummy_res = 0x1000usize as This;
+        let make_buf = |sb: u32, sa: u32, ab: u32, aa: u32| -> [u8; 40] {
+            let mut b = [0u8; 40];
+            b[0..4].copy_from_slice(&sb.to_le_bytes());
+            b[4..8].copy_from_slice(&sa.to_le_bytes());
+            b[8..12].copy_from_slice(&ab.to_le_bytes());
+            b[12..16].copy_from_slice(&aa.to_le_bytes());
+            b[16..24].copy_from_slice(&(dummy_res as usize).to_le_bytes());
+            b
+        };
+        let make_global = |sb: u32, sa: u32, ab: u32, aa: u32| -> [u8; 16] {
+            let mut b = [0u8; 16];
+            b[0..4].copy_from_slice(&sb.to_le_bytes());
+            b[4..8].copy_from_slice(&sa.to_le_bytes());
+            b[8..12].copy_from_slice(&ab.to_le_bytes());
+            b[12..16].copy_from_slice(&aa.to_le_bytes());
+            b
+        };
+        let eval_buf = |sb: u32, sa: u32, ab: u32, aa: u32| -> u64 {
+            let rec = make_buf(sb, sa, ab, aa);
+            let grp = [BarrierGroup { kind: GROUP_BUFFER, count: 1, records: rec.as_ptr() }];
+            // SAFETY: valid 1-record GROUP_BUFFER on stack.
+            unsafe { analyze_barrier_groups_diag(&grp, false, false, false, true) }
+                .expect("analyze")
+                .diag_tag
+        };
+        // Safe non-indirect barrier: SyncAfter = DRAW(0x2) | VERTEX_SHADING(0x8),
+        // AccessAfter = SHADER_RESOURCE(0x80) | VERTEX_BUFFER(0x1) -> b35_cand == 1.
+        let ok_tag = eval_buf(0x80, 0x2 | 0x8, 0x10, 0x80 | 0x1);
+        assert_eq!(ok_tag & 0x7, BAR_DIAG_ORIG_ENHANCED);
+        assert_eq!((ok_tag >> 4) & 1, 1, "allowlisted non-indirect access must set b35_cand=1");
+        assert_eq!((ok_tag >> 5) & 1, 0, "com_ind must be 0");
+        assert_eq!((ok_tag >> 7) & 0x000F_FFFF, 0xA);
+
+        // Reject AccessAfter == 0 (COMMON).
+        let t_common = eval_buf(0x80, 0x8, 0x10, 0);
+        assert_eq!((t_common >> 4) & 1, 0, "COMMON (0) must reject b35_cand");
+        assert_eq!((t_common >> 5) & 1, 1, "COMMON (0) must set com_ind=1");
+
+        // Reject AccessAfter & 0x200 (INDIRECT_ARGUMENT).
+        let t_ind = eval_buf(0x80, 0x8, 0x10, 0x200);
+        assert_eq!((t_ind >> 4) & 1, 0, "INDIRECT_ARGUMENT (0x200) must reject b35_cand");
+        assert_eq!((t_ind >> 5) & 1, 1, "INDIRECT_ARGUMENT (0x200) must set com_ind=1");
+
+        // Reject undocumented AccessAfter bit (e.g. 0x0002_0000).
+        let t_unk = eval_buf(0x80, 0x8, 0x10, 0x0002_0000);
+        assert_eq!((t_unk >> 4) & 1, 0, "unknown access bit must reject b35_cand");
+        assert_eq!((t_unk >> 5) & 1, 1, "unknown access bit must set com_ind=1");
+
+        // Reject SyncAfter == 0, ALL (0x1), EXECUTE_INDIRECT (0x800), SPLIT (0x8000_0000).
+        let t_sa0 = eval_buf(0x80, 0, 0x10, 0x80);
+        assert_eq!((t_sa0 >> 3) & 1, 1, "has_sa0 must be 1");
+        assert_eq!((t_sa0 >> 4) & 1, 0, "sa==0 must reject b35_cand");
+        for bad_sa in [0x1u32, 0x800, 0x8000_0000] {
+            let t = eval_buf(0x80, bad_sa, 0x10, 0x80);
+            assert_eq!((t >> 4) & 1, 0, "unsafe sa={bad_sa:#x} must reject b35_cand");
+        }
+        let t_split = eval_buf(0x80, 0x8000_0000, 0x10, 0x80);
+        assert_eq!((t_split >> 27) & 1, 1, "high SyncAfter bit must set sa_hi=1");
+
+        // Reject GROUP_GLOBAL even with clean SyncAfter / AccessAfter.
+        let grec = make_global(0x80, 0x8, 0x10, 0x80);
+        let ggrp = [BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: grec.as_ptr() }];
+        // SAFETY: valid 1-record GROUP_GLOBAL on stack.
+        let t_glob = unsafe { analyze_barrier_groups_diag(&ggrp, false, false, false, true) }
+            .expect("global")
+            .diag_tag;
+        assert_eq!((t_glob >> 4) & 1, 0, "GROUP_GLOBAL must reject b35_cand");
+        assert_eq!((t_glob >> 6) & 1, 1, "GROUP_GLOBAL must set has_global=1");
+
+        // With diag_on=false, diag_tag is strictly 0.
+        let rec = make_buf(0x80, 0x8, 0x10, 0x80);
+        let grp = [BarrierGroup { kind: GROUP_BUFFER, count: 1, records: rec.as_ptr() }];
+        // SAFETY: valid 1-record GROUP_BUFFER on stack.
+        let t_off = unsafe { analyze_barrier_groups_diag(&grp, false, false, false, false) }
+            .expect("diag off")
+            .diag_tag;
+        assert_eq!(t_off, 0);
+    }
+
+    #[test]
+    fn pool_heap_clear_conflict_stages_and_r13_batch_overlap() {
+        let heap_a: Handle = 0xA000;
+        let heap_b: Handle = 0xB000;
+
+        // Test 1: Same PoolHeap + overlapping heap span with disjoint guest VAs -> HeapOnly!
+        let (f0, w0) = clear_conflicts_target_staged(
+            0,
+            0x100,
+            1,
+            (0x1000_0000, 0x1001_8000),
+            Some((heap_a, 0x0000, 0x1_0000)),
+            0x200,
+            2,
+            (0x9000_0000, 0x9001_8000),
+            Some((heap_a, 0x8000, 0x1_8000)),
+        );
+        assert_eq!(w0, TargetConflictWay::HeapOnly);
+        assert!(!f0, "stage (a) mode=0 only counts HeapOnly");
+        assert!(
+            clear_conflicts_target_staged(
+                1,
+                0x100,
+                1,
+                (0x1000_0000, 0x1001_8000),
+                Some((heap_a, 0x0000, 0x1_0000)),
+                0x200,
+                2,
+                (0x9000_0000, 0x9001_8000),
+                Some((heap_a, 0x8000, 0x1_8000)),
+            )
+            .0,
+            "stage (b) mode=1 must flush overlapping PoolHeap span"
+        );
+        assert!(
+            clear_conflicts_target_staged(
+                2,
+                0x100,
+                1,
+                (0x1000_0000, 0x1001_8000),
+                Some((heap_a, 0x0000, 0x1_0000)),
+                0x200,
+                2,
+                (0x9000_0000, 0x9001_8000),
+                Some((heap_a, 0x8000, 0x1_8000)),
+            )
+            .0,
+            "stage (c) mode=2 must flush overlapping PoolHeap span"
+        );
+
+        // Test 2: Close guest VAs (within est_bytes*6 overhang), disjoint PoolHeap spans -> VaOnly!
+        let (f1, w1) = clear_conflicts_target_staged(
+            1,
+            0x100,
+            1,
+            (0x1000_0000, 0x1150_0000),
+            Some((heap_a, 0x0_0000, 0x1_0000)),
+            0x200,
+            2,
+            (0x1080_0000, 0x11D0_0000),
+            Some((heap_a, 0x1_0000, 0x2_0000)),
+        );
+        assert_eq!(w1, TargetConflictWay::VaOnly);
+        assert!(f1, "stage (b) mode=1 keeps existing VA flush");
+        let (f2, _) = clear_conflicts_target_staged(
+            2,
+            0x100,
+            1,
+            (0x1000_0000, 0x1150_0000),
+            Some((heap_a, 0x0_0000, 0x1_0000)),
+            0x200,
+            2,
+            (0x1080_0000, 0x11D0_0000),
+            Some((heap_a, 0x1_0000, 0x2_0000)),
+        );
+        assert!(
+            !f2,
+            "stage (c) mode=2 drops false-positive VA flush when both PoolHeap spans are disjoint"
+        );
+        assert!(
+            clear_conflicts_target_staged(
+                2,
+                0x100,
+                1,
+                (0x1000_0000, 0x1150_0000),
+                None,
+                0x200,
+                2,
+                (0x1080_0000, 0x11D0_0000),
+                Some((heap_a, 0x1_0000, 0x2_0000)),
+            )
+            .0,
+            "stage (c) mode=2 must still flush VA overlap when either texture is outside PoolHeap"
+        );
+
+        // Test 3: Distinct PoolHeaps with identical offset and disjoint guest VAs -> None!
+        let (f_diff_heap, w_diff_heap) = clear_conflicts_target_staged(
+            2,
+            0x100,
+            1,
+            (0x1000_0000, 0x1001_8000),
+            Some((heap_a, 0x0000, 0x1_0000)),
+            0x200,
+            2,
+            (0x2000_0000, 0x2001_8000),
+            Some((heap_b, 0x0000, 0x1_0000)),
+        );
+        assert_eq!(w_diff_heap, TargetConflictWay::None);
+        assert!(
+            !f_diff_heap,
+            "identical offset in two distinct PoolHeaps must never conflict"
+        );
+
+        // Test 4: R13 clear_fits_batch_staged detects overlapping PoolHeap spans across different handles!
+        let seen_h = [11 as Handle];
+        let seen_sp = [(heap_a, 0x0000, 0x1_0000)];
+        let (fits_m0, ov_m0) = clear_fits_batch_staged(
+            false,
+            1,
+            (1280, 720),
+            1,
+            1,
+            false,
+            &seen_h,
+            &seen_sp,
+            (1280, 720),
+            1,
+            12,
+            Some((heap_a, 0x8000, 0x1_8000)),
+            false,
+        );
+        assert!(fits_m0 && ov_m0, "stage (a) detects R13 pool overlap without altering batching");
+        let (fits_m1, ov_m1) = clear_fits_batch_staged(
+            true,
+            1,
+            (1280, 720),
+            1,
+            1,
+            false,
+            &seen_h,
+            &seen_sp,
+            (1280, 720),
+            1,
+            12,
+            Some((heap_a, 0x8000, 0x1_8000)),
+            false,
+        );
+        assert!(!fits_m1 && ov_m1, "stage (b)/(c) must split R13 batch on overlapping PoolHeap span");
+        let (fits_disjoint, ov_disjoint) = clear_fits_batch_staged(
+            true,
+            1,
+            (1280, 720),
+            1,
+            1,
+            false,
+            &seen_h,
+            &seen_sp,
+            (1280, 720),
+            1,
+            12,
+            Some((heap_a, 0x1_0000, 0x2_0000)),
+            false,
+        );
+        assert!(fits_disjoint && !ov_disjoint, "disjoint PoolHeap span fits in R13 batch");
+    }
+
+    #[test]
+    fn pengvin_uav_discard_classifies_only_two_classes_and_excludes_fullres_rg11b10f() {
+        let k2 = crate::metal::texture::kind::TWO;
+        // Class 1: RGBA16_FLOAT, 4 mips, 2D PoolHeap UAV
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RGBA16_FLOAT, 4, 640, 360),
+            (Some(PengvinUavClass::Rgba16fMip4), false)
+        );
+        // Non-pool or non-UAV or wrong mip count rejected
+        assert_eq!(
+            classify_pengvin_uav_fields(false, k2, 1, 2, format::mtl::RGBA16_FLOAT, 4, 640, 360),
+            (None, false)
+        );
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 1, format::mtl::RGBA16_FLOAT, 4, 640, 360),
+            (None, false)
+        );
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RGBA16_FLOAT, 1, 640, 360),
+            (None, false)
+        );
+        // Class 2: RG11B10_FLOAT, 1 mip, <= 960x540
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RG11B10_FLOAT, 1, 480, 270),
+            (Some(PengvinUavClass::Rg11b10fQuarterMip1), false)
+        );
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RG11B10_FLOAT, 1, 960, 540),
+            (Some(PengvinUavClass::Rg11b10fQuarterMip1), false)
+        );
+        // Full-res 1280x720 / 1920x1080 RG11B10_FLOAT is strictly EXCLUDED (passive fullres flag only)
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RG11B10_FLOAT, 1, 1280, 720),
+            (None, true)
+        );
+        assert_eq!(
+            classify_pengvin_uav_fields(true, k2, 1, 2, format::mtl::RG11B10_FLOAT, 1, 1920, 1080),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn drain_va_ranges_overlap_checks_all_four_pairwise_combinations() {
+        // Cross-check 1: next count [8,12) lies inside prev records [0,12).
+        assert!(drain_va_ranges_overlap((0, 12, Some(48)), (16, 12, Some(8))));
+        // Cross-check 2: next records [16,28) contains prev count [20,24).
+        assert!(drain_va_ranges_overlap((0, 12, Some(20)), (16, 12, Some(48))));
+        // Adjacent edges [0,12)/[24,28) vs [12,24)/[28,32) remain strictly disjoint.
+        assert!(!drain_va_ranges_overlap((0, 12, Some(24)), (12, 12, Some(28))));
+        // Same-type overlaps (rec<->rec and cnt<->cnt) also detected.
+        assert!(drain_va_ranges_overlap((0, 16, None), (12, 16, None)));
+        assert!(drain_va_ranges_overlap((0, 12, Some(32)), (16, 12, Some(34))));
     }
 }

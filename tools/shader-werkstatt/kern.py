@@ -1,0 +1,380 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Gemeinsame Teile der Shader-Werkstatt: Orte, Kennung der Grafikkarte, Schalter, Aufruf unseres Programms unter Wine.
+
+Alles, was hier entsteht (uebersetzte Shader, Pipelines, Listen), bleibt auf diesem Mac, ausserhalb des Repos:
+   ~/Library/Application Support/WinMac-Hybrid/speicher/<Grafikkarte>/
+       Warmcache/    das fertige Ergebnis, von hier nimmt es der Starter
+       werkstatt/    Arbeitsordner: cache/, original/, listen, Protokolle, stand.json
+"""
+import contextlib
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import threading
+import time
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+REPO = HIER.parents[1]
+GERAET = REPO/'tools/einrichten/geraet.py'
+STARTER = REPO/'tools/starter/starter.py'
+LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
+
+# Schalter der Umgebung, die nur fuer eine Spielfahrt gelten. Sie aendern keinen uebersetzten Shader.
+NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG_FILE|DATA_DIR|CACHE_DIR|METAL_CACHE|METAL_DLL|'
+                       r'METAL_FRAME_\w+|METAL_FPS_OVERLAY|RC_PTS|DXIL_PACK|FSR4\w*|FULLSCREEN|SAVE\w*|\w*SPLASH\w*|'
+                       r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|TON_\w+|NATIVE_MSL\w*|'
+                       r'PIPELINE_LOG|PREWARM|PREBUILD\w*|WARM_\w+|METAL_IR_ONLY|METAL_COMPILE_MAX|M4_IR_CACHE_CAP)')
+
+
+STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet
+# Eigene Ordner fuer Apples Metal-Zwischenspeicher. Programme unter Rosetta und native duerfen sich keinen teilen, sie werfen ihn sich weg.
+METAL_ORDNER = {'klassisch': 'winmac-werkstatt', 'hybrid': 'winmac-werkstatt-arm'}
+
+
+class Abbruch(Exception):
+    """Ein Grund in einem Satz, der so angezeigt werden kann."""
+
+
+class Pause(Exception):
+    """Vom Menschen angehalten (Ctrl+C oder Zeit um). Alles Fertige bleibt."""
+
+
+def heim():
+    """Der Ordner fuer alles Eigene. WINMAC_HYBRID_PFADE (nur fuer Pruefungen) zeigt auf eine andere pfade.json."""
+    p = os.environ.get('WINMAC_HYBRID_PFADE')
+    return Path(p).expanduser().resolve().parent if p else Path.home()/'Library/Application Support/WinMac-Hybrid'
+
+
+def ausserhalb(ordner):
+    """Nie in ein Git-Verzeichnis schreiben: Shader duerfen nie eingecheckt werden."""
+    o = Path(ordner).resolve() if Path(ordner).exists() else Path(ordner).parent.resolve()/Path(ordner).name
+    for p in (o, *o.parents):
+        if (p/'.git').exists():
+            raise Abbruch('The store lies inside a Git folder (%s). Shaders must never get into a repository. Please choose another folder.' % p)
+    if o == REPO or REPO in o.parents:
+        raise Abbruch('The store lies inside this repository. Shaders must never get into a repository.')
+    return o
+
+
+def lies_json(p, sonst=None):
+    try:
+        return json.loads(Path(p).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return sonst
+
+
+def schreib_json(p, d):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    t = p.with_name('%s.neu.%d' % (p.name, os.getpid()))
+    t.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(t, p)
+
+
+def klon(a, b):
+    """Kopie, die auf APFS keinen Platz kostet."""
+    b.parent.mkdir(parents=True, exist_ok=True)
+    sp.run(['/bin/cp', '-cRp', str(a), str(b)], check=True)
+
+
+def datei_klonen(quelle, ziel):
+    """Eine einzelne Datei als Klon, ohne ein Programm dafuer zu starten."""
+    if LIB.clonefile(os.fsencode(quelle), os.fsencode(ziel), 0) != 0:
+        shutil.copy2(quelle, ziel)
+
+
+def frei_gb(ordner):
+    p = Path(ordner)
+    while not p.exists():
+        p = p.parent
+    return shutil.disk_usage(p).free/1e9
+
+
+def geraet():
+    """Chip, Grafikfamilie und Kennung der Grafikkarte (tools/einrichten/geraet.py)."""
+    r = sp.run([sys.executable, '-I', '-B', str(GERAET), '--json'], capture_output=True, text=True, timeout=60)
+    try:
+        g = json.loads(r.stdout.strip().splitlines()[-1])['geraet']
+        assert g['familie'] and g['architektur']
+        return g
+    except (ValueError, KeyError, IndexError, AssertionError) as e:
+        raise Abbruch('The device check failed: %s' % (r.stderr.strip()[-200:] or e)) from e
+
+
+class Werkstatt:
+    """Orte und Stand fuer genau eine Grafikkarte."""
+
+    def __init__(self, teile=None, karte=None):
+        self.heim = heim()
+        self.pfade = teile if teile is not None else lies_json(self.heim/'pfade.json', {})
+        self.geraet = karte or geraet()
+        self.familie = int(self.geraet['familie'])
+        self.kennung = re.sub(r'[^A-Za-z0-9_.-]', '-', self.geraet['architektur'])
+        self.ordner = ausserhalb(Path(self.pfade.get('speicher') or self.heim/'speicher')/self.kennung)
+        self.fertig = self.ordner/'Warmcache'
+        self.werk = self.ordner/'werkstatt'
+        self.cache = self.werk/'cache'
+        self.original = self.werk/'original'
+        self.logs = self.werk/'protokolle'
+        self.stand_datei = self.werk/'stand.json'
+        self.sperre = self.werk/'sperre'
+
+    @property
+    def ir(self):
+        return self.cache/('metal-cache-v1-f%d' % self.familie)/'ir'
+
+    @property
+    def archive(self):
+        return self.cache/('metal-cache-v1-f%d' % self.familie)
+
+    def stand(self):
+        s = lies_json(self.stand_datei, {}) or {}
+        return s if s.get('v') == 1 else {'v': 1}
+
+    def merke(self, **neu):
+        s = self.stand()
+        s.update(neu, v=1)
+        schreib_json(self.stand_datei, s)
+        return s
+
+    # --- was zum Arbeiten da sein muss -------------------------------------------------------------------------
+    def programm(self):
+        """(Wine-Starter, exe, Brueckenordner, Art) der Fassung, die hier uebersetzt. Beide geben dieselben Shader."""
+        for name in ('klassisch', 'hybrid'):
+            f = self.pfade.get(name) or {}
+            if not all(f.get(k) for k in ('wine', 'exe', 'bruecke')):
+                continue
+            wine = Path(f['wine']).expanduser()
+            wine = wine if wine.is_file() else wine/'bin/wine'
+            exe, br = Path(f['exe']).expanduser(), Path(f['bruecke']).expanduser()
+            if wine.is_file() and exe.is_file() and (br/'x86_64-windows/winmac_metal.dll').is_file():
+                return wine, exe, br, name
+        raise Abbruch('WinMac Hybrid is not built on this Mac yet. Run Setup first (tools/einrichten/einrichten.py).')
+
+    def paket(self):
+        """Das Shader-Paket der eigenen Spielkopie. Es wird nur gelesen."""
+        s = self.pfade.get('spiel')
+        p = Path(s).expanduser()/'shaders.rpf' if s else None
+        if p is None or not p.is_file():
+            raise Abbruch('Your copy of the game was not found (no shaders.rpf in the chosen game folder). Choose the game in the starter first.')
+        return p
+
+    def pruefe_programm(self):
+        """Hat unser Programm den Vorbereitungsweg, und kennt die Bruecke die Schalter der Werkstatt?"""
+        wine, exe, br, art = self.programm()
+        so = br/('aarch64-unix' if art == 'hybrid' else 'x86_64-unix')/'winmac_metal.so'
+        for datei, namen in ((exe, (b'WINMAC_WARM_METAL', b'WINMAC_WARM_SHADERS')), (so, (b'WINMAC_METAL_IR_ONLY',))):
+            inhalt = datei.read_bytes() if datei.is_file() else b''
+            for n in namen:
+                if n not in inhalt:
+                    raise Abbruch('%s is too old for the workshop (%s is missing). Please build again.' % (datei.name, n.decode()))
+        return wine, exe, br, art
+
+    def schalter(self):
+        """Dieselben Uebersetzungsschalter wie im Spiel. Sie stecken im Schluessel jeder Datei: Weicht einer ab, uebersetzt
+        das Spiel beim Start alles neu. Darum gibt es dafuer genau eine Quelle, den Starter."""
+        fest = os.environ.get('WINMAC_WERKSTATT_SCHALTER')      # nur fuer Pruefungen: fertige Umgebung als JSON-Datei
+        if fest:
+            alle = lies_json(fest)
+        else:
+            if not STARTER.is_file():
+                raise Abbruch('The starter is missing (tools/starter/starter.py). It defines the settings the shaders are translated with.')
+            # --fitted: ohne das, was auf diesem Mac nicht geht. Nur Raytracing aendert dabei Shader (es braucht die Ersatzprogramme und einen M3)
+            a = [sys.executable, '-I', '-B', '-S', str(STARTER), '--pfade', str(self.heim/'pfade.json'), 'umgebung', '--json', '--fitted']
+            r = sp.run(a, capture_output=True, text=True, timeout=120)
+            try:
+                alle = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError) as e:
+                raise Abbruch('The starter did not return its settings: %s' % r.stderr.strip()[-200:]) from e
+        if not isinstance(alle, dict) or alle.get('WINMAC_GPU') != 'metal':
+            raise Abbruch('The settings returned by the starter are not usable.')
+        return {k: str(v) for k, v in alle.items()
+                if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
+
+    def schalter_kennung(self):
+        """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel und Umwandler haben ihre eigene."""
+        aus = {}
+        for n, v in self.schalter().items():
+            if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB'):
+                continue
+            p = Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
+            if p.is_absolute() and p.exists():
+                h = hashlib.sha256()
+                for q in sorted(p.iterdir()) if p.is_dir() else [p]:
+                    if q.is_file():
+                        h.update(q.name.encode()+b'\0'+hashlib.sha256(q.read_bytes()).digest())
+                v = h.hexdigest()
+            aus[n] = v
+        return aus
+
+    def platz(self, gb):
+        f = frei_gb(self.ordner)
+        if f < gb:
+            raise Abbruch('Not enough disk space: %.0f GB free, %.0f GB needed.' % (f, gb))
+
+    # --- Aufruf unter Wine --------------------------------------------------------------------------------------
+    def wine(self, name, worte, extra, zeile=None, stille=STILLE, jobs=4):
+        """`winmac.exe WORTE` in eigener Wine-Umgebung: kein Fenster, kein Netz, Schreibrecht nur im Arbeitsordner.
+        `zeile` bekommt jede Ausgabezeile. Rueckgabe (Code, Protokolldatei); Code 124 = es kam zu lange nichts mehr, darum beendet."""
+        wine, exe, br, art = self.programm()
+        w = self.werk
+        for d in (w/'heim', w/'tmp', self.cache, self.logs):
+            d.mkdir(parents=True, exist_ok=True)
+        pre, vorlage = w/('prefix-'+art), Path((self.pfade.get(art) or {}).get('prefix') or '/gibtesnicht').expanduser()
+        if not (pre/'user.reg').exists():                              # eigenes Profil: am besten eine Kopie des eingerichteten, sonst legt Wine eines an
+            shutil.rmtree(pre, ignore_errors=True)
+            if (vorlage/'user.reg').is_file() and (vorlage/'drive_c/windows').is_dir():
+                klon(vorlage, pre)
+            elif art == 'hybrid':
+                raise Abbruch('The Wine profile for Hybrid is missing. Please run Setup again.')
+            else:
+                pre.mkdir(parents=True)
+                (pre/'user.reg').write_text('WINE REGISTRY Version 2\n', encoding='utf-8')
+            with open(pre/'user.reg', 'a', encoding='utf-8') as h:      # die Werkstatt oeffnet nie ein Fenster
+                h.write('\n[Software\\\\Wine\\\\Drivers]\n"Graphics"="null"\n')
+        benutzer = Path(sp.run(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], capture_output=True, text=True, env=SYSENV).stdout.strip()).resolve().parent
+        zaun = w/'zaun.sb'
+        zaun.write_text('(version 1)\n(allow default)\n(deny network-outbound (remote ip "*:*") (literal "/private/var/run/mDNSResponder"))\n(deny network-inbound (local ip "*:*"))\n'
+                        '(deny file-write* (subpath "/"))\n(allow file-write* (subpath "%s") (subpath "/private/tmp/.wine-%d") (subpath "/dev") (subpath "%s"))\n'
+                        % (w, os.getuid(), benutzer), encoding='utf-8')
+        z = fensterpfad
+        msc = self.pfade.get('msc')
+        env = dict(SYSENV, PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', LANG='C', HOME=str(w/'heim'), TMPDIR=str(w/'tmp')+'/',
+                   WINEPREFIX=str(pre), WINEDEBUG='-all', ROSETTA_ADVERTISE_AVX='1', WINEMSYNC='1',
+                   WINEDLLOVERRIDES='winemac.drv,winex11.drv,winewayland.drv,winemenubuilder.exe,mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b',
+                   WINEDLLPATH=str(br), DIRHELPER_USER_DIR_SUFFIX=METAL_ORDNER[art])
+        env.update(self.schalter())
+        env.update(WINMAC_METAL_DLL=z(br/'x86_64-windows/winmac_metal.dll'), WINMAC_METAL_CACHE=str(self.cache), WINMAC_CACHE_DIR=z(self.cache),
+                   WINMAC_NATIVE_MSL='0', WINMAC_M4_IR_CACHE_CAP='512', WINMAC_PREBUILD='1', RAYON_NUM_THREADS=str(jobs))
+        if msc:
+            env['WINMAC_MSC_LIB'] = str(Path(msc).expanduser())
+        env.update({k: str(v) for k, v in extra.items()})
+        kopf = ['/usr/bin/sandbox-exec', '-f', str(zaun)] if Path('/usr/bin/sandbox-exec').exists() else []
+        befehl = kopf+[str(wine), str(exe), *worte]
+        log = self.logs/(name+'.log')
+        zuletzt, still = [time.monotonic()], threading.Event()
+        with open(log, 'wb') as h:
+            p = sp.Popen(befehl, env=env, cwd=w, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True)
+
+            def wache():
+                while p.poll() is None:
+                    if time.monotonic()-zuletzt[0] > stille:
+                        still.set()
+                        return self.beende(p, env, kopf, wine)
+                    time.sleep(min(2, stille/4))
+            threading.Thread(target=wache, daemon=True).start()
+            try:
+                for b in p.stdout:
+                    zuletzt[0] = time.monotonic()
+                    h.write(b)
+                    if zeile:
+                        zeile(b.decode('utf-8', 'replace').rstrip())
+                r = p.wait()
+            except (KeyboardInterrupt, Pause) as e:
+                self.beende(p, env, kopf, wine)
+                raise Pause('Stopped.') from e
+            finally:
+                p.stdout.close()
+                self.server_aus(env, kopf, wine)
+        return 124 if still.is_set() else r, log
+
+    @staticmethod
+    def server_aus(env, kopf, wine):
+        """Beendet nur den Wine-Server der Werkstatt (eigener WINEPREFIX)."""
+        with contextlib.suppress(OSError, sp.SubprocessError):
+            sp.run(kopf+[str(wine.parent/'wineserver'), '-k'], env=env, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=20)
+
+    def beende(self, p, env, kopf, wine):
+        self.server_aus(env, kopf, wine)
+        for s in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                p.wait(5)
+                return
+            except sp.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(p.pid, s)
+
+
+def gesperrt(p):
+    """Haelt gerade jemand diese Sperrdatei? Nimmt sie nicht."""
+    try:
+        with open(p, 'rb') as h:
+            fcntl.flock(h, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def allein(w):
+    """Nur eine Werkstatt zugleich, und nie neben dem Spiel: Der Starter haelt beim Spielen dieselbe Datei starter.lock."""
+    for d in (w.werk, w.sperre.parent, w.heim):
+        d.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stapel:
+        for p, grund in ((w.sperre, 'The workshop is already running.'),
+                         (w.heim/'starter.lock', 'The game is running. Please quit it first, then try again.')):
+            h = stapel.enter_context(open(p, 'a+'))
+            try:
+                fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as e:
+                raise Abbruch(grund) from e
+        yield
+
+
+class Anzeige:
+    """Fortschritt: im Terminal eine Zeile, mit --json je Meldung ein JSON-Objekt pro Zeile (Namen: README.md)."""
+
+    def __init__(self, als_json=False):
+        self.json, self.zuletzt, self.offen = als_json, 0.0, False
+
+    def sag(self, art, text, **mehr):
+        if self.json:
+            print(json.dumps(dict(v=1, art=art, text=text, **mehr), ensure_ascii=False), flush=True)
+            return
+        if art == 'progress' and sys.stdout.isatty():
+            print('\r\033[K'+text, end='', flush=True)
+            self.offen = True
+            return
+        print(('\n' if self.offen else '')+text, flush=True)
+        self.offen = False
+
+    def fortschritt(self, schritt, name, fertig, gesamt, rest=None, immer=False):
+        """Hoechstens zweimal je Sekunde (ohne Terminal alle 10 s). `rest` kommt nur aus eigenen Messungen dieses Macs."""
+        jetzt = time.monotonic()
+        if not immer and jetzt-self.zuletzt < (0.5 if self.json or sys.stdout.isatty() else 10):
+            return
+        self.zuletzt = jetzt
+        text = '%s: %s of %s' % (name, zahl(fertig), zahl(gesamt))+('' if rest is None else ', about %s left' % dauer(rest))
+        self.sag('progress', text, schritt=schritt, name=name, fertig=fertig, gesamt=gesamt, rest_s=None if rest is None else round(rest))
+
+
+def zahl(n):
+    return format(int(n), ',')
+
+
+def dauer(s):
+    s = int(round(s))
+    return '%d s' % s if s < 90 else '%d min' % round(s/60) if s < 5400 else '%.1f h' % (s/3600)
+
+
+def fensterpfad(p):
+    """Pfad, wie ihn ein Windows-Programm unter Wine sieht"""
+    return 'Z:'+str(p).replace('/', '\\')
+
+
+def kerne():
+    try:
+        return max(1, int(sp.run(['/usr/sbin/sysctl', '-n', 'hw.logicalcpu'], capture_output=True, text=True, env=SYSENV).stdout))
+    except ValueError:
+        return 4

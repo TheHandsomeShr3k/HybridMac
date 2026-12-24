@@ -645,6 +645,63 @@ fn land(back: &Back) {
     land_raw(&back.ticket, &back.layout, back.mips, &back.subs, back.data, back.bytes as usize);
 }
 
+/// `WINMAC_TEXBACK_FAST_TILE=1` (off by default): enables whole-256B-microtile
+/// `Layout::tile` fast path (`winmac_formats::texture::set_tile_microtiles`) and
+/// thread-local scratch buffer reuse inside [`land_raw`], avoiding per-texture
+/// 256-512 KiB heap allocation + zero-fill on the completion thread.
+#[cfg(windows)]
+fn fast_tile_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_TEXBACK_FAST_TILE");
+        if on {
+            winmac_formats::texture::set_tile_microtiles(true);
+            tracing::info!(
+                "WINMAC_TEXBACK_FAST_TILE=1: whole-microtile water readback tiling + scratch buffer reuse enabled"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(windows)]
+thread_local! {
+    static LAND_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
+fn land_raw_into(
+    ticket: &Ticket,
+    layout: &winmac_formats::texture::Layout,
+    mips: u32,
+    subs: &[Sub],
+    data: usize,
+    bytes: usize,
+    tiled: &mut [u8],
+) {
+    // The bytes no subresource covers keep the title's; a page not
+    // committed fails the read, and nothing lands.
+    if !crate::host::read_into(ticket.at as *const u8, tiled) {
+        count(UNCOMMITTED, 1);
+        return;
+    }
+    // SAFETY: the read-back buffer's persistent mapping, `bytes` long,
+    // which the list that has run copied into; the buffer lives with its owner.
+    let mapped = unsafe { std::slice::from_raw_parts(data as *const u8, bytes) };
+    if let Err((e, mip, slice)) = tile_all(layout, mips, subs, mapped, tiled) {
+        count(UNTILED, 1);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(?e, mip, slice, desc = ?layout.desc, "a texture copied back could not be tiled (logged once)"));
+        return;
+    }
+    if TICKETS.while_valid(ticket, || write_title(ticket.at, tiled)) {
+        count(LANDED, 1);
+        count(BYTES, tiled.len() as u64);
+    } else {
+        count(STALE, 1);
+    }
+}
+
 #[cfg(windows)]
 fn land_raw(
     ticket: &Ticket,
@@ -658,28 +715,24 @@ fn land_raw(
         count(STALE, 1);
         return;
     }
-    let mut tiled = vec![0u8; ticket.end - ticket.at];
-    // The bytes no subresource covers keep the title's; a page not
-    // committed fails the read, and nothing lands.
-    if !crate::host::read_into(ticket.at as *const u8, &mut tiled) {
-        count(UNCOMMITTED, 1);
+    let len = ticket.end - ticket.at;
+    if fast_tile_on() {
+        const MAX_KEEP_CAP: usize = 4 << 20;
+        LAND_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if buf.len() < len {
+                buf.resize(len, 0);
+            }
+            land_raw_into(ticket, layout, mips, subs, data, bytes, &mut buf[..len]);
+            if buf.capacity() > MAX_KEEP_CAP {
+                buf.clear();
+                buf.shrink_to_fit();
+            }
+        });
         return;
     }
-    // SAFETY: the read-back buffer's persistent mapping, `bytes` long,
-    // which the list that has run copied into; the buffer lives with its owner.
-    let mapped = unsafe { std::slice::from_raw_parts(data as *const u8, bytes) };
-    if let Err((e, mip, slice)) = tile_all(layout, mips, subs, mapped, &mut tiled) {
-        count(UNTILED, 1);
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!(?e, mip, slice, desc = ?layout.desc, "a texture copied back could not be tiled (logged once)"));
-        return;
-    }
-    if TICKETS.while_valid(ticket, || write_title(ticket.at, &tiled)) {
-        count(LANDED, 1);
-        count(BYTES, tiled.len() as u64);
-    } else {
-        count(STALE, 1);
-    }
+    let mut tiled = vec![0u8; len];
+    land_raw_into(ticket, layout, mips, subs, data, bytes, &mut tiled);
 }
 
 /// A Metal texture written by shaders/passes that will be copied back into

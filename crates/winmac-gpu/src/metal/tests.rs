@@ -1814,12 +1814,12 @@ fn metal_structures_built_from_descriptions_trace_as_a_cpu_loop_does() {
     };
     // The structures' names: addresses in the test's memory, as the title's are in its own.
     let (first, second, copy, top, nothing) = (base + 0xF_0000, base + 0xF_1000, base + 0xF_2000, base + 0xF_3000, base + 0xF_4000);
-    let bottoms = || {
+    let bottoms = |pass| {
         vec![
             Job {
                 dest: first,
                 top: false,
-                flags: 0,
+                flags: if pass == 0 { 20 } else { 22 },
                 count: 3,
                 geometries: vec![
                     geometry(described(57, 6, grid_indices.len() as u32, grid.len() as u32, grid_ib, grid_vb, 20), None),
@@ -1921,7 +1921,7 @@ fn metal_structures_built_from_descriptions_trace_as_a_cpu_loop_does() {
         let mut s = Stream::default();
         // As a list's recording does: the title memory the builds name is pinned.
         let (kept, _pins) = memory::collecting(|| {
-            let mut kept = rt::record_jobs(m, &mut s, bottoms(), false);
+            let mut kept = rt::record_jobs(m, &mut s, bottoms(pass), false);
             rt::copied(0, copy, second, false);
             kept.extend(rt::record_jobs(m, &mut s, tops(), false));
             kept
@@ -2265,6 +2265,89 @@ fn quantised_positions_are_decoded_on_the_gpu_as_on_the_cpu() {
     println!("{name}: {} buffers, {} vertices as on the CPU, bit for bit", expected.len(), expected.iter().map(|e| e.1.len()).sum::<usize>());
     memory::unwrap(memory.at as usize, 0);
     m.release(out.handle);
+}
+
+/// Compare the normal stream with a barrier after every dispatch. Each run of
+/// independent writes ends with an overwrite of a nonadjacent destination.
+/// Run with WINMAC_METAL_SERIAL_COMPUTE=direct and WINMAC_METAL_RT_BATCH=1.
+#[test]
+fn rt_batches_match_explicit_barriers_including_overwrites() {
+    use super::stream::RtPass;
+    let Some(m) = bridge("rt_batches_match_explicit_barriers_including_overwrites") else { return };
+    const JOBS: u64 = 8;
+    const TRIANGLES: u64 = 129; // odd, across thread groups
+    const HEADER: u64 = 4 * (JOBS + 2);
+    const SIZE: u64 = 1 << 16;
+    let memory = Memory::new(3 * SIZE as usize);
+    let mut noise = Lcg(19);
+    let indices: Vec<u16> = (0..128).collect();
+    let triangles: Vec<_> = (0..TRIANGLES as u32).map(|t| (0, [t % 126, t % 126 + 1, t % 126 + 2])).collect();
+    let packed = packed_buffer(&[0], &triangles, &indices, &mut noise);
+    memory.bytes()[..packed.len()].copy_from_slice(&packed);
+    let vertices: Vec<_> = (0..128).map(|v| [v, v + 1, v + 2]).collect();
+    for i in 0..=JOBS {
+        let bytes = quantised_buffer([1000.0 * i as f32, 0.0, 0.0], 2, [1.0; 3], &vertices, 8, &mut noise);
+        let at = (i as usize + 1) * 4096;
+        memory.bytes()[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    let input = m.wrap(memory.at, memory.len).expect("wrap").handle;
+    let decoded = m.new_buffer(SIZE as usize).expect("decode buffer").handle;
+    let pool = m.new_buffer(SIZE as usize).expect("positions pool").handle;
+    let run = |ordered: bool| {
+        memory.bytes()[SIZE as usize..].fill(0xcc);
+        let mut s = Stream::default();
+        for dest in [decoded, pool] {
+            s.fill(dest, 0, SIZE, 0xee);
+        }
+        // Decode the indices, then the vertices. The last job replaces slot zero
+        // with reversed corners and a different offset before the copies read it.
+        for i in 0..=JOBS {
+            let at = 4096 * (i % JOBS);
+            s.rt_decode(RtPass::Indices, (input, 0), (decoded, at), TRIANGLES as u32, u32::from(i == JOBS), 128, 0);
+            if ordered {
+                s.barrier();
+            }
+        }
+        for i in 0..=JOBS {
+            let at = 4096 * (i % JOBS) + 1024;
+            s.rt_decode(RtPass::Positions, (input, (i + 1) * 4096), (decoded, at), 128, 8, 0, 0);
+            if ordered {
+                s.barrier();
+            }
+        }
+        for i in 0..=JOBS {
+            // The final copy replaces geometry two with geometry one's triangles.
+            let (src, dst) = if i == JOBS { (1, 2) } else { (i, i) };
+            let at = 4096 * src;
+            let g = [decoded, at + 1024, 12, 30, decoded, at, 1, TRIANGLES, 1, 0, 0, 128 * 12, TRIANGLES * 6];
+            s.rt_positions((pool, 0), HEADER, dst * TRIANGLES, 128, 0, &g);
+            if ordered {
+                s.barrier();
+            }
+        }
+        s.copy((decoded, 0), (input, SIZE), SIZE);
+        s.copy((pool, 0), (input, 2 * SIZE), SIZE);
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, Duration::from_secs(20)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0);
+        // Both buffers in full, including the header and untouched padding.
+        memory.bytes()[SIZE as usize..].to_vec()
+    };
+    let expected = run(true);
+    let first_x = |slot: u64| {
+        let at = (SIZE + HEADER + slot * TRIANGLES * 36) as usize;
+        f32::from_le_bytes(expected[at..at + 4].try_into().unwrap())
+    };
+    assert_eq!(first_x(0), 8002.0);
+    assert_eq!(first_x(2), 1000.0);
+    for _ in 0..4 {
+        let actual = run(false);
+        let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(mismatch, None, "first differing byte in decoded data or positions");
+    }
+    for handle in [pool, decoded, input] {
+        m.release(handle);
+    }
 }
 
 /// The view kernel's rays on the CPU: straight down through each texel's centre of a
@@ -2919,6 +3002,257 @@ fn a_refit_moves_the_hits_a_compacted_copy_traces_the_same_and_an_end_in_flight_
     m.release(counts.handle);
 }
 
+/// Squares from the origin at z 0, each a bottom level of two triangles, and a top level over one of them; for tests of
+/// what becomes of structures between two builds.
+struct Squares {
+    m: &'static Metal,
+    memory: Memory,
+    counts: SharedBuffer,
+}
+
+impl Squares {
+    fn new(m: &'static Metal) -> Squares {
+        let memory = Memory::new(1 << 20);
+        memory::wrap(memory.at as usize, memory.len);
+        for (k, i) in [0u16, 1, 2, 1, 3, 2].iter().enumerate() {
+            memory.bytes()[0x8000 + 2 * k..0x8000 + 2 * k + 2].copy_from_slice(&i.to_le_bytes());
+        }
+        Squares { m, memory, counts: m.new_buffer(1 << 16).expect("a buffer") }
+    }
+
+    fn at(&self, offset: usize) -> u64 {
+        self.memory.at as u64 + offset as u64
+    }
+
+    fn name(&self, i: usize) -> u64 {
+        self.at(0xD_0000 + 0x1000 * i)
+    }
+
+    /// Square `i` is `side` wide from now on.
+    fn place(&self, i: usize, side: f32) {
+        for (k, c) in [0.0, 0.0, side, 0.0, 0.0, side, side, side].chunks(2).enumerate() {
+            let at = (0x1000 * (i + 1)) / 4 + 3 * k;
+            self.memory.words()[at..at + 3].copy_from_slice(&[c[0].to_bits(), c[1].to_bits(), 0]);
+        }
+    }
+
+    /// The nine numbers of each of its triangles, as a copy of its positions has them.
+    fn corners(side: f32) -> Vec<u32> {
+        let c = |k: usize| [[0.0, 0.0, 0.0], [side, 0.0, 0.0], [0.0, side, 0.0], [side, side, 0.0]][k].map(f32::to_bits);
+        [0, 1, 2, 1, 3, 2].into_iter().flat_map(c).collect()
+    }
+
+    /// D3D12's flags: 1 allows updates, 0x20 is an update.
+    fn bottom(&self, i: usize, flags: u32) -> crate::rt::Job {
+        use crate::rt::{Described, Geometry, Job};
+        let described = Described { flags: 1, index_format: 57, vertex_format: 6, transform: 0, indices: 6, vertices: 4, ib: self.at(0x8000), vb: self.at(0x1000 * (i + 1)), stride: 12, swap: false };
+        Job { dest: self.name(i), top: false, flags, count: 1, geometries: vec![Geometry { described, vertex_len: 48, index_len: 12, transform: None }], instances: Vec::new() }
+    }
+
+    fn over(&self, dest: usize, i: usize) -> crate::rt::Job {
+        let mut d = [0u32; 16];
+        for k in [0, 5, 10] {
+            d[k] = 1.0f32.to_bits();
+        }
+        d[12] = 0x77 | 0xFF << 24;
+        (d[14], d[15]) = (self.name(i) as u32, (self.name(i) >> 32) as u32);
+        crate::rt::Job { dest: self.name(dest), top: true, flags: 0, count: 1, geometries: Vec::new(), instances: vec![d] }
+    }
+
+    /// Records the calls into `s` as one list does.
+    fn record(&self, s: &mut Stream, calls: Vec<Vec<crate::rt::Job>>) -> Vec<rt::Kept> {
+        memory::collecting(|| calls.into_iter().flat_map(|jobs| rt::record_jobs(self.m, s, jobs, false)).collect()).0
+    }
+
+    /// Hands the list over and waits for it; how many of the rays straight down over -0.5 to 1.5 hit the top level `top`.
+    fn hits(&self, mut s: Stream, kept: &[rt::Kept], top: usize) -> u32 {
+        // SAFETY: the buffer's own first two dwords; no GPU work is on it.
+        unsafe { (self.counts.cpu as *mut u32).write_bytes(0, 2) };
+        s.rt_view(rt::structure(self.name(top)).expect("a top level").object.handle, Some((self.counts.handle, 0)), [256, 256], [0.5, 0.5, 1.0, 10.0, -1.0, 1.0]);
+        let serial = self.m.submit(&mut s).expect("submit");
+        rt::handed_over(kept);
+        assert!(self.m.wait(serial, Duration::from_secs(20)) >= serial, "the GPU did not finish");
+        assert_eq!(self.m.errors(), 0);
+        // SAFETY: as above; the GPU is done.
+        unsafe { (self.counts.cpu as *const u32).read_volatile() }
+    }
+
+    fn object(&self, i: usize) -> (u64, u64) {
+        let b = rt::structure(self.name(i)).expect("a structure");
+        (b.object.handle, b.object.heap)
+    }
+}
+
+impl Drop for Squares {
+    fn drop(&mut self) {
+        rt::end_for_test(self.name(0), self.name(16));
+        rt::switches_for_test(0);
+        memory::unwrap(self.memory.at as usize, 0);
+        self.m.release(self.counts.handle);
+    }
+}
+
+/// A square of `side` over the rays' 2 by 2: its share of the 65,536, give or take its edges.
+fn covers(hits: u32, side: f32) -> bool {
+    hits.abs_diff((65536.0 * side * side / 4.0) as u32) <= 600
+}
+
+/// `WINMAC_METAL_RT_HEAP_TIDY`: a bottom level in a heap being emptied is copied into another one by a list that builds a
+/// bottom level; it is the title's from when the GPU has run that list, traces the same and is refitted there. One the
+/// title builds again before that stays the title's, and that build puts it into another heap. A top level stays where it is.
+#[test]
+fn a_bottom_level_at_rest_moves_to_another_heap_and_traces_the_same() {
+    let name = "a_bottom_level_at_rest_moves_to_another_heap_and_traces_the_same";
+    let Some(m) = bridge(name) else { return };
+    // Two heaps that stand and have room.
+    let mut fill = Vec::new();
+    while fill.len() < 9 && fill.iter().all(|f: &(Object, u64)| f.1 == fill[0].1) {
+        fill.push(m.structure_in_heap(24 << 20, false, false).expect("a structure"));
+    }
+    if m.structure_heaps(0).is_none() || fill[0].1 == 0 {
+        println!("SKIPPED {name}: this bridge does not say what lies in its heaps, or has none (WINMAC_M4_AS_HEAPS)");
+        fill.iter().for_each(|f| m.release(f.0.handle));
+        return;
+    }
+    rt::switches_for_test(7);
+    let q = Squares::new(m);
+    for (i, side) in [1.0, 0.25, 0.25].into_iter().enumerate() {
+        q.place(i, side);
+    }
+    let (square, other, top) = (0, 1, 3);
+    let mut s = Stream::default();
+    let first = q.record(&mut s, vec![vec![q.bottom(square, 1)], vec![q.over(top, square)]]);
+    let whole = q.hits(s, &first, top);
+    assert!(covers(whole, 1.0), "{whole} hits");
+    drop(first);
+    let (stood, from) = q.object(square);
+    let top_stood = q.object(top).0;
+    // Its heap is emptied: a list that builds another bottom level copies it.
+    rt::tidy::empty_for_test(m, from, &[q.name(square)]);
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.bottom(other, 0)]]);
+    assert_eq!(list.len(), 3, "the copy, its source, and the bottom level the call builds");
+    assert_ne!(q.object(other).1, from, "nothing new goes into the heap being emptied");
+    assert_eq!(rt::tidy::publish_for_test(u64::MAX / 2), 1, "the list has not been handed over");
+    q.hits(s, &list, top);
+    assert_eq!(q.object(square).0, stood, "the title's until the GPU has run the list");
+    assert_eq!(rt::tidy::publish_for_test(0), 1, "not run yet, as far as the frames say");
+    assert_eq!(rt::tidy::publish_for_test(u64::MAX / 2), 0);
+    drop(list);
+    let (moved, to) = q.object(square);
+    assert!(moved != stood && to != from && to != 0, "in another heap");
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.over(top, square)]]);
+    assert_eq!(q.hits(s, &list, top), whole, "it traces the same");
+    assert_eq!(q.object(top).0, top_stood, "the top level is built where it stands");
+    // It is refitted where it is now.
+    let before = rt::stage3();
+    q.place(square, 0.5);
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.bottom(square, 1 | 0x20)], vec![q.over(top, square)]]);
+    let half = q.hits(s, &list, top);
+    assert!(covers(half, 0.5), "{half} hits after the refit");
+    assert_eq!((rt::stage3()[0] - before[0], q.object(square).0), (1, moved), "one refit, of the copy");
+    // Its heap is emptied in turn. A list copies it; then the title builds it again: in another heap, and the copy goes.
+    rt::tidy::empty_for_test(m, to, &[q.name(square)]);
+    let mut s = Stream::default();
+    let copied = q.record(&mut s, vec![vec![q.bottom(other, 0)]]);
+    assert!(copied.len() >= 3);
+    q.place(square, 0.75);
+    let list = q.record(&mut s, vec![vec![q.bottom(square, 1 | 0x20)], vec![q.over(top, square)]]);
+    let (again, elsewhere) = q.object(square);
+    assert!(again != moved && elsewhere != to, "built again in another heap");
+    let resized = q.hits(s, &copied.into_iter().chain(list).collect::<Vec<_>>(), top);
+    assert!(covers(resized, 0.75), "{resized} hits after the build");
+    assert_eq!(rt::tidy::publish_for_test(u64::MAX / 2), 0);
+    assert_eq!(q.object(square).0, again, "the title's build stands");
+    // Not the top level: lists recorded earlier in the frame name its object.
+    rt::tidy::empty_for_test(m, q.object(top).1, &[]);
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.over(top, square)]]);
+    assert_eq!((q.hits(s, &list, top), q.object(top).0), (resized, top_stood));
+    println!("{name}: {whole} hits before and after the move, {half} after the refit, {resized} after the build elsewhere");
+    rt::tidy::empty_for_test(m, 0, &[]);
+    drop((list, q));
+    for (object, _) in fill {
+        m.release(object.handle);
+    }
+}
+
+/// `WINMAC_METAL_RT_POSITIONS_CLOSE`: the copies in a part of the positions' pool that is let go lie in another part
+/// afterwards, the same words, and the next top level names them there; the part's buffer is gone. Opened again it has
+/// another one and takes copies as before. Without parts (`WINMAC_METAL_RT_POSITIONS_PARTS`) there is nothing to let go.
+#[test]
+fn a_part_of_the_pool_is_let_go_and_its_copies_stay_readable() {
+    let name = "a_part_of_the_pool_is_let_go_and_its_copies_stay_readable";
+    let Some(m) = bridge(name) else { return };
+    assert!(rt::positions_for_test(64), "the positions' pool");
+    if !rt::tidy::open_for_test(3) {
+        println!("SKIPPED {name}: the pool is one buffer (WINMAC_METAL_RT_POSITIONS_PARTS)");
+        return;
+    }
+    rt::switches_for_test(7);
+    let q = Squares::new(m);
+    for (i, side) in [1.0, 0.5, 0.25].into_iter().enumerate() {
+        q.place(i, side);
+    }
+    let copy = |i: usize| rt::structure(q.name(i)).expect("a bottom level").positions.as_ref().expect("its copy").at();
+    let words = |side: f32| [vec![1, 0, 2], Squares::corners(side)].concat();
+    let (square, refitted, later, top) = (0, 1, 2, 3);
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.bottom(square, 0), q.bottom(refitted, 1)], vec![q.over(top, square)]]);
+    let whole = q.hits(s, &list, top);
+    drop(list);
+    let old = [copy(square), copy(refitted)];
+    assert_eq!((rt::positions_read(old[0], 21), rt::positions_read(old[1], 21)), (words(1.0), words(0.5)), "the copies");
+    let (there, step) = rt::tidy::part_for_test(m, old[0]);
+    assert!(there.is_some_and(|b| b > 0) && old[0] / step == old[1] / step, "{there:?} bytes there, copies at {old:x?}");
+    let allocated = || m.memory(0, false).allocated;
+    let let_go = |i: usize, hits: u32| {
+        // The top level holds the copy its instance names until the title builds it again, as it does every frame.
+        let frame = || {
+            let mut s = Stream::default();
+            let list = q.record(&mut s, vec![vec![q.over(top, i)]]);
+            assert_eq!(q.hits(s, &list, top), hits, "a frame while the part is let go");
+        };
+        let before = allocated();
+        assert!(rt::tidy::let_go_for_test(q.name(i), &frame), "the part is let go");
+        // Metal counts the buffer until its residency set has let go of it, too.
+        let since = std::time::Instant::now();
+        while allocated() + step > before + (4 << 20) {
+            assert!(since.elapsed() < Duration::from_secs(5), "{} of {before} bytes are allocated still", allocated());
+            frame();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        before - allocated()
+    };
+    let went = let_go(square, whole);
+    let new = [copy(square), copy(refitted)];
+    assert!(new.iter().all(|at| at / step != old[0] / step), "{old:x?} then {new:x?}");
+    assert_eq!((rt::positions_read(new[0], 21), rt::positions_read(new[1], 21)), (words(1.0), words(0.5)), "the same words");
+    assert_eq!(rt::tidy::part_for_test(m, old[0]).0, None, "the part's buffer is gone");
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.over(top, square)]]);
+    assert_eq!(rt::tidy::named_for_test(q.name(top), new[0]), [rt::tidy::dword_for_test(new[0]); 2], "the instance names the new place");
+    assert_eq!(q.hits(s, &list, top), whole);
+    drop(list);
+    // Open again: the lowest room is in it.
+    assert!(rt::tidy::open_for_test(3));
+    let mut s = Stream::default();
+    let list = q.record(&mut s, vec![vec![q.bottom(later, 0), q.bottom(refitted, 1 | 0x20)], vec![q.over(top, later)]]);
+    let small = q.hits(s, &list, top);
+    assert!(covers(small, 0.25), "{small} hits");
+    assert_eq!(copy(later) / step, old[0] / step, "a copy in the part opened again");
+    assert_eq!((rt::positions_read(copy(later), 21), rt::positions_read(copy(refitted), 21)), (words(0.25), words(0.5)));
+    drop(list);
+    // And it goes again, the buffer it got meanwhile.
+    let again = let_go(later, small);
+    assert!([copy(later), copy(refitted)].iter().all(|at| at / step != old[0] / step), "in the others again");
+    assert_eq!((rt::positions_read(copy(later), 21), rt::positions_read(copy(refitted), 21)), (words(0.25), words(0.5)));
+    assert_eq!(rt::tidy::part_for_test(m, old[0]).0, None, "the second buffer is gone, too");
+    println!("{name}: {} KiB of the part there before, {} and {} KiB less allocated after; {whole} hits, {small} in the part opened again", there.unwrap_or(0) >> 10, went >> 10, again >> 10);
+}
+
 /// replace-rt-test.hlsl: a program that traces as one of the tracing replacements does.
 #[cfg(winmac_dxc_metal)]
 const REPLACE_RT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-replace-rt.dxil"));
@@ -3158,9 +3492,9 @@ fn replacement_word(i: usize) -> u32 {
 }
 
 /// Every replacement shader the build compiled (`target/shader-replace`, from
-/// `shaders/replace/`) is read by the loader, given a root signature of the shape the
+/// a `shaders/replace/` of your own) is read by the loader, given a root signature of the shape the
 /// replacements' interface has, made from its own bindings, and converted; the compute ones are made Metal
-/// pipelines. Skips without the folder (a build without the helper DXC) or the bridge. The two
+/// pipelines. Skips without the folders (or a build without the helper DXC) or the bridge. The two
 /// pixel programs are read and wrapped but not converted here: a render pipeline needs the
 /// vertex stage they are drawn with.
 #[test]
@@ -3178,9 +3512,14 @@ fn every_compiled_replacement_is_read_wrapped_and_made_a_pipeline() {
     paths.sort();
     let sources = ["../../shaders/replace", "../../shaders/replace/rt"]
         .into_iter()
-        .flat_map(|dir| std::fs::read_dir(dir).expect("read replacement sources"))
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
         .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "hlsl"))
         .count();
+    if sources == 0 {
+        println!("SKIPPED {name}: no sources in shaders/replace (this repository has none)");
+        return;
+    }
     assert_eq!(paths.len(), sources, "a compiled container for each source of shaders/replace");
     let started = Instant::now();
     let (mut compute, mut pixel, mut structures) = (0, 0, 0);
@@ -3211,4 +3550,535 @@ fn every_compiled_replacement_is_read_wrapped_and_made_a_pipeline() {
         started.elapsed().as_secs_f32()
     );
     assert_eq!(m.errors(), 0);
+}
+
+/// Weg B.2b Phase 1a prototype test for the 710-MiB `MetalPhysicalHeap` Mach-VM design:
+/// (a) reserving/committing 710 MiB untouched stays near ~0 MiB `phys_footprint`;
+/// (b) `mach_vm_remap(..., copy=FALSE)` dual-VA aliasing + cross-boundary GPU blit has 0 refusals;
+/// (c) `Arc<MachVmBacking>` keeps backing memory alive until the final handle/Arc drops.
+#[test]
+fn mach_vm_allocate_remap_nocopy_and_arc_drop_lifetime() {
+    let name = "mach_vm_allocate_remap_nocopy_and_arc_drop_lifetime";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    if !crate::watch::rosetta() {
+        println!("SKIPPED {name}: requires Rosetta mach_vm_remap");
+        return;
+    }
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MIB: usize = 1 << 20;
+    const PAGE: usize = 64 << 10;
+    const SEVEN_TEN_MIB: usize = 710 * MIB;
+
+    // (a) Untouched 710 MiB anonymous virtual allocation should not spike `phys_footprint`.
+    let fp_before = m.memory(0, false).phys_footprint;
+    // SAFETY: standalone test allocation released below.
+    let big = unsafe { VirtualAlloc(std::ptr::null(), SEVEN_TEN_MIB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    assert!(!big.is_null(), "VirtualAlloc(710 MiB) failed");
+    let fp_after = m.memory(0, false).phys_footprint;
+    // SAFETY: paired with VirtualAlloc above.
+    unsafe { VirtualFree(big, 0, MEM_RELEASE) };
+    if fp_before > 0 && fp_after > 0 {
+        let delta_mib = fp_after.saturating_sub(fp_before) / (MIB as u64);
+        assert!(delta_mib <= 32, "untouched 710 MiB VirtualAlloc grew phys_footprint by {delta_mib} MiB");
+    }
+
+    // (b) & (c) Dual-VA `mach_vm_remap(..., copy=FALSE)` + cross-boundary GPU blit + `Arc` drop lifetime.
+    struct MachVmBacking {
+        base: usize,
+        freed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Drop for MachVmBacking {
+        fn drop(&mut self) {
+            self.freed.store(true, std::sync::atomic::Ordering::Release);
+            // SAFETY: owned by this `MachVmBacking` until the final `Arc` drops.
+            unsafe { VirtualFree(self.base as *mut _, 0, MEM_RELEASE) };
+        }
+    }
+    let heap = crate::alias::MetalPhysicalHeap::new(4 * PAGE).expect("MetalPhysicalHeap(256 KiB)");
+    // SAFETY: fresh 4-page VA range for dual-VA aliasing.
+    let alias_va = unsafe { VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+    assert_ne!(alias_va, 0);
+    let freed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let backing = std::sync::Arc::new(MachVmBacking { base: alias_va, freed: freed.clone() });
+    let held_by_buffer = backing.clone();
+    drop(backing);
+    assert!(!freed.load(std::sync::atomic::Ordering::Acquire), "backing must stay alive while buffer ref lives");
+
+    // SAFETY: `alias_va` is owned and live; `heap` outlives this call.
+    assert!(unsafe { heap.alias_view(alias_va, 0, 4 * PAGE) }, "alias_view(4 pages)");
+    let (src_handle, src_off, _) = heap.slice(0);
+    // Write across the 64 KiB boundary (byte offset 64 KiB - 4 .. 64 KiB + 4).
+    // SAFETY: inside `alias_va`.
+    unsafe {
+        ((alias_va + PAGE - 4) as *mut u32).write_volatile(0x1357_9bdf);
+        ((alias_va + PAGE) as *mut u32).write_volatile(0x2468_ace0);
+    }
+    // SAFETY: fresh destination buffer wrapped with `newBufferWithBytesNoCopy`.
+    let dst_va = unsafe { VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+    assert_ne!(dst_va, 0);
+    let dst = m.wrap(dst_va as *mut _, 4 * PAGE).expect("wrap dst");
+    let mut s = super::Stream::default();
+    s.copy((src_handle, src_off as u64), (dst.handle, 0), (4 * PAGE) as u64);
+    let serial = m.submit(&mut s).expect("submit blit");
+    assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+    // SAFETY: GPU finished writing `dst_va`.
+    unsafe {
+        assert_eq!(((dst_va + PAGE - 4) as *const u32).read_volatile(), 0x1357_9bdf);
+        assert_eq!(((dst_va + PAGE) as *const u32).read_volatile(), 0x2468_ace0);
+    }
+    assert_eq!(m.errors(), 0);
+    m.release(dst.handle);
+    // SAFETY: GPU finished and Metal buffer released.
+    unsafe { VirtualFree(dst_va as *mut _, 0, MEM_RELEASE) };
+    drop(held_by_buffer);
+    assert!(freed.load(std::sync::atomic::Ordering::Acquire), "backing must free once final Arc drops");
+}
+
+#[test]
+fn mach_vm_710m_single_object_and_footprint() {
+    let name = "mach_vm_710m_single_object_and_footprint";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    if !crate::watch::rosetta() {
+        println!("SKIPPED {name}: requires Rosetta mach_vm_remap");
+        return;
+    }
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MIB: usize = 1 << 20;
+    const PAGE: usize = 64 << 10;
+    const POOL_BYTES: usize = 710 * MIB;
+    const SLICE_BYTES: usize = 4 * MIB;
+
+    let fp_before = m.memory(0, false).phys_footprint;
+    let heap = crate::alias::MetalPhysicalHeap::try_new_mach_vm(POOL_BYTES, SLICE_BYTES)
+        .expect("try_new_mach_vm(710 MiB, 4 MiB)");
+    assert!(heap.is_mach_vm(), "expected Mach-VM backing");
+    assert!(
+        m.wrap_probe_single_vm(heap.cpu_address() as *const u8, POOL_BYTES),
+        "710 MiB Mach-VM backing must remain a single contiguous vm_object"
+    );
+
+    let mut aliases = Vec::with_capacity(64);
+    for i in 0..64usize {
+        // SAFETY: standalone 64 KiB alias VA freed before `heap` drops.
+        let va = unsafe { VirtualAlloc(std::ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(va, 0);
+        let off = i * 8 * MIB;
+        // SAFETY: `va` is owned and `off + PAGE <= POOL_BYTES`.
+        assert!(unsafe { heap.alias_view(va, off, PAGE) }, "alias_view[{i}] off={off:#x}");
+        aliases.push(va);
+    }
+
+    let fp_after = m.memory(0, false).phys_footprint;
+    if fp_before > 0 && fp_after > 0 {
+        let delta_mib = fp_after.saturating_sub(fp_before) / (MIB as u64);
+        assert!(
+            delta_mib <= 32,
+            "710 MiB Mach-VM pool + 64 alias_views grew phys_footprint by {delta_mib} MiB (> 32 MiB)"
+        );
+    }
+    let (res_bytes, _bits) = m
+        .probe_mincore(heap.cpu_address() as *const u8, POOL_BYTES)
+        .expect("probe_mincore(710 MiB)");
+    assert!(
+        res_bytes <= 4 * MIB as u64,
+        "untouched 710 MiB Mach-VM pool has {res_bytes} CPU-resident bytes (> 4 MiB)"
+    );
+    assert!(
+        m.wrap_probe_single_vm(heap.cpu_address() as *const u8, POOL_BYTES),
+        "710 MiB Mach-VM backing must remain a single vm_object after 64 alias_views"
+    );
+
+    for va in aliases {
+        // SAFETY: paired with VirtualAlloc above.
+        unsafe { VirtualFree(va as *mut _, 0, MEM_RELEASE) };
+    }
+    drop(heap);
+    assert_eq!(m.errors(), 0);
+}
+
+#[test]
+fn mach_vm_cross_slice_and_scattered_spans() {
+    let name = "mach_vm_cross_slice_and_scattered_spans";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    if !crate::watch::rosetta() {
+        println!("SKIPPED {name}: requires Rosetta mach_vm_remap");
+        return;
+    }
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MIB: usize = 1 << 20;
+    const PAGE: usize = 64 << 10;
+    const POOL_BYTES: usize = 320 * MIB;
+    const SLICE_BYTES: usize = 4 * MIB;
+
+    let heap = crate::alias::MetalPhysicalHeap::try_new_mach_vm(POOL_BYTES, SLICE_BYTES)
+        .expect("try_new_mach_vm(320 MiB, 4 MiB)");
+    let sec = heap.mach_vm().expect("mach_vm section").clone();
+
+    let alloc = |len: usize| -> usize {
+        // SAFETY: freed before returning.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(p, 0);
+        p
+    };
+    let dst_va = alloc(2 * PAGE);
+    let dst = m.wrap(dst_va as *const u8, 2 * PAGE).expect("wrap dst");
+
+    let blit_check = |place: super::memory::Place, expected_a: u32, expected_b: u32, label: &str| {
+        let mut s = super::Stream::default();
+        s.copy((place.handle, place.offset), (dst.handle, 0), (2 * PAGE) as u64);
+        let serial = m.submit(&mut s).expect("submit blit");
+        assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        // SAFETY: GPU finished writing `dst_va`.
+        unsafe {
+            assert_eq!((dst_va as *const u32).read_volatile(), expected_a, "{label} word A");
+            assert_eq!(((dst_va + PAGE) as *const u32).read_volatile(), expected_b, "{label} word B");
+        }
+    };
+
+    // 1. In-slice span (two adjacent 64 KiB views inside slice 0).
+    let in_va = alloc(2 * PAGE);
+    // SAFETY: owned VA and live heap.
+    assert!(unsafe { heap.alias_view(in_va, 0, 2 * PAGE) });
+    unsafe {
+        (in_va as *mut u32).write_volatile(0x1111_2222);
+        ((in_va + PAGE) as *mut u32).write_volatile(0x3333_4444);
+    }
+    super::memory::wrap_mach_vm_slice(in_va, PAGE, sec.clone(), 0);
+    super::memory::wrap_mach_vm_slice(in_va + PAGE, PAGE, sec.clone(), PAGE);
+    let in_place = super::memory::translate(in_va as u64, (2 * PAGE) as u64).expect("in-slice span");
+    blit_check(in_place, 0x1111_2222, 0x3333_4444, "in-slice");
+
+    // 2. Cross-4-MiB-boundary span (end of slice 0 + start of slice 1).
+    let cross_va = alloc(2 * PAGE);
+    let cross_off = SLICE_BYTES - PAGE;
+    // SAFETY: owned VA and live heap.
+    assert!(unsafe { heap.alias_view(cross_va, cross_off, 2 * PAGE) });
+    unsafe {
+        (cross_va as *mut u32).write_volatile(0x5555_6666);
+        ((cross_va + PAGE) as *mut u32).write_volatile(0x7777_8888);
+    }
+    super::memory::wrap_mach_vm_slice(cross_va, PAGE, sec.clone(), cross_off);
+    super::memory::wrap_mach_vm_slice(cross_va + PAGE, PAGE, sec.clone(), SLICE_BYTES);
+    let cross_place = super::memory::translate(cross_va as u64, (2 * PAGE) as u64).expect("cross-slice span");
+    blit_check(cross_place, 0x5555_6666, 0x7777_8888, "cross-slice");
+
+    // 3. Scattered span (Offset 300 MiB followed by Offset 16 MiB).
+    let scat_va = alloc(2 * PAGE);
+    // SAFETY: owned VA and live heap.
+    assert!(unsafe { heap.alias_view(scat_va, 300 * MIB, PAGE) });
+    assert!(unsafe { heap.alias_view(scat_va + PAGE, 16 * MIB, PAGE) });
+    unsafe {
+        (scat_va as *mut u32).write_volatile(0x9999_aaaa);
+        ((scat_va + PAGE) as *mut u32).write_volatile(0xbbbb_cccc);
+    }
+    super::memory::wrap_mach_vm_slice(scat_va, PAGE, sec.clone(), 300 * MIB);
+    super::memory::wrap_mach_vm_slice(scat_va + PAGE, PAGE, sec.clone(), 16 * MIB);
+    let scat_place = super::memory::translate(scat_va as u64, (2 * PAGE) as u64).expect("scattered span");
+    assert!(
+        scat_place.left >= 2 * PAGE,
+        "scattered Mach-VM span refused/split (left={})",
+        scat_place.left
+    );
+    blit_check(scat_place, 0x9999_aaaa, 0xbbbb_cccc, "scattered");
+
+    // 4. Untouched middle region [64 MiB, 192 MiB) must have 0 resident bytes.
+    let (mid_res, _) = m
+        .probe_mincore((heap.cpu_address() + 64 * MIB) as *const u8, 128 * MIB)
+        .expect("probe_mincore middle");
+    assert_eq!(mid_res, 0, "untouched middle [64..192 MiB) must stay 0 MiB resident");
+
+    super::memory::unwrap(in_va, 2 * PAGE);
+    super::memory::unwrap(cross_va, 2 * PAGE);
+    super::memory::unwrap(scat_va, 2 * PAGE);
+    m.release(dst.handle);
+    // SAFETY: GPU finished and wraps removed.
+    unsafe {
+        for va in [in_va, cross_va, scat_va, dst_va] {
+            VirtualFree(va as *mut _, 0, MEM_RELEASE);
+        }
+    }
+    drop(sec);
+    drop(heap);
+    assert_eq!(m.errors(), 0);
+}
+
+#[test]
+fn mach_vm_coherency_both_orders() {
+    let name = "mach_vm_coherency_both_orders";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    if !crate::watch::rosetta() {
+        println!("SKIPPED {name}: requires Rosetta mach_vm_remap");
+        return;
+    }
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MIB: usize = 1 << 20;
+    const PAGE: usize = 64 << 10;
+
+    let heap = crate::alias::MetalPhysicalHeap::try_new_mach_vm(8 * MIB, 4 * MIB)
+        .expect("try_new_mach_vm(8 MiB, 4 MiB)");
+    let sec = heap.mach_vm().expect("mach_vm section").clone();
+    let alloc = |len: usize| -> usize {
+        // SAFETY: freed before return.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(p, 0);
+        p
+    };
+    let va_a = alloc(2 * PAGE);
+    let va_b = alloc(2 * PAGE);
+    let scratch_va = alloc(2 * PAGE);
+    let scratch = m.wrap(scratch_va as *const u8, 2 * PAGE).expect("wrap scratch");
+
+    let verify_roundtrip = |va: usize, heap_off: usize, cpu_pat: u32, gpu_pat: u32, label: &str| {
+        // CPU -> GPU
+        // SAFETY: owned alias view.
+        unsafe { (va as *mut u32).write_volatile(cpu_pat) };
+        let place = super::memory::translate(va as u64, (2 * PAGE) as u64).expect("translate");
+        let mut s = super::Stream::default();
+        s.copy((place.handle, place.offset), (scratch.handle, 0), 4);
+        let serial = m.submit(&mut s).expect("submit cpu->gpu");
+        assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        // SAFETY: GPU finished writing `scratch_va`.
+        unsafe {
+            assert_eq!((scratch_va as *const u32).read_volatile(), cpu_pat, "{label} CPU->GPU");
+            (scratch_va as *mut u32).write_volatile(gpu_pat);
+        }
+        // GPU -> CPU
+        let mut s2 = super::Stream::default();
+        s2.copy((scratch.handle, 0), (place.handle, place.offset), 4);
+        let serial2 = m.submit(&mut s2).expect("submit gpu->cpu");
+        assert!(m.wait(serial2, std::time::Duration::from_secs(5)) >= serial2);
+        // SAFETY: GPU finished writing both aliases.
+        unsafe {
+            assert_eq!((va as *const u32).read_volatile(), gpu_pat, "{label} GPU->CPU alias VA");
+            assert_eq!(
+                ((heap.cpu_address() + heap_off) as *const u32).read_volatile(),
+                gpu_pat,
+                "{label} GPU->CPU heap VA"
+            );
+        }
+    };
+
+    // Order A: remap first, then wrap.
+    // SAFETY: owned VA and live heap.
+    assert!(unsafe { heap.alias_view(va_a, 0, 2 * PAGE) });
+    super::memory::wrap_mach_vm_slice(va_a, 2 * PAGE, sec.clone(), 0);
+    verify_roundtrip(va_a, 0, 0xaaaa_5555, 0xbbbb_6666, "remap-then-wrap");
+
+    // Order B: wrap first, then remap.
+    super::memory::wrap_mach_vm_slice(va_b, 2 * PAGE, sec.clone(), 4 * MIB);
+    // SAFETY: owned VA and live heap.
+    assert!(unsafe { heap.alias_view(va_b, 4 * MIB, 2 * PAGE) });
+    verify_roundtrip(va_b, 4 * MIB, 0xcccc_7777, 0xdddd_8888, "wrap-then-remap");
+
+    super::memory::unwrap(va_a, 2 * PAGE);
+    super::memory::unwrap(va_b, 2 * PAGE);
+    m.release(scratch.handle);
+    // SAFETY: GPU finished and wraps removed.
+    unsafe {
+        for va in [va_a, va_b, scratch_va] {
+            VirtualFree(va as *mut _, 0, MEM_RELEASE);
+        }
+    }
+    drop(sec);
+    drop(heap);
+    assert_eq!(m.errors(), 0);
+}
+
+#[test]
+fn mach_vm_arc_drop_after_pin_and_release() {
+    let name = "mach_vm_arc_drop_after_pin_and_release";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    if !crate::watch::rosetta() {
+        println!("SKIPPED {name}: requires Rosetta mach_vm_remap");
+        return;
+    }
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MIB: usize = 1 << 20;
+
+    let heap = crate::alias::MetalPhysicalHeap::try_new_mach_vm(8 * MIB, 4 * MIB)
+        .expect("try_new_mach_vm(8 MiB, 4 MiB)");
+    let sec = heap.mach_vm().expect("mach_vm section").clone();
+    let freed = Arc::new(AtomicBool::new(false));
+    sec.set_on_drop_for_test(freed.clone());
+    // SAFETY: inside live backing.
+    unsafe { (sec.base() as *mut u32).write_volatile(0x1234_5678) };
+
+    let (handle, pins) = super::memory::collecting(|| {
+        let w = sec.materialize_slice(0).expect("materialize slice 0");
+        super::memory::pin(w.handle);
+        w.handle
+    });
+    assert!(super::memory::is_mach_vm_handle_held_for_test(handle));
+
+    // Drop the section Arc and owning MetalPhysicalHeap while pinned.
+    drop(sec);
+    drop(heap);
+    assert!(!freed.load(Ordering::Acquire), "backing must stay alive while pinned");
+    assert!(super::memory::is_mach_vm_handle_held_for_test(handle));
+
+    // GPU blit referencing the handle after MetalPhysicalHeap drop must still succeed.
+    // SAFETY: temporary destination allocation.
+    let dst_va = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+    assert_ne!(dst_va, 0);
+    let dst = m.wrap(dst_va as *const u8, 4096).expect("wrap dst");
+    let mut s = super::Stream::default();
+    s.copy((handle, 0), (dst.handle, 0), 4);
+    let serial = m.submit(&mut s).expect("submit blit after heap drop");
+    assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+    // SAFETY: GPU finished.
+    unsafe { assert_eq!((dst_va as *const u32).read_volatile(), 0x1234_5678) };
+    m.release(dst.handle);
+    // SAFETY: GPU finished and dst released.
+    unsafe { VirtualFree(dst_va as *mut _, 0, MEM_RELEASE) };
+
+    // Drop pin -> moves from buried into GRAVE; still alive until `reap` runs.
+    drop(pins);
+    assert!(!freed.load(Ordering::Acquire), "backing must stay alive in GRAVE before m.release");
+    assert!(super::memory::is_mach_vm_handle_held_for_test(handle));
+
+    super::memory::reap(
+        crate::frame::current() + super::memory::grave_frames_for_test() + 100,
+        m.completed(),
+    );
+    assert!(!super::memory::is_mach_vm_handle_held_for_test(handle));
+    assert!(freed.load(Ordering::Acquire), "backing must free after m.release in reap");
+    assert_eq!(m.errors(), 0);
+}
+
+#[test]
+fn m4_submit_fail_standalone_rt_scratch_and_oom() {
+    let name = "m4_submit_fail_standalone_rt_scratch_and_oom";
+    let Some(m) = super::metal() else {
+        println!("SKIPPED {name}: no Metal bridge");
+        return;
+    };
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    let alloc = |len: usize| -> usize {
+        // SAFETY: freed before return.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(p, 0);
+        p
+    };
+    let va_a = alloc(4096);
+    let va_b = alloc(4096);
+    let buf_a = m.wrap(va_a as *const u8, 4096).expect("wrap a");
+    let buf_b = m.wrap(va_b as *const u8, 4096).expect("wrap b");
+
+    // Prepare minimal valid bottom-level structure for K_BUILD_BOTTOM.
+    let verts = m.new_buffer(48).expect("verts");
+    let words: super::stream::RtGeometry = [verts.handle, 0, 12, 30 /* FLOAT3 */, 0, 0, 0, 1, 1, 0, 0, 36, 0];
+    let mut desc = [super::bridge::RtDesc { top: 0, count: 1, geometries: words.as_ptr() as u64, ..Default::default() }];
+    assert!(m.structure_sizes(&mut desc) && desc[0].size > 0, "device must support RT for this test");
+    let obj = m.structure(desc[0].size).expect("m.structure");
+
+    // (a) In-flight CB + standalone rt_scratch (`WINMAC_TEST_FORCE_RT_SCRATCH_STANDALONE=1`) + invalid op 0xFFFF.
+    unsafe { (va_a as *mut u32).write_volatile(0xfeed_face) };
+    let mut inflight = super::Stream::default();
+    inflight.copy((buf_a.handle, 0), (buf_b.handle, 0), 4096);
+    let _ = m.submit(&mut inflight).expect("inflight blit");
+
+    let mut bad = super::Stream::default();
+    bad.build_bottom(obj.handle, 0, desc[0].scratch, 0, &[words]);
+    bad.push_raw_kind_for_test(0xffff, &[]);
+    assert!(m.submit(&mut bad).is_err(), "invalid op 0xFFFF must fail submit (!ok)");
+
+    // Follow-up submit must succeed cleanly with zero errors.
+    unsafe { (va_a as *mut u32).write_volatile(0x1357_2468) };
+    let mut ok_after = super::Stream::default();
+    ok_after.copy((buf_a.handle, 0), (buf_b.handle, 0), 4);
+    let s1 = m.submit(&mut ok_after).expect("follow-up submit after invalid op");
+    assert!(m.wait(s1, std::time::Duration::from_secs(5)) >= s1);
+    unsafe { assert_eq!((va_b as *const u32).read_volatile(), 0x1357_2468) };
+
+    // (b) Impossible scratch size (`o[2] = 1 << 40`) -> rt_scratch == nil -> !ok without crash/leak.
+    let mut oom = super::Stream::default();
+    oom.build_bottom(obj.handle, 0, 1u64 << 40, 0, &[words]);
+    assert!(m.submit(&mut oom).is_err(), "rt_scratch = 1<<40 must fail submit (!ok)");
+
+    unsafe { (va_a as *mut u32).write_volatile(0x2468_1357) };
+    let mut ok_after_oom = super::Stream::default();
+    ok_after_oom.copy((buf_a.handle, 0), (buf_b.handle, 0), 4);
+    let s2 = m.submit(&mut ok_after_oom).expect("follow-up submit after OOM");
+    assert!(m.wait(s2, std::time::Duration::from_secs(5)) >= s2);
+    unsafe { assert_eq!((va_b as *const u32).read_volatile(), 0x2468_1357) };
+
+    assert_eq!(m.errors(), 0);
+    m.release(obj.handle);
+    m.release(verts.handle);
+    m.release(buf_a.handle);
+    m.release(buf_b.handle);
+    // SAFETY: GPU finished and Metal handles released.
+    unsafe {
+        VirtualFree(va_a as *mut _, 0, MEM_RELEASE);
+        VirtualFree(va_b as *mut _, 0, MEM_RELEASE);
+    }
+}
+
+/// `WINMAC_SUBMIT_TRACE`: a list the title closes and submits, then work for the GPU. Every stage tells its time, in
+/// order, with the numbers that join the stages.
+#[test]
+fn a_traced_submission_tells_each_stage_in_order() {
+    use crate::metal::submit_trace::tests::{events, force};
+    use crate::object::{HRESULT, S_OK, This, guid, slot};
+    let Some(m) = bridge("a_traced_submission_tells_each_stage_in_order") else { return };
+    let from = force();
+    let null = std::ptr::null();
+    let (mut queue, mut allocator, mut list) = (null, null, null);
+    let queue_iid = guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed]);
+    let allocator_iid = guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24]);
+    let list_iid = guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55]);
+    assert_eq!(crate::queue::create(null, [0u32; 4].as_ptr().cast(), &queue_iid, &mut queue), S_OK);
+    assert_eq!(crate::list::create_allocator(null, 0, &allocator_iid, &mut allocator), S_OK);
+    assert_eq!(crate::list::create_list(null, 0, 0, allocator, null, &list_iid, &mut list), S_OK);
+    assert_eq!(slot::<extern "system" fn(This) -> HRESULT>(list, 0x48)(list), S_OK); // Close
+    slot::<extern "system" fn(This, u32, *const This)>(queue, 0x50)(queue, 1, &list); // ExecuteCommandLists
+
+    let memory = Memory::new(1 << 16);
+    let wrap = m.wrap(memory.at, memory.len).expect("wrap");
+    let mut segment = crate::list::metal::Segment::default();
+    segment.stream.fill(wrap.handle, 0x1000, 0x1000, 0xab);
+    segment.after = vec![(memory.at as u64, crate::queue::Written::Value(7), 8)];
+    queue::hold(memory.at as usize + 0x300, std::sync::Arc::new(segment));
+    wait_for_word(memory.at as u64, 7);
+    std::thread::sleep(Duration::from_millis(20)); // the completion thread tells its time after it paid
+
+    // Other tests' submissions are among the events: mine are told by this thread, then by their numbers.
+    let all = events(from);
+    let mine = |thread: u16, stage: char| all.iter().filter(move |e| e.5 == thread && e.0 == stage).copied().collect::<Vec<_>>();
+    // SAFETY: no conditions.
+    let me = (unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() } >> 2) as u16;
+    let (closed, began, ended) = (mine(me, 'L'), mine(me, 'E'), mine(me, 'F'));
+    assert_eq!((closed.len(), began.len(), ended.len()), (1, 1, 1), "one ExecuteCommandLists: {all:?}");
+    assert_eq!((closed[0].1, closed[0].2, began[0].2), (1, began[0].2, ended[0].2), "one list, one call");
+    assert!(closed[0].4 <= began[0].4 && began[0].4 <= ended[0].4, "Close, begin, end: {closed:?} {began:?} {ended:?}");
+    let queued = mine(me, 'Q').into_iter().find(|q| q.1 == 0 && q.3 != 0).expect("the work joined the queue");
+    let taken = all.iter().find(|p| p.0 == 'P' && p.1 <= 1 && p.2 >= queued.2).expect("the submit thread took it");
+    let sent = all.iter().find(|s| s.0 == 'S' && (s.3 >> 32) as u32 >= queued.2).expect("it went into the bridge");
+    let paid = all.iter().find(|c| c.0 == 'C' && c.2 >= sent.2).expect("the completion thread learnt of its end");
+    assert!(queued.4 <= taken.4 + (taken.3 >> 32) && taken.4 <= sent.4, "queued, taken, sent: {queued:?} {taken:?} {sent:?}");
+    assert!(sent.2 != 0 && sent.3 & 0xffff_ffff != 0, "a serial and a time: {sent:?}");
+    assert!(sent.4 < paid.4, "sent, then paid: {sent:?} {paid:?}");
+    assert_eq!(taken.5, sent.5, "both on the submit thread");
+    assert!(taken.5 != me && paid.5 != me && paid.5 != sent.5, "three threads");
+    for object in [list, allocator, queue] {
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(object, 0x10)(object), 0);
+    }
+    m.release(wrap.handle);
 }

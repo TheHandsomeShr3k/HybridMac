@@ -248,12 +248,17 @@ pub fn sites(table: &Table, width: u32, height: u32) -> Result<Vec<Site>, &'stat
 /// was written.
 #[cfg(windows)]
 pub fn patch(base: u64, width: u32, height: u32, table: &Table) -> Result<(), String> {
+    place(base, &sites(table, width, height)?)
+}
+
+/// Writes `sites` into the image mapped at `base`, every one or none, before any title thread runs.
+#[cfg(windows)]
+fn place(base: u64, sites: &[Site]) -> Result<(), String> {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let sites = sites(table, width, height)?;
     let at = |rva: u32| (base + u64::from(rva)) as *mut u8;
-    for (rva, old, _) in &sites {
+    for (rva, old, _) in sites {
         // SAFETY: the image is mapped and the sites are in its code (the
         // profile's offsets, read before anything is written).
         let now = unsafe { std::slice::from_raw_parts(at(*rva), old.len()) };
@@ -278,7 +283,7 @@ pub fn patch(base: u64, width: u32, height: u32, table: &Table) -> Result<(), St
     // runs yet. Protections go back in reverse order (two sites may share a
     // page).
     unsafe {
-        for (rva, _, new) in &sites {
+        for (rva, _, new) in sites {
             std::ptr::copy_nonoverlapping(new.as_ptr(), at(*rva), new.len());
         }
         for (i, (rva, old, _)) in sites.iter().enumerate().rev() {
@@ -287,6 +292,83 @@ pub fn patch(base: u64, width: u32, height: u32, table: &Table) -> Result<(), St
         FlushInstructionCache(GetCurrentProcess(), std::ptr::null(), 0);
     }
     Ok(())
+}
+
+/// The switch of the interface's own plane (`1`: on; off by default).
+///
+/// The title lays its interface out for 3840x2160. On the Series S profile it shows it on a second plane of that size
+/// over the world's; on the Series X profile, made for a 3840x2160 output, it draws it into the one plane, so that with a
+/// smaller [`SWITCH`] the interface comes out larger than laid out. The patch has the title set up its own second plane
+/// there too: the world's plane keeps its size, and the interface is laid over it after the upscale.
+///
+/// Which code that is, is not part of WinMac: the places and the bytes come from the user's title profile
+/// (`[hud_plane]`), and there is no built-in table.
+pub const HUD_1080P_SWITCH: &str = "WINMAC_HUD_1080P";
+
+/// Whether [`HUD_1080P_SWITCH`] is `1`.
+pub fn hud_1080p_wanted() -> bool {
+    std::env::var(HUD_1080P_SWITCH).as_deref() == Ok("1")
+}
+
+/// The pixels of the plane the title lays its interface out for.
+const HUD_PIXELS: u64 = 3840 * 2160;
+
+/// The profile's `[hud_plane]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudPlane {
+    /// The block that hands the second plane's settings on: a call of `code` takes its place.
+    pub setup: (u32, Vec<u8>),
+    /// Unused `int3` padding in the title's code, and the code put there.
+    pub padding: u32,
+    pub code: Vec<u8>,
+    /// Where the memory of the shown planes is chosen, and where in it the size's four bytes are.
+    pub pool: (u32, Vec<u8>),
+    pub pool_at: usize,
+    /// `(pixels of output, bytes)`, by pixels: the first with room for the output holds.
+    pub pools: Vec<(u64, u32)>,
+}
+
+/// The memory both planes need at an output of `width` x `height`; `None` for an empty output, for one that is as large
+/// as the interface's plane (one plane does), and where the table has none.
+pub fn hud_pool_bytes(table: &HudPlane, width: u32, height: u32) -> Option<u32> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels >= HUD_PIXELS {
+        return None;
+    }
+    table.pools.iter().find(|&&(room, _)| pixels <= room).map(|&(_, bytes)| bytes)
+}
+
+/// The three places of the interface's plane with the bytes to write over them, and the planes' memory.
+pub fn hud_sites(table: &HudPlane, width: u32, height: u32) -> Result<(Vec<Site>, u32), &'static str> {
+    let bytes = hud_pool_bytes(table, width, height).ok_or("no size of the planes' memory for this output")?;
+    let (setup, old) = &table.setup;
+    if old.len() < 5 {
+        return Err("the setup block has no room for a call");
+    }
+    if table.code.last() != Some(&0xc3) {
+        return Err("the code does not end in a return");
+    }
+    let mut call = vec![0xe8];
+    call.extend(rel(table.padding, setup.wrapping_add(5)));
+    call.resize(old.len(), 0x90);
+    let mut pool = table.pool.1.clone();
+    let size = table.pool_at.checked_add(4).and_then(|end| pool.get_mut(table.pool_at..end));
+    size.ok_or("the memory's size is not in its block")?.copy_from_slice(&bytes.to_le_bytes());
+    let sites = vec![
+        (*setup, old.clone(), call),
+        (table.padding, vec![0xcc; table.code.len()], table.code.clone()),
+        (table.pool.0, table.pool.1.clone(), pool),
+    ];
+    Ok((sites, bytes))
+}
+
+/// Sets up the interface's own plane in the image mapped at `base`, every site or none, before any title thread runs.
+/// Gives the planes' memory in MiB.
+#[cfg(windows)]
+pub fn patch_hud(base: u64, width: u32, height: u32, table: &HudPlane) -> Result<u32, String> {
+    let (sites, bytes) = hud_sites(table, width, height)?;
+    place(base, &sites)?;
+    Ok(bytes >> 20)
 }
 
 #[cfg(test)]
@@ -407,5 +489,57 @@ mod tests {
         assert!(wanted("720p", &t, true).is_err());
         assert!(wanted("2560x1440", &t, true).is_err(), "more than a Series S holds");
         assert_eq!(wanted("2560x1440", &t, false), Ok((2560, 1440)));
+    }
+
+    /// A made-up title's second plane.
+    fn hud() -> HudPlane {
+        HudPlane {
+            setup: (0x1000, vec![0x41; 12]),
+            padding: 0x4100,
+            code: vec![0xb0, 0x01, 0xc3],
+            pool: (0x2000, vec![0xb9, 1, 2, 3, 4, 0x90]),
+            pool_at: 1,
+            pools: vec![(1920 * 1080, 0x0100_0000), (3840 * 2160 - 1, 0x0200_0000)],
+        }
+    }
+
+    #[test]
+    fn the_planes_memory_goes_by_the_output() {
+        let t = hud();
+        for (w, h, want) in [
+            (1280, 720, Some(0x0100_0000)),
+            (1920, 1080, Some(0x0100_0000)),
+            (2560, 1440, Some(0x0200_0000)),
+            (3840, 2160, None),
+            (0, 1080, None),
+        ] {
+            assert_eq!(hud_pool_bytes(&t, w, h), want, "{w}x{h}");
+        }
+        assert_eq!(hud_pool_bytes(&HudPlane { pools: Vec::new(), ..t }, 1920, 1080), None);
+    }
+
+    #[test]
+    fn the_interfaces_plane_is_three_sites_of_unchanged_length() {
+        let t = hud();
+        let (sites, bytes) = hud_sites(&t, 1920, 1080).unwrap();
+        assert_eq!(bytes, 0x0100_0000);
+        assert_eq!(sites.iter().map(|s| s.0).collect::<Vec<_>>(), [0x1000, 0x4100, 0x2000]);
+        assert!(sites.iter().all(|(_, old, new)| old.len() == new.len()));
+        // A call of the code in the padding, then nothing.
+        assert_eq!(sites[0].2[0], 0xe8);
+        assert_eq!(target(sites[0].0, &sites[0].2, 5), 0x4100);
+        assert!(sites[0].2[5..].iter().all(|&b| b == 0x90));
+        assert!(sites[1].1.iter().all(|&b| b == 0xcc));
+        assert_eq!(sites[1].2, t.code);
+        assert_eq!(sites[2].2, [0xb9, 0, 0, 0, 1, 0x90]);
+    }
+
+    #[test]
+    fn a_table_that_does_not_fit_is_refused() {
+        assert!(hud_sites(&hud(), 3840, 2160).is_err());
+        assert!(hud_sites(&HudPlane { setup: (0x1000, vec![0x41; 4]), ..hud() }, 1920, 1080).is_err());
+        assert!(hud_sites(&HudPlane { code: vec![0x90], ..hud() }, 1920, 1080).is_err());
+        assert!(hud_sites(&HudPlane { pool_at: 3, ..hud() }, 1920, 1080).is_err());
+        assert!(hud_sites(&HudPlane { pool_at: usize::MAX, ..hud() }, 1920, 1080).is_err());
     }
 }

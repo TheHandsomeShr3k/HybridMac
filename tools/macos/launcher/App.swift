@@ -137,23 +137,27 @@ struct Launcher: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(opt.name).fontWeight(.medium)
-                        let hint = opt.id == "RAYS" ? s.settings.lightingHint : opt.hint
+                        let hint = s.settings.hint(for: opt)
                         if !hint.isEmpty { Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
                     Spacer()
-                    Picker(opt.name, selection: Binding<String?>(
-                        get: { s.settings.values[opt.id] }, set: { selection in
-                            s.settings.values[opt.id] = selection
-                            if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) {
-                                s.settings.values["WINMAC_OUTPUT"] = nil
+                    if let fixed = s.settings.fixedLabel(for: opt) {
+                        Text(fixed).foregroundStyle(.secondary)
+                    } else {
+                        Picker(opt.name, selection: Binding<String?>(
+                            get: { s.settings.values[opt.id] }, set: { selection in
+                                s.settings.values[opt.id] = selection
+                                if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) {
+                                    s.settings.values["WINMAC_OUTPUT"] = nil
+                                }
                             }
-                        }
-                    )) {
-                        Text(opt.defaultLabel).tag(nil as String?)
-                        ForEach(opt.choices, id: \.0) { value, label in
-                            Text(label).tag(Optional(value)).disabled(opt.id == "WINMAC_OUTPUT" && !s.settings.supportsOutput(value))
-                        }
-                    }.labelsHidden().frame(width: 175).disabled(!active.contains(opt.id))
+                        )) {
+                            Text(opt.defaultLabel).tag(nil as String?)
+                            ForEach(opt.choices, id: \.0) { value, label in
+                                Text(label).tag(Optional(value)).disabled(opt.id == "WINMAC_OUTPUT" && !s.settings.supportsOutput(value))
+                            }
+                        }.labelsHidden().frame(width: 175).disabled(!active.contains(opt.id))
+                    }
                 }.help(opt.id)
             }
         }
@@ -258,7 +262,8 @@ struct Launcher: View {
     }
 
     var advanced: some View {
-        let managed = Set(allOptions.map(\.id) + ["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_GAME_EXE"])
+        let managed = Set(allOptions.map(\.id) + ["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_GAME_EXE",
+            "WINMAC_FSR4", "WINMAC_SERIES_X_TEMPORAL"])
         let known = Set(Self.switches).union(s.settings.extra.keys).subtracting(managed)
         let filtered = known.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }.sorted()
         let custom = search.uppercased()

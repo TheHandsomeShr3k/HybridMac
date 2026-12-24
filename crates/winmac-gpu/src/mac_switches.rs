@@ -304,6 +304,39 @@ pub(crate) fn whole_wave() -> bool {
     })
 }
 
+/// One-wave lockstep read-only scalar load exemption (`WINMAC_LOCKSTEP_RO`,
+/// `winmac_shader::emit::Options::halves_lockstep_ro`):
+/// `0` (default): off, byte-identical baseline;
+/// `1` (`1`/`cbv`/`strict`): exempt strictly immutable `Fields::Smem` loads
+///   (`CODE`, `USER_DATA`, descriptor metadata, and non-coherent `ResourceType::Cbv`);
+/// `2` (`2`/`srv-safe`): mode `1` plus non-coherent `ResourceType::Srv` /
+///   heap-direct constants when the shader has no raw-pointer stores/atomics
+///   and no UAV write targeting the same descriptor;
+/// `3` (`3`/`srv`, recommended): spill-guarded mode `1` plus non-coherent
+///   `ResourceType::Srv` / heap-direct constants when no UAV write targets the
+///   same descriptor, skipping giant high-spill 64-thread shaders;
+/// `4` (`4`/`srv-all`): unguarded mode `3` for A/B testing.
+pub(crate) fn lockstep_ro() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = lockstep_ro_from(std::env::var("WINMAC_LOCKSTEP_RO").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(mode, "WINMAC_LOCKSTEP_RO: exempting read-only scalar loads from one-wave lockstep LaneZero barriers");
+        }
+        mode
+    })
+}
+
+fn lockstep_ro_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "cbv" | "strict") => 1,
+        Some("2" | "srv-safe") => 2,
+        Some("3" | "srv") => 3,
+        Some("4" | "srv-all") => 4,
+        _ => 0,
+    }
+}
+
 /// Whether the program `container` keeps the LDS part of
 /// `WINMAC_HALVES_WHOLE_WAVE=1` (the walk opening the code round unsynced
 /// one-wave LDS, which barriers then order):
@@ -986,6 +1019,1795 @@ pub(crate) fn f16_host() -> bool {
         let on = setting(std::env::var("WINMAC_F16_HOST").ok().as_deref(), false);
         if on {
             tracing::info!("WINMAC_F16_HOST=1: 16-bit float results go through the host's conversion, fused f16 multiply-adds through an f32 multiply-add");
+        }
+        on
+    })
+}
+
+/// M5-specific exact arithmetic and lane demand. The stages are
+/// selected independently. A user-specified conversion policy wins.
+pub(crate) fn m5_stage(stage: &str) -> bool {
+    static COMPUTE: OnceLock<bool> = OnceLock::new();
+    static PIXEL: OnceLock<bool> = OnceLock::new();
+    static MESH: OnceLock<bool> = OnceLock::new();
+    static VERTEX: OnceLock<bool> = OnceLock::new();
+    let (slot, name) = match stage {
+        "compute" => (&COMPUTE, "WINMAC_M5_COMPUTE"),
+        "pixel" => (&PIXEL, "WINMAC_M5_PIXEL"),
+        "mesh" => (&MESH, "WINMAC_M5_MESH"),
+        "vertex" => (&VERTEX, "WINMAC_M5_VERTEX"),
+        _ => return false,
+    };
+    *slot.get_or_init(|| {
+        let on = !f16_host() && setting(std::env::var(name).ok().as_deref(), false);
+        if on {
+            tracing::info!("{name}=1: using M5 {stage} shader optimizations");
+        }
+        on
+    })
+}
+
+/// Opt-in (`WINMAC_M5_LINKED=1`, off by default): apply per-stage M5 shader
+/// optimizations inside `pipeline::translate_linked` so linked `MS+PS` pairs
+/// (241 heavy G-buffer pairs in a dense place) do not
+/// silently fall back to plain `runtime_options()` with `shader_clean = 0`.
+pub(crate) fn m5_linked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !f16_host() && setting(std::env::var("WINMAC_M5_LINKED").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LINKED=1: applying per-stage M5 compiler stack to linked mesh/pixel pairs"
+            );
+        }
+        on
+    })
+}
+
+/// Whether rectangle-list geometry emulation emits a 4-vertex triangle strip
+/// (`winmac_shader::emit::rectangle_gs_strip`, `maxvertexcount(4)`, exact
+/// provoking vertices for integer and `PSV0` `nointerpolation` float outputs)
+/// instead of two separate 3-vertex triangles (`maxvertexcount(6)`).
+/// Only with `WINMAC_RECT_STRIP=1`. Off by default.
+pub(crate) fn rect_strip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_RECT_STRIP").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_RECT_STRIP=1: rectangle-list geometry emulation emits 4-vertex triangle strips");
+        }
+        on
+    })
+}
+
+/// Whether no-VB `RECTANGLE_LIST` pipelines (tiled lighting and weathering,
+/// `R14`) rewrite eligible pure `SV_VertexID` vertex shaders into direct 6-vertex-per-rect
+/// `MTLPrimitiveTypeTriangle` vertex shaders (`WINMAC_RECT_DIRECT_VS=1`), bypassing
+/// 2-stage MSC `Object+Mesh` geometry-shader emulation. Off by default.
+pub(crate) fn rect_direct_vs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_RECT_DIRECT_VS").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_RECT_DIRECT_VS=1: direct 1-stage VS+PS RECTANGLE_LIST bypass enabled (R14)"
+            );
+        }
+        on
+    })
+}
+
+fn early_compute_opt_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => 1,
+        Some("2" | "sort") => 2,
+        _ => 0,
+    }
+}
+
+/// Opt-in Metal 4 early-compute barrier-drain optimization (`WINMAC_M4_EARLY_COMPUTE_OPT`,
+/// off by default):
+/// `0`: off (byte-identical command stream);
+/// `1` (`1`/`on`/`true`): tag whitelisted independent early-compute `K_DISPATCH` commands
+///   (HSS / Skinning / Blendshape / Hair-Strand / Imposter / RotationFixup) with
+///   `DISPATCH_NO_AUTO_BARRIER` (bit 32 of operand 10, `tz`) so the Metal 4 bridge
+///   suppresses synthetic `cur_cpipe != o[0]` `bar_auto` drains between consecutive
+///   whitelisted dispatches while preserving every real D3D12/D3D12X barrier;
+/// `2` (`2`/`sort`): also stably bucket-sort consecutive whitelisted dispatches within
+///   each barrier-free epoch by pipeline handle (preserving first-seen pipeline order
+///   and exact intra-pipeline dispatch order).
+pub(crate) fn early_compute_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = early_compute_opt_from(std::env::var("WINMAC_M4_EARLY_COMPUTE_OPT").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M4_EARLY_COMPUTE_OPT: early-compute no-auto-barrier optimization enabled"
+            );
+        }
+        mode
+    })
+}
+
+fn mid_compute_opt_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "t1") => 1,
+        Some("2" | "all" | "t2") => 2,
+        _ => 0,
+    }
+}
+
+/// Opt-in Metal 4 mid/late-frame compute barrier-drain optimization (`WINMAC_M4_MID_COMPUTE_OPT`,
+/// off by default; requires `WINMAC_M4_EARLY_COMPUTE_OPT >= 1` for the bridge to decode bit 32):
+/// `0`: off (byte-identical command stream);
+/// `1` (`1`/`on`/`true`/`t1`): tag Tier-1 provably disjoint D3D12-barrier-clean `D -> D` epochs
+///   (BatchCull, Atmosphere/Clouds/Sky/Fog, Hair Constraints, Sun Shadow MinMax/Dilate cascades,
+///   and disjoint bin/volume clears & readbacks) with `DISPATCH_NO_AUTO_BARRIER` (strictly in
+///   submission order, no epoch reordering);
+/// `2` (`2`/`all`/`t2`): Tier 1 plus Tier-2 independent `D -> D` pairs (shadow masks with and
+///   without hair, sky tables and light maps, etc.).
+/// Strictly excludes the clear and the sum of the exposure histogram
+/// (the `serial_compute=0` white-screen hazard) and all unverified/potential-RAW transitions.
+pub(crate) fn mid_compute_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = mid_compute_opt_from(std::env::var("WINMAC_M4_MID_COMPUTE_OPT").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M4_MID_COMPUTE_OPT: mid/late-frame compute no-auto-barrier optimization enabled"
+            );
+        }
+        mode
+    })
+}
+
+fn ind_compute_opt_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Metal 4 indirect-compute-to-direct-compute (`I -> D`) no-auto-barrier optimization
+/// (`WINMAC_M4_IND_COMPUTE_OPT`, off by default; requires `WINMAC_M4_EARLY_COMPUTE_OPT >= 1`
+/// for the bridge to decode bit 32 on `K_INDIRECT(2)` `o[15]` and `K_DISPATCH` `o[10]`, and
+/// pairs with `WINMAC_M4_MID_COMPUTE_OPT >= 1` for Tier-1 `D` receivers such as
+/// a sky light gather and a density gather that is read back):
+/// `0` (default): off (byte-identical command stream);
+/// `1` (`1`/`on`/`true`): tag the 8 audited D3D12-clean indirect compute producers (Tier 3)
+///   and 5 new direct compute receivers (Tier 4) in `ENC #118/#125/#126/#152` so Metal 4
+///   preserves `m4_c_last_no_auto` across `K_INDIRECT(2)` and elides the synthetic `I -> D`
+///   `bar_auto` drain while keeping cull arguments -> depth copy,
+///   screen space resolve -> deferred light, and
+///   raymarch reconstruction -> scattering volume guarded.
+pub(crate) fn ind_compute_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = ind_compute_opt_from(std::env::var("WINMAC_M4_IND_COMPUTE_OPT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M4_IND_COMPUTE_OPT=1: audited I->D indirect-to-direct compute no-auto-barrier optimization enabled"
+            );
+        }
+        on
+    })
+}
+
+fn m4_defer_clears_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in D3D12 Enhanced-Barrier-aware pending-clear deferral (`WINMAC_M4_DEFER_CLEARS`,
+/// off by default): keeps deferred full-target RTV/DSV clears parked across intervening
+/// compute dispatches (culling, a depth pyramid, hair) and
+/// unrelated render passes (`start_pass`) so their target render pass (`2048x8192` D16
+/// Sun Shadow Atlas, `6-MRT` G-Buffer, etc.) opens with TBDR
+/// `MTLLoadActionClear` (`[CS]`) instead of standalone clear-store + `[LS]` DRAM reload.
+///
+/// Soundness relies on D3D12's rules for compressed targets: any compute or
+/// graphics shader reading a cleared RTV/DSV as SRV/UAV must be preceded by a
+/// `D3D12_TEXTURE_BARRIER` transitioning that resource out of `RENDER_TARGET` /
+/// `DEPTH_STENCIL_WRITE`, which `barrier_groups()` flushes ahead of the barrier (together
+/// with placement-heap alias, same-handle subresource, depth-twin, copy/UAV, discard, and
+/// `close_with` guards).
+pub(crate) fn m4_defer_clears() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m4_defer_clears_from(std::env::var("WINMAC_M4_DEFER_CLEARS").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M4_DEFER_CLEARS=1: D3D12 barrier-aware pending-clear deferral across compute & unrelated passes enabled"
+            );
+        }
+        on
+    })
+}
+
+fn m4_tex_blit_ov_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Metal 4 subresource-granularity texture-blit overlap (`WINMAC_M4_TEX_BLIT_OV`,
+/// off by default): tracks `(slice << 8) | level` ranges in `submit_metal4_impl` for
+/// `K_UPLOAD`, `K_COPY_TEXTURE`, and `K_DOWNLOAD` (overlapping multi-mip/multi-slice
+/// streaming uploads up to `876`/fr) and omits redundant Metal 4 bookend `s.barrier()`
+/// calls around `CopyTextureRegion(X)` / `CopyResource(X)` in `list/metal.rs`.
+pub(crate) fn m4_tex_blit_ov() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m4_tex_blit_ov_from(std::env::var("WINMAC_M4_TEX_BLIT_OV").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M4_TEX_BLIT_OV=1: Metal 4 subresource texture-blit overlap & bookend barrier elision enabled"
+            );
+        }
+        on
+    })
+}
+
+/// Independently selectable, only considered after the M5 compute opt-in.
+pub(crate) fn m5_unsigned() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting(std::env::var("WINMAC_M5_UINT").ok().as_deref(), false))
+}
+
+/// Bit-exact M5 float-lowering simplifications (`emit::Options::m5_float_opt`):
+/// `0` (default): off, byte-identical baseline;
+/// `1` (`1`/`all`): nonzero-const `legacy_mul`, `FMin(|a|,|b|)` `legacy_mul`,
+///   2-op `max(x,+0)` / `min(x,-0)`, redundant `max_min` `ftz` skip + denormal-free
+///   producers, and 4-op `write_f` `omod`;
+/// `2` (`no-fmin`/`safe`, recommended): all rules except dynamic `FMin(|a|,|b|)`;
+/// `3` (`fmin`): dynamic `FMin(|a|,|b|)` in `legacy_mul` only (for non-constant pairs).
+pub(crate) fn m5_float_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = match std::env::var("WINMAC_M5_FLOAT_OPT").ok().as_deref().map(str::trim) {
+            Some("1" | "all") => 1,
+            Some("2" | "no-fmin" | "safe") => 2,
+            Some("3" | "fmin") => 3,
+            Some("4" | "coil" | "tree") => 4,
+            _ => 0,
+        };
+        if mode != 0 {
+            tracing::info!(mode, "WINMAC_M5_FLOAT_OPT: enabling M5 bit-exact float-lowering rules");
+        }
+        mode
+    })
+}
+
+/// Parses a C `strtoull(..., NULL, 0)` unsigned integer (decimal, `0x`/`0X` hex,
+/// or leading-`0` octal). Returns `None` on empty or malformed input.
+fn parse_c_u64(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else if s.len() > 1 && s.starts_with('0') {
+        u64::from_str_radix(&s[1..], 8).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
+}
+
+/// Mirrors `tools/macos/metal-bridge.sh::ir_compat_flags()` with GPU-family awareness:
+/// `WINMAC_METAL_IR_FLAGS` overrides `WINMAC_METAL_BOUNDS` (bit 0 = bounds ON);
+/// otherwise `WINMAC_METAL_BOUNDS` uses exact string compare (`!= "0"`), with
+/// Apple 10 (M5, `gpu_family >= 1010`) defaulting to bounds OFF when unset and
+/// Apple 7–9 (M1–M4, `gpu_family < 1010`) defaulting to bounds ON.
+fn metal_bounds_off_for_family(ir_flags: Option<&str>, metal_bounds: Option<&str>, gpu_family: Option<u32>) -> bool {
+    if let Some(forced) = ir_flags.filter(|s| !s.is_empty()) {
+        return parse_c_u64(forced).is_some_and(|bits| bits & 1 == 0);
+    }
+    match metal_bounds {
+        Some(v) => v == "0",
+        None => match gpu_family {
+            Some(f) => f >= 1010,
+            None => !crate::rc_family(),
+        },
+    }
+}
+
+#[cfg(test)]
+fn metal_bounds_off_apple10_from(ir_flags: Option<&str>, metal_bounds: Option<&str>) -> bool {
+    metal_bounds_off_for_family(ir_flags, metal_bounds, Some(1010))
+}
+
+pub(crate) fn metal_bounds_off_apple10() -> bool {
+    let ir_flags = std::env::var("WINMAC_METAL_IR_FLAGS").ok();
+    let metal_bounds = std::env::var("WINMAC_METAL_BOUNDS").ok();
+    let gpu_family = std::env::var("WINMAC_METAL_GPU_FAMILY")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    metal_bounds_off_for_family(ir_flags.as_deref(), metal_bounds.as_deref(), gpu_family)
+}
+
+fn m5_wide_window_from(value: Option<&str>, bounds_off: bool) -> u8 {
+    let requested = match value.map(str::trim) {
+        Some("1" | "on") => 8,
+        Some(v) => match v.parse::<u8>() {
+            Ok(n @ 2..=32) => n,
+            _ => 0,
+        },
+        None => 0,
+    };
+    if requested != 0 && !bounds_off {
+        return 0;
+    }
+    requested
+}
+
+/// Opt-in M5 wide raw-buffer load coalescing (`WINMAC_M5_WIDE_WINDOW`,
+/// `emit::Options::m5_wide_window`):
+/// `0` (default): off, byte-identical baseline;
+/// `1` (`1`/`on`): coalesce same-handle RO `rawBufferLoad`s with gap `<= 8` dwords;
+/// `2..=32`: custom max dword gap.
+/// Automatically gated OFF if Metal bounds checks are enabled on Apple 10
+/// (`WINMAC_METAL_BOUNDS=1` or `WINMAC_METAL_IR_FLAGS` bit 0 set).
+pub(crate) fn m5_wide_window() -> u8 {
+    static GAP: OnceLock<u8> = OnceLock::new();
+    *GAP.get_or_init(|| {
+        let raw = std::env::var("WINMAC_M5_WIDE_WINDOW").ok();
+        let bounds_off = metal_bounds_off_apple10();
+        let gap = m5_wide_window_from(raw.as_deref(), bounds_off);
+        if gap != 0 {
+            tracing::info!(
+                gap,
+                "WINMAC_M5_WIDE_WINDOW: coalescing same-handle RO rawBufferLoad ops into load4"
+            );
+        } else if m5_wide_window_from(raw.as_deref(), true) != 0 && !bounds_off {
+            tracing::warn!(
+                "WINMAC_M5_WIDE_WINDOW suppressed because Metal bounds checks are ON"
+            );
+        }
+        gap
+    })
+}
+
+fn m5_remat_ro_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "auto") => 1,
+        Some("2" | "all") => 2,
+        Some("3" | "loopfree" | "rt") => 3,
+        Some("4" | "ps" | "cbv") => 4,
+        _ => 0,
+    }
+}
+
+/// Opt-in M5 read-only raw-buffer load rematerialisation (`WINMAC_M5_REMAT_RO`,
+/// `emit::Options::m5_remat_ro`):
+/// `0` (default): off, byte-identical baseline;
+/// `1` (`1`/`on`/`auto`): rematerialise RO raw-buffer loads into loops when
+///   `handle_count < 120 && has_loops` (with backward-BFS buffer-write alias guard);
+/// `2` (`2`/`all`): force rematerialisation regardless of handle count.
+pub(crate) fn m5_remat_ro() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_remat_ro_from(std::env::var("WINMAC_M5_REMAT_RO").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_REMAT_RO: rematerialising read-only rawBufferLoad ops near loop uses"
+            );
+        }
+        mode
+    })
+}
+
+fn m5_narrow16_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "nonan" | "strict") => 1,
+        Some("2" | "safe" | "auto") => 2,
+        Some("3" | "all" | "force") => 3,
+        Some("4" | "stage" | "ps-uncapped") => 4,
+        Some("5" | "dense" | "v5") => 5,
+        _ => 0,
+    }
+}
+
+/// Opt-in M5 `narrow16` native FP16 / non-NaN cleanup (`WINMAC_M5_NARROW16`,
+/// `emit::Options::m5_narrow16`):
+/// `0` (default): off, byte-identical baseline;
+/// `1` (`1`/`nonan`/`strict`): strictly bit-exact non-NaN proven sites only
+///   (e.g. `v_med3_f32`-clamped SH packs) + exact `legacyF16ToF32(CONST)` folding;
+/// `2` (`2`/`safe`/`auto`, recommended): all safe `narrow16` sites excluding
+///   spill-sensitive giant low-site shaders (unlocks native M5 AGX FP16 ALU);
+/// `3` (`3`/`all`/`force`): unguarded mode `2` for A/B testing.
+pub(crate) fn m5_narrow16() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_narrow16_from(std::env::var("WINMAC_M5_NARROW16").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_NARROW16: optimising narrow16 NaN-payload fixups for native M5 AGX FP16"
+            );
+        }
+        mode
+    })
+}
+
+/// Bit-exact M5 `v_med3_f32` lowering (`WINMAC_M5_MED3`, `emit::Options::m5_med3`):
+/// replaces 5x `max_min_flushed` (~74 IR ops) with 2-3 op constant clamps and a
+/// single-fixup M5 median. Default off (byte-identical baseline).
+pub(crate) fn m5_med3() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_MED3").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_M5_MED3=1: enabling bit-exact M5 v_med3_f32 lowering");
+        }
+        on
+    })
+}
+
+fn m5_float_clean_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "v1") => 1,
+        Some("2" | "lmul" | "v2") => 2,
+        Some("3" | "skin" | "v3" | "all") => 3,
+        Some("4" | "rsqrt" | "soz" | "v4") => 4,
+        Some("5" | "skin2" | "unorm8" | "grid" | "v5") => 5,
+        Some("6" | "shield" | "v6") => 6,
+        Some("7" | "dom" | "v7") => 7,
+        Some("8" | "fma" | "v8") => 8,
+        Some("9" | "round" | "v9") => 9,
+        _ => 0,
+    }
+}
+
+/// Bit-exact global `ftz`, `max_min_sz` (`1`), `legacy_mul` (`2`, `P8-3`), sign-bit/skin/wave
+/// (`3`), `rsqrt`/SOZ (`4`), and bounded-int dyadic-grid + FMA SOZ (`5`, `W3-3B`)
+/// redundancy elimination (`WINMAC_M5_FLOAT_CLEAN`, `emit::Options::m5_float_clean`).
+/// Default off (byte-identical baseline).
+pub(crate) fn m5_float_clean() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_float_clean_from(std::env::var("WINMAC_M5_FLOAT_CLEAN").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_FLOAT_CLEAN: enabling bit-exact global float cleanup"
+            );
+        }
+        mode
+    })
+}
+
+/// Strictly 0-ULP bit-exact structural `u8`/`u16` normalized skinning-weight reciprocal and
+/// weight-flag simplification (`WINMAC_M5_SKIN_UNORM8=1`, `emit::Options::m5_skin_unorm8`,
+/// `W3-3A`). Default off (byte-identical baseline).
+pub(crate) fn m5_skin_unorm8() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_SKIN_UNORM8").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_SKIN_UNORM8=1: enabling 0-ULP structural u8/u16 skinning-weight reciprocal + flag opt"
+            );
+        }
+        on
+    })
+}
+
+fn m5_light_descalar_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "pure") => 1,
+        Some("2" | "textured" | "all") => 2,
+        Some("3" | "pixel" | "ps") => 3,
+        _ => 0,
+    }
+}
+
+/// Bit-exact de-scalarisation of wave-scalarized bitmask light loops
+/// (`WINMAC_M5_LIGHT_DESCALAR`, `emit::Options::m5_light_descalar`):
+/// `1` (`1`/`pure`): pure-math compute light loops only;
+/// `2` (`2`/`textured`/`all`, `P8-1`): also unlocks textured-light compute loops by upgrading
+///   dynamic `createHandleFromHeap` handles inside `body_bbs` to `nonUniform=true`;
+/// `3` (`3`/`pixel`/`ps`, `P10`): also unlocks Pixel Shader `unionScan` light loops
+///   (`select(isHelperLane(), rem, waveReadLaneFirst(rem))` + `pick`-uniform body `waveReadLaneFirst` elision).
+/// Default off (byte-identical baseline).
+pub(crate) fn m5_light_descalar() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode =
+            m5_light_descalar_from(std::env::var("WINMAC_M5_LIGHT_DESCALAR").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_LIGHT_DESCALAR: enabling bit-exact light-loop de-scalarisation"
+            );
+        }
+        mode
+    })
+}
+
+fn m5_tgsm_spill_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "auto") => 48,
+        Some(s) => s.parse::<u8>().ok().filter(|&n| (4..=96).contains(&n)).unwrap_or(0),
+        None => 0,
+    }
+}
+
+/// Opt-in zero-barrier per-lane `addrspace(3)` TGSM spill staging (`WINMAC_M5_TGSM_SPILL`,
+/// `emit::Options::m5_tgsm_spill`, `P8-4`/`P9-V5.3`, single-SIMDgroup 32-thread compute only):
+/// `0` off (default), `1`/`on` = `48` slots (`6,144 B` TGSM), or `4..=96` explicit cap.
+pub(crate) fn m5_tgsm_spill() -> u8 {
+    static SLOTS: OnceLock<u8> = OnceLock::new();
+    *SLOTS.get_or_init(|| {
+        let slots = m5_tgsm_spill_from(std::env::var("WINMAC_M5_TGSM_SPILL").ok().as_deref());
+        if slots != 0 {
+            tracing::info!(
+                slots,
+                "WINMAC_M5_TGSM_SPILL: staging long-lived 32-thread compute spills in zero-barrier TGSM"
+            );
+        }
+        slots
+    })
+}
+
+/// Opt-in extension of `clean::M5_UINT` direct unsigned `v_cvt_u32_f32` conversion to
+/// Pixel, Mesh, and Vertex stages (`WINMAC_M5_UINT_ALL=1`, `P9-V5.2`). Default off.
+pub(crate) fn m5_uint_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_UINT_ALL").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_M5_UINT_ALL=1: extending M5_UINT unsigned float conversion to Pixel/Mesh/Vertex");
+        }
+        on
+    })
+}
+
+fn m5_tgsm_color_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "color") => 1,
+        Some("2" | "loop" | "preheader" | "all") => 2,
+        Some("3" | "w64" | "compact") => 3,
+        Some("4" | "snap" | "g47") => 4,
+        Some("5" | "inloop" | "v5") => 5,
+        Some("6" | "coexist" | "v6") => 6,
+        Some("7" | "coexist32" | "v7") => 7,
+        _ => 0,
+    }
+}
+
+/// Opt-in CFG-interference TGSM slot coloring (`WINMAC_M5_TGSM_COLOR=1|2|3`, `P10-V6.1` / Wave 2,
+/// compute only): `0` off (default), `1` CFG-colored slot reuse + 6k live-inst gate
+/// (unlocks the large gathers), `2` mode 1 + pre-loop RO TGSM reload inside loops,
+/// `3` mode 2 + 64-thread (`<= 8 KiB`) & compact (`>= 2.5k` insts) severe-spill unlock.
+pub(crate) fn m5_tgsm_color() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_tgsm_color_from(std::env::var("WINMAC_M5_TGSM_COLOR").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_TGSM_COLOR: enabling CFG-interference TGSM spill slot coloring"
+            );
+        }
+        mode
+    })
+}
+
+fn m5_addr_wide_v2_from(value: Option<&str>, bounds_off: bool) -> bool {
+    bounds_off && setting(value.map(str::trim), false)
+}
+
+/// Opt-in M5 wide raw-buffer load coalescing v2 (`WINMAC_M5_ADDR_WIDE_V2=1`, `P10-V6.2`):
+/// thread-aware/u24 bounds, affine + recursive address splitting, mixed-mask merging, and
+/// dominator-safe reverse-order hoisting. Suppressed whenever Metal bounds checks are ON.
+pub(crate) fn m5_addr_wide_v2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = std::env::var("WINMAC_M5_ADDR_WIDE_V2").ok();
+        let bounds_off = metal_bounds_off_apple10();
+        let on = m5_addr_wide_v2_from(raw.as_deref(), bounds_off);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_ADDR_WIDE_V2=1: enabling wide_window_v2 address/u24/mixed-mask load coalescing"
+            );
+        } else if m5_addr_wide_v2_from(raw.as_deref(), true) && !bounds_off {
+            tracing::warn!(
+                "WINMAC_M5_ADDR_WIDE_V2 suppressed because Metal bounds checks are ON"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in provable LDS bounds-check elision + straight-line `ds_write` CFG-diamond
+/// unshattering (`WINMAC_M5_LDS_OPT=1`, `P10-V6.3`). Default off.
+pub(crate) fn m5_lds_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_LDS_OPT").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LDS_OPT=1: eliding provable LDS bounds checks and unshattering ds_write diamonds"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in Wave64 `@lockstep` / `@exchange0` static per-site ping-pong double-buffering +
+/// threadgroup-uniform ballot elision (`WINMAC_M5_LOCKSTEP_PP=1`, `P10-V6.4`, compute only).
+pub(crate) fn m5_lockstep_pp() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_LOCKSTEP_PP").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LOCKSTEP_PP=1: enabling static per-site @lockstep/@exchange0 ping-pong and uniform ballot elision"
+            );
+        }
+        on
+    })
+}
+
+fn m5_lockstep_bar_fuse_mode_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => 1,
+        Some("2" | "selective" | "noncull" | "v2") => 2,
+        Some("3" | "selective_hair" | "v3") => 3,
+        _ => 0,
+    }
+}
+
+fn m5_lockstep_bar_fuse_from(value: Option<&str>) -> bool {
+    m5_lockstep_bar_fuse_mode_from(value) == 1
+}
+
+/// Opt-in Wave 7 `W7-1` (`1`) + Wave 8 selective non-cull `W7-1 v2` (`2` / `3`)
+/// (`WINMAC_M5_LOCKSTEP_BAR_FUSE=0|1|2|3`):
+/// - `0`: off (default, byte-identical baseline).
+/// - `1`: all compute `v1` (byte-identical to B12.0/B12.1).
+/// - `2`: the programs the title profile lists (`[compute] bar_fuse`), with `v2` RO-read batching.
+/// - `3`: mode `2` and those of `bar_fuse_more`.
+pub(crate) fn m5_lockstep_bar_fuse_mode() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_lockstep_bar_fuse_mode_from(
+            std::env::var("WINMAC_M5_LOCKSTEP_BAR_FUSE").ok().as_deref(),
+        );
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_LOCKSTEP_BAR_FUSE: enabling Wave64 @exchange/@lockstep barrier fusion"
+            );
+        }
+        mode
+    })
+}
+
+/// Legacy `bool` accessor (true iff `WINMAC_M5_LOCKSTEP_BAR_FUSE=1`) preserving `shader_replace.rs`.
+pub(crate) fn m5_lockstep_bar_fuse() -> bool {
+    m5_lockstep_bar_fuse_mode() == 1
+}
+
+#[cfg(test)]
+mod m5_lockstep_bar_fuse_switch_tests {
+    use super::{m5_lockstep_bar_fuse_from, m5_lockstep_bar_fuse_mode_from};
+
+    #[test]
+    fn parses_m5_lockstep_bar_fuse_with_safe_off_default() {
+        assert!(!m5_lockstep_bar_fuse_from(None));
+        assert!(!m5_lockstep_bar_fuse_from(Some("")));
+        assert!(!m5_lockstep_bar_fuse_from(Some("0")));
+        assert!(!m5_lockstep_bar_fuse_from(Some("off")));
+        assert!(!m5_lockstep_bar_fuse_from(Some("2")));
+        assert!(m5_lockstep_bar_fuse_from(Some("1")));
+        assert!(m5_lockstep_bar_fuse_from(Some(" ON ")));
+        assert!(m5_lockstep_bar_fuse_from(Some("true")));
+
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(None), 0);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("0")), 0);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("4")), 0);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("1")), 1);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("2")), 2);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some(" SELECTIVE ")), 2);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("noncull")), 2);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("3")), 3);
+        assert_eq!(m5_lockstep_bar_fuse_mode_from(Some("selective_hair")), 3);
+    }
+}
+
+/// Opt-in elimination of synthetic `16,384`-iteration loop-watchdog `dx.op.discard(true)`
+/// in Pixel Shaders that contain no guest discard (`WINMAC_M5_ABORT_NO_DISCARD=1`),
+/// emitting zeroed `storeOutput` + `Ret` on the unreachable watchdog block so Metal AIR
+/// compiles with `discards = false` (restoring Apple TBDR Early-Z / HSR fast-paths on
+/// the many pipelines of tiled lighting and weathering). Default off.
+pub(crate) fn m5_abort_no_discard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_ABORT_NO_DISCARD").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_ABORT_NO_DISCARD=1: eliding synthetic loop-watchdog discard(true) on non-discarding Pixel Shaders"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in exact CFG forward-dataflow hazard-driven intra-wave LDS barrier placement in
+/// `lockstep.rs` (`WINMAC_M5_LOCKSTEP_LDS=1`, compute only, default off).
+pub(crate) fn m5_lockstep_lds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_LOCKSTEP_LDS").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LOCKSTEP_LDS=1: enabling exact CFG hazard-driven intra-wave LDS barriers in lockstep lowering"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in lowered compute `legacy_coil` threshold (`WINMAC_M5_COIL_LOW=1`, `P10-V6.5`):
+/// lowers `COIL_MIN_LIVE_INSTS` from `10_000` to `2_500`. Default off.
+pub(crate) fn m5_coil_low() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_COIL_LOW").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_COIL_LOW=1: lowering compute legacy_coil threshold to 2,500 live insts"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in `VIEW_STRIDES` (`t255`) entry-block LICM + adjacent same-condition
+/// typed-buffer diamond coalescing (`WINMAC_M5_STRIDE_LICM=1`). Default off.
+pub(crate) fn m5_stride_licm() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_STRIDE_LICM").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_STRIDE_LICM=1: hoisting entry-invariant VIEW_STRIDES loads and fusing same-condition typed-buffer diamonds"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in 1D/2D Pixel Shader descriptor waterfall elimination (`WINMAC_M5_PS_WATERFALL_OPT=1`):
+/// collapses read-only PS descriptor waterfalls to single-shot `nonUniform = true`
+/// fetches (using pre-computed coarse quad gradients + `sampleGrad.f32` for implicit-LOD
+/// `sample.f32`). Default off.
+pub(crate) fn m5_ps_waterfall() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_PS_WATERFALL_OPT").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_PS_WATERFALL_OPT=1: collapsing read-only 1D/2D PS descriptor waterfalls to nonUniform bindless fetches"
+            );
+        }
+        on
+    })
+}
+
+fn m5_waterfall_v2_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 5 `W5-5A` (`WINMAC_M5_WATERFALL_V2=1`) cross-stage Form-A/B/2D read-only
+/// `waveReadLaneFirst` waterfall dissolution (`nonUniform = true` handles + pixel-only
+/// `sample.f32 -> sampleGrad.f32`), `u32_bounds_with_threads` `EQ`/`NE` known-bits folding,
+/// and seed-identity RDNA2 `v_movrels` select-chain pruning. Default off.
+pub(crate) fn m5_waterfall_v2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_waterfall_v2_from(
+            std::env::var("WINMAC_M5_WATERFALL_V2").ok().as_deref(),
+        );
+        if on {
+            tracing::info!(
+                "WINMAC_M5_WATERFALL_V2=1: enabling cross-stage Form-A/B/2D waterfall dissolution and EQ/NE mux pruning"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_waterfall_v2_tests {
+    use super::m5_waterfall_v2_from;
+
+    #[test]
+    fn parses_m5_waterfall_v2_with_safe_off_default() {
+        assert!(!m5_waterfall_v2_from(None));
+        assert!(!m5_waterfall_v2_from(Some("")));
+        assert!(!m5_waterfall_v2_from(Some("0")));
+        assert!(!m5_waterfall_v2_from(Some("off")));
+        assert!(!m5_waterfall_v2_from(Some("false")));
+        assert!(!m5_waterfall_v2_from(Some("2")));
+        assert!(m5_waterfall_v2_from(Some("1")));
+        assert!(m5_waterfall_v2_from(Some(" ON ")));
+        assert!(m5_waterfall_v2_from(Some("true")));
+    }
+}
+
+fn m5_coil_all_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "leaf") => 1,
+        Some("2" | "tree" | "all") => 2,
+        Some("3" | "fanout" | "v3") => 3,
+        Some("4" | "lowcs" | "v4") => 4,
+        _ => 0,
+    }
+}
+
+/// Opt-in Wave 6 `V10-2` (`WINMAC_M5_COIL_ALL=1|2`) strictly same-block local
+/// `legacy_coil` across Pixel and Mesh shaders (`1` = single-use leaf, `2` = same-block
+/// closed acyclic tree + carried chain). Default off.
+pub(crate) fn m5_coil_all() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_coil_all_from(std::env::var("WINMAC_M5_COIL_ALL").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_COIL_ALL: enabling strictly same-block local legacy_coil on PS/MS"
+            );
+        }
+        mode
+    })
+}
+
+fn m5_remat_cheap_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 6 `V10-3` (`WINMAC_M5_REMAT_CHEAP=1`) strictly-free (`-1` full live reg
+/// at Peak BB, `0` new operands) cross-block rematerialisation of cheap ops across all
+/// shader stages. Default off.
+pub(crate) fn m5_remat_cheap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_remat_cheap_from(std::env::var("WINMAC_M5_REMAT_CHEAP").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_REMAT_CHEAP=1: enabling strictly-free Peak-BB cheap-op rematerialisation"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_v10_switch_tests {
+    use super::{m5_coil_all_from, m5_remat_cheap_from};
+
+    #[test]
+    fn parses_m5_coil_all_and_remat_cheap_with_safe_off_defaults() {
+        assert_eq!(m5_coil_all_from(None), 0);
+        assert_eq!(m5_coil_all_from(Some("")), 0);
+        assert_eq!(m5_coil_all_from(Some("0")), 0);
+        assert_eq!(m5_coil_all_from(Some("5")), 0);
+        assert_eq!(m5_coil_all_from(Some("1")), 1);
+        assert_eq!(m5_coil_all_from(Some(" LEAF ")), 1);
+        assert_eq!(m5_coil_all_from(Some("2")), 2);
+        assert_eq!(m5_coil_all_from(Some("tree")), 2);
+        assert_eq!(m5_coil_all_from(Some("ALL")), 2);
+        assert_eq!(m5_coil_all_from(Some("3")), 3);
+        assert_eq!(m5_coil_all_from(Some(" FANOUT ")), 3);
+        assert_eq!(m5_coil_all_from(Some("v3")), 3);
+        assert_eq!(m5_coil_all_from(Some("4")), 4);
+        assert_eq!(m5_coil_all_from(Some(" LOWCS ")), 4);
+        assert_eq!(m5_coil_all_from(Some("v4")), 4);
+
+        assert!(!m5_remat_cheap_from(None));
+        assert!(!m5_remat_cheap_from(Some("")));
+        assert!(!m5_remat_cheap_from(Some("0")));
+        assert!(!m5_remat_cheap_from(Some("off")));
+        assert!(!m5_remat_cheap_from(Some("2")));
+        assert!(m5_remat_cheap_from(Some("1")));
+        assert!(m5_remat_cheap_from(Some(" ON ")));
+        assert!(m5_remat_cheap_from(Some("true")));
+    }
+}
+
+fn m5_material_ballot_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 6 `W6-2C` (`WINMAC_M5_MATERIAL_BALLOT=1`) proof-carrying Wave64
+/// `@lockstep` 26-step material-ladder collapse for `[8, 8, 1]` compute shaders.
+/// Default off (byte-identical baseline).
+pub(crate) fn m5_material_ballot() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_material_ballot_from(std::env::var("WINMAC_M5_MATERIAL_BALLOT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_MATERIAL_BALLOT=1: enabling proof-carrying Wave64 material-ladder collapse"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_material_ballot_switch_tests {
+    use super::m5_material_ballot_from;
+
+    #[test]
+    fn parses_m5_material_ballot_with_safe_off_default() {
+        assert!(!m5_material_ballot_from(None));
+        assert!(!m5_material_ballot_from(Some("")));
+        assert!(!m5_material_ballot_from(Some("0")));
+        assert!(!m5_material_ballot_from(Some("off")));
+        assert!(!m5_material_ballot_from(Some("2")));
+        assert!(m5_material_ballot_from(Some("1")));
+        assert!(m5_material_ballot_from(Some(" ON ")));
+        assert!(m5_material_ballot_from(Some("true")));
+    }
+}
+
+fn m5_raw_coalesce_v2_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 7 `W7-2` (`WINMAC_M5_RAW_COALESCE_V2=1`) generalized contiguous RO
+/// `rawBufferLoad` coalescing & dedup across Compute, Mesh, Pixel, and Vertex stages.
+/// Default off (byte-identical baseline).
+pub(crate) fn m5_raw_coalesce_v2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let req = m5_raw_coalesce_v2_from(std::env::var("WINMAC_M5_RAW_COALESCE_V2").ok().as_deref());
+        let on = req && metal_bounds_off_apple10();
+        if on {
+            tracing::info!(
+                "WINMAC_M5_RAW_COALESCE_V2=1: enabling generalized contiguous RO rawBufferLoad coalescing"
+            );
+        } else if req {
+            tracing::warn!(
+                "WINMAC_M5_RAW_COALESCE_V2=1 ignored: Metal IR bounds checks are ON (partial-OOB guard for M1–M4)"
+            );
+        }
+        on
+    })
+}
+
+fn m5_wrlf_opt_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => 1,
+        Some("2" | "phi" | "v2") => 2,
+        _ => 0,
+    }
+}
+
+/// Opt-in Wave 7 `W7-3` (`1`) + Wave 8 `W8-WRLF-PHI` (`2`) (`WINMAC_M5_WRLF_OPT=1|2`):
+/// `1` = 32-thread single-wave `WRLF(tid)` fold, wave-uniform `WRLF` elimination, same-BB
+/// CSE & uniform-RHS commutation; `2` = mode `1` + lockstep uniform-loop `Phi` propagation
+/// & `select(c, u, u) -> u` fold. Default off (byte-identical baseline).
+pub(crate) fn m5_wrlf_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_wrlf_opt_from(std::env::var("WINMAC_M5_WRLF_OPT").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_WRLF_OPT: enabling 32-thread single-wave & waveReadLaneFirst optimization"
+            );
+        }
+        mode
+    })
+}
+
+#[cfg(test)]
+mod m5_w7_raw_wrlf_switch_tests {
+    use super::{m5_float_clean_from, m5_raw_coalesce_v2_from, m5_tgsm_color_from, m5_wrlf_opt_from};
+
+    #[test]
+    fn parses_m5_raw_coalesce_v2_and_wrlf_opt_with_safe_off_defaults() {
+        assert!(!m5_raw_coalesce_v2_from(None));
+        assert!(!m5_raw_coalesce_v2_from(Some("")));
+        assert!(!m5_raw_coalesce_v2_from(Some("0")));
+        assert!(!m5_raw_coalesce_v2_from(Some("2")));
+        assert!(m5_raw_coalesce_v2_from(Some("1")));
+        assert!(m5_raw_coalesce_v2_from(Some(" ON ")));
+        assert!(m5_raw_coalesce_v2_from(Some("true")));
+
+        assert_eq!(m5_wrlf_opt_from(None), 0);
+        assert_eq!(m5_wrlf_opt_from(Some("")), 0);
+        assert_eq!(m5_wrlf_opt_from(Some("0")), 0);
+        assert_eq!(m5_wrlf_opt_from(Some("3")), 0);
+        assert_eq!(m5_wrlf_opt_from(Some("1")), 1);
+        assert_eq!(m5_wrlf_opt_from(Some(" ON ")), 1);
+        assert_eq!(m5_wrlf_opt_from(Some("true")), 1);
+        assert_eq!(m5_wrlf_opt_from(Some("2")), 2);
+        assert_eq!(m5_wrlf_opt_from(Some(" PHI ")), 2);
+        assert_eq!(m5_wrlf_opt_from(Some("v2")), 2);
+
+        assert_eq!(m5_float_clean_from(Some("9")), 9);
+        assert_eq!(m5_float_clean_from(Some("round")), 9);
+        assert_eq!(m5_tgsm_color_from(Some("7")), 7);
+        assert_eq!(m5_tgsm_color_from(Some("coexist32")), 7);
+    }
+}
+
+fn m5_norm_class_opt_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in 0-ULP split-scale `UNORM2/8/10` + `SNORM16` normalization and FP32
+/// `v_cmp_class_f32` masks `516|504` lowering (`WINMAC_M5_NORM_CLASS_OPT=1`).
+/// Default off (byte-identical baseline; cleanly keyed in `shader_cache::translation_build`).
+pub(crate) fn m5_norm_class_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_norm_class_opt_from(std::env::var("WINMAC_M5_NORM_CLASS_OPT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_NORM_CLASS_OPT=1: enabling 0-ULP UNORM2/8/10, SNORM16, and FP32 class 516|504 lowering"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_norm_class_opt_switch_tests {
+    use super::m5_norm_class_opt_from;
+
+    #[test]
+    fn parses_m5_norm_class_opt_with_safe_off_default() {
+        assert!(!m5_norm_class_opt_from(None));
+        assert!(!m5_norm_class_opt_from(Some("")));
+        assert!(!m5_norm_class_opt_from(Some("0")));
+        assert!(!m5_norm_class_opt_from(Some("off")));
+        assert!(!m5_norm_class_opt_from(Some("2")));
+        assert!(m5_norm_class_opt_from(Some("1")));
+        assert!(m5_norm_class_opt_from(Some(" ON ")));
+        assert!(m5_norm_class_opt_from(Some("true")));
+    }
+}
+
+fn m5_opt_gvn_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in 0-ULP split-domain `LOADS` invalidation and read-only cross-BB SRV GVN
+/// (`WINMAC_M5_OPT_GVN=1`). Default off (byte-identical baseline; cleanly keyed in
+/// `shader_cache::translation_build`).
+pub(crate) fn m5_opt_gvn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_opt_gvn_from(std::env::var("WINMAC_M5_OPT_GVN").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_OPT_GVN=1: enabling 0-ULP split-domain LOADS invalidation and RO cross-BB SRV GVN"
+            );
+        }
+        on
+    })
+}
+
+fn m5_flush_prod_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in 0-ULP flushed/nonneg producer propagation and dead `trig_turns`
+/// zero-select removal (`WINMAC_M5_FLUSH_PROD=1`). Default off (byte-identical
+/// baseline; cleanly keyed in `shader_cache::translation_build`).
+pub(crate) fn m5_flush_prod() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_flush_prod_from(std::env::var("WINMAC_M5_FLUSH_PROD").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_FLUSH_PROD=1: enabling 0-ULP flushed/nonneg producer propagation and dead trig_turns select removal"
+            );
+        }
+        on
+    })
+}
+
+fn m5_fc_chain_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in narrow 0-ULP sign-preserving intermediate `ftz` elision in
+/// `max_min_sz -> ftz(F32Sign) -> max_min_sz` chains ending in a final flush
+/// (`WINMAC_M5_FC_CHAIN=0|1`), only in the compute programs the title profile
+/// lists (`[compute] fc_chain`). Default off; cleanly keyed in `shader_cache`.
+pub(crate) fn m5_fc_chain() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_fc_chain_from(std::env::var("WINMAC_M5_FC_CHAIN").ok().as_deref());
+        if on {
+            tracing::info!(
+                programs = crate::title_programs::lists().fc_chain.len(),
+                "WINMAC_M5_FC_CHAIN=1: 0-ULP intermediate ftz elision in the programs the title profile lists"
+            );
+        }
+        on
+    })
+}
+
+fn m5_tgsm_dup_fix_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in pre-coloring bidirectional bitcast deduplication in `tgsm_spill`
+/// (`WINMAC_M5_TGSM_DUP_FIX=0|1`). Default off; cleanly keyed in `shader_cache`.
+pub(crate) fn m5_tgsm_dup_fix() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_tgsm_dup_fix_from(std::env::var("WINMAC_M5_TGSM_DUP_FIX").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_TGSM_DUP_FIX=1: enabling pre-coloring bidirectional TGSM bitcast dedup"
+            );
+        }
+        on
+    })
+}
+
+fn bool_switch_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Upstream `852a73c6` opt-in (`WINMAC_METAL_ZERO_GROUP_SKIP=0|1`, default off):
+/// a compute dispatch with any 0 group dimension runs nothing, ends no render pass,
+/// and opens no compute encoder.
+pub(crate) fn metal_zero_group_skip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_METAL_ZERO_GROUP_SKIP").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_METAL_ZERO_GROUP_SKIP=1: 0-group compute dispatches end no pass and take no encoder"
+            );
+        }
+        on
+    })
+}
+
+fn m4_defer_clears_heap_mode_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    }
+}
+
+/// Staged `PoolHeap` byte-span clear conflict & `R13` batch overlap switch
+/// (`WINMAC_M4_DEFER_CLEARS_HEAP=0|1|2`, default `0` = count-only, 100% B.3b behavior):
+/// - `0`: count-only (4-way conflict + `R13` heap overlap counters)
+/// - `1`: additive `PoolHeap` span flush + `R13` batch split
+/// - `2`: `PoolHeap` span replaces VA heuristic when both textures lie in `PoolHeap` + `R13` split
+pub(crate) fn m4_defer_clears_heap_mode() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m4_defer_clears_heap_mode_from(
+            std::env::var("WINMAC_M4_DEFER_CLEARS_HEAP").ok().as_deref(),
+        );
+        if mode != 0 {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                mode,
+                "WINMAC_M4_DEFER_CLEARS_HEAP: stage mode (0=count-only, 1=add-heap, 2=replace-pool-va)"
+            );
+        }
+        mode
+    })
+}
+
+/// Opt-in `PengVIn` 2-class aliased Pool-UAV discard diagnostics (`WINMAC_ALIAS_UAV_DISCARD_DIAG=0|1`, default off).
+/// Completely decoupled from `WINMAC_TBDR_DISCARD_OPT`.
+pub(crate) fn alias_uav_discard_diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_ALIAS_UAV_DISCARD_DIAG").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_ALIAS_UAV_DISCARD_DIAG=1: tracking PengVIn 2-class aliased Pool-UAV discard->use sequences"
+            );
+        }
+        on
+    })
+}
+
+fn alias_uav_discard_zero_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        Some("3") => 3,
+        _ => 0,
+    }
+}
+
+/// Opt-in `PengVIn` 2-class aliased Pool-UAV zero-on-discard bitmask (`WINMAC_ALIAS_UAV_DISCARD_ZERO=0|1|2|3`, default `0`):
+/// bit 0 (`1`) = `RGBA16Float 4-mip 2D UAV`, bit 1 (`2`) = `RG11B10Float 1-mip <=960x540 2D UAV`.
+/// Never accepts `all`; completely decoupled from `WINMAC_TBDR_DISCARD_OPT`.
+pub(crate) fn alias_uav_discard_zero() -> u8 {
+    static MASK: OnceLock<u8> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        let mask = alias_uav_discard_zero_from(
+            std::env::var("WINMAC_ALIAS_UAV_DISCARD_ZERO").ok().as_deref(),
+        );
+        if mask != 0 {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                mask,
+                "WINMAC_ALIAS_UAV_DISCARD_ZERO: zeroing PengVIn aliased Pool-UAV classes on discard (1=rgba16f_m4, 2=rg11b10f_q1, 3=both)"
+            );
+        }
+        mask
+    })
+}
+
+/// Opt-in one-shot `INFO` shader cache path map log (`WINMAC_SHADER_CACHE_MAP_LOG=0|1`, default off).
+/// Logs each unique `(guest_hash, stage, cache_path, dxil_b3)` mapping once at `INFO` even without `diagnostics`.
+pub(crate) fn shader_cache_map_log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_SHADER_CACHE_MAP_LOG").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_SHADER_CACHE_MAP_LOG=1: logging one-shot INFO guest->cache path mappings"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in 7-class TLAS unchanged diagnostic counter (`WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG=0|1`, default off, zero skipping).
+pub(crate) fn metal_rt_tlas_unchanged_diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(
+            std::env::var("WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG").ok().as_deref(),
+        );
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG=1: enabling 7-class TLAS unchanged diagnostic counters (no skip)"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in `OMSetDepthBounds` draw-side diagnostic counter (`WINMAC_DEPTH_BOUNDS_DIAG=0|1`, default off, zero behavior change).
+pub(crate) fn depth_bounds_diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_DEPTH_BOUNDS_DIAG").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_DEPTH_BOUNDS_DIAG=1: counting draws under active non-[0,1] OMSetDepthBounds (diagnostic only)"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in `DepthTwin` real UAV write/clear/sync usage diagnostic counter (`WINMAC_DEPTH_TWIN_DIAG=0|1`, default off).
+pub(crate) fn depth_twin_diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_DEPTH_TWIN_DIAG").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_DEPTH_TWIN_DIAG=1: counting distinct DepthTwins with real UAV writes/clears/syncs"
+            );
+        }
+        on
+    })
+}
+
+/// `WINMAC_DEPTH_TWIN_LAZY=1` (off unless set): a depth/stencil texture's writable twin is made when a list first binds a
+/// slot with an unordered view of it, or clears one, and not when the title writes such a view into a heap.
+pub(crate) fn depth_twin_lazy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_DEPTH_TWIN_LAZY").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_DEPTH_TWIN_LAZY=1: a depth texture's writable twin is made at its first use by a list, not at the writing of its view"
+            );
+        }
+        on
+    })
+}
+
+/// Opt-in `4fb41636:cut` pre-cut producer classification diagnostic counter (`WINMAC_DRAIN_SCOPE_DIAG=0|1`, default off, zero cuts skipped).
+pub(crate) fn drain_scope_diag() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = bool_switch_from(std::env::var("WINMAC_DRAIN_SCOPE_DIAG").ok().as_deref());
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_DRAIN_SCOPE_DIAG=1: classifying 4fb41636:cut reasons (diagnostic only, no cuts skipped)"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_v13_opt_switch_tests {
+    use super::{
+        alias_uav_discard_zero_from, bool_switch_from, m4_defer_clears_heap_mode_from,
+        m5_fc_chain_from, m5_flush_prod_from, m5_opt_gvn_from, m5_tgsm_dup_fix_from,
+    };
+
+    #[test]
+    fn parses_m5_opt_gvn_and_flush_prod_with_safe_off_default() {
+        for parse in [
+            m5_opt_gvn_from,
+            m5_flush_prod_from,
+            m5_fc_chain_from,
+            m5_tgsm_dup_fix_from,
+            bool_switch_from,
+        ] {
+            assert!(!parse(None));
+            assert!(!parse(Some("")));
+            assert!(!parse(Some("0")));
+            assert!(!parse(Some("off")));
+            assert!(!parse(Some("2")));
+            assert!(parse(Some("1")));
+            assert!(parse(Some(" ON ")));
+            assert!(parse(Some("true")));
+        }
+        assert_eq!(m4_defer_clears_heap_mode_from(None), 0);
+        assert_eq!(m4_defer_clears_heap_mode_from(Some("0")), 0);
+        assert_eq!(m4_defer_clears_heap_mode_from(Some("1")), 1);
+        assert_eq!(m4_defer_clears_heap_mode_from(Some("2")), 2);
+        assert_eq!(m4_defer_clears_heap_mode_from(Some("3")), 0);
+        assert_eq!(alias_uav_discard_zero_from(None), 0);
+        assert_eq!(alias_uav_discard_zero_from(Some("0")), 0);
+        assert_eq!(alias_uav_discard_zero_from(Some("1")), 1);
+        assert_eq!(alias_uav_discard_zero_from(Some("2")), 2);
+        assert_eq!(alias_uav_discard_zero_from(Some("3")), 3);
+        assert_eq!(alias_uav_discard_zero_from(Some("all")), 0);
+    }
+}
+
+fn m5_lazy_mat_sink_v2_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 4 `W4-6B` (`WINMAC_M5_LAZY_MAT_SINK_V2=1`) generalized table-mux
+/// materialization across BOTH loop and non-loop blocks (`W <= 32` wide material layers,
+/// per-chain predicate tracing ignoring unrelated `icmp eq` users, recursive `Add`/disjoint-`Or`
+/// + bare-`base` Row-0 address canonicalization, and zero-branch in-place dynamic materialization
+/// for `u32_bounds`-bounded LUTs such as `8 x float3` `UMin(7, x)` tables).
+/// Never touches handles (`createHandle*`/`annotateHandle`). Default off.
+pub(crate) fn m5_lazy_mat_sink_v2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_lazy_mat_sink_v2_from(
+            std::env::var("WINMAC_M5_LAZY_MAT_SINK_V2").ok().as_deref(),
+        );
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LAZY_MAT_SINK_V2=1: enabling non-loop + wide-layer (W<=32) + zero-branch in-place LUT lazy material sinking"
+            );
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod m5_lazy_mat_sink_v2_tests {
+    use super::m5_lazy_mat_sink_v2_from;
+
+    #[test]
+    fn parses_m5_lazy_mat_sink_v2_with_safe_off_default() {
+        assert!(!m5_lazy_mat_sink_v2_from(None));
+        assert!(!m5_lazy_mat_sink_v2_from(Some("")));
+        assert!(!m5_lazy_mat_sink_v2_from(Some("0")));
+        assert!(!m5_lazy_mat_sink_v2_from(Some("off")));
+        assert!(!m5_lazy_mat_sink_v2_from(Some("false")));
+        assert!(m5_lazy_mat_sink_v2_from(Some("1")));
+        assert!(m5_lazy_mat_sink_v2_from(Some("on")));
+        assert!(m5_lazy_mat_sink_v2_from(Some("true")));
+    }
+}
+
+/// Opt-in LLVM 3.7 bitcode M5 re-optimisation of non-`STAT` compute shader
+/// replacements (`WINMAC_M5_CODEX_REOPT=1`). Default off.
+pub(crate) fn m5_codex_reopt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_CODEX_REOPT").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_CODEX_REOPT=1: re-optimising non-STAT compute shader replacements with M5 compiler passes"
+            );
+        }
+        on
+    })
+}
+
+fn m5_codex_reopt_v2_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true")
+    )
+}
+
+/// Opt-in Wave 5 `W5-1` (`WINMAC_M5_CODEX_REOPT_V2=1`): upgrades `WINMAC_M5_CODEX_REOPT=1`
+/// on all replacements of compute programs (`.compute.dxil`) without the `STAT` part to run `stride_licm`, `lazy_mat_sink_v2`,
+/// `remat_ro(4)`, and terminal `low_or_opt(>=1)`. Default off.
+pub(crate) fn m5_codex_reopt_v2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_codex_reopt_v2_from(
+            std::env::var("WINMAC_M5_CODEX_REOPT_V2").ok().as_deref(),
+        );
+        if on {
+            tracing::info!(
+                "WINMAC_M5_CODEX_REOPT_V2=1: upgrading the compute replacements' reoptimization with stride_licm, lazy_mat_sink_v2, remat_ro=4, and low_or"
+            );
+        }
+        on
+    })
+}
+
+fn m5_raw_or_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "compute") => 1,
+        Some("2" | "all" | "ps") => 2,
+        _ => 0,
+    }
+}
+
+/// Opt-in Wave 5 `W5-1` (`WINMAC_M5_RAW_OR=1|2`): terminal known-zero-bits `Add -> Or`
+/// byte-offset canonicalization for aligned scalar RO `rawBufferLoad.{f32,i32}` (`1` = compute
+/// only, `2` = all stages incl. Pixel/Mesh/Vertex). Runs strictly after `wide_window_v2`,
+/// `remat_ro`, and `tgsm_spill`. Default off.
+pub(crate) fn m5_raw_or() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = m5_raw_or_from(std::env::var("WINMAC_M5_RAW_OR").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_RAW_OR: enabling terminal known-zero-bits Add->Or canonicalization on scalar RO rawBufferLoads"
+            );
+        }
+        mode
+    })
+}
+
+/// Opt-in high-pressure lazy material-table RO data-load sinking + dynamic
+/// table-mux loop materialization (`WINMAC_M5_LAZY_MAT_SINK=1`, Wave 3 `W3-6A`).
+/// Never touches handles (`createHandle*`/`annotateHandle`). Default off.
+pub(crate) fn m5_lazy_mat_sink() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_M5_LAZY_MAT_SINK").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_M5_LAZY_MAT_SINK=1: enabling dynamic table-mux loop materialization and conditional RO data-load sinking"
+            );
+        }
+        on
+    })
+}
+
+fn m5_gather_opt_from(value: Option<&str>, bounds_off: bool) -> u8 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "bool") => 1,
+        Some("2" | "all" | "wide") => {
+            if bounds_off {
+                2
+            } else {
+                1
+            }
+        }
+        Some("3" | "zero" | "sky") => {
+            if bounds_off {
+                3
+            } else {
+                4
+            }
+        }
+        Some("5" | "licm" | "v5") => {
+            if bounds_off {
+                5
+            } else {
+                6
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Opt-in volumetric boolean/diamond-phi collapse (`1`),
+/// control-flow-equivalent cross-block RO `float4` coalescing (`2`, automatically
+/// degraded to `1` whenever Metal bounds checks are ON), and empty-density
+/// zero-edge jump-threading (`3` bounds-off / `4` bounds-on) (`WINMAC_M5_GATHER_OPT=1|2|3`,
+/// Wave 3 `W3-6B` + Wave 4 `W4-3`). Default off.
+pub(crate) fn m5_gather_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let raw = std::env::var("WINMAC_M5_GATHER_OPT").ok();
+        let bounds_off = metal_bounds_off_apple10();
+        let mode = m5_gather_opt_from(raw.as_deref(), bounds_off);
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_M5_GATHER_OPT: enabling disjunctive select/diamond-phi collapse, zero-edge jump-threading, and post-dom RO float4 coalescing"
+            );
+        }
+        let requested = m5_gather_opt_from(raw.as_deref(), true);
+        if matches!(requested, 2 | 3 | 5) && !bounds_off {
+            tracing::warn!(
+                requested,
+                effective = mode,
+                "WINMAC_M5_GATHER_OPT degraded (no cross-block float4 coalescing) because Metal bounds checks are ON"
+            );
+        }
+        mode
+    })
+}
+
+#[cfg(test)]
+mod m5_compiler_v2_tests {
+    use super::{
+        lockstep_ro_from, m5_addr_wide_v2_from, m5_codex_reopt_v2_from, m5_float_clean_from,
+        m5_gather_opt_from, m5_light_descalar_from, m5_narrow16_from, m5_raw_or_from,
+        m5_remat_ro_from, m5_tgsm_color_from, m5_tgsm_spill_from, m5_wide_window_from,
+        metal_bounds_off_apple10_from,
+    };
+
+    #[test]
+    fn metal_bounds_off_apple10_mirrors_bridge_precedence() {
+        // Default on Apple 10 (both unset): bounds OFF.
+        assert!(metal_bounds_off_apple10_from(None, None));
+        // Exact string compare on WINMAC_METAL_BOUNDS (no trim, matching C strcmp).
+        assert!(metal_bounds_off_apple10_from(None, Some("0")));
+        assert!(!metal_bounds_off_apple10_from(None, Some("1")));
+        assert!(!metal_bounds_off_apple10_from(None, Some(" 0 ")));
+        // WINMAC_METAL_IR_FLAGS overrides WINMAC_METAL_BOUNDS via bit 0.
+        assert!(metal_bounds_off_apple10_from(Some("0x696"), Some("1")));
+        assert!(!metal_bounds_off_apple10_from(Some("0x697"), Some("0")));
+        assert!(metal_bounds_off_apple10_from(Some("0"), Some("1")));
+        assert!(!metal_bounds_off_apple10_from(Some("1"), Some("0")));
+        assert!(metal_bounds_off_apple10_from(Some("010"), Some("1"))); // octal 8 -> bit 0 clear
+        assert!(!metal_bounds_off_apple10_from(Some("011"), Some("0"))); // octal 9 -> bit 0 set
+        // Empty IR_FLAGS falls through to WINMAC_METAL_BOUNDS; malformed conservatively returns false.
+        assert!(metal_bounds_off_apple10_from(Some(""), Some("0")));
+        assert!(!metal_bounds_off_apple10_from(Some("bogus"), Some("0")));
+    }
+
+    #[test]
+    fn m5_wide_window_parses_and_respects_bounds_gate() {
+        assert_eq!(m5_wide_window_from(None, true), 0);
+        assert_eq!(m5_wide_window_from(Some("0"), true), 0);
+        assert_eq!(m5_wide_window_from(Some("1"), true), 8);
+        assert_eq!(m5_wide_window_from(Some("on"), true), 8);
+        assert_eq!(m5_wide_window_from(Some("12"), true), 12);
+        assert_eq!(m5_wide_window_from(Some("32"), true), 32);
+        assert_eq!(m5_wide_window_from(Some("33"), true), 0);
+        // Suppressed whenever bounds checks are ON.
+        assert_eq!(m5_wide_window_from(Some("1"), false), 0);
+        assert_eq!(m5_wide_window_from(Some("8"), false), 0);
+    }
+
+    #[test]
+    fn m5_remat_ro_and_lockstep_ro_parse_all_modes() {
+        assert_eq!(m5_remat_ro_from(None), 0);
+        assert_eq!(m5_remat_ro_from(Some("0")), 0);
+        assert_eq!(m5_remat_ro_from(Some("1")), 1);
+        assert_eq!(m5_remat_ro_from(Some("auto")), 1);
+        assert_eq!(m5_remat_ro_from(Some("2")), 2);
+        assert_eq!(m5_remat_ro_from(Some("all")), 2);
+        assert_eq!(m5_remat_ro_from(Some("3")), 3);
+        assert_eq!(m5_remat_ro_from(Some("loopfree")), 3);
+        assert_eq!(m5_remat_ro_from(Some("4")), 4);
+        assert_eq!(m5_remat_ro_from(Some("ps")), 4);
+        assert_eq!(m5_remat_ro_from(Some("cbv")), 4);
+
+        assert_eq!(lockstep_ro_from(None), 0);
+        assert_eq!(lockstep_ro_from(Some("1")), 1);
+        assert_eq!(lockstep_ro_from(Some("2")), 2);
+        assert_eq!(lockstep_ro_from(Some("3")), 3);
+        assert_eq!(lockstep_ro_from(Some("srv")), 3);
+        assert_eq!(lockstep_ro_from(Some("4")), 4);
+        assert_eq!(lockstep_ro_from(Some("srv-all")), 4);
+
+        assert_eq!(m5_narrow16_from(None), 0);
+        assert_eq!(m5_narrow16_from(Some("0")), 0);
+        assert_eq!(m5_narrow16_from(Some("1")), 1);
+        assert_eq!(m5_narrow16_from(Some("nonan")), 1);
+        assert_eq!(m5_narrow16_from(Some("strict")), 1);
+        assert_eq!(m5_narrow16_from(Some("2")), 2);
+        assert_eq!(m5_narrow16_from(Some("safe")), 2);
+        assert_eq!(m5_narrow16_from(Some("auto")), 2);
+        assert_eq!(m5_narrow16_from(Some("3")), 3);
+        assert_eq!(m5_narrow16_from(Some("all")), 3);
+        assert_eq!(m5_narrow16_from(Some("force")), 3);
+        assert_eq!(m5_narrow16_from(Some("4")), 4);
+        assert_eq!(m5_narrow16_from(Some("stage")), 4);
+        assert_eq!(m5_narrow16_from(Some("ps-uncapped")), 4);
+        assert_eq!(m5_narrow16_from(Some("5")), 5);
+        assert_eq!(m5_narrow16_from(Some("dense")), 5);
+        assert_eq!(m5_narrow16_from(Some("v5")), 5);
+
+        assert_eq!(m5_float_clean_from(None), 0);
+        assert_eq!(m5_float_clean_from(Some("1")), 1);
+        assert_eq!(m5_float_clean_from(Some("2")), 2);
+        assert_eq!(m5_float_clean_from(Some("lmul")), 2);
+        assert_eq!(m5_float_clean_from(Some("3")), 3);
+        assert_eq!(m5_float_clean_from(Some("skin")), 3);
+        assert_eq!(m5_float_clean_from(Some("4")), 4);
+        assert_eq!(m5_float_clean_from(Some("rsqrt")), 4);
+        assert_eq!(m5_float_clean_from(Some("soz")), 4);
+        assert_eq!(m5_float_clean_from(Some("5")), 5);
+        assert_eq!(m5_float_clean_from(Some("skin2")), 5);
+        assert_eq!(m5_float_clean_from(Some("unorm8")), 5);
+        assert_eq!(m5_float_clean_from(Some("grid")), 5);
+        assert_eq!(m5_float_clean_from(Some("v5")), 5);
+        assert_eq!(m5_float_clean_from(Some("6")), 6);
+        assert_eq!(m5_float_clean_from(Some("shield")), 6);
+        assert_eq!(m5_float_clean_from(Some("v6")), 6);
+        assert_eq!(m5_float_clean_from(Some("7")), 7);
+        assert_eq!(m5_float_clean_from(Some("dom")), 7);
+        assert_eq!(m5_float_clean_from(Some("v7")), 7);
+        assert_eq!(m5_float_clean_from(Some("8")), 8);
+        assert_eq!(m5_float_clean_from(Some("fma")), 8);
+        assert_eq!(m5_float_clean_from(Some("v8")), 8);
+
+        assert_eq!(m5_light_descalar_from(None), 0);
+        assert_eq!(m5_light_descalar_from(Some("1")), 1);
+        assert_eq!(m5_light_descalar_from(Some("2")), 2);
+        assert_eq!(m5_light_descalar_from(Some("textured")), 2);
+        assert_eq!(m5_light_descalar_from(Some("3")), 3);
+        assert_eq!(m5_light_descalar_from(Some("pixel")), 3);
+        assert_eq!(m5_light_descalar_from(Some("ps")), 3);
+
+        assert_eq!(m5_tgsm_spill_from(None), 0);
+        assert_eq!(m5_tgsm_spill_from(Some("0")), 0);
+        assert_eq!(m5_tgsm_spill_from(Some("1")), 48);
+        assert_eq!(m5_tgsm_spill_from(Some("32")), 32);
+        assert_eq!(m5_tgsm_spill_from(Some("64")), 64);
+        assert_eq!(m5_tgsm_spill_from(Some("80")), 80);
+        assert_eq!(m5_tgsm_spill_from(Some("96")), 96);
+        assert_eq!(m5_tgsm_spill_from(Some("97")), 0);
+
+        assert_eq!(m5_tgsm_color_from(None), 0);
+        assert_eq!(m5_tgsm_color_from(Some("0")), 0);
+        assert_eq!(m5_tgsm_color_from(Some("1")), 1);
+        assert_eq!(m5_tgsm_color_from(Some("color")), 1);
+        assert_eq!(m5_tgsm_color_from(Some("2")), 2);
+        assert_eq!(m5_tgsm_color_from(Some("loop")), 2);
+        assert_eq!(m5_tgsm_color_from(Some("3")), 3);
+        assert_eq!(m5_tgsm_color_from(Some("w64")), 3);
+        assert_eq!(m5_tgsm_color_from(Some("compact")), 3);
+        assert_eq!(m5_tgsm_color_from(Some("4")), 4);
+        assert_eq!(m5_tgsm_color_from(Some("snap")), 4);
+        assert_eq!(m5_tgsm_color_from(Some("g47")), 4);
+        assert_eq!(m5_tgsm_color_from(Some("5")), 5);
+        assert_eq!(m5_tgsm_color_from(Some("inloop")), 5);
+        assert_eq!(m5_tgsm_color_from(Some("v5")), 5);
+        assert_eq!(m5_tgsm_color_from(Some("6")), 6);
+        assert_eq!(m5_tgsm_color_from(Some("coexist")), 6);
+        assert_eq!(m5_tgsm_color_from(Some("v6")), 6);
+
+        assert!(!m5_addr_wide_v2_from(None, true));
+        assert!(!m5_addr_wide_v2_from(Some("0"), true));
+        assert!(m5_addr_wide_v2_from(Some("1"), true));
+        assert!(!m5_addr_wide_v2_from(Some("1"), false));
+
+        assert_eq!(m5_gather_opt_from(None, true), 0);
+        assert_eq!(m5_gather_opt_from(Some("0"), true), 0);
+        assert_eq!(m5_gather_opt_from(Some("1"), true), 1);
+        assert_eq!(m5_gather_opt_from(Some("bool"), false), 1);
+        assert_eq!(m5_gather_opt_from(Some("2"), true), 2);
+        assert_eq!(m5_gather_opt_from(Some("wide"), true), 2);
+        assert_eq!(m5_gather_opt_from(Some("2"), false), 1);
+        assert_eq!(m5_gather_opt_from(Some("3"), true), 3);
+        assert_eq!(m5_gather_opt_from(Some("zero"), true), 3);
+        assert_eq!(m5_gather_opt_from(Some("3"), false), 4);
+        assert_eq!(m5_gather_opt_from(Some("5"), true), 5);
+        assert_eq!(m5_gather_opt_from(Some("licm"), true), 5);
+        assert_eq!(m5_gather_opt_from(Some("v5"), false), 6);
+
+        assert!(!m5_codex_reopt_v2_from(None));
+        assert!(!m5_codex_reopt_v2_from(Some("0")));
+        assert!(m5_codex_reopt_v2_from(Some("1")));
+        assert!(m5_codex_reopt_v2_from(Some("on")));
+        assert!(m5_codex_reopt_v2_from(Some("true")));
+
+        assert_eq!(m5_raw_or_from(None), 0);
+        assert_eq!(m5_raw_or_from(Some("0")), 0);
+        assert_eq!(m5_raw_or_from(Some("1")), 1);
+        assert_eq!(m5_raw_or_from(Some("compute")), 1);
+        assert_eq!(m5_raw_or_from(Some("2")), 2);
+        assert_eq!(m5_raw_or_from(Some("all")), 2);
+        assert_eq!(m5_raw_or_from(Some("ps")), 2);
+
+        assert!(!super::setting(None, false));
+        assert!(super::setting(Some("1"), false));
+        assert!(!super::setting(Some("0"), false));
+    }
+}
+
+/// Split reciprocal for exact UNORM/SNORM decoding. Opt in independently
+/// of the half conversion so a warm shader comparison can isolate either.
+pub(crate) fn norm_split() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_NORM_SPLIT").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_NORM_SPLIT=1: split reciprocal for normalized integer loads");
+        }
+        on
+    })
+}
+
+/// Keep the existing host conversion override authoritative if both
+/// switches were requested. Host conversion has different rounding rules.
+pub(crate) fn f16_rne() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !f16_host() && setting(std::env::var("WINMAC_F16_RNE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_F16_RNE=1: compact round-to-nearest-even half conversion");
         }
         on
     })
@@ -2376,6 +4198,20 @@ pub(crate) mod tests {
     /// they were before that came; and every key without the walk is what
     /// it was before the walk came.
     #[test]
+    fn metal_bounds_off_respects_gpu_family() {
+        use super::metal_bounds_off_for_family;
+        assert!(!metal_bounds_off_for_family(None, None, Some(1007)), "M1 Apple7 defaults bounds ON");
+        assert!(!metal_bounds_off_for_family(None, None, Some(1008)), "M2 Apple8 defaults bounds ON");
+        assert!(!metal_bounds_off_for_family(None, None, Some(1009)), "M3/M4 Apple9 defaults bounds ON");
+        assert!(metal_bounds_off_for_family(None, None, Some(1010)), "M5 Apple10 defaults bounds OFF");
+        assert!(metal_bounds_off_for_family(None, None, Some(1011)), "Apple11+ defaults bounds OFF");
+        assert!(metal_bounds_off_for_family(None, Some("0"), Some(1008)), "explicit bounds=0 overrides family");
+        assert!(!metal_bounds_off_for_family(None, Some("1"), Some(1010)), "explicit bounds=1 overrides family");
+        assert!(!metal_bounds_off_for_family(Some("1"), Some("0"), Some(1010)), "IR flags bit 0 overrides bounds=0");
+        assert!(metal_bounds_off_for_family(Some("0"), Some("1"), Some(1007)), "IR flags bit 0 clear overrides bounds=1");
+    }
+
+    #[test]
     fn each_combination_of_settings_has_cache_entries_of_its_own() {
         let build = [7u8; 32];
         assert_eq!(
@@ -2459,5 +4295,87 @@ mod metal_rt_tests {
         assert!(!metal_rt_setting(Some("0"), Some("1")));
         assert!(metal_rt_setting(Some("only"), Some("1")));
         assert!(metal_rt_setting(Some(" only"), None));
+    }
+}
+
+#[cfg(test)]
+mod early_compute_opt_tests {
+    use super::{
+        early_compute_opt_from, ind_compute_opt_from, m4_defer_clears_from, m4_tex_blit_ov_from,
+        mid_compute_opt_from,
+    };
+
+    #[test]
+    fn parses_early_compute_opt_modes_with_safe_off_default() {
+        assert_eq!(early_compute_opt_from(None), 0);
+        assert_eq!(early_compute_opt_from(Some("")), 0);
+        assert_eq!(early_compute_opt_from(Some("0")), 0);
+        assert_eq!(early_compute_opt_from(Some("off")), 0);
+        assert_eq!(early_compute_opt_from(Some("false")), 0);
+        assert_eq!(early_compute_opt_from(Some("1")), 1);
+        assert_eq!(early_compute_opt_from(Some(" ON ")), 1);
+        assert_eq!(early_compute_opt_from(Some("true")), 1);
+        assert_eq!(early_compute_opt_from(Some("2")), 2);
+        assert_eq!(early_compute_opt_from(Some(" SORT ")), 2);
+        assert_eq!(early_compute_opt_from(Some("3")), 0);
+        assert_eq!(early_compute_opt_from(Some("bogus")), 0);
+    }
+
+    #[test]
+    fn parses_mid_compute_opt_modes_with_safe_off_default() {
+        assert_eq!(mid_compute_opt_from(None), 0);
+        assert_eq!(mid_compute_opt_from(Some("")), 0);
+        assert_eq!(mid_compute_opt_from(Some("0")), 0);
+        assert_eq!(mid_compute_opt_from(Some("off")), 0);
+        assert_eq!(mid_compute_opt_from(Some("1")), 1);
+        assert_eq!(mid_compute_opt_from(Some(" ON ")), 1);
+        assert_eq!(mid_compute_opt_from(Some("t1")), 1);
+        assert_eq!(mid_compute_opt_from(Some("2")), 2);
+        assert_eq!(mid_compute_opt_from(Some(" ALL ")), 2);
+        assert_eq!(mid_compute_opt_from(Some("t2")), 2);
+        assert_eq!(mid_compute_opt_from(Some("3")), 0);
+        assert_eq!(mid_compute_opt_from(Some("bogus")), 0);
+    }
+
+    #[test]
+    fn parses_ind_compute_opt_with_safe_off_default() {
+        assert!(!ind_compute_opt_from(None));
+        assert!(!ind_compute_opt_from(Some("")));
+        assert!(!ind_compute_opt_from(Some("0")));
+        assert!(!ind_compute_opt_from(Some("off")));
+        assert!(!ind_compute_opt_from(Some("false")));
+        assert!(!ind_compute_opt_from(Some("2")));
+        assert!(!ind_compute_opt_from(Some("bogus")));
+        assert!(ind_compute_opt_from(Some("1")));
+        assert!(ind_compute_opt_from(Some(" ON ")));
+        assert!(ind_compute_opt_from(Some("true")));
+    }
+
+    #[test]
+    fn parses_m4_defer_clears_with_safe_off_default() {
+        assert!(!m4_defer_clears_from(None));
+        assert!(!m4_defer_clears_from(Some("")));
+        assert!(!m4_defer_clears_from(Some("0")));
+        assert!(!m4_defer_clears_from(Some("off")));
+        assert!(!m4_defer_clears_from(Some("false")));
+        assert!(!m4_defer_clears_from(Some("2")));
+        assert!(!m4_defer_clears_from(Some("bogus")));
+        assert!(m4_defer_clears_from(Some("1")));
+        assert!(m4_defer_clears_from(Some(" ON ")));
+        assert!(m4_defer_clears_from(Some("TRUE")));
+    }
+
+    #[test]
+    fn parses_m4_tex_blit_ov_with_safe_off_default() {
+        assert!(!m4_tex_blit_ov_from(None));
+        assert!(!m4_tex_blit_ov_from(Some("")));
+        assert!(!m4_tex_blit_ov_from(Some("0")));
+        assert!(!m4_tex_blit_ov_from(Some("off")));
+        assert!(!m4_tex_blit_ov_from(Some("false")));
+        assert!(!m4_tex_blit_ov_from(Some("2")));
+        assert!(!m4_tex_blit_ov_from(Some("bogus")));
+        assert!(m4_tex_blit_ov_from(Some("1")));
+        assert!(m4_tex_blit_ov_from(Some(" ON ")));
+        assert!(m4_tex_blit_ov_from(Some("true")));
     }
 }

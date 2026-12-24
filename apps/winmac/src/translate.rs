@@ -1,6 +1,9 @@
 //! The offline batch: every shader found goes through the translator, and
 //! what it cannot handle yet is tallied (decision 0003).
 
+#[path = "stage_shader.rs"]
+mod stage_shader;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -435,8 +438,28 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
     };
     let threads = thread_count(jobs);
     // The pre-build's key listing (diagnostics) translates nothing.
-    if pipelines && std::env::var_os("WINMAC_PREBUILD_KEYS").is_some() {
+    // The native path asks each selected pipeline for its actual shaders.
+    // Generic host_shader() uses other options than Shader::translated() on
+    // configurations with per-stage optimizations. Never prime the wrong IR.
+    let selection = std::env::var("WINMAC_WARM_METAL");
+    let ir_mode = std::env::var_os("WINMAC_WARM_SHADERS")
+        .map(|v| v.into_string().map_err(|_| anyhow::anyhow!("unknown Metal shader mode")))
+        .transpose()?;
+    let list_only = std::env::var_os("WINMAC_PREBUILD_KEYS").is_some();
+    let ir = stage_shader::select(
+        ir_mode.as_deref(),
+        std::env::var("WINMAC_GPU").as_deref() == Ok("metal"),
+        pipelines, selection.as_deref().ok(), list_only,
+    ).map_err(anyhow::Error::msg)?;
+    let audit = ir.is_some() && std::env::var("WINMAC_WARM_LIST").as_deref()==Ok("1");
+    anyhow::ensure!(pipelines || matches!(selection, Err(std::env::VarError::NotPresent)),
+        "native pre-build needs --pipelines");
+    if pipelines && ir.is_none() && (list_only
+        || !matches!(selection, Err(std::env::VarError::NotPresent))) {
         return crate::prebuild::run(&paths, threads);
+    }
+    if let Some(scope) = ir {
+        eprintln!("STAGE BEGIN v=1 index={} total={} workers={threads}", scope.index, scope.total);
     }
     let started = std::time::Instant::now();
     let seen = Mutex::new(HashSet::new());
@@ -471,12 +494,22 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
                                 if !lock(&seen).insert(hash) {
                                     continue;
                                 }
+                                if ir.is_some_and(|s| !s.accepts(hash.as_bytes()[0])) {
+                                    continue;
+                                }
                                 let one = std::time::Instant::now();
-                                let (done, cached) =
-                                    winmac_gpu::shader_cache::host_shader(container);
+                                let (ok, cached, stage) = if ir.is_some() {
+                                    winmac_gpu::pipeline::warm_metal_shader(container)
+                                } else {
+                                    let (result, hit) = winmac_gpu::shader_cache::host_shader(container);
+                                    (result.is_ok(), hit, "default")
+                                };
+                                if audit {
+                                    eprintln!("STAGE ITEM {} {stage} {} {}", hash.to_hex(), u8::from(cached), u8::from(ok));
+                                }
                                 let k = if cached {
                                     0
-                                } else if done.is_ok() {
+                                } else if ok {
                                     1
                                 } else {
                                     2
@@ -486,7 +519,7 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
                                     hash = %&hash.to_hex()[..16],
                                     ms = one.elapsed().as_millis() as u64,
                                     cached,
-                                    ok = done.is_ok(),
+                                    ok,
                                     "warm-up"
                                 );
                             }
@@ -528,6 +561,9 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         cached + translated + refused,
         started.elapsed().as_secs_f64()
     );
+    if ir.is_some() {
+        eprintln!("STAGE END v=1 unique={} hits={cached} translated={translated} refused={refused}", lock(&seen).len());
+    }
     if pipelines {
         crate::prebuild::run(&paths, threads)?;
     }

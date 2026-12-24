@@ -1,0 +1,18 @@
+{
+  "about": "Which optimizer steps run for which kind of program, in this order (see optimierer/kette.py). A file of at least large_from bytes takes the large recipe, if there is one: 884 compute programs compiled in four variants showed that this one rule comes close to choosing for each program by hand. No program names, no program ids.",
+  "large_from": 80000,
+  "full": {
+    "Compute": "entkette,exakt4=2,need,zaun=1,zaun3=2,konst=64,sprung=32,adr+schieb=sext,teile,knapp+null+eins=nan",
+    "Compute large": "entkette,exakt4+fminform=2,need,zaun=1,zaun3=2,konst=64,marke,sprung=32,adr+schieb=sext,teile,knapp+null+eins=nan",
+    "Fragment": "entkette,exakt4+fminform=2,need,konst=64,adr+schieb=sext,teile,knapp+null+eins=nan",
+    "Mesh": "entkette,exakt4+fminform=2,need,zahl=2,konst=64,adr+schieb=sext,teile,knapp+null+eins=nan",
+    "Vertex": "entkette,exakt4+fminform=2,need,konst=64,adr+schieb=sext,teile,knapp+null+eins=nan"
+  },
+  "careful": {
+    "Compute": "exakt,need,zaun=1,konst=64,sprung=32",
+    "Compute large": "exakt+fminform,need,zaun=1,konst=64,marke,sprung=32",
+    "Fragment": "exakt+fminform,need,konst=64",
+    "Mesh": "exakt+fminform,need,zahl=2,konst=64",
+    "Vertex": "exakt+fminform,need,konst=64"
+  }
+}

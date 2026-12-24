@@ -20,8 +20,8 @@ use windows_sys::Win32::Foundation::{
 };
 
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, M128A, RtlLookupFunctionEntry,
-    RtlVirtualUnwind, SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER,
+    AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, IMAGE_RUNTIME_FUNCTION_ENTRY, M128A,
+    RtlLookupFunctionEntry, RtlVirtualUnwind, SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -186,9 +186,55 @@ fn host() -> String {
     format!("  host: {}, Windows {}\n", cpu_name(), windows_version())
 }
 
+/// ARM64EC: what x86-64 code sees, asked by x86-64 code linked in (`tools/macos/arm64ec/helpers.s`), so that the
+/// title and the runtime read the same counter and the same CPU name.
+#[cfg(target_arch = "arm64ec")]
+pub(crate) mod x64 {
+    #[repr(C)]
+    #[derive(Default)]
+    pub(crate) struct CpuidResult {
+        pub(crate) eax: u32,
+        pub(crate) ebx: u32,
+        pub(crate) ecx: u32,
+        pub(crate) edx: u32,
+    }
+
+    unsafe extern "C" {
+        fn winmac_x64_cpuid(leaf: u32, subleaf: u32, out: *mut CpuidResult);
+        fn winmac_x64_rdtsc() -> u64;
+    }
+
+    pub(crate) fn __cpuid(leaf: u32) -> CpuidResult {
+        let mut out = CpuidResult::default();
+        // SAFETY: writes the four registers to `out`.
+        unsafe { winmac_x64_cpuid(leaf, 0, &mut out) };
+        out
+    }
+
+    pub(super) fn rdtsc() -> u64 {
+        // SAFETY: reads the counter.
+        unsafe { winmac_x64_rdtsc() }
+    }
+}
+
+/// Whether `pc` lies in ARM64 code: only in an ARM64EC build, where the
+/// title's x86-64 code and ours share the stacks.
+#[cfg(target_arch = "arm64ec")]
+pub(crate) fn native_code(pc: u64) -> bool {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RtlIsEcCode(pc: u64) -> u8;
+    }
+    // SAFETY: a look at the process's map of ARM64 pages, which reaches up to `CODE_END`.
+    pc < CODE_END && unsafe { RtlIsEcCode(pc) != 0 }
+}
+
 /// The CPU's brand string, e.g. `AMD Ryzen 7 5700X3D 8-Core Processor`.
 fn cpu_name() -> String {
+    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::__cpuid;
+    #[cfg(target_arch = "arm64ec")]
+    use x64::__cpuid;
     if __cpuid(0x8000_0000).eax < 0x8000_0004 {
         return "an unnamed CPU".into();
     }
@@ -375,11 +421,21 @@ pub fn report_crashes() {
     SKIP_TITLE_INT3.get_or_init(|| {
         std::env::var("WINMAC_SKIP_TITLE_INT3").map(|v| skip_list(&v)).unwrap_or_default()
     });
+    crate::raise_again::prepare();
     // SAFETY: registers handlers that only read the exception they are
     // given; the title's own filter, once it sets one, takes the place of
     // ours and calls `report_unhandled` first.
     unsafe {
+        #[cfg(not(target_arch = "arm64ec"))]
         AddVectoredExceptionHandler(0, Some(handler));
+        #[cfg(target_arch = "arm64ec")]
+        {
+            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            unsafe extern "system" {
+                fn winmac_x64_handler_crash(info: *mut EXCEPTION_POINTERS) -> i32;
+            }
+            AddVectoredExceptionHandler(0, Some(winmac_x64_handler_crash));
+        }
         SetUnhandledExceptionFilter(Some(filter));
     }
 }
@@ -485,7 +541,10 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
 pub(crate) fn read_counter(context: &mut CONTEXT) {
     let known = context.Rcx as u32 <= 1;
     // SAFETY: rdtsc is on every x86-64 CPU.
+    #[cfg(target_arch = "x86_64")]
     let cycles = if known { unsafe { std::arch::x86_64::_rdtsc() } } else { 0 };
+    #[cfg(target_arch = "arm64ec")]
+    let cycles = if known { x64::rdtsc() } else { 0 };
     context.Rax = cycles & 0xffff_ffff;
     context.Rdx = cycles >> 32;
 }
@@ -833,7 +892,13 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_handler"))]
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // A fault raised once more below: it has been reported, and is for the title's own `__except` now.
+    // SAFETY: the system passes valid exception pointers.
+    if crate::raise_again::raised_by_us(unsafe { &*(*info).ExceptionRecord }) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     // A trap of the title's that `WINMAC_STEP_OVER` lets it go on behind.
     // SAFETY: the system passes valid exception pointers.
     if unsafe { step_over(info) } {
@@ -869,6 +934,9 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
             code == EXCEPTION_BREAKPOINT && LOG_FIRST_CHANCE_BREAKPOINTS.load(Ordering::Relaxed);
         // SAFETY: as above.
         unsafe { report("first-chance exception", info, to_file) };
+        // In an ARM64 Wine only, and then it does not come back.
+        // SAFETY: as above; nothing is held here.
+        unsafe { crate::raise_again::raise_again(info) };
     }
     EXCEPTION_CONTINUE_SEARCH
 }
@@ -1038,6 +1106,19 @@ fn unwind(context: CONTEXT) -> Vec<u64> {
 #[repr(C, align(16))]
 pub(crate) struct Aligned16(pub(crate) CONTEXT);
 
+/// No code lies here or above. The ARM64 Wine's `RtlLookupFunctionEntry` looks every address up in a map that ends
+/// here (`RtlIsEcCode`) and faults for one beyond it, while a walk follows words of the stack that may be anything.
+const CODE_END: u64 = 0x7fff_ffff_0000;
+
+/// The function table entry covering `pc`, if any, and its image's base in `image`.
+fn entry_at(pc: u64, image: &mut u64) -> *mut IMAGE_RUNTIME_FUNCTION_ENTRY {
+    if pc >= CODE_END {
+        return null_mut();
+    }
+    // SAFETY: a lookup that writes `image`.
+    unsafe { RtlLookupFunctionEntry(pc, image, null_mut()) }
+}
+
 /// [`unwind`] for any thread of the process, its stack being `low..high`;
 /// pushes no more than `MAX_FRAMES`, so it does not allocate when `frames`
 /// has that capacity (another thread may be suspended holding the heap).
@@ -1055,8 +1136,20 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
             break;
         }
         let mut image = 0;
-        // SAFETY: looks up the function table entry covering `Rip`, if any.
-        let entry = unsafe { RtlLookupFunctionEntry(context.Rip, &mut image, null_mut()) };
+        let entry = entry_at(context.Rip, &mut image);
+        #[cfg(target_arch = "arm64ec")]
+        if entry.is_null() && native_code(context.Rip) {
+            // ARM64 code without unwind data keeps its return address in the link register, which an
+            // x86-64 `CONTEXT` holds in the first x87 register.
+            // SAFETY: plain data of our copy.
+            let back = unsafe { context.Anonymous.FltSave.FloatRegisters[0].Low };
+            if back == context.Rip || back == 0 {
+                break;
+            }
+            context.Rip = back;
+            frames.push(back);
+            continue;
+        }
         if entry.is_null() {
             // SAFETY: `rsp` is inside this thread's stack.
             context.Rip = unsafe { (rsp as *const u64).read() };
@@ -1094,10 +1187,15 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
 fn frame_register_inside(
     context: &CONTEXT,
     image: u64,
-    entry: *const windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY,
+    entry: *const IMAGE_RUNTIME_FUNCTION_ENTRY,
     low: usize,
     high: usize,
 ) -> bool {
+    // ARM64 code: the frame pointer is x29, which the context holds as rbp.
+    #[cfg(target_arch = "arm64ec")]
+    if native_code(context.Rip) {
+        return (low..high).contains(&(context.Rbp as usize));
+    }
     // SAFETY: `entry` is the loaded image's own table entry, and its unwind
     // info (version and flags, prologue size, code count, frame register and
     // offset) lies in that image.
@@ -1203,7 +1301,7 @@ fn memory_at(address: usize) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "arm64ec")))]
 mod tests {
     use super::*;
 
@@ -1300,6 +1398,22 @@ mod tests {
         let none = [1u8, 0, 0, 0];
         context.Rbp = 0;
         assert!(frame_register_inside(&context, none.as_ptr() as u64, &entry, low, high), "no frame register");
+    }
+
+    /// Words of the stack that are no addresses are followed like the others: the walk ends where it would without
+    /// them, and the process goes on. The first here is 1.0, which every dump of a running title came upon (behind a
+    /// wait of ours, called from a piece of code without unwind data).
+    #[test]
+    fn words_that_are_no_addresses_end_no_process() {
+        let words = [0x3f80_0000_0000_0000, u64::MAX, 0x8000_0000_0000, 1, 0];
+        let low = words.as_ptr() as usize;
+        // SAFETY: zeroed is a valid CONTEXT.
+        let mut context = Aligned16(unsafe { std::mem::zeroed() });
+        context.0.Rip = CODE_END;
+        context.0.Rsp = low as u64;
+        let mut frames = Vec::with_capacity(MAX_FRAMES);
+        unwind_into(context.0, low, low + size_of_val(&words), &mut frames);
+        assert_eq!(frames, [CODE_END, words[0], words[1], words[2], words[3]]);
     }
 
     #[test]
@@ -1610,12 +1724,16 @@ mod tests {
         let mut line = Line([0xff; 128]);
         let at = line.0.as_mut_ptr().wrapping_add(5); // inside the first line
         // SAFETY: clzero writes only the 64-byte line holding `at`, ours.
+        #[cfg(target_arch = "x86_64")]
         unsafe { std::arch::asm!(".byte 0x0f, 0x01, 0xfc", in("rax") at) };
+        #[cfg(target_arch = "arm64ec")]
+        run(&[0x48, 0x89, 0xc8, 0x0f, 0x01, 0xfc, 0xc3], at as u64, 0, 0); // mov rax, rcx; clzero; ret
         assert!(line.0[..64].iter().all(|&b| b == 0));
         assert!(line.0[64..].iter().all(|&b| b == 0xff));
         // insertq xmm0, xmm1, len 16, at 16; then extrq xmm0, len 8, at 20.
         let out: u64;
         // SAFETY: touches only the named registers.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!(
                 "movq xmm0, {a}", "movq xmm1, {b}",
@@ -1626,8 +1744,22 @@ mod tests {
                 a = inout(reg) 0x1111_2222_3333_4444u64 => _, b = inout(reg) 0xabcdu64 => out,
                 out("xmm0") _, out("xmm1") _)
         };
+        // movq xmm0, rcx; movq xmm1, rdx; insertq; extrq; movq rax, xmm0; ret
+        #[cfg(target_arch = "arm64ec")]
+        {
+            out = run(
+                &[
+                    0x66, 0x48, 0x0f, 0x6e, 0xc1, 0x66, 0x48, 0x0f, 0x6e, 0xca, 0xf2, 0x0f, 0x78, 0xc1, 0x10, 0x10, 0x66,
+                    0x0f, 0x78, 0xc0, 0x08, 0x14, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+                ],
+                0x1111_2222_3333_4444,
+                0xabcd,
+                0,
+            );
+        }
         assert_eq!(out, 0xbc); // 0x1111_2222_abcd_4444 >> 20, 8 bits
         // SAFETY: monitorx/mwaitx are wait hints that write no memory.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!(".byte 0x0f, 0x01, 0xfa", ".byte 0x0f, 0x01, 0xfb",
                 in("rax") at, in("ecx") 0, in("edx") 0)
@@ -1635,18 +1767,47 @@ mod tests {
         // rdpru of MPERF: a count in edx:eax, their high halves clear.
         let (low, high): (u64, u64);
         // SAFETY: touches only the named registers.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!(".byte 0x0f, 0x01, 0xfd",
                 out("rax") low, inout("rcx") 0u64 => _, out("rdx") high)
         };
+        #[cfg(target_arch = "arm64ec")]
+        {
+            // mov rax, rcx; xor ecx, ecx; xor edx, edx; monitorx; mwaitx; rdpru; mov [r8], rdx; ret
+            let mut counts = [0u64; 1];
+            low = run(
+                &[
+                    0x48, 0x89, 0xc8, 0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa, 0x0f, 0x01, 0xfb, 0x0f, 0x01, 0xfd, 0x49,
+                    0x89, 0x10, 0xc3,
+                ],
+                at as u64,
+                0,
+                counts.as_mut_ptr() as u64,
+            );
+            high = counts[0];
+        }
         assert_ne!(high << 32 | low, 0);
         assert!(high >> 32 == 0 && low >> 32 == 0);
     }
 
+    /// Runs `code`, a whole function of x86-64 code with up to three arguments, as the title's code runs: an ARM64EC
+    /// build has no x86-64 instructions of its own.
+    #[cfg(target_arch = "arm64ec")]
+    fn run(code: &[u8], a: u64, b: u64, c: u64) -> u64 {
+        let page = crate::rewrite::tests::page(code);
+        // SAFETY: the page holds a function of this type, by the caller.
+        unsafe { std::mem::transmute::<*mut u8, extern "system" fn(u64, u64, u64) -> u64>(page)(a, b, c) }
+    }
+
     /// The flags a native `cmp a, b` leaves.
     fn native_compare(a: u64, b: u64) -> u32 {
+        #[cfg(target_arch = "arm64ec")]
+        let flags = crate::rewrite::tests::compare_flags(a, b);
+        #[cfg(target_arch = "x86_64")]
         let flags: u64;
         // SAFETY: compares two registers and reads the flags.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!("cmp {a}, {b}", "pushfq", "pop {f}",
                 a = in(reg) a, b = in(reg) b, f = out(reg) flags)
@@ -1675,12 +1836,28 @@ mod tests {
         let start = mem.0.as_mut_ptr() as u64;
         let (end, flags): (u64, u64);
         // SAFETY: zeroes the first two lines of `mem`.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!(
                 ".byte 0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4",
                 "pushfq", "pop {f}",
                 inout("rax") start => end, in("r10") start + 100, f = out(reg) flags)
         };
+        // mov rax, rcx; mov r10, rdx; the loop; pushfq; pop [r8]; ret
+        #[cfg(target_arch = "arm64ec")]
+        {
+            let mut left = [0u64; 1];
+            end = run(
+                &[
+                    0x48, 0x89, 0xc8, 0x49, 0x89, 0xd2, 0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72,
+                    0xf4, 0x9c, 0x41, 0x8f, 0x00, 0xc3,
+                ],
+                start,
+                start + 100,
+                left.as_mut_ptr() as u64,
+            );
+            flags = left[0];
+        }
         assert_eq!(end, start + 128);
         assert_eq!(flags as u32 & CMP_FLAGS, native_compare(end, start + 100));
         assert_eq!(zeroed(&mem), [true, true, false]);
@@ -1689,6 +1866,7 @@ mod tests {
         let start = mem.0.as_mut_ptr() as u64;
         let (last, next, flags): (u64, u64, u64);
         // SAFETY: zeroes the last two lines of `mem`.
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             std::arch::asm!(
                 ".byte 0x48, 0x89, 0xd0, 0x48, 0x83, 0xc2, 0x40, 0x0f, 0x01, 0xfc",
@@ -1697,6 +1875,21 @@ mod tests {
                 out("rax") last, inout("rdx") start + 64 => next, in("r8") start + 192,
                 f = out(reg) flags)
         };
+        // mov r9, r8; mov r8, rdx; mov rdx, rcx; the loop; mov [r9], rdx; pushfq; pop [r9 + 8]; ret
+        #[cfg(target_arch = "arm64ec")]
+        {
+            let mut left = [0u64; 2];
+            last = run(
+                &[
+                    0x4d, 0x89, 0xc1, 0x49, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x48, 0x89, 0xd0, 0x48, 0x83, 0xc2, 0x40, 0x0f,
+                    0x01, 0xfc, 0x4c, 0x39, 0xc2, 0x72, 0xf1, 0x49, 0x89, 0x11, 0x9c, 0x41, 0x8f, 0x41, 0x08, 0xc3,
+                ],
+                start + 64,
+                start + 192,
+                left.as_mut_ptr() as u64,
+            );
+            (next, flags) = (left[0], left[1]);
+        }
         assert_eq!((last, next), (start + 128, start + 192));
         assert_eq!(flags as u32 & CMP_FLAGS, native_compare(next, start + 192));
         assert_eq!(zeroed(&mem), [false, true, true]);

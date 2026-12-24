@@ -89,9 +89,8 @@ pub(super) unsafe fn walk(
         }
         last = rsp;
         let mut image = 0;
-        // SAFETY: looks up the unwind data covering `Rip`, if any; the
-        // thread that was stopped runs again, so its locks are free.
-        let entry = unsafe { RtlLookupFunctionEntry(context.Rip, &mut image, null_mut()) };
+        // The thread that was stopped runs again, so its locks are free.
+        let entry = entry_at(context.Rip, &mut image);
         if entry.is_null() {
             // Code without unwind data is a leaf function (the system's
             // call stubs are): its return address is at `rsp`. Three in a
@@ -99,6 +98,18 @@ pub(super) unsafe fn walk(
             blind += 1;
             if blind > 2 {
                 break;
+            }
+            #[cfg(target_arch = "arm64ec")]
+            if native_code(context.Rip) {
+                // ARM64 code without unwind data: the return address is the link register's.
+                // SAFETY: plain data of the caller's copy.
+                context.Rip = unsafe { context.Anonymous.FltSave.FloatRegisters[0].Low };
+                if context.Rip == 0 {
+                    break;
+                }
+                frames[n] = context.Rip - 1;
+                n += 1;
+                continue;
             }
             // SAFETY: `rsp..rsp + 8` is inside the copy.
             context.Rip = unsafe { (rsp as *const u64).read_unaligned() };
@@ -135,6 +146,100 @@ pub(super) unsafe fn walk(
     n
 }
 
+/// No code lies here or above. The ARM64 Wine's `RtlLookupFunctionEntry` looks every address up in a map that ends
+/// here (`RtlIsEcCode`) and faults for one beyond it, while a walk follows words of the stack that may be anything.
+const CODE_END: u64 = 0x7fff_ffff_0000;
+
+/// The unwind data covering `pc`, if any, and its image's base in `image`.
+pub(super) fn entry_at(pc: u64, image: &mut u64) -> *mut IMAGE_RUNTIME_FUNCTION_ENTRY {
+    if pc >= CODE_END {
+        return null_mut();
+    }
+    // SAFETY: a lookup that writes `image`.
+    unsafe { RtlLookupFunctionEntry(pc, image, null_mut()) }
+}
+
+/// Whether `pc` lies in ARM64 code: the title's x86-64 code and ours share the stacks of an ARM64EC build.
+#[cfg(target_arch = "arm64ec")]
+fn native_code(pc: u64) -> bool {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RtlIsEcCode(pc: u64) -> u8;
+    }
+    // SAFETY: a look at the process's map of ARM64 pages, which reaches up to `CODE_END`.
+    pc < CODE_END && unsafe { RtlIsEcCode(pc) != 0 }
+}
+
+/// `RtlCaptureStackBackTrace` for an ARM64EC build: the return addresses on this thread's stack from our caller's on,
+/// `skip` of them left out, into `frames`; how many there are. The ARM64 Wine's own faults at a word of the stack that is
+/// no address ([`CODE_END`]), and such words follow each piece of ours between the title's functions: none has unwind data.
+#[cfg(target_arch = "arm64ec")]
+#[inline(never)]
+pub(crate) fn callers(skip: usize, frames: &mut [*mut std::ffi::c_void]) -> usize {
+    use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureContext;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
+    /// The alignment that the capture and the unwinder need.
+    #[repr(C, align(16))]
+    struct Aligned(CONTEXT);
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: zeroed is a valid CONTEXT.
+    let mut context = Aligned(unsafe { std::mem::zeroed() });
+    // SAFETY: both write what is ours.
+    unsafe {
+        GetCurrentThreadStackLimits(&mut low, &mut high);
+        RtlCaptureContext(&mut context.0);
+    }
+    let context = &mut context.0;
+    let (mut found, mut depth) = (0, 0);
+    while found < frames.len() {
+        let rsp = context.Rsp as usize;
+        if rsp < low || rsp + 8 > high {
+            break;
+        }
+        let native = native_code(context.Rip);
+        // Inside the call instruction, which can be a function's last.
+        let pc = if native { context.Rip - 4 } else { context.Rip };
+        let mut image = 0;
+        let entry = entry_at(pc, &mut image);
+        if !entry.is_null() {
+            let fits = if native {
+                // The frame pointer is x29, which the context holds as rbp.
+                (low..high).contains(&(context.Rbp as usize))
+            } else {
+                // SAFETY: `entry` is `image`'s, as just looked up.
+                unsafe { frame_fits(image, entry, context, low, high, high) }
+            };
+            if !fits {
+                break;
+            }
+            let (mut data, mut frame) = (null_mut(), 0);
+            // SAFETY: as above; the context is ours, and what the step reads lies in this thread's stack.
+            unsafe { RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc, entry, context, &mut data, &mut frame, null_mut()) };
+        } else if native {
+            // ARM64 code without unwind data: the return address is the link register's.
+            // SAFETY: plain data of our context.
+            let back = unsafe { context.Anonymous.FltSave.FloatRegisters[0].Low };
+            if back == context.Rip {
+                break;
+            }
+            context.Rip = back;
+        } else {
+            // SAFETY: `rsp..rsp + 8` is inside this thread's stack.
+            context.Rip = unsafe { (rsp as *const u64).read_unaligned() };
+            context.Rsp += 8;
+        }
+        if context.Rip == 0 {
+            break;
+        }
+        if depth >= skip {
+            frames[found] = context.Rip as *mut std::ffi::c_void;
+            found += 1;
+        }
+        depth += 1;
+    }
+    found
+}
+
 /// Whether unwinding one frame of the function `entry` of the image at
 /// `image` from `context` reads only our copy of a stack (`start..end`)
 /// and the zeroes after it (to `limit`): the stack pointer, and the frame
@@ -156,6 +261,13 @@ unsafe fn frame_fits(
     end: usize,
     limit: usize,
 ) -> bool {
+    // ARM64 code (an ARM64EC build): its unwind data has another form. What a frame of ours takes off the
+    // stack is far below 64 KiB; the frame pointer (x29, held as rbp) must lie in the copy.
+    #[cfg(target_arch = "arm64ec")]
+    if native_code(context.Rip) {
+        let (rsp, fp) = (context.Rsp as usize, context.Rbp as usize);
+        return rsp >= start && rsp < end && rsp + (64 << 10) <= limit && fp >= start && fp <= end;
+    }
     // SAFETY: the caller's entry, and the unwind data it names in its
     // loaded image: a header of four bytes, `count` two-byte codes, and
     // after them (made even) the entry of the function this one is a
@@ -362,5 +474,131 @@ fn gpr(context: &CONTEXT, n: u8) -> u64 {
         13 => context.R13,
         14 => context.R14,
         _ => context.R15,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[repr(C, align(16))]
+    struct Aligned(CONTEXT);
+
+    /// Words of the stack that are no addresses are followed like the others, up to three in a row.
+    #[test]
+    fn words_that_are_no_addresses_end_no_process() {
+        let words = [0x3f80_0000_0000_0000, u64::MAX, 0x8000_0000_0000, 1, 0, 0, 0, 0];
+        let base = words.as_ptr() as usize;
+        let copied = Copied { base, room: size_of_val(&words), offset: 0, got: 32 };
+        // SAFETY: zeroed is a valid CONTEXT.
+        let mut context = Aligned(unsafe { std::mem::zeroed() });
+        context.0.Rip = CODE_END;
+        context.0.Rsp = base as u64;
+        let mut frames = [0; 8];
+        // SAFETY: `copied` is `words`, zeroes after the copy.
+        let n = unsafe { walk(&mut context.0, &copied, base, base + 32, &mut frames) };
+        assert_eq!(frames[..n], [CODE_END, words[0] - 1, words[1] - 1]);
+    }
+
+    /// [`callers`] on every way there is to it: from our own code, and through the title's with and without unwind data.
+    #[cfg(target_arch = "arm64ec")]
+    mod own_stack {
+        use super::super::*;
+        use std::cell::RefCell;
+        use std::ffi::c_void;
+        use windows_sys::Win32::System::Diagnostics::Debug::{RtlAddFunctionTable, RtlCaptureStackBackTrace, RtlDeleteFunctionTable};
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+
+        /// What our walk and the system's give, of the same function's callers.
+        type Walks = (Vec<usize>, Vec<usize>);
+        thread_local!(static WALKS: RefCell<Walks> = const { RefCell::new((Vec::new(), Vec::new())) });
+
+        #[inline(never)]
+        fn walks(system: bool) -> Walks {
+            let (mut ours, mut its) = ([null_mut::<c_void>(); 24], [null_mut::<c_void>(); 24]);
+            let n = callers(1, &mut ours);
+            // SAFETY: room for that many frames.
+            let m = if system { unsafe { RtlCaptureStackBackTrace(1, 24, its.as_mut_ptr(), null_mut()) } } else { 0 };
+            (ours[..n].iter().map(|&f| f as usize).collect(), its[..usize::from(m)].iter().map(|&f| f as usize).collect())
+        }
+
+        extern "system" fn with_the_systems() {
+            WALKS.set(walks(true));
+        }
+
+        extern "system" fn alone() {
+            WALKS.set(walks(false));
+        }
+
+        /// sub rsp, 40; fill the 40 bytes with 1.0 in the upper half; call rcx; add rsp, 40; ret
+        const TITLE: [u8; 50] = [
+            0x48, 0x83, 0xec, 0x28, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0x48, 0x89, 0x04, 0x24, 0x48, 0x89, 0x44, 0x24, 0x08,
+            0x48, 0x89, 0x44, 0x24, 0x10, 0x48, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x44, 0x24, 0x20, 0xff, 0xd1, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x48, 0x83, 0xc4, 0x28, 0xc3,
+        ];
+        /// Where its call returns to.
+        const BACK: usize = 40;
+
+        /// Has x86-64 code call `f`; where that code is, and what `f` left.
+        #[inline(never)]
+        fn from_the_title(f: extern "system" fn(), unwind: bool) -> (usize, Walks) {
+            // SAFETY: a fresh page: the function, and its unwind data (version 1, a prologue of four bytes that takes 40 off).
+            let page = unsafe {
+                let page = VirtualAlloc(null_mut(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE).cast::<u8>();
+                assert!(!page.is_null());
+                page.copy_from_nonoverlapping(TITLE.as_ptr(), TITLE.len());
+                page.add(256).cast::<[u8; 6]>().write([1, 4, 1, 0, 4, 0x42]);
+                page.add(512).cast::<[u32; 3]>().write([0, TITLE.len() as u32, 256]);
+                page
+            };
+            let table = page.wrapping_add(512).cast_const().cast();
+            // SAFETY: the table and what it names stay, and the function runs before the table goes.
+            assert!(!unwind || unsafe { RtlAddFunctionTable(table, 1, page as u64) });
+            // SAFETY: the page holds this function.
+            let title = unsafe { std::mem::transmute::<*mut u8, extern "system" fn(extern "system" fn())>(page) };
+            std::hint::black_box(title)(f);
+            if unwind {
+                // SAFETY: added above.
+                unsafe { RtlDeleteFunctionTable(table) };
+            }
+            (page as usize, WALKS.take())
+        }
+
+        /// Ours ends before the thread's first function in ntdll, which runs without a frame pointer.
+        fn same(ours: &[usize], its: &[usize]) {
+            assert!(ours.len() >= 3 && ours.len() + 1 >= its.len(), "{ours:x?} vs {its:x?}");
+            let n = ours.len().min(its.len());
+            assert_eq!(ours[..n], its[..n]);
+        }
+
+        #[test]
+        fn callers_are_the_systems() {
+            let (ours, its) = walks(true);
+            same(&ours, &its);
+        }
+
+        /// The frames above the title's code: [`from_the_title`], and what called it.
+        fn above(walk: &[usize], page: usize) -> &[usize] {
+            let at = walk.iter().position(|&f| f == page + BACK).unwrap_or_else(|| panic!("not {:#x}: {walk:x?}", page + BACK));
+            &walk[at + 1..]
+        }
+
+        #[test]
+        fn callers_reach_through_the_titles_code() {
+            let (page, (ours, its)) = from_the_title(with_the_systems, true);
+            assert!(above(&ours, page).len() >= 3, "{ours:x?}");
+            same(&ours, &its);
+        }
+
+        /// The words that code left on the stack come first, then the walk is right again.
+        #[test]
+        fn words_after_code_without_unwind_data_end_no_process() {
+            let (with, (straight, _)) = from_the_title(alone, true);
+            let (page, (ours, _)) = from_the_title(alone, false);
+            let ours = above(&ours, page);
+            assert_eq!(ours[..5], [0x3f80_0000_0000_0000; 5]);
+            let straight = above(&straight, with);
+            assert_eq!(ours[5], straight[0]);
+        }
     }
 }

@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Wo auf diesem Mac alles liegt. Die Orte stehen in EINER Datei ausserhalb des Repos, geschrieben von tools/einrichten:
+   ~/Library/Application Support/WinMac-Hybrid/pfade.json
+Hier wird nur gelesen und geprueft. Der Ordner der Datei ist auch der Ablageort fuer Auswahl, Spielstaende, Sperre und Merkdatei."""
+import hashlib
+import json
+import mmap
+import os
+import re
+import struct
+from pathlib import Path
+
+from . import spiel
+
+ORDNER = Path.home()/'Library/Application Support/WinMac-Hybrid'
+SCHUTZ = ('WINMAC_M4_RESID_WARTEN', 'WINMAC_M4_FLUG', 'WINMAC_M4_NOTBREMSE')
+ERSATZ_STRAHLEN = 64      # Programme mit eigener Sicht auf die Strahlenstrukturen (*.compute.views)
+FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'klassisch', 'hybrid', 'fsr4', 'msc', 'ersatz', 'titel', 'paket',
+          'sperren', 'neustart_merker', 'speicher', 'fassung')
+IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen die Fassungen in pfade.json
+PRIVAT = {'titel': 'title notes', 'ersatz': 'replacements', 'fsr4': 'FSR 4 runtime'}
+
+
+def kennt(datei, *namen):
+    """Welche dieser Namen im Programm stehen. Ein Schalter, den das Programm nicht kennt, tut nichts."""
+    try:
+        with open(datei, 'rb') as h, mmap.mmap(h.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return {n for n in namen if m.find(n.encode()) >= 0}
+    except (OSError, ValueError):
+        return set()
+
+
+def bauart(datei):
+    """Fuer welche Prozessoren eine Programmdatei von macOS gebaut ist: {'arm64', 'x86_64'}, leer = kein Mac-Programm."""
+    namen = {0x01000007: 'x86_64', 0x0100000c: 'arm64'}
+    try:
+        with open(datei, 'rb') as h:
+            k = h.read(1024)
+    except OSError:
+        return set()
+    if k[:4] == b'\xcf\xfa\xed\xfe' and len(k) >= 8:
+        arten = [struct.unpack('<I', k[4:8])[0]]
+    elif k[:4] == b'\xca\xfe\xba\xbe':
+        arten = [struct.unpack('>I', k[i:i+4])[0] for i in range(8, 8+20*min(k[7], 8), 20) if len(k) >= i+4]
+    else:
+        arten = []
+    return {namen[a] for a in arten if a in namen}
+
+
+def privates(p):
+    """Was im Ordner nur-lokal ganz da ist: {Feld: Ort}. Ihn legt man selbst auf den zweiten Mac, nichts daraus steht im Repo.
+    Was in pfade.json steht, geht vor. tools/einrichten haelt es genauso."""
+    return {feld: ort for feld, ort, da in (('titel', p, (p/'titel.toml').is_file()), ('ersatz', p/'ersatz', any((p/'ersatz').glob('*.dxil'))),
+                                            ('fsr4', p/'fsr4', (p/'fsr4/src').is_dir() and (p/'fsr4/build').is_dir())) if da}
+
+
+class Fassung:
+    """Die Teile einer der beiden eigenen Fassungen: Wine, unser Programm, Bruecke, Wine-Profil, vorgewaermter Speicher."""
+
+    def __init__(self, name, daten):
+        ort = lambda feld: Path(daten[feld]).expanduser().resolve() if daten.get(feld) else None
+        self.name = name
+        self.wine, self.exe, self.bruecke = ort('wine'), ort('exe'), ort('bruecke')
+        self.prefix, self.warmcache = ort('prefix'), ort('warmcache')
+        if self.wine and self.wine.name in ('wine', 'wine-app') and self.wine.parent.name == 'bin':
+            self.wine = self.wine.parent.parent
+        self.art, self.prozessor = ('aarch64-unix', 'arm64') if name == 'hybrid' else ('x86_64-unix', 'x86_64')
+
+    @property
+    def lader(self):
+        return self.wine/'bin/wine'
+
+    @property
+    def server(self):
+        return self.wine/'bin/wineserver'
+
+    @property
+    def app(self):
+        # Nur aus einer echten App heraus erkennt macOS ein Spiel und schaltet den Spielmodus ein.
+        return self.wine/('bin/wine-app' if self.name == 'hybrid' else 'WinMac.app/Contents/MacOS/wine')
+
+    @property
+    def so(self):
+        return self.bruecke/self.art/'winmac_metal.so'
+
+    @property
+    def dll(self):
+        return self.bruecke/'x86_64-windows/winmac_metal.dll'
+
+    def programm(self, spielmodus):
+        return self.app if spielmodus else self.lader
+
+    def fehlt(self):
+        """Was zum Start fehlt, als Satz. '' = alles da."""
+        for ort, was in ((self.wine, 'Wine'), (self.exe, "WinMac's own program"), (self.bruecke, 'the graphics bridge'),
+                         (self.prefix, 'the Wine profile')):
+            if ort is None:
+                return 'Not set up yet, %s is missing.' % was
+        for datei in (self.lader, self.server, self.exe, self.so, self.dll):
+            if not datei.is_file():
+                return 'A file is missing: %s.' % datei.name
+        if not (self.prefix/'drive_c').is_dir():
+            return 'The Wine profile is empty.'
+        if self.prozessor not in bauart(self.so):
+            return 'This graphics bridge was not built for this version.'
+        ohne = sorted(set(SCHUTZ)-kennt(self.so, *SCHUTZ))
+        if ohne:      # ohne den Schutz gegen Haenger wird nie gestartet
+            return 'This graphics bridge has no hang protection (%s is missing).' % ', '.join(ohne)
+        return ''
+
+    def ohne_fsr4(self):
+        """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX."""
+        return '' if kennt(self.so, 'WINMAC_FSR4_ROOT') else 'This graphics bridge was built without FSR 4. Please run Setup again.'
+
+    def warm(self, familie):
+        """Warum es keinen vorgewaermten Speicher fuer diese Grafikkarte gibt, '' = da."""
+        w = self.warmcache
+        if w is None or not w.is_dir():
+            return 'No shaders are prepared yet.'
+        da = sorted(p.name for p in w.glob('metal-cache-v1-f*') if p.is_dir())
+        if familie and 'metal-cache-v1-f%d' % familie not in da:
+            return 'The prepared shaders belong to another graphics chip (%s).' % (', '.join(da) or 'empty')
+        if not (w/'pipelines/early-pipelines.txt').is_file():
+            return 'The prepared shaders have no list of pipelines.'
+        return ''
+
+
+class Orte:
+    def __init__(self, daten=None, ordner=ORDNER):
+        daten = daten or {}
+        self.unbekannt = sorted(set(daten)-set(FELDER)-{'v', 'monitor'})
+        self.ordner = Path(ordner)
+        self.da = any(daten.get(f) for f in IM_EINRICHTEN.values())      # schon eingerichtet? Die Spielauswahl allein zaehlt nicht
+        ort = lambda feld: Path(daten[feld]).expanduser().resolve() if daten.get(feld) else None
+        self.spiel, self.spielstand, self.laeufe = ort('spiel'), ort('spielstand'), ort('laeufe') or self.ordner/'Sessions.noindex'
+        if not any(t.endswith('.noindex') for t in self.laeufe.parts):
+            self.laeufe /= 'Sessions.noindex'     # jeder Start legt ueber 70.000 Dateien an, die soll Spotlight nicht lesen
+        self.msc, self.paket = ort('msc'), ort('paket')
+        self.privat = {f: p for f, p in privates((self.ordner/'nur-lokal').resolve()).items() if not daten.get(f)}
+        self.titel, self.ersatz, self.fsr4 = (ort(f) or self.privat.get(f) for f in PRIVAT)
+        self.speicher = ort('speicher') or self.ordner/'speicher'
+        self.exe_name = str(daten.get('spiel_exe') or '')
+        self.sperren = [Path(p).expanduser() for p in daten.get('sperren') or ()]
+        self.neustart_merker = [Path(p).expanduser() for p in daten.get('neustart_merker') or ()]
+        self.classic = Fassung('classic', daten.get('klassisch') or {})
+        self.hybrid = Fassung('hybrid', daten.get('hybrid') or {})
+        if self.exe_name != Path(self.exe_name).name:
+            raise ValueError('pfade.json: spiel_exe must be a plain file name.')
+
+    @classmethod
+    def lesen(cls, datei=None):
+        """Aus pfade.json. Gibt es die Datei noch nicht, ist `da` falsch."""
+        datei = Path(datei or os.environ.get('WINMAC_HYBRID_PFADE') or ORDNER/'pfade.json').expanduser()
+        try:
+            daten = json.loads(datei.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return cls(ordner=datei.parent)
+        except ValueError as err:
+            raise ValueError('pfade.json is not readable: %s' % err) from err
+        if not isinstance(daten, dict):
+            raise ValueError('pfade.json is not readable.')
+        return cls(daten, datei.parent)
+
+    def fassung(self, name):
+        return self.hybrid if name == 'hybrid' else self.classic
+
+    @property
+    def spiel_exe(self):
+        return self.spiel/self.exe_name if self.spiel and self.exe_name else None
+
+    def fehlt(self):
+        """Gemeinsame Teile, ohne die gar nichts startet, '' = alles da."""
+        if self.msc is None or not self.msc.is_file():
+            return "Apple's shader converter is missing."
+        return spiel.pruefen(self.spiel_exe)
+
+    def titel_datei(self, name):
+        """Eine Datei aus dem privaten Ordner mit den Angaben zum Spiel, None = nicht da. Er kommt nie aus dem Repo."""
+        p = self.titel/name if self.titel else None
+        return p if p and p.is_file() else None
+
+    def fsr4_fehlt(self):
+        """FSR 4 braucht die auf diesem Mac gebauten Rechenschritte und die Gewichte, auf die sie zeigen."""
+        if self.fsr4 is None:
+            return 'Needs the FSR 4 runtime from your private folder (nur-lokal).'
+        try:
+            plaene = self.fsr4_plaene()
+        except (OSError, ValueError, KeyError, TypeError):
+            return 'FSR 4 is not fully built.'
+        if not plaene:
+            return 'FSR 4 is not built on this Mac yet.'
+        if not all(gewichte for _, _, gewichte in plaene):
+            return 'FSR 4 points to weights that are not on this Mac. Please build it again.'
+        return ''
+
+    def fsr4_plaene(self):
+        """[(Datei, Plan, Gewichte)]. Der Plan nennt seine Gewichte mit festem Ort. Kam der Ordner nur-lokal von einem anderen Mac, stimmt
+        der nicht mehr, dann gilt dieselbe Datei in diesem Ordner, wenn ihre Pruefsumme passt. None = keine da."""
+        aus = []
+        for p in sorted((self.fsr4/'build').glob('*/bindings.json')):
+            plan = json.loads(p.read_text(encoding='utf-8'))
+            fest = Path(plan['initializer'])
+            hier = self.fsr4/'build'/fest.parent.name/fest.name
+            if fest.is_file() and fest.resolve().is_relative_to(self.fsr4):
+                hier = fest
+            elif 'fsr4' not in self.privat or not hier.is_file() or hashlib.sha256(hier.read_bytes()).hexdigest() != plan.get('initializer_sha256'):
+                hier = None
+            aus.append((p, plan, hier))
+        return aus
+
+    def fsr4_anpassen(self):
+        """Schreibt in nur-lokal den Ort der Gewichte auf diesem Mac in die Plaene. Woanders wird nie etwas geaendert."""
+        for p, plan, hier in self.fsr4_plaene():
+            if hier and plan['initializer'] != str(hier) and 'fsr4' in self.privat:
+                neu = p.with_name(p.name+'.neu')
+                neu.write_text(json.dumps(dict(plan, initializer=str(hier)), indent=2, sort_keys=True)+'\n', encoding='utf-8')
+                os.replace(neu, p)
+
+    def ersatzprogramme(self):
+        """Kennungen der Programme, fuer die im eigenen Ordner ein Ersatz liegt (Dateien KENNUNG.STUFE.dxil)."""
+        if self.ersatz is None or not self.ersatz.is_dir():
+            return []
+        namen = (re.fullmatch(r'([0-9a-f]{16})\.[a-z]+\.dxil', p.name) for p in self.ersatz.iterdir())
+        return sorted({m[1] for m in namen if m})
+
+    def ersatz_fehlt(self):
+        """Raytracing geht nur mit den Ersatzprogrammen: Ohne sie laesst unser Programm alle Strahlen weg (mac_switches.rs)."""
+        if self.ersatz is None or not self.ersatz.is_dir():
+            return 'Needs the ray tracing programs. Run Setup: it asks once and builds them on this Mac.'
+        sicht = {p.name[:16] for p in self.ersatz.glob('*.compute.views')}
+        voll = sicht & set(self.ersatzprogramme())
+        if len(voll) < ERSATZ_STRAHLEN:
+            return 'The replacement programs for ray tracing are incomplete (%d of %d).' % (len(voll), ERSATZ_STRAHLEN)
+        return ''
+
+    def paket_da(self):
+        """Der fertige Block uebersetzter Shader dieses Macs. Spart nur Speicher, es geht auch ohne."""
+        try:
+            with open(self.paket, 'rb') as h:
+                return h.read(8) == b'DXILPK01'
+        except (OSError, TypeError):
+            return False

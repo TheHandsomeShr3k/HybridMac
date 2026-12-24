@@ -4,6 +4,9 @@
 //! This is an allowlist, not a blocklist: a file passes only if its name is
 //! on the list, it is not too big, it is text, and it does not smuggle data
 //! inside text (long hex/base64 runs).
+//!
+//! This is the check that runs with the tests. The gate in front of every
+//! commit and push is stricter and looks at the lines, too: tools/sauber.py.
 
 use std::path::Path;
 use std::process::Command;
@@ -26,6 +29,7 @@ const ALLOWED_NAMES: &[&str] = &[
     ".editorconfig",
     ".winmac-root",
     "pre-commit",
+    "pre-push",
     "LICENSE",
     "NOTICE",
     "LICENSE-MIT",
@@ -33,21 +37,44 @@ const ALLOWED_NAMES: &[&str] = &[
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/winmac-formats/src/bcpack-tables.bin",
-    "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (docs/asset-policy.md)",
-)];
+const EXCEPTIONS: &[(&str, &str)] = &[];
 
-/// Directories exempted from the static checks, with a reason.
-const EXEMPT_DIRS: &[(&str, &str)] = &[(
-    "shaders/replace/",
-    "replacement shader sources and binding declarations keyed by program hash",
-)];
+/// Folders that never go in, whatever is in them. The published WinMac has
+/// replacement shaders in the first one; this fork ships none and translates
+/// the title's own programs on the Mac that runs them.
+const NEVER: &[&str] = &["shaders/", "shader-replace/"];
 
-/// Whether a path is exempt from the static checks.
-pub fn is_exempt(path: &str) -> bool {
-    EXEMPT_DIRS.iter().any(|(dir, _)| path.starts_with(dir))
+/// Whether a path is in one of the folders of [`NEVER`], at any depth.
+fn never(path: &str) -> bool {
+    NEVER
+        .iter()
+        .any(|dir| path.starts_with(dir) || path.contains(&format!("/{dir}")))
 }
+
+/// Files that may be bigger than [`MAX_FILE_SIZE`], with a reason.
+const BIG_FILES: &[(&str, &str)] = &[
+    (
+        "crates/winmac-shader/src/emit/lower.rs",
+        "one Rust module that has grown; its text is part of the shader cache's key",
+    ),
+    (
+        "tools/macos/metal-bridge.sh",
+        "the whole Metal bridge is one text in this script",
+    ),
+];
+
+/// Sources of this fork in other languages, each kind only where it lives.
+const OUR_SOURCES: &[(&str, &[&str])] = &[
+    ("Start.command", &["command"]),
+    ("crates/winmac-gpu/src/copy.s", &["s"]),
+    ("crates/winmac-hle/src/modules/crt_direct/", &["s"]),
+    ("crates/winmac-hle/tests/title_draw/", &["c"]),
+    ("crates/winmac-loader/tests/title_seh/", &["c"]),
+    ("tools/hybrid/", &["c"]),
+    ("tools/macos/dualsense.m", &["m"]),
+    ("tools/shader-werkstatt/", &["m"]),
+    ("tools/starter/", &["command", "plist", "swift"]),
+];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
@@ -68,7 +95,7 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
     for path in &files {
-        if is_exempt(path) || EXCEPTIONS.iter().any(|(p, _)| p == path) {
+        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
             continue;
         }
         let content = if staged {
@@ -161,6 +188,9 @@ fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
 /// All problems with one file. Pure, for testing.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
+    if never(path) {
+        problems.push("a folder of replacement shaders; they never go in".to_owned());
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     // Our own pictures for the README (drawings and screenshots of the Mac
@@ -175,11 +205,15 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     // The native Mac launcher, its build script and its test are text sources.
     let launcher_source = matches!(
         path,
-        "Build Launcher.command" | "tools/macos/tests/Launcher.swift" | "tools/macos/launcher/Info.plist"
+        "tools/macos/tests/Launcher.swift" | "tools/macos/launcher/Info.plist"
     ) || (path.starts_with("tools/macos/launcher/") && ext.as_deref() == Some("swift"));
+    let our_source = OUR_SOURCES.iter().any(|(place, kinds)| {
+        path.starts_with(place) && ext.as_deref().is_some_and(|e| kinds.contains(&e))
+    });
     let allowed = readme_art
         || launcher_source
         || metal_source
+        || our_source
         || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
@@ -187,7 +221,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    if content.len() > MAX_FILE_SIZE && !BIG_FILES.iter().any(|(p, _)| *p == path) {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
@@ -268,13 +302,40 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, is_exempt};
+    use super::check;
 
     #[test]
-    fn replacement_shaders_are_exempt() {
-        assert!(is_exempt("shaders/replace/0123456789abcdef.compute.hlsl"));
-        assert!(is_exempt("shaders/replace/0123456789abcdef.compute.views"));
-        assert!(!is_exempt("shaders/other/0123456789abcdef.compute.hlsl"));
+    fn replacement_shaders_never_go_in() {
+        for path in [
+            "shaders/replace/0123456789abcdef.compute.hlsl",
+            "shaders/replace/0123456789abcdef.compute.txt",
+            "tools/x/shader-replace/notes.md",
+        ] {
+            assert!(!check(path, b"text\n").is_empty(), "{path}");
+        }
+        assert!(check("crates/winmac-shader/src/lib.rs", b"text\n").is_empty());
+    }
+
+    #[test]
+    fn our_other_sources_pass_only_in_their_places() {
+        for path in [
+            "Start.command",
+            "tools/hybrid/wine.c",
+            "tools/starter/app/App.swift",
+            ".githooks/pre-push",
+        ] {
+            assert!(check(path, b"text\n").is_empty(), "{path}");
+        }
+        for path in ["tools/other/wine.c", "docs/App.swift", "crates/x/src/y.s"] {
+            assert!(!check(path, b"text\n").is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_named_files_may_be_big() {
+        let big = b"a \n".repeat(200 * 1024);
+        assert!(check("tools/macos/metal-bridge.sh", &big).is_empty());
+        assert!(!check("tools/macos/other.sh", &big).is_empty());
     }
 
     /// Enforces the policy wherever tests run, even in clones without the hook.

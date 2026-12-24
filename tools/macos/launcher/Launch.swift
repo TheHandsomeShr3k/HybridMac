@@ -28,16 +28,18 @@ struct Option: Identifiable {
 }
 
 let quick = [
-    Option("CONSOLE", "Console profile", "series-x:Series X (not tested)", "Series X needs more memory and GPU power."),
+    Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "1280x720:1280 × 720|1664x936:1664 × 936|1920x1080:1920 × 1080|2560x1440:2560 × 1440|3840x2160:3840 × 2160", "Series S normally outputs 1920 × 1080."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)")
 ]
 let renderQuality = Option("UPSCALER_MODE", "Render quality",
     "quality:Quality|" + (59...66).map { "\($0)%" }.joined(separator: "|"),
     "Balanced (58%) is the default. Quality uses the game’s original render size.")
+let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
+    "fsr4-lite:FSR 4 Lite|temporal:MetalFX Temporal|spatial:MetalFX Spatial|bilinear:Bilinear|0:Game")
 let display = [
+    upscaler,
     renderQuality,
-    Option("FIDELITYFX_METALFX", "Upscaler", "temporal:MetalFX temporal|spatial:MetalFX spatial|bilinear:Bilinear|0:Game"),
     Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
     Option("METALFX_FG_CLEAN", "Motion clean-up"),
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
@@ -104,6 +106,37 @@ struct Settings: Codable {
 
     var hardwareRays: Bool { values["RAYS"] == "1" }
 
+    var seriesX1080: Bool {
+        values["WINMAC_CONSOLE"] == "series-x" && values["WINMAC_OUTPUT"] == "1920x1080"
+    }
+
+    var wantsFSR: Bool { values[upscaler.id] == "fsr4-lite" }
+
+    var fixedTemporalSize: Bool {
+        seriesX1080 && (wantsFSR || values[upscaler.id] == "temporal")
+    }
+
+    func hint(for option: Option) -> String {
+        switch option.id {
+        case "RAYS": return lightingHint
+        case upscaler.id:
+            if wantsFSR {
+                if !seriesX1080 { return "To use FSR 4 Lite, select Series X and 1920 × 1080 on Play. The standard temporal path is selected for other settings." }
+                return "FSR 4.1.2 INT8 Lite uses the optional M5 bridge. MetalFX Temporal takes over if FSR is unavailable. Changes apply on the next launch."
+            }
+            return "FSR 4 Lite requires Series X and 1920 × 1080 on Play. Changes apply on the next launch."
+        case renderQuality.id where fixedTemporalSize:
+            return "The Series X temporal path uses a fixed 1280 × 720 input."
+        default: return option.hint
+        }
+    }
+
+    func fixedLabel(for option: Option) -> String? {
+        if fixedTemporalSize && option.id == renderQuality.id { return "1280 × 720" }
+        if wantsFSR && option.id.hasPrefix("WINMAC_METALFX_FG") { return "Off" }
+        return nil
+    }
+
     var lightingHint: String {
         switch values["RAYS"] {
         case "0": "Usually fastest overall. Even fill lighting without ray tracing."
@@ -133,6 +166,7 @@ struct Settings: Codable {
             options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG") }
         }
         if values["WINMAC_METALFX_FG"] == "0" { options.removeAll { $0.id == "WINMAC_METALFX_FG_CLEAN" } }
+        if fixedTemporalSize { options.removeAll { $0.id == renderQuality.id } }
         return options
     }
 
@@ -143,6 +177,17 @@ struct Settings: Codable {
         if !folder.isEmpty { result["WINMAC_GAME_DIR"] = "Z:" + folder.replacingOccurrences(of: "/", with: "\\") }
         if keepLog { result["WINMAC_METAL_HITCH_MS"] = "100" }
         result.merge(extra.filter { $0.key == "WINEMSYNC" || Self.validCustomKey($0.key) }) { _, new in new }
+        // The FSR choice is a launcher preference. Both temporal implementations
+        // receive the title's depth, motion and jitter via the same interface.
+        if let selection = values[upscaler.id] {
+            result[upscaler.id] = wantsFSR ? "temporal" : selection
+            result["WINMAC_FSR4"] = wantsFSR && seriesX1080 ? "412" : "0"
+            result["WINMAC_SERIES_X_TEMPORAL"] = fixedTemporalSize ? "1" : "0"
+            if wantsFSR || (selection == "temporal" && values["WINMAC_METALFX_FG"] == "0") {
+                result["WINMAC_METALFX_FG"] = "0"
+                result["WINMAC_METALFX_FG_CLEAN"] = "0"
+            }
+        }
         result["WINMAC_GPU"] = "metal"
         if hardwareRays {
             result["RAYS_PLUS"] = "1"

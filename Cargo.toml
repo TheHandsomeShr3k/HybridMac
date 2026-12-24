@@ -49,6 +49,8 @@ opus-pure = "0.2.4"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+# `winmac_pgo`: the instrumented build of a profile-guided one (`apps/winmac/src/pgo.rs`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(winmac_pgo)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

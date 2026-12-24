@@ -1441,7 +1441,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         // Placed by address requirements, as the runtime places title
         // memory (`XMemVirtualAlloc`): Wine refuses fixed addresses there.
         let mut requirements = MEM_ADDRESS_REQUIREMENTS {
-            LowestStartingAddress: (1usize << 32) as *mut _,
+            LowestStartingAddress: crate::watch::title_floor() as *mut _,
             HighestEndingAddress: ((1usize << 40) - 1) as *mut _,
             Alignment: 0,
         };

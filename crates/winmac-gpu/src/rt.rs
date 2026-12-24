@@ -401,6 +401,7 @@ pub(crate) fn job(dest: u64, inputs: u64) -> Result<Job, Refusal> {
             return Err(Refusal::Unreadable);
         }
         job.instances = d;
+        crate::metal::rt::late::named(dest, at);
         return Ok(job);
     }
     if count > MOST_GEOMETRIES {
@@ -438,25 +439,262 @@ fn jobs(count: u32, descs: *const u8, step: u64) -> Vec<Job> {
     jobs
 }
 
+/// `WINMAC_RT_BLOCK_READ=1` (Weg A Schritt 1, default off): reads RT build/rehydrate
+/// descriptions, geometry arrays, and format-53 headers in blocks with per-item fallback.
+pub(crate) fn rt_block_read_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WINMAC_RT_BLOCK_READ").is_some_and(|v| v == "1"))
+}
+
+#[inline]
+fn le_u32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+#[inline]
+fn le_u64(b: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7]])
+}
+
+fn header_from_bytes(b: &[u8]) -> Result<Header, Refusal> {
+    let kind = le_u32(b, 0);
+    let flags = le_u32(b, 4);
+    let count = le_u32(b, 8);
+    let layout = le_u32(b, 12);
+    let descs = le_u64(b, 16);
+    if count > 0 && layout != 0 {
+        return Err(Refusal::Layout);
+    }
+    Ok(Header { top: kind == 0, flags: flags & 0x3F, count, descs })
+}
+
+fn describe_from_bytes(b: &[u8]) -> Result<Described, Refusal> {
+    if le_u32(b, 0) != 0 {
+        return Err(Refusal::Procedural);
+    }
+    let flags = le_u32(b, 4);
+    let transform = le_u64(b, 8);
+    let (index_format, vertex_format) = (le_u32(b, 16), le_u32(b, 20));
+    let (indices, vertices) = (le_u32(b, 24), le_u32(b, 28));
+    let (ib, vb) = (le_u64(b, 32), le_u64(b, 40));
+    let stride_word = le_u64(b, 48);
+    let stride = stride_word & 0x7FFF;
+    let swap = stride_word & 0x8000 != 0;
+    let comp = component(vertex_format).ok_or(Refusal::VertexFormat)?;
+    if vertices > 0 && stride % comp != 0 {
+        return Err(Refusal::Alignment);
+    }
+    if !matches!(index_format, 0 | 57 | 42 | 53) {
+        return Err(Refusal::IndexFormat);
+    }
+    Ok(Described { flags: flags & 3, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
+}
+
+fn geometry_from_bytes(b: &[u8], decode: bool) -> Result<Geometry, Refusal> {
+    let described = describe_from_bytes(b)?;
+    finish_geometry(described, decode)
+}
+
+fn finish_geometry(described: Described, decode: bool) -> Result<Geometry, Refusal> {
+    if described.index_format == 53 && !decode {
+        return Err(Refusal::Packed);
+    }
+    if described.vertex_format == 16 {
+        if !decode {
+            return Err(Refusal::Quantised);
+        }
+        if described.vertices > 0 {
+            let header = described.vb.checked_sub(HEADER).ok_or(Refusal::Header)?;
+            read::<[u32; 8]>(header).ok_or(Refusal::Header)?;
+        }
+    }
+    let transform = if described.transform != 0 {
+        Some((described.transform, read::<[u32; 12]>(described.transform).ok_or(Refusal::Unreadable)?))
+    } else {
+        None
+    };
+    let vertex_len = if described.vertices > 0 {
+        u64::from(described.vertices - 1) * described.stride + vertex_bytes(described.vertex_format)
+    } else {
+        0
+    };
+    let index_len = match described.index_format {
+        57 => u64::from(described.indices) * 2,
+        42 => u64::from(described.indices) * 4,
+        53 => match crate::bvh::packed_indices(described.ib) {
+            0 => return Err(Refusal::Unreadable),
+            len => len,
+        },
+        _ => 0,
+    };
+    Ok(Geometry { described, vertex_len, index_len, transform })
+}
+
+fn job_from_inputs_block(dest: u64, inputs_bytes: &[u8]) -> Result<Job, Refusal> {
+    let Header { top, flags, count, descs: at } = header_from_bytes(inputs_bytes)?;
+    let mut job = Job { dest, top, flags, count, geometries: Vec::new(), instances: Vec::new() };
+    if count == 0 {
+        return Ok(job);
+    }
+    if top {
+        if count > MOST_INSTANCES {
+            return Err(Refusal::TooMany);
+        }
+        let mut d = vec![[0u32; 16]; count as usize];
+        // SAFETY: plain data of that many bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(d.as_mut_ptr().cast::<u8>(), d.len() * 64) };
+        if at == 0 || !crate::host::read_into(at as *const u8, bytes) {
+            return Err(Refusal::Unreadable);
+        }
+        job.instances = d;
+        crate::metal::rt::late::named(dest, at);
+        return Ok(job);
+    }
+    if count > MOST_GEOMETRIES {
+        return Err(Refusal::TooMany);
+    }
+    let decode = crate::mac_switches::metal_rt_decode();
+    let total_bytes = (count as usize) * 56;
+    let mut raw = vec![0u8; total_bytes];
+    job.geometries.reserve(count as usize);
+    if at != 0 && crate::host::read_into(at as *const u8, &mut raw) {
+        for chunk in raw.chunks_exact(56) {
+            job.geometries.push(geometry_from_bytes(chunk, decode)?);
+        }
+    } else {
+        for i in 0..u64::from(count) {
+            job.geometries.push(geometry_with(at + i * 56, decode)?);
+        }
+    }
+    Ok(job)
+}
+
+fn post_asks_from_desc_block(desc: &[u8]) -> Vec<u64> {
+    let n = le_u32(desc, 0x30).min(16) as usize;
+    let at = le_u64(desc, 0x38);
+    if n == 0 || at == 0 {
+        return Vec::new();
+    }
+    let mut buf = [0u8; 16 * 16];
+    let slice = &mut buf[..n * 16];
+    let mut asks = Vec::new();
+    if crate::host::read_into(at as *const u8, slice) {
+        for entry in slice.chunks_exact(16) {
+            let dest = le_u64(entry, 0);
+            let kind = le_u32(entry, 8);
+            if dest == 0 {
+                continue;
+            }
+            if kind == 0 {
+                asks.push(dest);
+            } else {
+                crate::metal::rt::ask_of_another_type(kind);
+            }
+        }
+    } else {
+        for p in 0..n as u64 {
+            let (Some(dest), Some(kind)) = (read::<u64>(at + p * 16), read::<u32>(at + p * 16 + 8)) else { continue };
+            if dest == 0 {
+                continue;
+            }
+            if kind == 0 {
+                asks.push(dest);
+            } else {
+                crate::metal::rt::ask_of_another_type(kind);
+            }
+        }
+    }
+    asks
+}
+
+/// Block-read implementation of `jobs` + `post_asks` (`WINMAC_RT_BLOCK_READ=1`):
+/// reads each `step`-byte description (`48` or `80`) once and collects `post_asks`
+/// **before every `continue`** (so `dest == 0` and refused builds still answer asks),
+/// falling back to per-field reads whenever a block read fails.
+fn jobs_and_asks_block(count: u32, descs: *const u8, step: u64, want_asks: bool) -> (Vec<Job>, Vec<(u64, u64)>) {
+    let mut jobs = Vec::new();
+    let mut asks = Vec::new();
+    let mut buf = [0u8; 80];
+    let step_len = step as usize;
+    for i in 0..u64::from(count.min(4096)) {
+        let d = descs as u64 + i * step;
+        let slice = &mut buf[..step_len];
+        if crate::host::read_into(d as *const u8, slice) {
+            let dest = le_u64(slice, 0);
+            if want_asks && step == 80 {
+                asks.extend(post_asks_from_desc_block(slice).into_iter().map(|ask| (dest, ask)));
+            }
+            if dest == 0 {
+                continue;
+            }
+            match job_from_inputs_block(dest, &slice[8..32]) {
+                Ok(mut job) => {
+                    if step == 80 && job.flags & 0x20 != 0 {
+                        let source = le_u64(slice, 0x20);
+                        if source != 0 && source != dest {
+                            crate::rt::count(C_UPDATES, 1);
+                            job.flags &= !0x20;
+                        }
+                    }
+                    jobs.push(job);
+                }
+                Err(r) => {
+                    r.count();
+                    crate::metal::rt::ended(dest);
+                }
+            }
+        } else {
+            let dest_opt = read::<u64>(d);
+            if want_asks && step == 80 {
+                let ask_dest = dest_opt.unwrap_or(0);
+                asks.extend(post_asks(d).into_iter().map(|ask| (ask_dest, ask)));
+            }
+            let Some(dest) = dest_opt.filter(|&a| a != 0) else { continue };
+            match job(dest, d + 8) {
+                Ok(mut job) => {
+                    if step == 80 && job.flags & 0x20 != 0 && read::<u64>(d + 0x20).is_some_and(|source| source != 0 && source != dest) {
+                        crate::rt::count(C_UPDATES, 1);
+                        job.flags &= !0x20;
+                    }
+                    jobs.push(job);
+                }
+                Err(r) => {
+                    r.count();
+                    crate::metal::rt::ended(dest);
+                }
+            }
+        }
+    }
+    (jobs, asks)
+}
+
 /// Beside the DLL's `BuildRaytracingAccelerationStructureBatched2X(list, count, descs)`:
 /// `count` descriptions of 80 bytes (destination at +0, inputs at +8, scratch at +0x28, then
 /// the post-build asks, which the console answers). Each is built as a Metal structure, in
 /// the order of the call, on the list the title names.
 pub(crate) fn built(list: usize, n: u32, descs: *const u8) {
     count_call(C_CALL_BUILDS);
-    let mut jobs = jobs(n, descs, 80);
-    // `WINMAC_METAL_RT=only`: the DLL does not answer the title's asks for a compacted size; the layer does,
-    // for every description of the call, built or not: (the structure's name, where the answer goes).
-    let asks: Vec<(u64, u64)> = if crate::mac_switches::metal_rt_only() {
-        (0..u64::from(n.min(4096)))
-            .flat_map(|i| {
-                let d = descs as u64 + i * 80;
-                let dest = read::<u64>(d).unwrap_or(0);
-                post_asks(d).into_iter().map(move |ask| (dest, ask))
-            })
-            .collect()
+    let block = rt_block_read_on();
+    let _hdr_scope = crate::bvh::PackedHeaderScope::enter(block);
+    let want_asks = crate::mac_switches::metal_rt_only();
+    let (mut jobs, asks) = if block {
+        jobs_and_asks_block(n, descs, 80, want_asks)
     } else {
-        Vec::new()
+        let jobs = jobs(n, descs, 80);
+        // `WINMAC_METAL_RT=only`: the DLL does not answer the title's asks for a compacted size; the layer does,
+        // for every description of the call, built or not: (the structure's name, where the answer goes).
+        let asks: Vec<(u64, u64)> = if want_asks {
+            (0..u64::from(n.min(4096)))
+                .flat_map(|i| {
+                    let d = descs as u64 + i * 80;
+                    let dest = read::<u64>(d).unwrap_or(0);
+                    post_asks(d).into_iter().map(move |ask| (dest, ask))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (jobs, asks)
     };
     for job in &mut jobs {
         if job.flags & 0x20 != 0 && (job.top || !crate::metal::rt::refit_on()) {
@@ -475,7 +713,9 @@ pub(crate) fn built(list: usize, n: u32, descs: *const u8) {
 /// source).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8) {
     count_call(C_CALL_REHYDRATES);
-    let mut jobs = jobs(count, descs, 48);
+    let block = rt_block_read_on();
+    let _hdr_scope = crate::bvh::PackedHeaderScope::enter(block);
+    let mut jobs = if block { jobs_and_asks_block(count, descs, 48, false).0 } else { jobs(count, descs, 48) };
     for job in &mut jobs {
         job.flags &= !0x20;
     }
@@ -897,5 +1137,32 @@ mod tests {
         let before = counts()[C_REFUSED + Refusal::Quantised.index()];
         Refusal::Quantised.count();
         assert_eq!(counts()[C_REFUSED + Refusal::Quantised.index()], before + 1);
+    }
+
+    #[test]
+    fn block_read_collects_post_asks_for_refused_and_zero_dest_builds() {
+        // Two 80-byte build descriptions:
+        // [0]: dest = 0xDEAD_0000, procedural geometry (refused!), post-build ask kind=0 at 0x5555_0000.
+        // [1]: dest = 0 (skipped!), post-build ask kind=0 at 0x6666_0000.
+        let mut ask0 = [0u8; 16];
+        ask0[0..8].copy_from_slice(&0x5555_0000u64.to_le_bytes());
+        let mut ask1 = [0u8; 16];
+        ask1[0..8].copy_from_slice(&0x6666_0000u64.to_le_bytes());
+        let proc_geom = desc(1, 0, 0, (0, 0), (0, 0), 0, 0, 0);
+
+        let mut descs = vec![0u8; 80 * 2];
+        // Build desc 0: refused procedural bottom-level build.
+        descs[0..8].copy_from_slice(&0xDEAD_0000u64.to_le_bytes());
+        let inp0 = inputs(1, 0, 1, 0, at(&proc_geom));
+        descs[8..32].copy_from_slice(&inp0);
+        descs[0x30..0x34].copy_from_slice(&1u32.to_le_bytes());
+        descs[0x38..0x40].copy_from_slice(&at(&ask0).to_le_bytes());
+        // Build desc 1: dest == 0 with a post-build ask.
+        descs[80 + 0x30..80 + 0x34].copy_from_slice(&1u32.to_le_bytes());
+        descs[80 + 0x38..80 + 0x40].copy_from_slice(&at(&ask1).to_le_bytes());
+
+        let (jobs, asks) = jobs_and_asks_block(2, descs.as_ptr(), 80, true);
+        assert!(jobs.is_empty(), "refused and zero-dest builds must not emit jobs");
+        assert_eq!(asks, vec![(0xDEAD_0000, 0x5555_0000), (0, 0x6666_0000)]);
     }
 }

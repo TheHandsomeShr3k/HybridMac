@@ -10,7 +10,8 @@
 //! dictionary that stands in for blocks -1 to -255) and the residuals of the
 //! endpoints and indices against them. The models, the index rank tables,
 //! the BC7 control codes and the dictionaries are constants of the format,
-//! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]);
+//! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]; the
+//! file is not in this repository, Setup gets it: docs/asset-policy.md);
 //! `WINMAC_BCPACK_TABLES=<file>` reads another copy instead
 //! ([`Tables::from_user_file`]).
 
@@ -26,6 +27,10 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+mod blocks;
+mod simd;
+mod wide;
 
 const MODELS: usize = 128;
 const BUCKETS: usize = 9;
@@ -117,6 +122,10 @@ pub struct Tables {
     bc5: Vec<Plain>,
     bc6: Vec<(Bc6Ep, Bc6Ix)>,
     bc7: Vec<(Bc7Ep, Bc7Ix)>,
+    /// mac: whether native code has the same ones ([`Tables::are_native`]).
+    native: bool,
+    /// mac: more of the same for [`decode_wide`], made when it first runs.
+    wide: std::sync::OnceLock<(wide::Models, blocks::Controls)>,
 }
 
 /// One model for [`Quick::step`]: the bucket starts to count a slot's
@@ -175,6 +184,12 @@ impl Tables {
     /// The tables WinMac ships with.
     pub fn builtin() -> Result<Tables, Error> {
         Tables::parse(BUILTIN)
+    }
+
+    /// mac: whether these are the built-in tables, read the usual way, which
+    /// are the ones native code decodes with ([`native_tables`]).
+    pub fn are_native(&self) -> bool {
+        self.native
     }
 
     /// Another table file, which `WINMAC_BCPACK_TABLES` names (in the layout
@@ -346,6 +361,8 @@ impl Tables {
             bc5,
             bc6,
             bc7,
+            native: !old_bc7 && bytes == BUILTIN,
+            wide: Default::default(),
         })
     }
 }
@@ -367,7 +384,8 @@ pub fn old_bc7_reading() -> bool {
 /// large destination a second thread rebuilds and packs each chunk's blocks
 /// while the lanes decode the next one.
 ///
-/// That decoder only with `WINMAC_BCPACK_FAST=1`.
+/// That decoder only with `WINMAC_BCPACK_FAST=1`; mac: [`decode_wide`] with
+/// `WINMAC_BCPACK_WIDE=1`, which comes first.
 /// Unset, the decoder as first written runs ([`decode_plain`]): built for
 /// x86-64 and run under Rosetta, as the title's process is, the new lanes on
 /// one thread are slower than it for BC6H and BC7 (M5 Pro: 35.8 against 39.9
@@ -375,12 +393,55 @@ pub fn old_bc7_reading() -> bool {
 /// title's own, so it waits to be measured in the title.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *FAST.get_or_init(|| std::env::var_os("WINMAC_BCPACK_FAST").is_some_and(|v| v != "0")) {
+    static WIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *WIDE.get_or_init(|| std::env::var_os("WINMAC_BCPACK_WIDE").is_some_and(|v| v == "1")) {
+        decode_wide(bc, src, dst, tables)
+    } else if *FAST.get_or_init(|| std::env::var_os("WINMAC_BCPACK_FAST").is_some_and(|v| v != "0")) {
         decode_with(bc, src, dst, tables, dst.len() >= PIPELINE_BYTES)
     } else {
         decode_plain(bc, src, dst, tables)
     }
 }
+
+/// mac: the built-in tables, parsed once: those of the native library
+/// (tools/macos/kerne), which always decodes with [`decode_wide`].
+pub fn native_tables() -> &'static Tables {
+    static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+    #[allow(clippy::expect_used)]
+    TABLES.get_or_init(|| Tables::builtin().expect("the built-in tables parse"))
+}
+
+/// mac: [`decode`] on the caller's thread, all lanes of a round and all
+/// elements of a block at once ([`wide`], [`blocks`]).
+pub fn decode_wide(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
+    if !simd::there() {
+        return decode_with(bc, src, dst, tables, false);
+    }
+    let block = match bc {
+        1 | 4 => 8,
+        3 | 5 | 6 | 7 => 16,
+        _ => return Err(Error("unsupported BC format")),
+    };
+    if dst.is_empty() || !dst.len().is_multiple_of(block) {
+        return Err(Error("destination is not a whole number of blocks"));
+    }
+    let (widths, per) = layout(bc);
+    let (models, controls) =
+        tables.wide.get_or_init(|| (wide::Models::new(tables), blocks::Controls::new(tables)));
+    let mut rebuild = blocks::Blocks::new(bc, tables, controls);
+    let mut first = 0;
+    wide::run(tables, models, widths, per, dst.len() / block, src, WIDE_BLOCKS, |records, n| {
+        let out = &mut dst[first * block..(first + n) * block];
+        // SAFETY: the machine has what it takes, checked above.
+        unsafe { rebuild.run(first, records, out)? };
+        first += n;
+        Ok(())
+    })
+}
+
+/// Blocks per chunk of [`decode_wide`]: 64 KiB of records at most, which
+/// stay in L1.
+const WIDE_BLOCKS: usize = 1 << 11;
 
 /// The decoder as first written: the plain schedule over the whole stream,
 /// then every block in one pass.
@@ -540,13 +601,20 @@ impl<'t> Rebuild<'t> {
 
     /// Blocks `first..` from `records` (one per record) into `out`.
     fn run(&mut self, first: usize, records: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        self.run_spaced(first, records, out, 12)
+    }
+
+    /// [`Rebuild::run`] for records of the plain formats with `lanes` symbols
+    /// where 12 are used.
+    #[inline(always)]
+    fn run_spaced(&mut self, first: usize, records: &[u8], out: &mut [u8], lanes: usize) -> Result<(), Error> {
         match self {
             Rebuild::Plain(bc, t, history) => {
                 let t: &Tables = t;
                 let (block, stride) = if *bc == 1 || *bc == 4 {
-                    (8, 12)
+                    (8, lanes)
                 } else {
-                    (16, 24)
+                    (16, 2 * lanes)
                 };
                 let records = records.chunks_exact(stride);
                 let out = out.chunks_exact_mut(block);
@@ -2060,6 +2128,140 @@ mod tests {
         }
     }
 
+    /// mac: [`blocks::Blocks`] builds the blocks [`Rebuild`] builds, from
+    /// records of every symbol there is, for both table sets.
+    #[test]
+    fn wide_blocks_are_the_plain_blocks() {
+        let mine = Tables::parse(&tables()).unwrap();
+        let shipped = shipped_tables().unwrap();
+        let mut seed = 0xbb67_ae85_84ca_a73bu64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed >> 20
+        };
+        let controls = blocks::Controls::new(&shipped);
+        assert!(matches!(blocks::Blocks::new(7, &shipped, &controls), blocks::Blocks::Bc7(..)));
+        for (t, name) in [(&mine, "ours"), (&shipped, "shipped")] {
+            let controls = blocks::Controls::new(t);
+            let codes: Vec<usize> = (0..512).filter(|&c| t.ctrl7[c] != 0).collect();
+            for bc in [1, 3, 4, 5, 6, 7] {
+                let (widths, per, block) = layout(bc);
+                for run in 0..60 {
+                    let count = [1, 2, 255, 256, 257, 600, 5000, 20_000][run % 8];
+                    let mut old = Rebuild::new(bc, t);
+                    let mut new = blocks::Blocks::new(bc, t, &controls);
+                    let mut first = 0;
+                    while first < count {
+                        let n = (1 + next() as usize % 700).min(count - first);
+                        let mut records = vec![0u8; n * 16 * per];
+                        for r in records.chunks_exact_mut(16 * per) {
+                            for (k, v) in r.iter_mut().enumerate() {
+                                // Unused places hold anything.
+                                let width = widths.get(k / per).copied().unwrap_or(7);
+                                let any = next();
+                                // References small, or anywhere.
+                                let few = k < 2 * per && any >> 20 & 3 != 0;
+                                *v = (any as u32 & ((2 << width) - 1)) as u8 & if few { 3 } else { 0xff };
+                            }
+                            match bc {
+                                6 => r[30] = (next() % if run % 7 == 6 { 32 } else { 14 }) as u8,
+                                7 if run % 7 != 6 => {
+                                    let c = codes[next() as usize % codes.len()];
+                                    r[30] = (c & 31) as u8;
+                                    r[31] = (c >> 5) as u8;
+                                }
+                                _ => {}
+                            }
+                        }
+                        let (mut a, mut b) = (vec![0u8; n * block], vec![0u8; n * block]);
+                        let was = old.run_spaced(first, &records, &mut a, 16);
+                        assert!(simd::there());
+                        // SAFETY: as just checked.
+                        let is = unsafe { new.run(first, &records, &mut b) };
+                        assert_eq!(was, is, "{name} BC{bc}, run {run}, block {first}");
+                        if was.is_err() {
+                            break;
+                        }
+                        if let Some(at) = (0..n).find(|k| a[k * block..][..block] != b[k * block..][..block]) {
+                            panic!(
+                                "{name} BC{bc}, run {run}, block {}: {:02x?} is {:02x?} from {:02x?}",
+                                first + at,
+                                &a[at * block..][..block],
+                                &b[at * block..][..block],
+                                &records[at * 16 * per..][..16 * per]
+                            );
+                        }
+                        first += n;
+                    }
+                }
+            }
+        }
+    }
+
+    /// mac: the wide lanes ([`wide::run`]) give the plain schedule's symbols
+    /// for every layout, table set, fragment length and chunk size, and fail
+    /// where it fails, with streams whole, cut short and garbled.
+    #[test]
+    fn wide_lanes_follow_the_plain_schedule() {
+        let mine = Tables::parse(&tables()).unwrap();
+        let shipped = shipped_tables().unwrap();
+        let mut seed = 0x6a09_e667_f3bc_c908u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 20) % n as u64) as usize
+        };
+        let (mut whole, mut failed) = (0, 0);
+        for (t, name) in [(&mine, "ours"), (&shipped, "shipped")] {
+            let models = wide::Models::new(t);
+            for bc in [1, 3, 4, 5, 6, 7] {
+                let (widths, per, _) = layout(bc);
+                for (blocks, fragment) in [(1, 4096), (2, 1), (3, 2), (40, 3), (300, 7), (300, 20), (1000, 250), (5000, 4096), (9000, 700)] {
+                    let shapes: Vec<u8> = (0..16).map(|_| if name == "ours" { 0 } else { below(16) as u8 }).collect();
+                    let records = random_records(widths, per, blocks, false);
+                    let src = stream_with(t, widths, &shapes, per, &records, fragment);
+                    for round in 0..40 {
+                        let mut src = src.clone();
+                        match round {
+                            0..4 => {}
+                            4..14 => src.truncate(below(src.len() + 1)),
+                            14..34 => {
+                                let last = if round % 2 == 0 { src.len() } else { 60.min(src.len()) };
+                                for _ in 0..1 + below(3) {
+                                    let at = below(last);
+                                    src[at] = below(256) as u8;
+                                }
+                            }
+                            _ => src.iter_mut().for_each(|v| *v = below(256) as u8),
+                        }
+                        let mut want = vec![0u8; blocks * widths.len() * per];
+                        let mut next = src.iter().copied();
+                        let plain = lanes(t, widths, per, blocks, |_| next.next(), &mut want);
+                        let chunk = [1, 3, 64, 2048, blocks][below(5)];
+                        let mut got = Vec::new();
+                        let wide = wide::run(t, &models, widths, per, blocks, &src, chunk, |r, n| {
+                            assert_eq!(r.len(), n * 16 * per);
+                            r.chunks_exact(16 * per).for_each(|r| got.extend_from_slice(&r[..widths.len() * per]));
+                            Ok(())
+                        });
+                        assert_eq!(plain, wide, "{name} BC{bc}, {blocks} blocks, fragments of {fragment}, round {round}");
+                        if plain.is_ok() {
+                            assert!(got == want, "{name} BC{bc}, {blocks} blocks, fragments of {fragment}, round {round}");
+                            whole += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!("{whole} streams the same, {failed} failed alike");
+        assert!(whole > 1000 && failed > 300);
+    }
+
     /// Pseudo-random records that fit each lane's alphabet; BC7 keeps control
     /// code 0 (mode 6), the only one the synthetic tables define.
     fn random_records(widths: &[u8], per: usize, blocks: usize, bc7: bool) -> Vec<Vec<u8>> {
@@ -2395,6 +2597,45 @@ mod tests {
     /// The decoder as first written ([`super::decode_plain`]).
     fn first_decoder(bc: u8, src: &[u8], dst: &mut [u8], t: &Tables) -> Result<(), Error> {
         super::decode_plain(bc, src, dst, t)
+    }
+
+    /// mac: rough throughput of the ways, a second or two in all.
+    #[test]
+    #[ignore = "benchmark"]
+    fn wide_throughput() {
+        let t = &Tables::builtin().unwrap();
+        let models = wide::Models::new(t);
+        for (bc, shapes, kind) in
+            [(1, &SHAPES[..], ""), (3, &SHAPES, ""), (4, &SHAPES, ""), (5, &SHAPES, ""), (6, &SHAPES, ""), (7, &SHAPES, ""), (7, &[0], " flat")]
+        {
+            let (widths, per, block) = layout(bc);
+            let bytes = 512 << 10;
+            let blocks = bytes / block;
+            for fragment in [4096, 300] {
+                let src = realistic_with(t, bc, blocks, fragment, shapes);
+                let (mut want, mut dst) = (vec![0u8; bytes], vec![0u8; bytes]);
+                let src = std::hint::black_box(&src[..]);
+                let mut times = [f64::INFINITY; 4];
+                for _ in 0..4 {
+                    times[0] = times[0].min(best(1, || first_decoder(bc, src, &mut want, t).unwrap()));
+                    times[1] = times[1].min(best(1, || decode_with(bc, src, &mut dst, t, false).unwrap()));
+                    assert!(dst == want);
+                    dst.fill(0);
+                    times[2] = times[2].min(best(1, || decode_wide(bc, src, &mut dst, t).unwrap()));
+                    assert!(dst == want);
+                    times[3] = times[3].min(best(1, || {
+                        wide::run(t, &models, widths, per, blocks, src, WIDE_BLOCKS, |_, _| Ok(())).unwrap()
+                    }));
+                }
+                let mbs = times.map(|s| bytes as f64 / s / 1e6);
+                println!(
+                    "BC{bc}{kind}, {fragment} a fragment, {:.2} B/symbol: plain {:.0} MB/s, serial fast {:.0}, wide {:.0} ({:.1}x plain), wide lanes alone {:.0} ({:.1} ns a block of {:.1})",
+                    src.len() as f64 / (blocks * widths.len() * per) as f64,
+                    mbs[0], mbs[1], mbs[2], mbs[2] / mbs[0], mbs[3],
+                    times[3] * 1e9 / blocks as f64, times[2] * 1e9 / blocks as f64,
+                );
+            }
+        }
     }
 
     /// Best of `runs` timings of `f`, in seconds.

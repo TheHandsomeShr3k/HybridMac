@@ -11,9 +11,11 @@
 //! under GPL-3.0-or-later) restricted to what XMA needs: at most two
 //! channels, four subframe sizes (512 down to 128), no LFE channel.
 
+mod fast;
 mod tables;
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tables::*;
 
@@ -126,6 +128,54 @@ impl Cursor<'_> {
 /// Reads the frame starting at bit `start` (a frame start inside a packet's
 /// payload) of `data`, a buffer of whole packets of one stream.
 pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
+    let frame = read_frame_as(data, start, is_fast());
+    if way() == Way::Check {
+        let parts = |f: Frame| (f.data, f.bits, f.start, f.next);
+        compared(read_frame_as(data, start, true).map(parts) == frame.clone().map(parts));
+    }
+    frame
+}
+
+/// mac: `WINMAC_XMA_FAST=1` (off by default): the decoder's arithmetic and
+/// bit reading done several values at a time ([`fast`]), for the same
+/// samples bit for bit. `WINMAC_XMA_FAST=check` does everything both ways,
+/// gives out the plain way's samples and counts for [`checked`].
+pub fn is_fast() -> bool {
+    way() == Way::Fast
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Plain,
+    Fast,
+    Check,
+}
+
+fn way() -> Way {
+    static WAY: OnceLock<Way> = OnceLock::new();
+    *WAY.get_or_init(|| match std::env::var("WINMAC_XMA_FAST").as_deref() {
+        Err(_) | Ok("0") => Way::Plain,
+        _ if !fast::HERE => Way::Plain,
+        Ok("check") => Way::Check,
+        Ok(_) => Way::Fast,
+    })
+}
+
+static COMPARED: AtomicU64 = AtomicU64::new(0);
+static UNLIKE: AtomicU64 = AtomicU64::new(0);
+
+fn compared(same: bool) {
+    COMPARED.fetch_add(1, Ordering::Relaxed);
+    UNLIKE.fetch_add(u64::from(!same), Ordering::Relaxed);
+}
+
+/// mac: with `WINMAC_XMA_FAST=check`, the results compared so far and those
+/// that were not the same.
+pub fn checked() -> (u64, u64) {
+    (COMPARED.load(Ordering::Relaxed), UNLIKE.load(Ordering::Relaxed))
+}
+
+fn read_frame_as(data: &[u8], start: usize, fast: bool) -> Option<Frame> {
     let mut cursor = Cursor { data, pos: start };
     let bits = cursor.bits(LENGTH_BITS)? as usize;
     if bits <= LENGTH_BITS as usize || bits == 0x7fff {
@@ -133,8 +183,18 @@ pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
     }
     let mut out = Vec::with_capacity(bits.div_ceil(8));
     let mut cursor = Cursor { data, pos: start };
-    for _ in 0..bits / 8 {
-        out.push(cursor.byte()?);
+    if fast {
+        while out.len() < bits / 8 {
+            let taken = fast::bytes_in_packet(data, cursor.pos, bits / 8 - out.len(), &mut out);
+            cursor.pos += taken * 8;
+            if taken == 0 {
+                out.push(cursor.byte()?);
+            }
+        }
+    } else {
+        for _ in 0..bits / 8 {
+            out.push(cursor.byte()?);
+        }
     }
     let tail = (bits % 8) as u32;
     if tail != 0 {
@@ -197,12 +257,20 @@ struct Bits<'a> {
     data: &'a [u8],
     pos: usize,
     end: usize,
+    /// mac: [`fast`]'s way to read them.
+    fast: bool,
 }
 
 impl Bits<'_> {
     fn peek32(&self) -> u32 {
         let mut v = 0u64;
         let byte = self.pos / 8;
+        // mac: the same 32 bits out of eight bytes read at once.
+        if self.fast
+            && let Some(eight) = self.data.get(byte..).and_then(|rest| rest.first_chunk::<8>())
+        {
+            return (u64::from_be_bytes(*eight) << (self.pos % 8) >> 32) as u32;
+        }
         for i in 0..5 {
             v = v << 8 | *self.data.get(byte + i).unwrap_or(&0) as u64;
         }
@@ -589,9 +657,10 @@ fn butterfly_block(
     }
 }
 
+static ROTATIONS: OnceLock<[Rotations; 3]> = OnceLock::new();
+
 /// [`Rotations`] for subframes of 128, 256 and 512 samples.
 fn rotations() -> &'static [Rotations; 3] {
-    static ROTATIONS: OnceLock<[Rotations; 3]> = OnceLock::new();
     ROTATIONS.get_or_init(|| {
         [
             Rotations::new(128),
@@ -599,6 +668,43 @@ fn rotations() -> &'static [Rotations; 3] {
             Rotations::new(512),
         ]
     })
+}
+
+/// mac: every value the decoder has from the system's `sin`, `cos` and `pow`,
+/// which need not round alike everywhere, as bits.
+pub fn table_values(add: &mut dyn FnMut(u64)) {
+    for r in rotations() {
+        for table in [&r.pre_re, &r.pre_im, &r.post_re, &r.post_im, &r.twiddle_re, &r.twiddle_im] {
+            table.iter().for_each(|v| add(v.to_bits()));
+        }
+    }
+    windows().iter().flatten().for_each(|v| add(v.to_bits().into()));
+    fast::quants().iter().for_each(|v| add(v.to_bits().into()));
+}
+
+/// Decodes with the [`table_values`] of another build from here on, so that
+/// both have the same samples (tools/macos/kerne); `false` if they are not
+/// this decoder's, or it made its own before and they differ.
+pub fn adopt_tables(values: &[u64]) -> bool {
+    let mut rest = values.iter().copied();
+    let mut next = || rest.next().unwrap_or(0);
+    let mut own = [128, 256, 512].map(Rotations::new);
+    for r in &mut own {
+        for table in
+            [&mut r.pre_re, &mut r.pre_im, &mut r.post_re, &mut r.post_im, &mut r.twiddle_re, &mut r.twiddle_im]
+        {
+            table.iter_mut().for_each(|v| *v = f64::from_bits(next()));
+        }
+    }
+    let mut value = || f32::from_bits(next() as u32);
+    let sines = [128, 256, 512].map(|n| (0..n).map(|_| value()).collect());
+    let _ = (ROTATIONS.set(own), WINDOWS.set(sines), fast::QUANTS.set((0..fast::QUANT_COUNT).map(|_| value()).collect()));
+    let (mut at, mut alike) = (0, true);
+    table_values(&mut |v| {
+        alike &= values.get(at) == Some(&v);
+        at += 1;
+    });
+    alike && at == values.len()
 }
 
 /// `ff_sine_windows`: the rising half of a sine window of length `n`.
@@ -744,12 +850,29 @@ pub struct Decoder {
     transform: bool,
     transform_band: [bool; MAX_BANDS],
     parsed_all_subframes: bool,
+    /// mac: [`is_fast`] when it was made.
+    fast: bool,
+    /// mac: with `WINMAC_XMA_FAST=check`, one that does the same the fast way.
+    twin: Option<Box<Decoder>>,
 }
 
 /// What the decoder needs from the stream format: the channel count and
 /// the sample rate, which sets the scale factor band layout.
 impl Decoder {
     pub fn new(channels: usize, sample_rate: u32) -> Decoder {
+        let plain = Decoder::with_fast(channels, sample_rate, is_fast());
+        if way() == Way::Check { plain.with_twin(sample_rate) } else { plain }
+    }
+
+    fn with_twin(self, sample_rate: u32) -> Decoder {
+        Decoder {
+            twin: Some(Box::new(Decoder::with_fast(self.channels, sample_rate, true))),
+            ..self
+        }
+    }
+
+    /// [`Decoder::new`] with `WINMAC_XMA_FAST` as `fast` says (tests compare both).
+    pub fn with_fast(channels: usize, sample_rate: u32, fast: bool) -> Decoder {
         let channels = channels.clamp(1, 2);
         let rate_index = match sample_rate {
             r if r > 44_100 => 3,
@@ -771,6 +894,8 @@ impl Decoder {
             transform: false,
             transform_band: [false; MAX_BANDS],
             parsed_all_subframes: false,
+            fast: fast && fast::HERE,
+            twin: None,
         }
     }
 
@@ -781,11 +906,25 @@ impl Decoder {
     /// Forgets the overlap with earlier frames (a new stream or a seek).
     pub fn reset(&mut self) {
         self.ch = [Channel::new(), Channel::new()];
+        if let Some(twin) = &mut self.twin {
+            twin.reset();
+        }
     }
 
     /// Decodes one frame (`frame.data`, `frame.bits`) and appends
     /// `FRAME_SAMPLES` interleaved samples per channel to `out`.
     pub fn decode(&mut self, data: &[u8], bits: usize, out: &mut Vec<i16>) -> Result<(), Error> {
+        let from = out.len();
+        let result = self.decode_alone(data, bits, out);
+        if let Some(twin) = &mut self.twin {
+            let mut own = Vec::new();
+            let again = twin.decode_alone(data, bits, &mut own);
+            compared(again.is_ok() == result.is_ok() && own[..] == out[from..]);
+        }
+        result
+    }
+
+    fn decode_alone(&mut self, data: &[u8], bits: usize, out: &mut Vec<i16>) -> Result<(), Error> {
         let mut b = Bits {
             data,
             pos: 0,
@@ -793,6 +932,7 @@ impl Decoder {
             // would never let a stereo tile header overread, and its loop
             // takes no subframe on zero bits, so it would spin for good.
             end: bits.min(data.len().saturating_mul(8)),
+            fast: self.fast,
         };
         let len = b.read(LENGTH_BITS) as usize;
         let result = self.frame(&mut b, len);
@@ -802,9 +942,13 @@ impl Decoder {
                 self.ch[c].out = [0.0; FRAME_SAMPLES + FRAME_SAMPLES / 2];
             }
         }
-        for i in 0..FRAME_SAMPLES {
-            for c in 0..self.channels {
-                out.push(to_i16(self.ch[c].out[i]));
+        if self.fast {
+            self.append(FRAME_SAMPLES, out);
+        } else {
+            for i in 0..FRAME_SAMPLES {
+                for c in 0..self.channels {
+                    out.push(to_i16(self.ch[c].out[i]));
+                }
             }
         }
         for c in 0..self.channels {
@@ -816,12 +960,30 @@ impl Decoder {
     /// The overlap left after the last frame, then silence: half a frame of
     /// samples per channel.
     pub fn flush(&mut self, out: &mut Vec<i16>) {
-        for i in 0..FRAME_SAMPLES / 2 {
-            for c in 0..self.channels {
-                out.push(to_i16(self.ch[c].out[i]));
+        if let Some(mut twin) = self.twin.take() {
+            let (from, mut own) = (out.len(), Vec::new());
+            self.flush(out);
+            twin.flush(&mut own);
+            compared(own[..] == out[from..]);
+            self.twin = Some(twin);
+            return;
+        }
+        if self.fast {
+            self.append(FRAME_SAMPLES / 2, out);
+        } else {
+            for i in 0..FRAME_SAMPLES / 2 {
+                for c in 0..self.channels {
+                    out.push(to_i16(self.ch[c].out[i]));
+                }
             }
         }
         self.reset();
+    }
+
+    /// mac: the first `count` samples of every channel, interleaved.
+    fn append(&self, count: usize, out: &mut Vec<i16>) {
+        let [a, b] = &self.ch;
+        fast::append(&[&a.out[..], &b.out[..]][..self.channels], count, out);
     }
 
     fn frame(&mut self, b: &mut Bits, len: usize) -> Result<(), Error> {
@@ -1234,8 +1396,25 @@ impl Decoder {
             // Output in [-1, 1] for 16-bit streams.
             let scale = 2.0 / subframe_len as f32 / 32768.0;
             let sfb = &self.bands.sfb_offsets[self.table_idx];
+            // mac: the coefficients are scaled where they are: the next
+            // subframe writes all of its own first.
+            if self.fast {
+                for i in 0..self.channels_for_cur_subframe {
+                    let ch = &mut self.ch[self.channel_indexes[i]];
+                    let sf = &ch.saved_scale_factors[ch.scale_factors];
+                    for band in 0..self.num_bands {
+                        let end = sfb[band + 1].min(subframe_len);
+                        let exp = ch.quant_step - (ch.max_scale_factor - sf[band]) * ch.scale_factor_step;
+                        let quant = fast::quant(exp);
+                        for c in &mut ch.coeffs[sfb[band]..end] {
+                            *c *= quant;
+                        }
+                    }
+                    fast::imdct_half(&ch.coeffs[..subframe_len], &mut ch.out[at..at + subframe_len], scale);
+                }
+            }
             let mut tmp = [0f32; FRAME_SAMPLES];
-            for i in 0..self.channels_for_cur_subframe {
+            for i in 0..if self.fast { 0 } else { self.channels_for_cur_subframe } {
                 let ch = &mut self.ch[self.channel_indexes[i]];
                 let sf = ch.saved_scale_factors[ch.scale_factors];
                 for band in 0..self.num_bands {
@@ -1271,7 +1450,8 @@ impl Decoder {
                 start += (winlen - subframe_len) / 2;
                 winlen = subframe_len;
             }
-            window_overlap(
+            let overlap = if self.fast { fast::window_overlap } else { window_overlap };
+            overlap(
                 &mut ch.out[start..start + winlen],
                 &windows()[winlen.max(1).ilog2() as usize - 7],
             );
@@ -1314,9 +1494,10 @@ impl Decoder {
     }
 }
 
+static WINDOWS: OnceLock<[Vec<f32>; 3]> = OnceLock::new();
+
 /// Sine windows for blocks of 128, 256 and 512 samples.
 fn windows() -> &'static [Vec<f32>; 3] {
-    static WINDOWS: OnceLock<[Vec<f32>; 3]> = OnceLock::new();
     WINDOWS.get_or_init(|| [sine_window(128), sine_window(256), sine_window(512)])
 }
 
@@ -1898,6 +2079,282 @@ mod tests {
             for index in [0, packets - 1, packets, far, usize::MAX] {
                 assert_eq!(packet(&data, index).is_some(), index < packets, "{index}");
             }
+        }
+    }
+
+    /// mac: rounding to 16 bits several values at a time gives what
+    /// [`to_i16`] gives: at and next to every half, for every special value,
+    /// and for bit patterns of all kinds.
+    #[test]
+    fn fast_samples_round_like_to_i16() {
+        let mut values = vec![0.0f32, -0.0, f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN];
+        values.extend([f32::MIN_POSITIVE, 1e-45, -1e-45, 1.0, -1.0, 2.0, -2.0, 65536.0, -65536.0, 1e20, -1e20]);
+        for half in -65_540..=65_540i32 {
+            let v = half as f32 / 2.0 / 32768.0;
+            values.extend([v, v.next_up(), v.next_down()]);
+        }
+        let mut noise = Noise(0x1234_5678_9abc_def1);
+        values.extend((0..2_000_000).map(|_| f32::from_bits(noise.next() as u32)));
+        values.extend((0..2_000_000).map(|_| (noise.next() as u32 as f32 / u32::MAX as f32 - 0.5) * 2.2));
+        values.resize(values.len().next_multiple_of(FRAME_SAMPLES), 0.25);
+        for (n, frame) in values.chunks(FRAME_SAMPLES).enumerate() {
+            let plain: Vec<i16> = frame.iter().map(|&v| to_i16(v)).collect();
+            let mut mono = vec![7i16; n % 3];
+            fast::append(&[frame], FRAME_SAMPLES, &mut mono);
+            assert_eq!(mono[n % 3..], plain[..], "frame {n}");
+            let other = &values[..FRAME_SAMPLES];
+            let mut stereo = Vec::new();
+            fast::append(&[frame, other], FRAME_SAMPLES / 2, &mut stereo);
+            let both: Vec<i16> =
+                (0..FRAME_SAMPLES / 2).flat_map(|i| [to_i16(frame[i]), to_i16(other[i])]).collect();
+            assert_eq!(stereo, both, "frame {n}");
+        }
+        // Counts that are no multiple of the lanes.
+        let mut odd = Vec::new();
+        fast::append(&[&values[..13]], 13, &mut odd);
+        assert_eq!(odd, values[..13].iter().map(|&v| to_i16(v)).collect::<Vec<_>>());
+    }
+
+    /// mac: the table holds what the expression gives, and past its ends the
+    /// expression is worked out.
+    #[test]
+    fn fast_quant_is_the_power() {
+        for exp in (-3000..3000).chain([i32::MIN, i32::MAX, i32::MIN + 1, -100_000, 100_000]) {
+            let plain = 10f32.powf(std::hint::black_box(exp) as f32 / 20.0);
+            assert_eq!(fast::quant(exp).to_bits(), plain.to_bits(), "{exp}");
+        }
+    }
+
+    /// The bits, but a zero without its sign.
+    fn bits_of(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| if *v == 0.0 { 0 } else { v.to_bits() }).collect()
+    }
+
+    /// mac: windows and transforms of every subframe size give the same bits
+    /// (a zero's sign apart, which no sample shows): noise of many
+    /// magnitudes, sparse coefficients, one alone, none, and values that are
+    /// not finite.
+    #[test]
+    fn fast_transform_and_window_give_the_same_bits() {
+        for n in [16usize, 32, 64, 128, 256, 512] {
+            for seed in 0..400u64 {
+                let mut input = noise(n, seed * 104_729 + n as u64);
+                match seed % 8 {
+                    0 => input.iter_mut().enumerate().filter(|(i, _)| i % 7 != 0).for_each(|(_, v)| *v = 0.0),
+                    1 => input[n / 3..].fill(0.0),
+                    2 => input.iter_mut().enumerate().filter(|(i, _)| *i as u64 != seed % n as u64).for_each(|(_, v)| *v = 0.0),
+                    3 if seed == 3 => input.fill(0.0),
+                    4 if seed % 16 == 4 => input[seed as usize % n] = f32::INFINITY,
+                    4 => input[seed as usize % n] = f32::NAN,
+                    5 => input.iter_mut().for_each(|v| *v = -v.abs() * 1e30),
+                    6 => input.iter_mut().for_each(|v| *v *= 1e-38),
+                    _ => {}
+                }
+                let scale = 2.0 / n as f32 / 32768.0;
+                let (mut plain, mut fast) = (vec![0f32; n], vec![0f32; n]);
+                imdct_half(&input, &mut plain, scale);
+                fast::imdct_half(&input, &mut fast, scale);
+                if input.iter().all(|v| v.is_finite()) {
+                    assert_eq!(bits_of(&plain), bits_of(&fast), "n {n}, seed {seed}");
+                }
+                let samples = |v: &[f32]| v.iter().map(|&v| to_i16(v)).collect::<Vec<_>>();
+                assert_eq!(samples(&plain), samples(&fast), "n {n}, seed {seed}");
+                // The overlap of the same values with each window.
+                let window = sine_window(n);
+                let (mut a, mut b) = (input.clone(), input.clone());
+                window_overlap(&mut a, &window);
+                fast::window_overlap(&mut b, &window);
+                assert_eq!(bits_of(&a), bits_of(&b), "window {n}, seed {seed}");
+                let odd = n - 1 - seed as usize % 7;
+                let (mut a, mut b) = (input[..odd].to_vec(), input[..odd].to_vec());
+                window_overlap(&mut a, &window);
+                fast::window_overlap(&mut b, &window);
+                assert_eq!(bits_of(&a), bits_of(&b), "window {odd}, seed {seed}");
+            }
+        }
+    }
+
+    /// mac: a frame read in runs of bytes is the frame read byte by byte,
+    /// from every bit of a stream, across packets and packets skipped.
+    #[test]
+    fn fast_frames_read_the_same() {
+        let mut noise = Noise(0x0bad_cafe_dead_beef);
+        let mut read = 0;
+        for round in 0..40 {
+            let packets = 1 + round % 4;
+            let (mut data, _) = noise_stream(&mut noise, packets, round % 3);
+            if round % 4 == 3 {
+                // Packets of other streams between, and an end cut short.
+                set_bits(&mut data, 21, 11, 1);
+                data.truncate(data.len() - noise.below(700));
+            }
+            let all = data.len() * 8;
+            let starts = (0..600).map(|_| noise.below(all + 40)).chain([0, 31, 32, 33, all - 1, usize::MAX]);
+            for start in starts.collect::<Vec<_>>() {
+                let (plain, fast) = (read_frame_as(&data, start, false), read_frame_as(&data, start, true));
+                assert_eq!(plain.is_some(), fast.is_some(), "round {round}, start {start}");
+                if let (Some(a), Some(b)) = (plain, fast) {
+                    read += 1;
+                    assert_eq!((a.bits, a.next, &a.data), (b.bits, b.next, &b.data), "round {round}, start {start}");
+                }
+            }
+        }
+        assert!(read > 10_000, "{read} frames read");
+    }
+
+    /// mac: whole streams through both decoders: the same samples, the same
+    /// verdict on every frame, the same end, for mono and stereo at each
+    /// rate, whole and damaged. Counts what the streams go through, so that
+    /// a change of them does not empty the test.
+    #[test]
+    fn fast_decoder_gives_the_same_samples() {
+        let mut noise = Noise(0x5851_f42d_4c95_7f2d);
+        let (mut good, mut bad, mut loud, mut blocks) = (0, 0, 0, [0usize; 3]);
+        for round in 0..160 {
+            let packets = 1 + round % 6;
+            let (mut data, _) = noise_stream(&mut noise, packets, [0, 0, 1, 2][round / 2 % 4]);
+            if round % 4 == 3 {
+                for _ in 0..1 + noise.below(24) {
+                    let bit = noise.below(data.len() * 8);
+                    data[bit / 8] ^= 0x80 >> (bit % 8);
+                }
+            }
+            for channels in [1, 2] {
+                let rate = [24_000, 32_000, 44_100, 48_000][round % 4];
+                let mut plain = Decoder::with_fast(channels, rate, false);
+                let mut fast = Decoder::with_fast(channels, rate, true);
+                assert_eq!(fast.fast, fast::HERE);
+                let (mut a, mut b) = (Vec::new(), Vec::new());
+                let mut at = packet(&data, 0).map(|p| HEADER_BITS + p.first_frame_bit as usize);
+                let mut n = 0;
+                while let Some(frame) = at.and_then(|bit| read_frame_as(&data, bit, false)) {
+                    let again = read_frame_as(&data, frame.start, true).expect("the same frame");
+                    assert_eq!((&again.data, again.bits, again.next), (&frame.data, frame.bits, frame.next));
+                    (a.clear(), b.clear());
+                    // Now and then a frame said to be longer than its data.
+                    let bits = if noise.below(16) == 0 { frame.bits + noise.below(4000) } else { frame.bits };
+                    let (ra, rb) = (plain.decode(&frame.data, bits, &mut a), fast.decode(&frame.data, bits, &mut b));
+                    assert_eq!(ra.is_ok(), rb.is_ok(), "round {round}, frame {n}");
+                    assert_eq!(a, b, "round {round}, frame {n}, {channels} channels");
+                    for c in 0..channels {
+                        assert_eq!(bits_of(&plain.ch[c].out), bits_of(&fast.ch[c].out), "round {round}, frame {n}");
+                        for &len in &plain.ch[c].subframe_len[..plain.ch[c].num_subframes] {
+                            if let Some(i) = [128, 256, 512].iter().position(|&l| l == len as usize) {
+                                blocks[i] += 1;
+                            }
+                        }
+                    }
+                    if ra.is_ok() { good += 1 } else { bad += 1 }
+                    loud += usize::from(a.iter().any(|v| v.unsigned_abs() > 300));
+                    at = frame.next;
+                    n += 1;
+                    if noise.below(40) == 0 {
+                        (a.clear(), b.clear());
+                        (plain.flush(&mut a), fast.flush(&mut b));
+                        assert_eq!(a, b, "round {round}, flush");
+                    }
+                }
+            }
+        }
+        println!("{good} frames decoded, {bad} not, {loud} loud; subframes of 128, 256, 512: {blocks:?}");
+        assert!(good > 300 && loud > 300 && blocks.iter().all(|&b| b > 100), "{good} {bad} {loud} {blocks:?}");
+    }
+
+    /// mac: `WINMAC_XMA_FAST=check` leaves the samples as they are, finds the
+    /// two ways alike, and notices when they are not.
+    #[test]
+    fn a_twin_checks_the_samples() {
+        let mut noise = Noise(0x2545_f491_4f6c_dd1d);
+        let mut frames = 0;
+        for round in 0..12 {
+            let (data, _) = noise_stream(&mut noise, 4, 0);
+            let mut plain = Decoder::with_fast(1 + round % 2, 48_000, false);
+            let mut both = Decoder::with_fast(1 + round % 2, 48_000, false).with_twin(48_000);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let unlike = checked().1;
+            let mut at = packet(&data, 0).map(|p| HEADER_BITS + p.first_frame_bit as usize);
+            while let Some(frame) = at.and_then(|bit| read_frame_as(&data, bit, false)) {
+                let (ra, rb) = (plain.decode(&frame.data, frame.bits, &mut a), both.decode(&frame.data, frame.bits, &mut b));
+                assert_eq!(ra.is_ok(), rb.is_ok());
+                at = frame.next;
+                frames += 1;
+            }
+            assert_eq!(checked().1, unlike, "round {round}");
+            let loud = plain.ch[0].out[..FRAME_SAMPLES / 2].iter().any(|v| v.abs() > 0.01);
+            both.twin.as_mut().unwrap().ch[0].out.fill(0.0);
+            (plain.flush(&mut a), both.flush(&mut b));
+            assert_eq!(a, b, "round {round}");
+            assert_eq!(checked().1, unlike + u64::from(loud), "round {round}");
+        }
+        assert!(checked().0 >= frames + 12 && frames > 40, "{frames} frames");
+    }
+
+    /// mac: what a frame costs both ways (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_fast_frames() {
+        let mut noise = Noise(0x5851_f42d_4c95_7f2d);
+        let mut streams = Vec::new();
+        for _ in 0..24 {
+            streams.push(noise_stream(&mut noise, 6, 0).0);
+        }
+        for channels in [1, 2] {
+            let mut frames = Vec::new();
+            let mut probe = Decoder::with_fast(channels, 48_000, false);
+            let mut pcm = Vec::new();
+            for (s, data) in streams.iter().enumerate() {
+                let mut at = packet(data, 0).map(|p| HEADER_BITS + p.first_frame_bit as usize);
+                while let Some(frame) = at.and_then(|bit| read_frame_as(data, bit, false)) {
+                    pcm.clear();
+                    if probe.decode(&frame.data, frame.bits, &mut pcm).is_ok() {
+                        frames.push((s, frame.start));
+                    }
+                    at = frame.next;
+                }
+            }
+            let mut best = [f64::MAX; 2];
+            for _ in 0..6 {
+                for (way, best) in best.iter_mut().enumerate() {
+                    let mut decoder = Decoder::with_fast(channels, 48_000, way == 1);
+                    let mut sum = 0u64;
+                    let started = std::time::Instant::now();
+                    for _ in 0..20 {
+                        for &(s, start) in &frames {
+                            let frame = read_frame_as(&streams[s], start, way == 1).unwrap();
+                            pcm.clear();
+                            let _ = decoder.decode(&frame.data, frame.bits, &mut pcm);
+                            sum = pcm.iter().fold(sum, |h, &v| h.wrapping_mul(31).wrapping_add(v as u64));
+                        }
+                    }
+                    std::hint::black_box(sum);
+                    *best = best.min(started.elapsed().as_secs_f64() * 1e9 / (20 * frames.len()) as f64);
+                }
+            }
+            println!(
+                "{channels} channel(s), {} frames: plain {:.0} ns, fast {:.0} ns a frame, {:.2}x",
+                frames.len(),
+                best[0],
+                best[1],
+                best[0] / best[1]
+            );
+        }
+        for n in [128usize, 256, 512] {
+            let inputs: Vec<Vec<f32>> = (0..64).map(|seed| self::noise(n, seed)).collect();
+            let mut out = vec![0f32; n];
+            let mut time = |f: fn(&[f32], &mut [f32], f32)| {
+                let mut best = f64::MAX;
+                for _ in 0..5 {
+                    let started = std::time::Instant::now();
+                    for i in 0..20_000 {
+                        f(std::hint::black_box(&inputs[i % inputs.len()]), &mut out, 1.0);
+                        std::hint::black_box(&out);
+                    }
+                    best = best.min(started.elapsed().as_secs_f64() * 1e9 / 20_000.0);
+                }
+                best
+            };
+            let (plain, fast) = (time(imdct_half), time(fast::imdct_half));
+            println!("transform of {n}: plain {plain:.0} ns, fast {fast:.0} ns, {:.2}x", plain / fast);
         }
     }
 

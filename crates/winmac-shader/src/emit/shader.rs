@@ -19,8 +19,72 @@ pub(crate) struct CleanScope(u32);
 
 impl CleanScope {
     pub(crate) fn new(passes: u32) -> Self {
-        CleanScope(CLEAN.with(|c| c.replace(passes & opt::MODULE)))
+        CleanScope(
+            CLEAN.with(|c| c.replace(passes & (opt::MODULE | opt::HOST_TABLES | opt::LANE_DEMAND | opt::DAZ_CMP))),
+        )
     }
+}
+
+impl CleanScope {
+    pub(super) fn m5_unsigned(o: &super::Options, stage: HwStage, ordinary: bool) -> Option<Self> {
+        use super::clean;
+        let stage_ok = matches!(stage, HwStage::Cs)
+            || (o.m5_uint_all && matches!(stage, HwStage::Ps | HwStage::Ms | HwStage::Vs));
+        if ordinary && stage_ok && o.shader_clean == clean::M5_UINT
+            && o.m5_exact && o.fast_math && o.fast_flush && o.norm_split && o.f16_rne
+            && !o.f16_host && !o.thread_counts && CLEAN.with(|c| c.get() == clean::M5_EXACT)
+        {
+            Some(Self(CLEAN.with(|c| c.replace(clean::M5_UINT))))
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn m5_uint_is_local_to_ordinary_compute_and_restores_the_parent() {
+    use super::{Options, clean};
+    let good = Options {
+        shader_clean: clean::M5_UINT,
+        m5_exact: true,
+        fast_math: true,
+        fast_flush: true,
+        norm_split: true,
+        f16_rne: true,
+        ..Options::default()
+    };
+    let initial = CLEAN.with(|c| c.get());
+    let active = |o: Options, stage, ordinary| {
+        let _original = CleanScope::new(o.shader_clean);
+        let before = CLEAN.with(|c| c.get());
+        assert_ne!(before, clean::M5_UINT);
+        let result = {
+            let _unsigned = CleanScope::m5_unsigned(&o, stage, ordinary);
+            Shader::new(false).clean == clean::M5_UINT
+        };
+        assert_eq!(CLEAN.with(|c| c.get()), before);
+        result
+    };
+    assert!(active(good, HwStage::Cs, true));
+    assert!(!active(good, HwStage::Cs, false));
+    for stage in [HwStage::Ps, HwStage::Vs, HwStage::Ms] {
+        assert!(!active(good, stage, true));
+    }
+    for i in 0..32 {
+        assert!(!active(Options { shader_clean: clean::M5_UINT ^ (1u32 << i), ..good }, HwStage::Cs, true));
+    }
+    for off in [
+        Options { m5_exact: false, ..good },
+        Options { fast_math: false, ..good },
+        Options { fast_flush: false, ..good },
+        Options { norm_split: false, ..good },
+        Options { f16_rne: false, ..good },
+        Options { f16_host: true, ..good },
+        Options { thread_counts: true, ..good },
+    ] {
+        assert!(!active(off, HwStage::Cs, true));
+    }
+    assert_eq!(CLEAN.with(|c| c.get()), initial);
 }
 
 impl Drop for CleanScope {
@@ -181,6 +245,7 @@ pub(crate) mod flags {
     pub const ROVS: u64 = 1 << 18;
     pub const WAVE_OPS: u64 = 1 << 19;
     pub const INT64: u64 = 1 << 20;
+    pub const HALF_MATH: u64 = (1 << 23) | (1 << 5);
     pub const BARYCENTRICS: u64 = 1 << 22;
     pub const ATOMIC64_TYPED: u64 = 1 << 27;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
@@ -252,6 +317,9 @@ pub(crate) struct Shader {
     /// The heap index of each handle of an unordered buffer view (writes
     /// through it are marked by the index's view-mark entry).
     pub view_index: std::collections::HashMap<V, V>,
+    /// Fresh SSA index after the heap limit and null-slot checks, mapped
+    /// to its metadata word, lane dependence and resource properties.
+    pub checked_views: std::collections::HashMap<V, (V, bool, u32)>,
     /// The heap index of each handle of a texture shader view (its reads
     /// are marked, `emit` "Read marks"), and those the instruction being
     /// lowered uses.
@@ -276,6 +344,77 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// Opt-in M5 wide raw-buffer load coalescing max gap in dwords (0: off).
+    /// Separate from [`Self::clean`] so `clean == M5_UINT` stays untouched.
+    pub m5_wide_window: u8,
+    /// Opt-in M5 read-only raw-buffer load rematerialisation mode (0: off,
+    /// 1: auto handle-count + loop gated, 2: force all).
+    pub m5_remat_ro: u8,
+    /// Opt-in M5 `narrow16` fast-host / non-NaN cleanup mode (`WINMAC_M5_NARROW16`):
+    /// 0: off, 1: strictly non-NaN proven sites only (bit-exact), 2: safe
+    /// spill-gated all-`narrow16`, 3: force all.
+    pub m5_narrow16: u8,
+    /// Opt-in bit-exact global `ftz`, `max_min_sz` (1), `legacy_mul` (2), sign-bit/skin/wave (3),
+    /// `rsqrt`/SOZ (4), and bounded-int dyadic-grid + FMA SOZ (5) cleanup
+    /// (`WINMAC_M5_FLOAT_CLEAN=1..5`).
+    pub m5_float_clean: u8,
+    /// Opt-in 0-ULP bit-exact structural `u8`/`u16` skinning-weight reciprocal and flag
+    /// simplification (`WINMAC_M5_SKIN_UNORM8=1`, `W3-3A`).
+    pub m5_skin_unorm8: bool,
+    /// Opt-in bit-exact post-CSE acyclic-tree `FMin` + carried private-chain `legacy_mul`
+    /// (`WINMAC_M5_FLOAT_OPT=4`, `P8-2` generalizing `coil-c1`).
+    pub m5_legacy_coil: bool,
+    /// Opt-in bit-exact wave-scalarized bitmask light-loop de-scalarisation
+    /// (`WINMAC_M5_LIGHT_DESCALAR=1|2`, `1` pure, `2` pure + textured `P8-1`).
+    pub m5_light_descalar: u8,
+    /// Opt-in zero-barrier per-lane `addrspace(3)` TGSM spill staging cap `K`
+    /// (`WINMAC_M5_TGSM_SPILL`, `P8-4`/`P9-V5.3`, single-SIMDgroup 32-thread compute only).
+    pub m5_tgsm_spill: u8,
+    /// Opt-in CFG-interference TGSM slot coloring (`WINMAC_M5_TGSM_COLOR`, `P10-V6.1`, 0|1|2).
+    pub m5_tgsm_color: u8,
+    /// Opt-in M5 wide raw-buffer load coalescing v2 (`WINMAC_M5_ADDR_WIDE_V2`, `P10-V6.2`).
+    pub m5_addr_wide_v2: bool,
+    /// Opt-in provable LDS bounds-check elision + diamond unshattering (`WINMAC_M5_LDS_OPT`, `P10-V6.3`).
+    pub m5_lds_opt: bool,
+    /// Opt-in Wave64 static per-site ping-pong double-buffering (`WINMAC_M5_LOCKSTEP_PP`, `P10-V6.4`).
+    pub m5_lockstep_pp: bool,
+    /// Opt-in Wave 7 `W7-1` Wave64 `@exchange`/`@lockstep` ballot+exchange CSE,
+    /// CFG-proven WAR barrier elision, and same-BB exchange barrier batching (`WINMAC_M5_LOCKSTEP_BAR_FUSE=1`).
+    pub m5_lockstep_bar_fuse: bool,
+    /// Opt-in Wave 8 `W7-1 v2` RO-read-tolerant barrier batching (`WINMAC_M5_LOCKSTEP_BAR_FUSE=2|3`).
+    pub m5_lockstep_bar_fuse_v2: bool,
+    /// Opt-in lowered compute `legacy_coil` threshold (`WINMAC_M5_COIL_LOW`, `P10-V6.5`).
+    pub m5_coil_low: bool,
+    /// Opt-in `VIEW_STRIDES` entry-block LICM + typed-buffer diamond coalescing (`WINMAC_M5_STRIDE_LICM`).
+    pub m5_stride_licm: bool,
+    /// Opt-in 1D/2D Pixel Shader descriptor waterfall elimination (`WINMAC_M5_PS_WATERFALL_OPT`).
+    pub m5_ps_waterfall: bool,
+    /// Opt-in high-pressure lazy material-table RO data-load sinking (`WINMAC_M5_LAZY_MAT_SINK`).
+    pub m5_lazy_mat_sink: bool,
+    /// Opt-in generalized non-loop + wide-layer (`W <= 32`) + in-place LUT lazy material sinking (`WINMAC_M5_LAZY_MAT_SINK_V2`).
+    pub m5_lazy_mat_sink_v2: bool,
+    /// Opt-in positive-channel boolean/diamond-phi collapse + cross-block RO float4 coalescing (`WINMAC_M5_GATHER_OPT`).
+    pub m5_gather_opt: u8,
+    /// Opt-in terminal known-zero-bits `Add -> Or` byte-offset canonicalization (`WINMAC_M5_RAW_OR=1|2`).
+    pub m5_raw_or: u8,
+    /// Opt-in cross-stage Form-A/B/2D `waveReadLaneFirst` waterfall dissolution + `EQ`/`NE` bounds & seed-identity mux pruning (`WINMAC_M5_WATERFALL_V2=1`).
+    pub m5_waterfall_v2: bool,
+    /// Opt-in Wave 6 `V10-2` strictly same-block local `legacy_coil` for PS/MS (`WINMAC_M5_COIL_ALL=1|2`).
+    pub m5_coil_all: u8,
+    /// Opt-in Wave 6 `V10-3` strictly-free Peak-BB cheap-op rematerialisation (`WINMAC_M5_REMAT_CHEAP=1`).
+    pub m5_remat_cheap: bool,
+    /// Opt-in Wave 6 `W6-2C` proof-carrying Wave64 `@lockstep` material-ladder collapse (`WINMAC_M5_MATERIAL_BALLOT=1`).
+    pub m5_material_ballot: bool,
+    /// Opt-in Wave 7 `W7-2` generalized contiguous RO `rawBufferLoad` coalescing (`WINMAC_M5_RAW_COALESCE_V2=1`).
+    pub m5_raw_coalesce_v2: bool,
+    /// Opt-in Wave 7 `W7-3` (`1`) + Wave 8 `W8-WRLF-PHI` (`2`) (`WINMAC_M5_WRLF_OPT=1|2`).
+    pub m5_wrlf_opt: u8,
+    /// Opt-in Wave 8 split-domain `LOADS` invalidation and RO cross-BB SRV GVN (`WINMAC_M5_OPT_GVN=1`).
+    pub m5_opt_gvn: bool,
+    /// Opt-in narrow 0-ULP sign-preserving intermediate `ftz` elision (`WINMAC_M5_FC_CHAIN=0|1`).
+    pub m5_fc_chain: bool,
+    /// Opt-in pre-coloring bidirectional bitcast deduplication in `tgsm_spill` (`WINMAC_M5_TGSM_DUP_FIX=0|1`).
+    pub m5_tgsm_dup_fix: bool,
 }
 
 impl Shader {
@@ -330,6 +469,7 @@ impl Shader {
             view_marks: None,
             view_writes: None,
             view_index: std::collections::HashMap::new(),
+            checked_views: std::collections::HashMap::new(),
             texture_index: std::collections::HashMap::new(),
             texture_reads: Vec::new(),
             host_reads: Default::default(),
@@ -342,6 +482,36 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            m5_wide_window: 0,
+            m5_remat_ro: 0,
+            m5_narrow16: 0,
+            m5_float_clean: 0,
+            m5_skin_unorm8: false,
+            m5_legacy_coil: false,
+            m5_light_descalar: 0,
+            m5_tgsm_spill: 0,
+            m5_tgsm_color: 0,
+            m5_addr_wide_v2: false,
+            m5_lds_opt: false,
+            m5_lockstep_pp: false,
+            m5_lockstep_bar_fuse: false,
+            m5_lockstep_bar_fuse_v2: false,
+            m5_coil_low: false,
+            m5_stride_licm: false,
+            m5_ps_waterfall: false,
+            m5_lazy_mat_sink: false,
+            m5_lazy_mat_sink_v2: false,
+            m5_gather_opt: 0,
+            m5_raw_or: 0,
+            m5_waterfall_v2: false,
+            m5_coil_all: 0,
+            m5_remat_cheap: false,
+            m5_material_ballot: false,
+            m5_raw_coalesce_v2: false,
+            m5_wrlf_opt: 0,
+            m5_opt_gvn: false,
+            m5_fc_chain: false,
+            m5_tgsm_dup_fix: false,
         }
     }
 
@@ -467,6 +637,9 @@ impl Shader {
         );
         let h = self.annotate(block, h, 11, 0);
         self.flags |= flags::RAW_BUFFERS;
+        if slot == VIEW_STRIDES {
+            self.m.host_tables.push(h);
+        }
         self.root_srvs.push((slot, h));
         h
     }
@@ -528,6 +701,7 @@ impl Shader {
         );
         let h = self.annotate(block, h, 11, 0);
         self.flags |= flags::RAW_BUFFERS;
+        self.m.host_tables.push(h);
         self.memory = Some(h);
         h
     }
@@ -555,6 +729,7 @@ impl Shader {
         );
         let h = self.annotate(block, h, 11, 0);
         self.flags |= flags::RAW_BUFFERS;
+        self.m.host_tables.push(h);
         self.view_addresses = Some(h);
         h
     }
@@ -685,9 +860,15 @@ impl Shader {
         self.nonuniform_handles += u32::from(nonuniform);
         // An index past the host's heap faults the device (a console shader
         // reads whatever memory follows its heap): the last slot instead.
-        let last = self.m.i32(if sampler { HEAP_SAMPLERS } else { HEAP_VIEWS } - 1);
-        let over = self.m.cmp(block, pred::IUGT, index, last);
-        let index = self.m.select(block, over, last, index);
+        let index = if !sampler && self.checked_views.contains_key(&index) {
+            index
+        } else {
+            let last = self
+                .m
+                .i32(if sampler { HEAP_SAMPLERS } else { HEAP_VIEWS } - 1);
+            let over = self.m.cmp(block, pred::IUGT, index, last);
+            self.m.select(block, over, last, index)
+        };
         let (s, n) = (self.m.bool(sampler), self.m.bool(nonuniform));
         let h = self.op(
             block,
@@ -719,12 +900,158 @@ impl Shader {
         // code; `uses` below then sees
         // what they left. Exact: the module computes the same values and
         // has the same effects for every input. Off by default.
-        let passes = self.clean;
+        let mut passes = if self.clean == super::clean::M5_UINT {
+            super::clean::M5_EXACT
+        } else {
+            self.clean
+        };
+        if passes != 0 && self.m5_opt_gvn {
+            passes |= opt::SRV_GVN;
+        }
         #[cfg(test)]
-        let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
+        let check = ((passes != 0
+            || self.m5_wide_window != 0
+            || self.m5_addr_wide_v2
+            || self.m5_remat_ro != 0
+            || self.m5_narrow16 == 1
+            || self.m5_float_clean != 0
+            || self.m5_skin_unorm8
+            || self.m5_legacy_coil
+            || self.m5_light_descalar != 0
+            || self.m5_tgsm_spill != 0
+            || self.m5_tgsm_color != 0
+            || self.m5_lds_opt
+            || self.m5_lockstep_pp
+            || self.m5_lockstep_bar_fuse
+            || self.m5_lockstep_bar_fuse_v2
+            || self.m5_coil_low
+            || self.m5_stride_licm
+            || self.m5_ps_waterfall
+            || self.m5_lazy_mat_sink
+            || self.m5_lazy_mat_sink_v2
+            || self.m5_gather_opt != 0
+            || self.m5_raw_or != 0
+            || self.m5_waterfall_v2
+            || self.m5_coil_all != 0
+            || self.m5_remat_cheap
+            || self.m5_material_ballot
+            || self.m5_raw_coalesce_v2
+            || self.m5_wrlf_opt != 0
+            || self.m5_opt_gvn)
+            && (opt::check::armed() || clean_in_tests() != 0))
             .then(|| opt::check::before(&self.m));
         if passes != 0 {
             self.m.optimise(passes);
+        }
+        if self.m5_material_ballot && !self.pixel && self.mesh.is_none() && self.gs.is_none() {
+            self.m.material_ballot_opt(self.threads);
+        }
+        if self.m5_waterfall_v2 {
+            self.m.waterfall_opt_v2(self.pixel, self.threads);
+            if passes != 0 {
+                self.m.optimise(passes);
+            }
+        } else if self.m5_ps_waterfall && self.pixel {
+            self.m.ps_waterfall_opt();
+        }
+        if self.m5_wrlf_opt != 0 {
+            self.m.wrlf_opt_with_mode(self.threads, self.m5_wrlf_opt);
+        }
+        if self.m5_stride_licm {
+            self.m.stride_licm_and_fuse_diamonds();
+        }
+        if self.m5_lds_opt {
+            self.m.lds_bounds_opt(self.threads);
+        }
+        if self.m5_skin_unorm8 {
+            self.m.skin_unorm8();
+        }
+        if self.m5_float_clean != 0 {
+            self.m.float_clean_with(self.m5_float_clean, self.m5_fc_chain);
+        }
+        if self.m5_legacy_coil && !self.pixel && self.mesh.is_none() && self.gs.is_none() {
+            if self.m5_coil_all == 4 {
+                self.m.legacy_coil_low_pressure_cs(self.m5_coil_low, false);
+            } else if self.m5_coil_all >= 3 {
+                self.m.legacy_coil_with_mode(true, 4, false);
+            } else {
+                self.m.legacy_coil(self.m5_coil_low, false);
+            }
+        } else if self.m5_coil_all != 0 && (self.pixel || self.mesh.is_some()) {
+            let ps_ms_mode = if self.m5_coil_all == 4 { 2 } else { self.m5_coil_all };
+            self.m.legacy_coil_with_mode(false, ps_ms_mode, false);
+        }
+        if self.m5_narrow16 != 0 {
+            self.m.narrow16_opt(self.m5_narrow16, self.pixel);
+        }
+        if self.m5_light_descalar != 0 {
+            self.m.light_descalar(self.m5_light_descalar);
+        }
+        if self.m5_lockstep_pp && !self.pixel && self.mesh.is_none() && self.gs.is_none() {
+            self.m.lockstep_pingpong(self.threads);
+        }
+        if (self.m5_lockstep_bar_fuse || self.m5_lockstep_bar_fuse_v2)
+            && !self.pixel
+            && self.mesh.is_none()
+            && self.gs.is_none()
+        {
+            self.m
+                .lockstep_bar_fuse_with_mode(self.threads, self.m5_lockstep_bar_fuse_v2);
+        }
+        if self.m5_lazy_mat_sink_v2 {
+            self.m.lazy_mat_sink_v2(self.threads);
+        } else if self.m5_lazy_mat_sink {
+            self.m.lazy_mat_sink();
+        }
+        if self.m5_gather_opt != 0 {
+            self.m.gather_opt(self.m5_gather_opt, self.threads);
+        }
+        if self.m5_addr_wide_v2 {
+            let gap = if self.m5_wide_window != 0 {
+                self.m5_wide_window
+            } else {
+                8
+            };
+            self.m.wide_window_v2(gap, self.threads);
+        } else if self.m5_wide_window != 0 {
+            self.m.wide_window(self.m5_wide_window);
+        }
+        if self.m5_raw_coalesce_v2 {
+            self.m.raw_coalesce_v2(self.threads);
+        }
+        if self.m5_remat_ro != 0 {
+            self.m.remat_ro(self.m5_remat_ro, self.pixel);
+        }
+        if self.m5_remat_cheap {
+            self.m.remat_cheap(false);
+        }
+        if (self.m5_tgsm_spill != 0 || self.m5_tgsm_color != 0)
+            && !self.pixel
+            && self.mesh.is_none()
+            && self.gs.is_none()
+            && let Some(wg) = self
+                .threads
+                .map(|t| t[0].saturating_mul(t[1]).saturating_mul(t[2]))
+                .filter(|&n| n == 32 || (self.m5_tgsm_color >= 3 && n == 64))
+            && (self.lds_dwords == 0
+                || self.m5_tgsm_color == 6
+                || (self.m5_tgsm_color == 7 && wg == 32))
+        {
+            let cap = if self.m5_tgsm_spill != 0 {
+                self.m5_tgsm_spill
+            } else {
+                48
+            };
+            self.m.tgsm_spill_with(cap, self.m5_tgsm_color, wg, false, self.m5_tgsm_dup_fix);
+        }
+        if self.m5_raw_or != 0
+            && (self.m5_raw_or >= 2
+                || (self.threads.is_some()
+                    && !self.pixel
+                    && self.mesh.is_none()
+                    && self.gs.is_none()))
+        {
+            self.m.low_or_opt(self.m5_raw_or);
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
@@ -734,6 +1061,7 @@ impl Shader {
             (flags::SAMPLER_HEAP, uses.sampler_heap),
             (flags::WAVE_OPS, uses.wave),
             (flags::INT64, uses.int64),
+            (flags::HALF_MATH, uses.native_half),
         ] {
             self.flags = if used { self.flags | flag } else { self.flags & !flag };
         }
@@ -1101,6 +1429,9 @@ impl Shader {
         }
         if self.flags & flags::WAVE_OPS != 0 {
             features |= 0x4000;
+        }
+        if self.flags & flags::HALF_MATH != 0 {
+            features |= 0x4_0000;
         }
         if self.flags & flags::INT64 != 0 {
             features |= 0x8000;

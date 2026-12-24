@@ -1,0 +1,12 @@
+--- a/apps/winmac/src/mips.rs
++++ b/apps/winmac/src/mips.rs
+@@ -1427,0 +1428 @@
++    #[cfg(target_arch = "x86_64")]
+@@ -1428,0 +1430,2 @@
++    #[cfg(target_arch = "arm64ec")]
++    unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+@@ -1438,0 +1442 @@
++    #[cfg(target_arch = "x86_64")]
+@@ -1439,0 +1444,2 @@
++    #[cfg(target_arch = "arm64ec")]
++    unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };

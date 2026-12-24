@@ -1,0 +1,453 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Der ganze Weg eines Starts mit einem Scheinprogramm statt Wine: Kopien, Zaun, Wache, Notbremse, Abbruch, Spielstand, Session
+log, Aufraeumen, Rettung nach einem Stromausfall und das Original.   /usr/bin/python3 -I -B test_lauf.py [Klasse]"""
+import json
+import os
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+sys.path[:0] = [str(HIER), str(HIER.parent)]
+from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
+from kern import haengt, kopie, lauf, optionen as o, wache, zaun                       # noqa: E402
+from kern.lage import Lage                                                              # noqa: E402
+from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
+
+
+class Basis(unittest.TestCase):
+    fassung, im_einrichten = 'classic', 'klassisch'
+
+    def setUp(self):
+        # Im Benutzerordner, denn nur dort (und auf anderen Laufwerken) sperrt der Zaun das Lesen.
+        self.ort = tempfile.TemporaryDirectory(prefix='.winmac-pruefung-', dir=Path.home()/'Library/Caches')
+        self.addCleanup(self.ort.cleanup)
+        self.w = Path(self.ort.name).resolve()
+        self.addCleanup(lambda: self.assertEqual(uebrig(self.w), [], 'still running after the test'))
+        self.pfade = mac_bauen(self.w, self.im_einrichten)
+        self.neu_lesen()
+        self.wahl = dict(o.STANDARD, version=self.fassung)
+
+    def neu_lesen(self):
+        self.lage = Lage(Orte.lesen(self.pfade), dict(geraet=GERAET, optionen={}))
+
+    def drehbuch(self, art):
+        (self.w/'spiel/drehbuch').write_text(art)
+
+    def befehl(self, *worte):
+        return [sys.executable, '-I', '-B', '-S', '-u', str(HIER/'bausteine.py'), str(STARTER), '--pfade', str(self.pfade), *worte]
+
+    def runs(self):
+        o_ = self.w/'Laeufe.noindex'
+        return sorted(p for p in o_.glob('2*_*')) if o_.is_dir() else []
+
+    def starten(self, *mehr, art='gut', nach=None):
+        """Startet den echten Starter als eigenes Programm. Rueckgabe: (Code, Meldungen, Laufordner oder None)"""
+        self.drehbuch(art)
+        p = sp.Popen(self.befehl('start', '--profile', 'standard', '--version', self.fassung, '--for-app', *mehr), stdout=sp.PIPE,
+                     stderr=sp.STDOUT, text=True, start_new_session=True)
+        if nach:
+            nach(p)
+        aus = p.communicate(timeout=60)[0]
+        zeilen = [json.loads(z) if z.startswith('{') else dict(art='raw', text=z) for z in aus.splitlines()]
+        return p.returncode, zeilen, self.runs()[-1] if self.runs() else None
+
+    def rufen(self, *worte):
+        r = sp.run(self.befehl(*worte), capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stdout+r.stderr
+
+    def art(self, zeilen, art):
+        return [z['text'] for z in zeilen if z['art'] == art]
+
+    @property
+    def stand_ordner(self):
+        return self.w/'zustand/Saves/0000BEEF'
+
+
+class Lauf(Basis):
+    def test_gutes_ende_und_spielstand(self):
+        vorher = {p: p.read_bytes() for p in self.w.rglob('*') if p.is_file() and 'zustand' not in p.parts}
+        code, zeilen, run = self.starten('--log', 'on', '--log-level', 'low')
+        self.assertEqual(code, 0, zeilen)
+        self.assertEqual(len(self.art(zeilen, 'running')), 1)
+        self.assertEqual(self.art(zeilen, 'end'), ['The game has ended.'])
+        self.assertFalse(self.art(zeilen, 'raw'))
+        self.assertIsNone(run)                      # nach dem Packen ist der Laufordner weg
+        self.assertEqual(vorher, {p: p.read_bytes() for p in vorher if p.is_file()})      # die Originale sind unberuehrt
+        # Der Fortschritt ist aufgehoben, der naechste Start macht dort weiter
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), 1)
+        gelernt = kopie.gelernt_ordner(self.lage.orte, self.fassung, 1010)
+        self.assertEqual({str(p.relative_to(gelernt)) for p in gelernt.rglob('*') if p.is_file()},
+                         {'early-pipelines.txt', 'metal-cache-v1-f1010/ir/neues', 'metal-cache-v1-f1010/pipelines-delta-late-1-2.metallib'})
+        z = next(x for x in zeilen if x['art'] == 'log')['log']
+        with zipfile.ZipFile(z['path']) as paket:
+            self.assertNotIn(b'ZAUN OFFEN', paket.read('game.log'))
+            s = json.loads(paket.read('summary.json'))
+        self.assertTrue(s['guard']['confirmed'])
+        self.assertEqual(s['settings']['log_level'], 'low')
+        self.assertEqual(self.starten()[0], 0)
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), 2)
+        frueher = list((self.stand_ordner/'earlier').iterdir())
+        self.assertEqual(len(frueher), 1)
+        self.assertEqual((frueher[0]/'Slot~1/daten').read_text().count('gespielt'), 1)
+        self.assertEqual((self.w/'stand/Slot~1/daten').read_text(), 'Spielstand\n')
+
+    def test_ohne_log_bleibt_nichts_liegen(self):
+        code, zeilen, run = self.starten()
+        self.assertEqual((code, run), (0, None), zeilen)
+        self.assertFalse(self.art(zeilen, 'log'))
+        self.assertFalse((self.w/'zustand/Session Logs').exists())
+
+    def test_privater_ordner_vom_anderen_mac(self):
+        """Nur nach nur-lokal kopiert, kein Schalter, kein Eintrag. Die Plaene von FSR 4 nennen noch die Orte des anderen Macs."""
+        nur, daten = self.w/'zustand/nur-lokal', json.loads(self.pfade.read_text())
+        nur.mkdir()
+        for feld in ('ersatz', 'fsr4'):
+            os.rename(daten.pop(feld), nur/feld)
+        os.rename(Path(daten.pop('titel'))/'titel.toml', nur/'titel.toml')
+        self.pfade.write_text(json.dumps(daten))
+        self.neu_lesen()
+        self.assertEqual([self.lage.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['', ''])
+        m4 = Lage(self.lage.orte, dict(geraet=dict(GERAET, chip='Apple M4 Max', familie=1009), optionen={}))
+        self.assertEqual([m4.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['Needs an M5 chip.', ''])
+        plan, soll = nur/'fsr4/build/a/bindings.json', str(nur/'fsr4/build/modell/gewichte.bin')
+        code, text = self.rufen('check')
+        self.assertEqual(code, 0, text)
+        self.assertIn('Private folder found: title notes, replacements, FSR 4 runtime\n', text)
+        self.assertNotEqual(json.loads(plan.read_text())['initializer'], soll)          # "check" aendert nichts
+        code, zeilen, _ = self.starten('--log', 'on')
+        self.assertEqual(code, 0, zeilen)
+        self.assertEqual(json.loads(plan.read_text())['initializer'], soll)
+        with zipfile.ZipFile(next(x for x in zeilen if x['art'] == 'log')['log']['path']) as paket:
+            self.assertIn(b'FSR 4: Gewichte gelesen', paket.read('game.log'))
+
+    def test_privater_ordner_unvollstaendig(self):
+        nur, daten = self.w/'zustand/nur-lokal', json.loads(self.pfade.read_text())
+        nur.mkdir()
+        grund = lambda: (self.neu_lesen(), self.lage.sperre('fsr4', 'on', self.wahl))[1]
+        os.rename(daten.pop('fsr4'), nur/'fsr4')
+        self.pfade.write_text(json.dumps(daten))
+        self.assertEqual(grund(), '')
+        (nur/'fsr4/build/modell/gewichte.bin').write_text('andere')
+        self.assertIn('weights that are not on this Mac', grund())
+        (nur/'fsr4/src').rmdir()
+        self.assertEqual(grund(), 'Needs the FSR 4 runtime from your private folder (nur-lokal).')
+
+    def test_bruecke_ohne_fsr4(self):
+        bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
+        self.neu_lesen()
+        self.assertIn('built without FSR 4', self.lage.sperre('fsr4', 'on', self.wahl))
+        self.assertEqual(self.lage.sperre('fsr4', 'off', self.wahl), '')
+
+    def test_langes_protokoll_wird_kurz_gehalten(self):
+        os.environ['WINMAC_PRUEFUNG_ROHLOG'] = '1'      # kleine Grenzen, siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_ROHLOG')
+        code, zeilen, run = self.starten('--log', 'on', art='viel')
+        self.assertEqual((code, run), (0, None), zeilen)
+        with zipfile.ZipFile(next(x for x in zeilen if x['art'] == 'log')['log']['path']) as paket:
+            s = json.loads(paket.read('summary.json'))
+        self.assertGreater(s['left_out_MB'], 1)
+        self.assertTrue(s['guard']['confirmed'])                    # der Anfang mit den Einstellungen ist noch da
+        self.assertTrue(s['confirmed_by_log']['traffic'])
+        self.assertAlmostEqual(s['performance']['average_fps'], 1000/35, 1)
+        self.assertFalse([x for x in zeilen if x['art'] == 'hang'])
+
+    def test_absturz_ist_kein_haenger(self):
+        code, zeilen, run = self.starten(art='absturz')
+        self.assertEqual(code, 5)
+        self.assertFalse(wache.merkdatei(self.lage.orte).exists())
+        self.assertIn('code 5', self.art(zeilen, 'end')[0])
+        self.assertFalse((self.w/'zustand/Gelernt.noindex').exists())       # gelernt wird nur nach einem sauberen Lauf
+        # Der Lauf bleibt ohne seine Kopien liegen, das Log laesst sich noch sichern
+        self.assertEqual([z['offer'] for z in zeilen if z['art'] == 'log'], [str(run)])
+        self.assertFalse((run/'Spielkopie').exists())
+        code, aus = self.rufen('logs', 'pack', '--text', 'es ging einfach aus', '--json')
+        z = json.loads(aus)
+        self.assertEqual(code, 0, aus)
+        self.assertIn('es ging einfach aus', z['summary'])
+        self.assertIn('exit code 5' if 'exit code 5' in z['summary'] else 'code 5', z['summary'])
+        self.assertFalse(run.exists())
+
+    def test_notbremse_sperrt_bis_zum_neustart(self):
+        code, zeilen, run = self.starten(art='bremse')
+        self.assertEqual(code, 97)
+        self.assertIn('Please restart your Mac', self.art(zeilen, 'hang')[-1])
+        self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
+        code, zeilen, _ = self.starten()                # der naechste Start wird abgelehnt
+        self.assertEqual(code, wache.GESPERRT)
+        self.assertIn('does not start right now', self.art(zeilen, 'hang')[0])
+        self.assertEqual(len(self.runs()), 1)
+        m = json.loads(wache.merkdatei(self.lage.orte).read_text())      # ein Merker von einem frueheren Mac-Start gilt nicht mehr
+        wache.merkdatei(self.lage.orte).write_text(json.dumps(dict(m, mac_start='ANDERER-START')))
+        self.assertEqual(self.starten()[0], 0)
+
+    def test_fehlerzeile_der_karte_beendet_das_spiel(self):
+        t0 = time.monotonic()
+        code, zeilen, run = self.starten(art='karte')
+        self.assertLess(time.monotonic()-t0, 40)
+        self.assertNotEqual(code, 0)
+        self.assertIn('graphics error', json.loads((run/'Ende.json').read_text())['wache']['haenger'])
+        self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
+
+    def test_series_s_kommt_an(self):
+        code, zeilen, run = self.starten('--console', 's', '--log', 'on', art='gut')
+        self.assertEqual(code, 0, zeilen)
+        s = json.loads(zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']).read('summary.json'))
+        self.assertTrue(s['confirmed_by_log']['console'])
+        self.assertEqual(s['settings']['console'], 's')
+
+
+class Abbruch(Basis):
+    def test_abbruch_aus_der_app(self):
+        def nach(p):
+            time.sleep(4)
+            p.send_signal(signal.SIGINT)
+        code, zeilen, run = self.starten('--log', 'on', art='laeuft', nach=nach)
+        self.assertFalse(wache.merkdatei(self.lage.orte).exists())
+        self.assertIn('has ended', self.art(zeilen, 'end')[0])
+        s = json.loads(zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']).read('summary.json'))
+        self.assertEqual(s['hang'], '')
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), 1)
+
+    def test_abbruch_im_ersten_augenblick(self):
+        """"Quit game" sofort nach dem Start: Die Begleiter des Spiels sind noch nicht alle da. Es ist trotzdem ein gewoehnliches Ende."""
+        for ms in (0, 2, 8, 20, 50):
+            def nach(p):
+                while '"running"' not in p.stdout.readline():
+                    pass
+                time.sleep(ms/1000)
+                os.killpg(p.pid, signal.SIGINT)         # so schickt es die App: an alle Prozesse des Starters
+            code, zeilen, run = self.starten(art='laeuft', nach=nach)
+            with self.subTest(ms=ms):
+                self.assertIn('has ended', ' '.join(self.art(zeilen, 'end')), zeilen)
+                self.assertIsNone(run)                  # alles abgeschlossen und weggeraeumt
+                self.assertEqual(uebrig(self.w), [])
+
+    def test_abbruch_vor_dem_spiel(self):
+        """Noch beim Kopieren abgebrochen: Das Spiel startet nicht, und der naechste Start raeumt den angefangenen Ordner weg."""
+        def nach(p):
+            while 'fresh copies' not in p.stdout.readline():
+                pass
+            os.killpg(p.pid, signal.SIGINT)
+        code, zeilen, run = self.starten(art='laeuft', nach=nach)
+        self.assertEqual((code, self.art(zeilen, 'running'), self.art(zeilen, 'hang')), (130, [], []), zeilen)
+        self.assertEqual(uebrig(self.w), [])
+        self.assertEqual(self.starten()[0], 0)
+        self.assertEqual(self.runs(), [])
+
+    def test_app_zu_waehrend_das_spiel_laeuft(self):
+        """Schliesst jemand die App, laeuft die Wache weiter, und der Lauf wird sauber abgeschlossen."""
+        self.drehbuch('laeuft')
+        p = sp.Popen(self.befehl('start', '--profile', 'standard', '--version', self.fassung, '--for-app'), stdout=sp.PIPE, stderr=sp.DEVNULL,
+                     start_new_session=True)
+        time.sleep(3)
+        p.stdout.close()
+        time.sleep(1)
+        p.send_signal(signal.SIGTERM)
+        p.wait(60)
+        self.assertEqual(self.runs(), [])
+        self.assertTrue((self.stand_ordner/'current/Slot~1/daten').is_file())
+
+    def test_strom_weg_mitten_im_spiel(self):
+        """Alles stirbt auf einen Schlag. Der naechste Start rettet den Spielstand und raeumt auf."""
+        self.drehbuch('laeuft')
+        p = sp.Popen(self.befehl('start', '--profile', 'standard', '--version', self.fassung, '--for-app'), stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+                     start_new_session=True)
+        time.sleep(4)
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        time.sleep(1.5)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertFalse(self.stand_ordner.exists())
+        # Dazu ein juengerer Ordner, in dem es schon beim Kopieren endete: Er darf den echten Lauf nicht verdraengen.
+        neuer = self.w/'Laeufe.noindex/20991231-235959-000000_Classic_1'
+        (neuer/'Spielkopie').mkdir(parents=True)
+        (neuer/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR)))
+        code, zeilen, _ = self.starten()
+        self.assertFalse(neuer.exists())
+        self.assertEqual(code, 0, zeilen)
+        self.assertIn('cut off', self.art(zeilen, 'step')[0])
+        self.assertIn('Your progress is saved', ' '.join(self.art(zeilen, 'note')))
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), 2)
+
+    def test_zweiter_start_wird_abgelehnt(self):
+        with lauf.allein(self.lage.orte):
+            code, zeilen, run = self.starten()
+        self.assertEqual((code, run), (1, None))
+        self.assertEqual(zeilen[-1]['art'], 'error')
+        self.assertIn('running already', zeilen[-1]['text'])
+
+    def test_werkstatt_und_spiel_schliessen_sich_aus(self):
+        s = self.w/'zustand/speicher/Karte/werkstatt'
+        s.mkdir(parents=True)
+        import fcntl
+        with (s/'sperre').open('w') as h:
+            fcntl.flock(h, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, 'running already'):
+                with lauf.allein(self.lage.orte):
+                    pass
+        with lauf.allein(self.lage.orte):
+            pass
+
+
+class Hybrid(Basis):
+    fassung, im_einrichten = 'hybrid', 'hybrid'
+
+    def test_gutes_ende(self):
+        code, zeilen, run = self.starten(art='absturz')
+        self.assertEqual(code, 5, zeilen)
+        self.assertTrue(json.loads((run/'Start.json').read_text())['command'][3].endswith('/wine/bin/wine-app'))
+        self.assertNotIn('WINMAC_TON_TAKT', json.loads((run/'env.json').read_text()))
+        self.assertNotIn(b'ZAUN OFFEN', (run/'Spiel.log').read_bytes())
+        self.assertEqual(self.starten()[0], 0)
+
+    def test_falsche_bruecke(self):
+        bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', 'x86_64')
+        self.assertIn('not built for this version', self.lage.orte.hybrid.fehlt())
+
+    def test_bruecke_ohne_schutz(self):
+        bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', 'arm64', ('WINMAC_M4_FLUG',))
+        self.assertIn('no hang protection', self.lage.orte.hybrid.fehlt())
+        code, zeilen, run = self.starten()
+        self.assertEqual((code, run), (1, None))
+        self.assertIn('no hang protection', zeilen[-1]['text'])
+
+
+class Original(Basis):
+    def setUp(self):
+        super().setUp()
+        self.baum = original_bauen(self.w/'zustand')
+        self.fassung = 'original'
+
+    def test_eigene_welt(self):
+        code, zeilen, run = self.starten('--log', 'on')
+        self.assertEqual(code, 0, zeilen)
+        self.assertIn('no protection against a hanging', ' '.join(self.art(zeilen, 'note')))
+        umg = dict(z.split('=', 1) for z in (self.baum/'tools/macos/umgebung').read_text().splitlines() if '=' in z)
+        self.assertEqual(sorted(k for k in umg if k.startswith('WINMAC_')), ['WINMAC_CONSOLE', 'WINMAC_DATA_DIR', 'WINMAC_METALFX_FG', 'WINMAC_METALFX_FG_CLEAN'])
+        self.assertEqual((umg['WINMAC_CONSOLE'], umg['WINMAC_METALFX_FG']), ('series-x', '0'))       # von sich aus haette es Zwischenbilder an
+        # eigener Ort fuer Spielstaende, mit einer Kopie begonnen; unser eigener Stand bleibt unberuehrt
+        self.assertEqual(next((self.w/'zustand/original/data').rglob('daten')).read_text(), 'Spielstand\n')
+        self.assertFalse(self.stand_ordner.exists())
+        paket = zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path'])
+        self.assertNotIn(b'ZAUN OFFEN', paket.read('game.log'))
+        s = json.loads(paket.read('summary.json'))
+        self.assertEqual(s['version']['name'], 'Original v0.1.1')
+        self.assertEqual(s['performance']['average_fps'], 30.14)
+
+    def test_grafikfehler_beendet_auch_das_original(self):
+        code, zeilen, run = self.starten(art='karte')
+        self.assertNotEqual(code, 0)
+        self.assertTrue(self.art(zeilen, 'hang'))
+        self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
+
+    def test_nicht_installiert(self):
+        (self.w/'zustand/original/original.json').unlink()
+        code, zeilen, run = self.starten()
+        self.assertEqual(code, 1)
+        self.assertIn('Not installed', zeilen[-1]['text'])
+
+
+class Wachen(Basis):
+    """Die Regel "10 s kein Auftrag bei voller Karte" mit einer gestellten Uhr und gestellter Auslastung."""
+
+    def regel(self, last, zeilen=(b'winmac_metal: Waechter an: x, Flugschreiber an', b'GPUCLOCK p 1')):
+        self.t = 0.
+        r = haengt.Haengt(uhr=lambda: self.t, last=lambda: last(self.t))
+        for z in zeilen:
+            r.zeile(z)
+        return r
+
+    def bis(self, r, ende, je_sekunde=lambda r, t: r.zeile(b'ton lebt')):
+        while self.t < ende:
+            self.t += 1
+            je_sekunde(r, self.t)
+            grund = r.blick()
+            if grund:
+                return self.t, grund
+        return None, None
+
+    def test_voller_haenger_loest_nach_zehn_sekunden_aus(self):
+        r = self.regel(lambda t: 100)
+        r.zeile(b'winmac_metal: FLUG seit 3.0 s kein Auftrag fertig, 2 offen, Karte zu 100 %')
+        t, grund = self.bis(r, 30)
+        self.assertEqual(t, 10)
+        self.assertIn('no finished command buffer', grund)
+
+    def test_leere_karte_und_fehlender_flugschreiber_loesen_nicht_aus(self):
+        self.assertEqual(self.bis(self.regel(lambda t: 20), 60), (None, None))
+        self.assertEqual(self.bis(self.regel(lambda t: -1), 60), (None, None))
+        self.assertEqual(self.bis(self.regel(lambda t: 100), 60), (None, None))     # Flugschreiber an, aber keine Zeile von ihm
+
+    def test_schlaf_und_spielende_loesen_nicht_aus(self):
+        r = self.regel(lambda t: 100)
+        r.zeile(b'winmac_metal: FLUG seit 3.0 s kein Auftrag fertig, 2 offen, Karte zu 100 %')
+        self.t = 100                        # der Mac hat geschlafen
+        self.assertIsNone(r.blick())
+        r = self.regel(lambda t: 100)
+        self.assertEqual(self.bis(r, 60, lambda r, t: None), (None, None))          # es kommt gar keine Zeile mehr
+
+    def wachen(self, skript, wer, grenze):
+        run = self.w/'lauf'
+        run.mkdir()
+        log = (run/'Spiel.log').open('wb', buffering=0)
+        self.addCleanup(log.close)
+        job = sp.Popen(['/bin/bash', '-c', skript], stdout=log)
+        w = wache.Wache(self.lage.orte, run, job, job.kill, takt=.2, regel=haengt.Haengt(grenze=grenze, last=lambda: 100),
+                        wer=lambda: (wer(job), 'x'), geduld=3)
+        w.start()
+        return run, job.wait(40), w
+
+    def test_wache_beendet_ein_haengendes_spiel(self):
+        run, code, w = self.wachen('echo "winmac_metal: Waechter an: x, Flugschreiber an"; echo "GPUCLOCK p 1"; echo "winmac_metal: FLUG seit '
+                                   '3.0 s kein Auftrag fertig, 2 offen, Karte zu 100 %"; while :; do echo ton; sleep .3; done', lambda j: j.pid, 5.)
+        self.assertEqual(code, -signal.SIGKILL)
+        self.assertIn('no finished command buffer', w.urteil(code)['haenger'])
+        self.assertTrue(wache.gesperrt(self.lage.orte))
+
+    def test_nicht_vorn_wird_nur_gemeldet(self):
+        run, code, w = self.wachen('echo "GPUCLOCK p 1"; for i in $(seq 40); do echo ton; sleep .3; done', lambda j: 1, 4.)
+        self.assertEqual(code, 0)
+        self.assertIsNone(w.urteil(0)['haenger'])
+        self.assertIn('suspected, not stopped', (run/'Wache.txt').read_text())
+
+
+class Merker(Basis):
+    def test_merkdatei_eines_anderen_pakets_sperrt_bis_zum_neustart(self):
+        fremd = self.w/'gemeinsam'
+        self.lage.orte.neustart_merker = [fremd]
+        self.assertFalse(wache.gesperrt(self.lage.orte))
+        fremd.write_text('hing')
+        self.assertIn('does not start right now', wache.gesperrt(self.lage.orte))
+        start = wache.mac_start()[0]
+        os.utime(fremd, (start-60, start-60))       # von vor dem letzten Mac-Start
+        self.assertFalse(wache.gesperrt(self.lage.orte))
+
+    def test_ein_haenger_wird_auch_den_anderen_gesagt(self):
+        fremd = self.w/'gemeinsam'
+        self.lage.orte.neustart_merker = [fremd]
+        wache.merken(self.lage.orte, 'LAUF', 'Grund')
+        self.assertIn('LAUF: Grund', fremd.read_text())
+        self.assertEqual(json.loads(wache.merkdatei(self.lage.orte).read_text())['mac_start'], wache.mac_start()[1])
+
+    def test_ganzer_benutzerordner_wird_abgelehnt(self):
+        self.lage.orte.spiel = Path.home().resolve()
+        with self.assertRaisesRegex(ValueError, 'whole home folder'):
+            zaun.pfade_ok(self.lage, self.wahl)
+
+    def test_nicht_lesbares_spiel_haelt_den_start_auf(self):
+        run = self.w/'lauf'
+        (run/'Spielkopie').mkdir(parents=True)
+        (self.w/'spiel/probe_titel.exe').chmod(0)
+        with self.assertRaisesRegex(ValueError, 'sandbox'):
+            zaun.bauen(run, self.lage, self.wahl)
+        self.assertIn('does not let the starter read', self.lage.start_fehlt(self.wahl))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

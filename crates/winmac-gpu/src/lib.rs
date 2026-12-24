@@ -70,8 +70,13 @@ pub mod console;
 mod copy_back_race;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+// mac: `WINMAC_HEAP_ARENAS=1`: our own heap keeps what it is given back for a while.
+#[cfg(all(windows, feature = "mimalloc"))]
+pub mod heap_arenas;
 // mac: `WINMAC_HEAP_PROFILE=1`, a diagnostic: who holds our own heap.
 pub mod heapprof;
+// mac: `WINMAC_CALL_CENSUS=1`, a diagnostic: how often the title calls the layer, by function.
+pub mod call_census;
 // mac: `WINMAC_DEPTH_TOUCH_LOG=1`, log only.
 mod depth_touch;
 pub mod descriptor;
@@ -79,6 +84,8 @@ pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
+// mac: `WINMAC_MAP_FOLD=1`, maps that do not hash with SipHash.
+mod map_fold;
 // mac: `WINMAC_MASK_COUNT=1`, log only.
 mod mask_count;
 // mac: `WINMAC_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
@@ -92,14 +99,24 @@ mod exposure_rate;
 // The defaults of the switches that name the title's shader programs: the
 // title profile's.
 pub mod title_defaults;
+// The title's programs some switches apply to, and the console syncs that only renew caches: the title profile's.
+pub mod title_programs;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
+// mac: `WINMAC_FILE_CACHE_LEAN`: what the title streams does not stay in
+// macOS's file cache, nor do our own files; the switch is plain std, so its
+// tests run everywhere.
+#[cfg(any(windows, test))]
+pub mod file_pages;
 // mac: plain std, so its tests run everywhere.
 #[cfg(windows)]
 mod heap_worker;
 #[cfg(any(windows, test))]
 mod flights;
+// mac: `WINMAC_SUBMIT_HELPERS`; plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
+mod helpers;
 // mac: `WINMAC_FLICKER_WATCH`; plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod flicker;
@@ -228,12 +245,21 @@ mod nmt_pages;
 // their line; plain std, so its tests run everywhere.
 mod prep_cut;
 mod mac_switches;
+// mac (`WINMAC_HAIR_ATOMIC64`): 64-bit minima and maxima on images by the
+// GPU's own texture atomics, not by our locks.
+#[cfg(any(windows, test))]
+mod hair_atomic;
 // mac (prep115): the read and write marks' switches (`WINMAC_READ_MARKS`,
 // `WINMAC_WRITE_MARKS`) and the read marks the host sets; plain std, so
 // its tests run everywhere.
 #[cfg(any(windows, test))]
 mod marks;
 mod memory_kinds;
+// mac: the priority, the cores and the kernel work group of each kind of
+// thread (`WINMAC_THREAD_CLASS`, `WINMAC_THREAD_BIND`,
+// `WINMAC_THREAD_GROUPS`); the rule is plain std, so its tests run
+// everywhere.
+pub mod thread_class;
 mod sync_census;
 mod switch;
 #[cfg(windows)]
@@ -280,6 +306,25 @@ mod inplace_probe;
 // memory, and the nearest alternatives (ignored by default).
 #[cfg(all(windows, test))]
 mod tile_probe;
+
+// mac (`WINMAC_COPY_FAST`): the program's own `memcpy` and `memmove`.
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+pub mod copy;
+/// The unit tests on the Mac itself: no title is there whose copies could be replaced.
+#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec"))))]
+pub(crate) mod copy {
+    pub(crate) fn on() -> bool {
+        false
+    }
+
+    /// # Safety
+    /// As for `memmove`.
+    pub(crate) unsafe extern "system-unwind" fn fast(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
+        // SAFETY: by the caller.
+        unsafe { std::ptr::copy(from, to, n) };
+        to
+    }
+}
 
 /// mac: the title's descriptor stores report the slots they write
 /// (`WINMAC_HEAP_REPORTS`, `descriptor::reports`): what the launcher and
@@ -355,6 +400,90 @@ pub fn metal_poll_mouse() -> Option<MetalMouse> {
     })
 }
 
+/// Latest native DualSense snapshot from macOS `GameController.framework` (`WINMAC_DUALSENSE=1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MetalDualSense {
+    pub connected: bool,
+    pub buttons: u32,
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+    pub left_x: f32,
+    pub left_y: f32,
+    pub right_x: f32,
+    pub right_y: f32,
+    pub seq: u32,
+}
+
+#[cfg(windows)]
+pub fn metal_dualsense_poll() -> Option<MetalDualSense> {
+    let m = metal::made()?;
+    let mut a = metal::bridge::DualSenseArgs { op: 0, ..Default::default() };
+    if !m.dualsense(&mut a) {
+        return None;
+    }
+    Some(MetalDualSense {
+        connected: a.connected != 0,
+        buttons: a.buttons as u32,
+        left_trigger: a.left_trigger,
+        right_trigger: a.right_trigger,
+        left_x: a.left_x,
+        left_y: a.left_y,
+        right_x: a.right_x,
+        right_y: a.right_y,
+        seq: a.seq,
+    })
+}
+
+#[cfg(windows)]
+pub fn metal_dualsense_rumble(low: f32, high: f32, left_trigger: f32, right_trigger: f32) -> bool {
+    let Some(m) = metal::made() else { return false };
+    let mut a = metal::bridge::DualSenseArgs {
+        op: 1,
+        motor_low: low,
+        motor_high: high,
+        motor_lt: left_trigger,
+        motor_rt: right_trigger,
+        ..Default::default()
+    };
+    m.dualsense(&mut a) && a.connected != 0
+}
+
+#[cfg(windows)]
+pub fn metal_dualsense_config(light: Option<[f32; 3]>, resist: Option<[f32; 2]>) -> bool {
+    let Some(m) = metal::made() else { return false };
+    let mut a = metal::bridge::DualSenseArgs { op: 3, ..Default::default() };
+    if let Some([r, g, b]) = light {
+        a.light_r = r;
+        a.light_g = g;
+        a.light_b = b;
+        a.flags |= 1;
+    }
+    if let Some([lt, rt]) = resist {
+        a.motor_lt = lt;
+        a.motor_rt = rt;
+        a.flags |= 2;
+    }
+    if a.flags == 0 {
+        return true;
+    }
+    m.dualsense(&mut a)
+}
+
+#[cfg(windows)]
+pub fn metal_dualsense_shutdown() {
+    if let Some(m) = metal::made() {
+        let mut a = metal::bridge::DualSenseArgs { op: 2, ..Default::default() };
+        let _ = m.dualsense(&mut a);
+    }
+}
+
+/// Inflates a zlib stream via the Metal bridge's macOS system `libz` entry (ABI 34, index 26).
+/// Uses `metal::made()` only (never loads the bridge on non-Metal backends).
+#[cfg(windows)]
+pub fn metal_inflate(src: &[u8], out: &mut [u8]) -> Option<usize> {
+    metal::made()?.inflate(src, out)
+}
+
 /// Removes the direct-mapped Metal physical-page reservation starting at `base`.
 #[cfg(windows)]
 pub fn metal_physical_released(base: usize) {
@@ -366,6 +495,18 @@ pub use host::{MeshSupport, host_mesh_support, on_failure};
 pub use physical_runs::{
     mapped as physical_mapped, mapped_metal as physical_mapped_metal, unmapped as physical_unmapped,
 };
+
+/// The checks and the timing of `WINMAC_SLOT_DIRECT`, `WINMAC_KEY_FOLD` and `WINMAC_SHAPE_HINTS` (feature `slotprobe`:
+/// `examples/slotprobe.rs`).
+#[cfg(all(windows, feature = "slotprobe"))]
+pub fn slotprobe(args: &[String]) -> Result<(), String> {
+    descriptor::metal::slotprobe::run(args)
+}
+
+/// The title's allocator, for tests that time something.
+#[cfg(all(test, windows, feature = "slotprobe"))]
+#[global_allocator]
+static ALLOC: heapprof::HeapProfile = heapprof::HeapProfile;
 
 /// Wraps committed title memory `[at, at + len)` for Metal (`WINMAC_GPU=metal`).
 #[cfg(windows)]
@@ -426,6 +567,20 @@ pub fn metal_wait_serial(serial: u64) {
         metal::memory::wait_for_serial(serial);
     }
 }
+
+/// A page may be reused only after completion has been published. The general
+/// wait routine can also return when the device reports a submission error.
+#[cfg(windows)]
+pub fn metal_wait_page_token(token: u64) -> bool {
+    if token == 0 {
+        return true;
+    }
+    if !metal::on() {
+        return false;
+    }
+    metal::memory::wait_for_page_completion(token)
+}
+
 // mac: stage 2's counts (`notes/alias-physical-design.md`, I0).
 #[cfg(windows)]
 pub use physical_runs::{
@@ -447,7 +602,9 @@ pub use physical_runs::gpu_mode as physical_gpu_mode;
 // mac: the alias pool's reservation and pages (`metal::poolheap`).
 #[cfg(windows)]
 pub use metal::poolheap::{
-    LAZY_PAGES as ALIAS_POOL_LAZY_PAGES, MappedPages as AliasPoolPages, lazy_section as alias_pool_lazy_section,
+    LAZY_PAGES as ALIAS_POOL_LAZY_PAGES, MappedPages as AliasPoolPages,
+    lazy_pages as alias_pool_lazy_pages, lazy_section as alias_pool_lazy_section,
+    mach_vm_section as alias_pool_mach_vm_section, mach_vm_slice_bytes as alias_pool_mach_vm_slice_bytes,
     mapped_pages_from as alias_pool_pages_from, reservation as alias_pool_reservation,
 };
 // mac: `WINMAC_MEMORY_KINDS`.
@@ -457,11 +614,34 @@ pub use native_metal::{
     on as native_metal_on, private_committed as native_private_committed, private_released as native_private_released,
     section_dropped as native_section_dropped, section_made as native_section_made,
 };
+#[cfg(target_arch = "arm64ec")]
+pub use watch::crossarch;
 #[cfg(windows)]
 pub use watch::{
-    Writing as KernelWrite, fault_tracking, rosetta, stores_need_patching, title_memory_aliased,
+    Writing as KernelWrite, fault_tracking, rosetta, stores_need_patching, title_floor, title_memory_aliased,
     title_memory_aliased_many, title_memory_remapped, title_memory_written_pages, writing as kernel_will_write,
 };
+
+/// The page watch over memory of another crate's test, as a texture there
+/// has it.
+#[cfg(windows)]
+#[doc(hidden)]
+pub struct WatchedForTests(watch::Tracked);
+
+#[cfg(windows)]
+#[doc(hidden)]
+impl WatchedForTests {
+    /// `None` for memory the watch does not guard, and where it is off.
+    pub fn new(at: usize, len: usize) -> Option<Self> {
+        watch::track(at, len, true).map(Self)
+    }
+
+    /// The byte ranges of `[at, at + len)` written since the last time,
+    /// guarded again from now on.
+    pub fn take(&self, at: usize, len: usize) -> Vec<(usize, usize)> {
+        self.0.take(at, at + len)
+    }
+}
 
 /// [`shader_cache::under_wine`], asked once: it looks `wine_get_version` up
 /// in ntdll, which takes Wine's loader lock, and draws ask it per descriptor,
@@ -519,4 +699,28 @@ mod read_file_tests {
         }
         assert!(super::read_file(&dir.path().join("missing")).is_err());
     }
+}
+
+#[inline]
+pub fn rc_xmem() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("WINMAC_RC_XMEM").as_deref() != Ok("0"))
+}
+
+#[inline]
+pub fn rc_view() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("WINMAC_RC_TEXTURE_EPOCH").as_deref() != Ok("0"))
+}
+
+#[inline]
+pub fn rc_pool() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("WINMAC_RC_POOL_CAS").as_deref() != Ok("0"))
+}
+
+#[inline]
+pub fn rc_family() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("WINMAC_RC_COMPAT_FAMILY").as_deref() != Ok("0"))
 }

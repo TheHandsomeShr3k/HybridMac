@@ -1,0 +1,416 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Ein Start des Spiels: prüfen, frische Kopien, Zaun, Wache, Aufzeichnung, Spielstand aufheben, Log packen, aufräumen.
+
+Jeder Start hat seinen eigenen Laufordner. Darin liegt alles, was das Spiel schreibt. Der Original-Spielstand, das
+Wine-Profil und der vorgewärmte Speicher werden nie verändert."""
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import resource
+import shutil
+import subprocess as sp
+import threading
+import time
+
+from . import kopie, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, umgebung, wache, zaun
+from .kopie import muss
+from .monitor import Monitor, uhr_ns
+from .orte import bauart
+from .staende import Staende
+
+FREI = 16*2**30
+WIR = 'WinMac Hybrid'       # Kennung in Start.json: Nur solche Laufordner räumt der Starter später auf
+LIEGT_NOCH = 'A part of the game is still running. Please restart your Mac before you play again.'
+BELEGT = 'The game, a test, an update or the shader work is running already. Please start again when it is done.'
+
+
+def stille():
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def jetzt():
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def schreiben(p, wert):
+    """In einem Zug: Auch nach einem Stromausfall steht die Datei ganz da oder gar nicht."""
+    neu = p.with_name(p.name+'.neu')
+    with neu.open('w', encoding='utf-8') as aus:
+        json.dump(wert, aus, sort_keys=True, ensure_ascii=False, indent=2)
+        aus.write('\n')
+    os.replace(neu, p)
+
+
+def vorhanden(p):
+    """Der Ordner selbst oder der nächste darüber, den es schon gibt."""
+    while not p.exists():
+        p = p.parent
+    return p
+
+
+def platz(orte):
+    muss(shutil.disk_usage(vorhanden(orte.laeufe)).free >= FREI, 'Less than 17 GB are free on this disk. Please make room first.')
+
+
+def vorbedingungen(lage, wahl):
+    """Alles, was vor einem Start stimmen muss. Schreibt nichts."""
+    orte = lage.orte
+    platz(orte)
+    if wahl['version'] == 'original':
+        return
+    f = orte.fassung(wahl['version'])
+    zaun.pfade_ok(lage, wahl)
+    kopie.profil_ok(f.prefix)
+    quelle = Staende(orte).quelle()[0]
+    if quelle:
+        kopie.abdruck(quelle)
+    muss(f.prozessor in bauart(orte.msc), "Apple's shader converter does not fit this version.")
+    laufwerk = vorhanden(orte.laeufe).stat().st_dev
+    quellen = [f.prefix]+([f.warmcache] if f.warmcache and f.warmcache.is_dir() else [])
+    muss(all(p.stat().st_dev == laufwerk for p in quellen),
+         'The folder for sessions has to be on the same disk as the Wine profile and the prepared shaders. Otherwise every start '
+         'would really copy about 10 GB.')
+    sp.run(['/usr/bin/codesign', '--verify', '--strict', f.so], check=True, env=kopie.SYSENV, capture_output=True, timeout=12)
+
+
+def laeuft_schon(namen):
+    procs = sp.run(['/bin/ps', '-A', '-o', 'comm='], capture_output=True, text=True, env=kopie.SYSENV, errors='replace', timeout=8).stdout
+    return bool(namen) and bool(re.search(r'(?im)(?:^|[/\\])(?:%s)\s*$' % '|'.join(map(re.escape, namen)), procs))
+
+
+def frei(p):
+    """Hält gerade niemand diese Sperrdatei? Nimmt sie nicht."""
+    try:
+        with p.open('rb') as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+def belegt(orte):
+    """Läuft gerade etwas von uns? Für die Anzeige."""
+    return not frei(orte.ordner/'starter.lock')
+
+
+@contextlib.contextmanager
+def allein(orte, spiel=True):
+    """Nur eins zur gleichen Zeit: Spiel, Shader-Werkstatt oder Update, auch wenn ein anderes Paket auf diesem Mac das Spiel
+    startet (`sperren` in pfade.json)."""
+    orte.ordner.mkdir(parents=True, exist_ok=True)
+    eigene = orte.ordner/'starter.lock'
+    eigene.touch(mode=0o600, exist_ok=True)
+    with contextlib.ExitStack() as stapel:
+        for p in (eigene, *orte.sperren):
+            if not p.is_file():
+                continue
+            f = stapel.enter_context(p.open('rb'))
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as ex:
+                raise RuntimeError(BELEGT) from ex
+        if spiel:
+            muss(all(map(frei, orte.speicher.glob('*/werkstatt/sperre'))), BELEGT)
+        namen = {orte.exe_name, orte.hybrid.exe and orte.hybrid.exe.name, orte.classic.exe and orte.classic.exe.name}
+        muss(not laeuft_schon(sorted(n for n in namen if n)), 'The game is already running. It will not be closed.')
+        yield
+
+
+def bereiten(run, lage, wahl):
+    """Die Kopien, auf denen gespielt wird."""
+    orte, f = lage.orte, lage.orte.fassung(wahl['version'])
+    if wahl['fsr4'] == 'on':
+        orte.fsr4_anpassen()
+    w = run/'Spielkopie'
+    for d in (w, w/'home', w/'tmp'):
+        d.mkdir(mode=0o700)
+    kopie.ordner_kopieren(f.prefix, w/'prefix', run)
+    kopie.profil_ok(w/'prefix')
+    staende = Staende(orte)
+    quelle, art = staende.quelle()
+    aus = dict(spielstand=None, spielstand_art=art, vorgewaermt=wahl['prewarmed'] == 'on', gelernt=0)
+    if quelle:
+        aus['spielstand'] = kopie.spielstand_dazu(quelle, w/'prefix', staende.ziel, run)
+    if aus['vorgewaermt']:
+        kopie.ordner_kopieren(f.warmcache, w/'cache', run)
+        aus['gelernt'] = kopie.gelerntes_dazu(w/'cache', kopie.gelernt_ordner(orte, f.name, umgebung.familie(lage)))
+    else:
+        (w/'cache').mkdir(mode=0o700)
+        if f.warmcache and (f.warmcache/'images').is_dir():     # nur Kopien der Spielprogramme, keine Shader
+            kopie.ordner_kopieren(f.warmcache/'images', w/'cache/images', run)
+    return aus
+
+
+def uebersicht(lage, wahl, angaben, saetze):
+    if wahl['version'] == 'original':
+        wache.sagen('Original WinMac %s, %s' % (original.stand(lage.orte)['tag'], o.zeigen('console', wahl['console'])))
+        wache.sagen(original.OHNE_SCHUTZ, 'note')
+    else:
+        (ab, ah), (ib, ih) = angaben['ausgabe'], angaben['innen']
+        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s' % (
+            o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ib, ih, ab, ah, wahl['fsr4'], wahl['raytracing'],
+            *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic'))))
+        wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
+    for satz in saetze:
+        wache.sagen(satz, 'note')
+    gross = nebenbei.grosse_programme()
+    if gross and (lage.geraet.get('ram_gib') or 0) <= 32:
+        wache.sagen('Still open: %s. The game is short of that memory. Quit with Cmd+Q.' % ', '.join('%s (%s GB)' % (n, v) for v, n in gross),
+                    'note')
+    if nebenbei.speicher_knapp():
+        wache.sagen('Memory is short already. Please quit other programs first.', 'note')
+
+
+def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
+    """Startet das Spiel und begleitet es bis zum Ende. `server`: Aufruf des wineserver dieses Laufs."""
+    orte, eigene = lage.orte, wahl['version'] != 'original'
+    schreiben(run/'env.json', e)
+    schreiben(run/'Start.json', dict(meta, start_utc=jetzt(), monotonic_ns=uhr_ns(), command=cmd))
+    job = mon = w_ = None
+    with (run/'Spiel.log').open('xb') as log, (run/'Monitor.log').open('xb') as err:
+        def rufen(*was, zeit):
+            return sp.run(server+list(was), env=e, cwd=w, timeout=zeit, stdin=sp.DEVNULL, stdout=err, stderr=sp.STDOUT).returncode
+
+        def beenden():
+            # Erst alle Prozesse dieses Laufs über seinen eigenen wineserver, dann nötigenfalls den eigenen Kindprozess.
+            with contextlib.suppress(sp.TimeoutExpired, OSError):
+                rufen('-k', zeit=8)
+            time.sleep(1)
+            if job is not None and job.returncode is None:
+                job.kill()
+        try:
+            try:
+                end['starter'] = nebenbei.starter_nach_vorn()
+            except (OSError, ValueError) as ex:
+                end['starter'] = str(ex)
+            seit = time.time()
+            wache.zeichen_im_spiel(lambda: wache.abbruch(lambda: job is None or job.returncode is None, beenden, end))
+            job = sp.Popen(cmd, cwd=w, env=e, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            end.update(pid=job.pid, fenster={}, gestartet=True)
+            wache.sagen('The game is starting. %s' % ('Please leave this window open.' if wache.FUER_APP else
+                        'Please leave the Terminal open. Ctrl+C quits the game.'), 'running', pid=job.pid)
+            threading.Thread(target=nebenbei.spiel_nach_vorn, args=(run, job, end['fenster'], wahl['display'] == 'gamemode'),
+                             daemon=True).start()
+            threading.Thread(target=rohlog.aufpassen, args=(run/'Spiel.log', job), daemon=True).start()
+            wache.wach_halten(job.pid)
+            w_ = wache.Wache(orte, run, job, beenden)
+            w_.start()
+            if wahl['log'] == 'on':
+                mon = Monitor(job.pid, run, stufe=wahl['log_level'])
+                mon.start()
+            end['game_exit'] = job.wait()
+        finally:
+            wache.zeichen_aus()
+            if job is not None and job.returncode is None:      # nur nach einem unerwarteten Fehler hier: das Spiel nicht allein weiterlaufen lassen
+                beenden()
+                with contextlib.suppress(sp.TimeoutExpired):
+                    end['game_exit'] = job.wait(10)
+            end.update(exit_utc=jetzt(), exit_monotonic_ns=uhr_ns())
+            if mon is not None:
+                end['ram_ok'] = mon.halt()
+            if job is not None and job.poll() is not None:
+                try:
+                    end['server_exit'] = rufen('-w', zeit=18)
+                except (sp.TimeoutExpired, OSError) as exc:
+                    end['server_error'] = str(exc)
+                    beenden()       # ein Rest von Wine lief noch
+                    try:
+                        end['server_exit_2'] = rufen('-w', zeit=10)
+                    except (sp.TimeoutExpired, OSError):
+                        end['rest_laeuft'] = True
+            if w_ is not None:
+                end['wache'] = w_.urteil(end.get('game_exit'), 'abbruch' in end)
+            if job is not None and job.returncode is not None:
+                with contextlib.suppress(OSError):
+                    rohlog.glaetten(run/'Spiel.log')
+            if eigene:
+                try:
+                    end['belege'], end['protokoll'] = nachher.belege(run/'Spiel.log', wahl)
+                    end['bildrate'] = nachher.bildrate(run/'Spiel.log')
+                except (OSError, ValueError) as ex:
+                    end['belege_fehler'] = str(ex)
+            end['end_utc'] = jetzt()
+            schreiben(run/'Ende.json', dict(end))
+    if (end.get('wache') or {}).get('haenger'):
+        with contextlib.suppress(OSError, ValueError):
+            nebenbei.starter_nach_vorn()        # damit die Meldung zu sehen ist
+        wache.sagen('One moment, checking the graphics chip …', 'step')
+        with contextlib.suppress(OSError, ValueError):
+            schreiben(run/'Notbremse.json', nachher.nach_haenger(run, seit, end['wache']['haenger']))
+    return end
+
+
+def abschluss(run, wahl, end):
+    """Was der Lauf gezeigt hat, in wenigen Sätzen."""
+    if wahl['version'] == 'original':
+        pass
+    elif not (end.get('wache') or {}).get('bilder'):
+        zeilen = nachher.letzte_zeilen(run/'Spiel.log')
+        if zeilen and end.get('game_exit') and not end.get('abbruch'):
+            wache.sagen('There was not a single picture. The log ends like this:\n  '+'\n  '.join(zeilen), 'note')
+    else:
+        r = end.get('bildrate')
+        if r:
+            wache.sagen('%d minutes played, %.1f frames per second on average. 99 of 100 frames were there within %s ms.' % (
+                round(r['sekunden']/60), r['fps'], r['p99_ms']), 'note')
+        ja, p = end.get('belege') or {}, end.get('protokoll') or {}
+        fehlt = [o.NACH_ID[n].titel for n, ok in ja.items() if not ok]
+        if fehlt:
+            wache.sagen("The game's log does not show these settings the way you chose them: %s." % ', '.join(fehlt), 'note')
+        elif ja:
+            wache.sagen("The game's log confirms the settings (%s)." % ', '.join(o.NACH_ID[n].titel for n in ja), 'note')
+        if p.get('zu_klein'):
+            wache.sagen('Careful, the game rendered below 1280 × 720 (%d × %d).' % tuple(p['innen']), 'note')
+        if p.get('metalfx_ohne_signatur'):
+            wache.sagen('MetalFX only ran in its simple form, because Wine has no valid signature on this Mac. The picture shimmers then.',
+                        'note')
+        if p and not p.get('schutz'):
+            wache.sagen('The hang protection in the graphics bridge did not report. Please build the bridge again before you play on.', 'note')
+    if end.get('rest_laeuft'):
+        wache.sagen(LIEGT_NOCH, 'note')
+
+
+def sauber_zu_ende(end):
+    p = end.get('protokoll') or {}
+    return (not (end.get('wache') or {}).get('haenger') and not end.get('rest_laeuft') and
+            (end.get('game_exit') == 0 or bool(end.get('abbruch'))) and not p.get('fehler_karte') and not p.get('absturz_programm'))
+
+
+def lernen(run, lage, wahl, meta, end):
+    """Neu gebaute Grafikprogramme für den nächsten Start, nur nach einem Lauf ohne jeden Fehler."""
+    if end.get('game_exit') != 0 or not sauber_zu_ende(end) or not end.get('protokoll') or not (meta.get('kopie') or {}).get('vorgewaermt'):
+        return
+    f = lage.orte.fassung(wahl['version'])
+    try:
+        n, warum = kopie.lernen(run/'Spielkopie/cache', f.warmcache, kopie.gelernt_ordner(lage.orte, f.name, umgebung.familie(lage)))
+        if n or warum:
+            wache.sagen(warum or 'New shader programs kept for the next start: %d' % n, 'note')
+    except (OSError, ValueError) as err:
+        wache.sagen('New shader programs were not kept: '+wache.klartext(err), 'note')
+
+
+def wegwerfen(orte, ordner):
+    """Einen eigenen Ordner löschen, ohne dass jemand darauf wartet: rund 70.000 Dateien dauern einige Sekunden."""
+    if ordner.is_dir() and not ordner.is_symlink():
+        alt = orte.laeufe/('.alt-%d-%d' % (os.getpid(), time.monotonic_ns()))
+        ordner.rename(alt)
+        sp.Popen(['/bin/rm', '-rf', str(alt)], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+
+
+def aufheben(run, orte, wahl, meta, end):
+    """Nach dem Spiel: Spielstand übernehmen, Log packen, Kopien wegräumen. Läuft auch nach, wenn der Mac mitten im Spiel ausging."""
+    profil = run/'Spielkopie/prefix'
+    if wahl['version'] != 'original' and profil.is_dir():
+        try:
+            satz = Staende(orte).aufheben(profil, (meta.get('kopie') or {}).get('spielstand'))
+            if satz:
+                wache.sagen(satz, 'note')
+        except (OSError, ValueError, sp.SubprocessError) as err:        # dann bleibt die Kopie liegen, nichts geht verloren
+            wache.sagen('Your progress could not be saved: %s The session folder stays: %s' % (wache.klartext(err), run), 'note')
+            return
+    gut, gepackt = sauber_zu_ende(end), False
+    if wahl['log'] == 'on':
+        wache.sagen('Packing the session log …', 'step')
+        try:
+            z = protokoll.packen(run, orte)
+            gepackt = True
+            wache.sagen('Session log ready: %s (%.1f MB)' % (z['path'], z['bytes']/1e6), 'log', log=z)
+        except (OSError, ValueError, sp.SubprocessError) as err:
+            wache.sagen('The session log could not be saved: %s The raw files stay here: %s' % (wache.klartext(err), run), 'note')
+    if end.get('rest_laeuft'):
+        return
+    if gepackt or gut and wahl['log'] == 'off':
+        wegwerfen(orte, run)
+    else:
+        wegwerfen(orte, run/'Spielkopie')
+        (run/'fertig').touch()
+        if wahl['log'] == 'off':
+            wache.sagen('This session did not end cleanly. You can still save its log%s.' %
+                        ('' if wache.FUER_APP else ': starter.py logs pack'), 'log', offer=str(run))
+
+
+def nachholen(orte):
+    """Was frühere Läufe liegen ließen, weil der Mac ausging oder der Starter beendet wurde: Spielstand retten, dann aufräumen.
+    Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten."""
+    for alt in orte.laeufe.glob('.alt-*') if orte.laeufe.is_dir() else ():
+        shutil.rmtree(alt, ignore_errors=True)
+    laeufe = protokoll.unsere_laeufe(orte)
+    for run in [r for r in laeufe if not protokoll.gespielt(r)]:        # beim Kopieren abgebrochen
+        laeufe.remove(run)
+        wegwerfen(orte, run)
+    for i, run in enumerate(laeufe):
+        if (run/'fertig').exists():
+            if i >= 3:
+                wegwerfen(orte, run)
+            continue
+        try:
+            meta = json.loads((run/'Start.json').read_text(encoding='utf-8'))
+            end = json.loads((run/'Ende.json').read_text(encoding='utf-8')) if (run/'Ende.json').is_file() else {}
+            if i == 0 and not end:
+                wache.sagen('Your last session was cut off. Checking what can be saved …', 'step')
+            if i:       # nur der neueste Lauf kann noch den neuesten Spielstand haben
+                (run/'fertig').touch()
+                wegwerfen(orte, run/'Spielkopie')
+            else:
+                aufheben(run, orte, o.fertig(meta['wahl']), meta, end)
+        except (OSError, ValueError, KeyError) as err:
+            wache.sagen('An older session folder could not be tidied up: %s' % wache.klartext(err), 'note')
+
+
+def starten(lage, wahl, saetze=(), melden=False):
+    """Rückgabe: 0 = gutes Ende, 78 = gesperrt bis zum Mac-Neustart, sonst der Code des Spiels."""
+    wache.FUER_APP = melden
+    stille()
+    wache.zeichen_an()
+    orte, end, eigene = lage.orte, {}, wahl['version'] != 'original'
+    gesperrt = wache.gesperrt(orte)
+    if gesperrt:
+        wache.sagen('\n'+gesperrt, 'hang')
+        return wache.GESPERRT
+    fehlt = lage.start_fehlt(wahl)
+    muss(not fehlt, fehlt)
+    with allein(orte):
+        nachholen(orte)
+        vorbedingungen(lage, wahl)
+        run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
+        e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})
+        uebersicht(lage, wahl, angaben, saetze)
+        run.mkdir(mode=0o700, parents=True)
+        schreiben(run/'Start.json', dict(starter=WIR))      # so erkennt ihn der nächste Start als unseren, falls gleich der Strom ausfällt
+        meta = dict(starter=WIR, wahl=wahl, angaben=angaben, geraet=lage.geraet, profil=profile.profil_von(wahl))
+        wache.sagen('Making fresh copies of the Wine profile, your save and the prepared shaders …' if eigene else 'Getting ready …', 'step')
+        try:
+            neben = nebenbei.Fremdlast()
+            if eigene:
+                meta['kopie'] = bereiten(run, lage, wahl)
+                args = zaun.bauen(run, lage, wahl)
+                f = orte.fassung(wahl['version'])
+                cmd, server, w = args+umgebung.befehl(wahl, orte, angaben['konsole']), args+[str(f.server)], run/'Spielkopie'
+            else:
+                quelle, ziel = original.spielstand(orte)
+                if quelle:
+                    ziel.parent.mkdir(parents=True, exist_ok=True)
+                    kopie.ordner_kopieren(quelle, ziel, original.ordner(orte).resolve())
+                baum = original.baum(orte)
+                cmd, server, w = original.befehl(orte), ['/usr/bin/env', 'WINEPREFIX=%s' % (baum/'target/wineprefix-play'),
+                                                         str(baum/'target/wine-cx/bin/wineserver')], baum
+            meta['fremdlast'] = neben.ergebnis()
+            platz(orte)
+            spielen(run, lage, wahl, e, meta, cmd, server, w, end)
+            abschluss(run, wahl, end)
+            if eigene:
+                lernen(run, lage, wahl, meta, end)
+        finally:
+            if end.get('gestartet'):
+                wache.schlusswort(run, end)
+            else:
+                wegwerfen(orte, run)        # das Spiel lief hier nie, die Kopien braucht niemand
+        aufheben(run, orte, wahl, meta, end)
+    code = end.get('game_exit')
+    return 1 if code is None else code if 0 <= code <= 255 else 1

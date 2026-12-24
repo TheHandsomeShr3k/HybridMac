@@ -23,7 +23,7 @@
 //! ([`frame_line`]); it needs `WINMAC_COPY_ORDER=split`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows_sys::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
@@ -84,6 +84,9 @@ mod mach {
     }
 
     pub fn task_self() -> u32 {
+        if crate::watch::crossarch() {
+            return 0; // this side cannot ask macOS for it
+        }
         // SAFETY: argument-less Mach trap.
         unsafe { trap(TRAP_TASK_SELF, [0; 6]) as u32 }
     }
@@ -154,6 +157,11 @@ mod mach {
     /// Replaces whatever is mapped at `target`; both ranges must be page
     /// aligned and owned by the caller.
     pub unsafe fn remap_shared(target: u64, src: u64, size: u64, flags: i32) -> Remapped {
+        if crate::watch::crossarch() {
+            // SAFETY: the caller's promise; every caller asks for FIXED | OVERWRITE, as the bridge does.
+            let kr = crate::metal::metal().map_or(-1, |m| unsafe { m.remap_shared(target, src, size) });
+            return Remapped { msg: 0, kr, address: if kr == 0 { target } else { 0 } };
+        }
         let _guard = REMAP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let task = task_self();
         let reply = reply_port();
@@ -213,6 +221,10 @@ mod mach {
     /// anonymous pages via XNU `SYS_mmap` (`MAP_PRIVATE | MAP_FIXED | MAP_ANON`),
     /// detaching any `mach_vm_remap` alias in place without calling wineserver.
     pub unsafe fn unmap_to_anon(target: u64, size: u64) -> bool {
+        if crate::watch::crossarch() {
+            // SAFETY: the caller's promise.
+            return crate::metal::metal().is_some_and(|m| unsafe { m.unmap_to_anon(target, size) });
+        }
         const SYS_MMAP: u64 = 0x0200_0000 | 197;
         const PROT_RW: u64 = 0x3;
         const MAP_PRIVATE_FIXED_ANON: u64 = 0x1012;
@@ -255,16 +267,23 @@ mod mach {
         0
     }
 
-    pub unsafe fn remap_shared(_target: u64, _src: u64, _size: u64, _flags: i32) -> Remapped {
-        Remapped {
-            msg: 1,
-            kr: -1,
-            address: 0,
-        }
+    /// By the Metal bridge's native side (an ARM64EC build in an ARM64 Wine); fails where there is no bridge.
+    ///
+    /// # Safety
+    /// Replaces whatever is mapped at `target`; both ranges must be page aligned and owned by the caller.
+    pub unsafe fn remap_shared(target: u64, src: u64, size: u64, _flags: i32) -> Remapped {
+        // SAFETY: the caller's promise; every caller asks for FIXED | OVERWRITE, as the bridge does.
+        let kr = crate::metal::metal().map_or(-1, |m| unsafe { m.remap_shared(target, src, size) });
+        Remapped { msg: 0, kr, address: if kr == 0 { target } else { 0 } }
     }
 
-    pub unsafe fn unmap_to_anon(_target: u64, _size: u64) -> bool {
-        false
+    /// Fresh zeroed private pages by the Metal bridge's native side.
+    ///
+    /// # Safety
+    /// As [`remap_shared`].
+    pub unsafe fn unmap_to_anon(target: u64, size: u64) -> bool {
+        // SAFETY: the caller's promise.
+        crate::metal::metal().is_some_and(|m| unsafe { m.unmap_to_anon(target, size) })
     }
 }
 
@@ -570,6 +589,7 @@ fn point_back(from: usize, to: usize) -> bool {
         return false;
     };
     let at = shadow.host_ptr(from as u64);
+    crate::metal::memory::pre_remap_materialize(from, to - from);
     // SAFETY: `[from, to)` is inside the region, so `at` has `to - from`
     // bytes of its mapping; both are 64 KiB aligned (`alias_plan`).
     let r = unsafe {
@@ -852,6 +872,7 @@ pub struct MetalPhysicalHeap {
     gpu: u64,
     address: usize,
     len: usize,
+    mach_vm: Option<Arc<crate::metal::memory::MachVmSection>>,
 }
 
 /// mac: live `MetalPhysicalHeap`s, (count, bytes), for the frame summary: a
@@ -879,6 +900,7 @@ impl MetalPhysicalHeap {
             return None;
         }
         let buf = crate::metal::metal()?.new_buffer(len)?;
+        crate::metal::memory::alias_pool_census_register_buffer(buf.handle, len);
         METAL_PHYSICAL_LIVE[0].fetch_add(1, Ordering::Relaxed);
         METAL_PHYSICAL_LIVE[1].fetch_add(len as u64, Ordering::Relaxed);
         METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((buf.cpu, len));
@@ -887,6 +909,7 @@ impl MetalPhysicalHeap {
             gpu: buf.gpu,
             address: buf.cpu,
             len,
+            mach_vm: None,
         })
     }
 
@@ -901,6 +924,7 @@ impl MetalPhysicalHeap {
         }
         let buf = crate::metal::metal()?.new_buffer_deferred(len)?;
         crate::metal::memory::section_lazy(buf.handle, len);
+        crate::metal::memory::alias_pool_census_register_buffer(buf.handle, len);
         METAL_PHYSICAL_LIVE[0].fetch_add(1, Ordering::Relaxed);
         METAL_PHYSICAL_LIVE[1].fetch_add(len as u64, Ordering::Relaxed);
         METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((buf.cpu, len));
@@ -909,7 +933,93 @@ impl MetalPhysicalHeap {
             gpu: buf.gpu,
             address: buf.cpu,
             len,
+            mach_vm: None,
         })
+    }
+
+    /// mac (`WINMAC_METAL_ALIAS_MACH_VM=1`): backs the alias pool with a
+    /// single-VM-object anonymous `VirtualAlloc` region (materialized by a
+    /// 1-byte zero write at offset 0 and verified via `wrap_probe_single_vm`)
+    /// with on-demand `slice_bytes` `MTLBuffer` slices. Falls back cleanly to
+    /// [`MetalPhysicalHeap::new`] if the single-VM probe fails.
+    pub fn new_mach_vm(len: usize, slice_bytes: usize) -> Option<Self> {
+        if let Some(h) = Self::try_new_mach_vm(len, slice_bytes) {
+            return Some(h);
+        }
+        tracing::warn!(
+            len_mib = len >> 20,
+            slice_mib = slice_bytes >> 20,
+            "WINMAC_METAL_ALIAS_MACH_VM: single-VM probe failed; falling back to eager MetalPhysicalHeap::new"
+        );
+        Self::new(len)
+    }
+
+    /// Strict variant of [`MetalPhysicalHeap::new_mach_vm`] without fallback
+    /// (used by tests to verify single-VM-object creation directly).
+    pub(crate) fn try_new_mach_vm(len: usize, slice_bytes: usize) -> Option<Self> {
+        if len == 0
+            || !len.is_multiple_of(PAGE)
+            || slice_bytes == 0
+            || !slice_bytes.is_multiple_of(PAGE)
+        {
+            return None;
+        }
+        let m = crate::metal::metal()?;
+        // SAFETY: fresh anonymous committed RW backing owned by `MachVmSection`.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if base.is_null() {
+            return None;
+        }
+        // Replace the fresh anonymous region with one single named Mach VM
+        // object (`mach_make_memory_entry_64` + `mach_vm_map`) and verify it
+        // via `probe_single_vm_object` inside the bridge (`ok == 5`). XNU
+        // splits plain anonymous `mmap`/`VirtualAlloc` into 128 MiB entries.
+        if !m.wrap_ensure_single_vm(base.cast::<u8>(), len) {
+            // SAFETY: unused allocation released before returning `None`.
+            unsafe { VirtualFree(base, 0, MEM_RELEASE) };
+            return None;
+        }
+        let section = Arc::new(crate::metal::memory::MachVmSection::new(base as usize, len, slice_bytes));
+        crate::metal::memory::alias_pool_census_register_mach_vm(&section);
+        METAL_PHYSICAL_LIVE[0].fetch_add(1, Ordering::Relaxed);
+        METAL_PHYSICAL_LIVE[1].fetch_add(len as u64, Ordering::Relaxed);
+        METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((base as usize, len));
+        Some(Self {
+            handle: 0,
+            gpu: 0,
+            address: base as usize,
+            len,
+            mach_vm: Some(section),
+        })
+    }
+
+    /// True if this physical section uses the lazy Mach-VM backing.
+    pub fn is_mach_vm(&self) -> bool {
+        self.mach_vm.is_some()
+    }
+
+    /// Returns the shared [`crate::metal::memory::MachVmSection`] if backed by Mach-VM.
+    #[cfg(test)]
+    pub(crate) fn mach_vm(&self) -> Option<&Arc<crate::metal::memory::MachVmSection>> {
+        self.mach_vm.as_ref()
+    }
+
+    /// Records `[at, at + len)` mapped at byte `offset` in this Metal section
+    /// (dispatching cleanly for both eager/lazy `MTLBuffer` and `Mach-VM` backings).
+    pub fn register_mapped(&self, at: usize, len: usize, offset: usize, section_id: usize, index: usize) {
+        if let Some(mv) = &self.mach_vm {
+            crate::physical_runs::mapped_metal_mach_vm(at, len, mv.clone(), offset, section_id, index);
+        } else {
+            crate::physical_runs::mapped_metal(
+                at,
+                len,
+                self.handle,
+                offset,
+                self.gpu + offset as u64,
+                section_id,
+                index,
+            );
+        }
     }
 
     /// The CPU view, valid for the lifetime of this heap.
@@ -968,8 +1078,12 @@ impl Drop for MetalPhysicalHeap {
         METAL_PHYSICAL_LIVE[0].fetch_sub(1, Ordering::Relaxed);
         METAL_PHYSICAL_LIVE[1].fetch_sub(self.len as u64, Ordering::Relaxed);
         METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(at, _)| at != self.address);
-        crate::metal::memory::section_gone(self.handle);
-        crate::metal::memory::bury(self.handle);
+        if let Some(mv) = self.mach_vm.take() {
+            mv.retire();
+        } else {
+            crate::metal::memory::section_gone(self.handle);
+            crate::metal::memory::bury(self.handle);
+        }
     }
 }
 
@@ -1091,6 +1205,11 @@ fn alias_locked(base: usize, len: usize, preserve_contents: bool) -> bool {
         return false;
     };
     note_mid_page(gpu_mem, base, len);
+    // If `WINMAC_METAL_LAZY_MAT=1` deferred `MTLBuffer` creation on any overlapping
+    // 32 MiB `LAZY_STEP` from `xmem::title_memory_committed`, materialize it as a
+    // deferred unresident `MTLBuffer` now while `[base, base + len)` is still
+    // homogeneous anonymous VM before `mach_vm_remap` installs `IOGPU` sub-pages.
+    crate::metal::memory::pre_remap_materialize(base, len);
     // SAFETY: `base` and `gpu_mem` are `len`-byte owned mappings.
     unsafe {
         if preserve_contents {

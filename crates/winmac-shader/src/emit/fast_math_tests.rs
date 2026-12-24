@@ -300,6 +300,45 @@ fn lowered(body: &[u32], mac: Mac) -> lower::Lowered {
     .expect("lowers")
 }
 
+#[test]
+fn m5_uint_changes_only_the_unsigned_conversion_in_the_probe() {
+    use super::{Options, clean, shader::CleanScope};
+    let mac = Mac {
+        m5_exact: true,
+        fast_math: true,
+        fast_flush: true,
+        norm_split: true,
+        f16_rne: true,
+        ..Mac::default()
+    };
+    let emit = |body: &[u32], shader_clean| {
+        let o = Options {
+            shader_clean,
+            m5_exact: mac.m5_exact,
+            fast_math: mac.fast_math,
+            fast_flush: mac.fast_flush,
+            norm_split: mac.norm_split,
+            f16_rne: mac.f16_rne,
+            ..Options::default()
+        };
+        let _base = CleanScope::new(shader_clean);
+        let _unsigned = CleanScope::m5_unsigned(&o, HwStage::Cs, true);
+        lowered(body, mac)
+    };
+    let unsigned = [0x7E00_0D01u32];
+    let signed = [0x7E00_0B01u32];
+    for (body, name) in [(unsigned, "v_cvt_f32_u32 v0, v1"), (signed, "v_cvt_f32_i32 v0, v1")] {
+        let code: Vec<u8> = [body[0], S_ENDPGM].iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(gfx10::decode(&code).unwrap()[0].text(true), name);
+    }
+    let a = emit(&unsigned, clean::M5_EXACT);
+    let b = emit(&unsigned, clean::M5_UINT);
+    assert_ne!(a.dxil, b.dxil);
+    assert!(b.shape.instructions < a.shape.instructions);
+    assert_eq!(emit(&signed, clean::M5_EXACT).dxil, emit(&signed, clean::M5_UINT).dxil);
+    assert_eq!(a.dxil, emit(&unsigned, clean::M5_UINT | (1 << 30)).dxil);
+}
+
 fn fast() -> Mac {
     Mac { fast_math: true, ..Mac::default() }
 }
@@ -437,4 +476,61 @@ fn values_known_flushed_are_not_flushed_again() {
     // Nothing known: the translation without the switch.
     let body = [vop2(V_MAX_F32, 0, vg(2), 1)];
     assert_eq!(lowered(&body, flush()).dxil, lowered(&body, Mac::default()).dxil);
+}
+
+#[test]
+fn m5_preserves_the_sign_of_flushed_extrema_and_legacy_zero() {
+    let values = edges();
+    for host in HOSTS {
+        for &a in &values {
+            for &b in &values {
+                let both = (a | b) & EXP == 0;
+                let any = (a & EXP == 0) || (b & EXP == 0);
+                let product = if any { 0 } else { host.mul(a, b) };
+                assert_eq!(product, legacy_mul(host, a, b));
+                for max in [false, true] {
+                    let signed = if max { a & b } else { a | b };
+                    let got = ftz(if both {
+                        signed
+                    } else {
+                        host.max_min(max, a, b)
+                    });
+                    let want = if both {
+                        signed & SIGN
+                    } else {
+                        host.max_min(max, ftz(a), ftz(b))
+                    };
+                    assert_eq!(got, want, "max={max}, {a:#x}, {b:#x}");
+                }
+            }
+        }
+    }
+}
+
+/// `WINMAC_M5_FLOAT_OPT` mode 2 (`no-fmin`) simplifies nonzero-constant
+/// `legacy_mul` without emitting dynamic `FMin`, while mode 3 (`fmin`) only
+/// emits `FMin` for non-constant pairs (not nonzero constants).
+#[test]
+fn m5_float_opt_modes_separate_const_and_fmin_paths() {
+    let mac = |mode| Mac {
+        m5_exact: true,
+        fast_math: true,
+        fast_flush: true,
+        m5_float_opt: mode,
+        ..Mac::default()
+    };
+    let const_mul = [vop2(V_MUL_LEGACY_F32, 0, HALF, 1)];
+    let dyn_mul = [vop2(V_MUL_LEGACY_F32, 0, vg(2), 1)];
+
+    let c0 = lowered(&const_mul, mac(0));
+    let c2 = lowered(&const_mul, mac(2));
+    let c3 = lowered(&const_mul, mac(3));
+    assert!(c2.shape.instructions < c0.shape.instructions);
+    assert_eq!(c3.dxil, c0.dxil, "mode 3 must not emit FMin on a known nonzero constant");
+
+    let d0 = lowered(&dyn_mul, mac(0));
+    let d2 = lowered(&dyn_mul, mac(2));
+    let d3 = lowered(&dyn_mul, mac(3));
+    assert_eq!(d2.dxil, d0.dxil, "mode 2 must not emit FMin on a dynamic pair");
+    assert_ne!(d3.dxil, d0.dxil, "mode 3 emits FMin on a dynamic pair");
 }

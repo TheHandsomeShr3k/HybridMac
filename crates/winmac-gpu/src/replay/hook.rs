@@ -239,6 +239,7 @@ pub(super) fn count(class: usize, slot: usize) -> u64 {
 /// A method the recorder does not know how to record: counts the call in
 /// [`COUNTS`] and goes on to the object's own. Any arguments pass as they
 /// are: only the scratch register `rax` is used.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 unsafe extern "system" fn noted<const AT: usize>() {
     core::arch::naked_asm!(
@@ -254,8 +255,41 @@ unsafe extern "system" fn noted<const AT: usize>() {
 }
 
 /// [`noted`] for method `SLOT` of a class, `AT` being `class * SLOTS + slot`.
+#[cfg(target_arch = "x86_64")]
 pub(super) fn noted_entry<const AT: usize>() -> usize {
     noted::<AT> as *const () as usize
+}
+
+/// ARM64EC: `noted` as x86-64 code written into memory of its own (one page for all; such code passes any
+/// arguments on without knowing them, ARM64 code cannot).
+#[cfg(target_arch = "arm64ec")]
+pub(super) fn noted_entry<const AT: usize>() -> usize {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+    const EACH: usize = 48;
+    static CODE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        let len = CLASSES * SLOTS * EACH;
+        // SAFETY: a fresh allocation of ours, filled and then made executable.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            assert!(!at.is_null(), "no memory for the recorder's call counters");
+            for (i, count) in COUNTS.iter().enumerate() {
+                let mut code = Vec::with_capacity(EACH);
+                code.extend([0x48, 0xB8]); // mov rax, count
+                code.extend((count as *const AtomicU64 as u64).to_le_bytes());
+                code.extend([0xF0, 0x48, 0xFF, 0x00]); // lock inc qword [rax]
+                code.extend([0x48, 0x8B, 0x01]); // mov rax, [rcx]
+                code.extend([0x48, 0x8B, 0x80]); // mov rax, [rax - TO_ORIG]
+                code.extend((-(TO_ORIG as i32)).to_le_bytes());
+                code.extend([0xFF, 0xA0]); // jmp [rax + slot * 8]
+                code.extend(((i % SLOTS * 8) as i32).to_le_bytes());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), at.add(i * EACH), code.len());
+            }
+            let mut was = 0;
+            VirtualProtect(at.cast(), len, PAGE_EXECUTE_READ, &mut was);
+            at as usize
+        }
+    });
+    *CODE + AT * EACH
 }
 
 /// The slot of a method in its table.

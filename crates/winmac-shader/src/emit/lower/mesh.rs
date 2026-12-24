@@ -2,7 +2,7 @@
 
 use super::{Attr, Bin, HashMap, Lower, SigElement, V, Why, pred};
 use crate::emit::mesh_size;
-use crate::emit::shader::Mesh;
+use crate::emit::shader::{Mesh, Shader};
 
 /// Semantic key `(UPPERCASE_NAME, index)` -> 4-bit absolute channel mask of
 /// arbitrary (`kind == 0`) inputs read by the paired pixel shader.
@@ -11,7 +11,7 @@ pub(crate) type KeptOutputs = HashMap<(String, u32), u8>;
 /// Keeps only arbitrary (`kind == 0`) signature elements whose semantic has at
 /// least one channel read in `keep`, trimming unread leading and trailing
 /// channels. System values (`kind != 0`) stay untouched.
-pub(super) fn prune_signature(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
+pub(crate) fn prune_signature(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
     elements.retain_mut(|e| {
         if e.kind != 0 {
             return true;
@@ -253,7 +253,7 @@ pub(super) fn renumber_rows(elements: &mut [SigElement], keep: &KeptOutputs) {
 /// so the mesh and the pixel shader of a pair declare the same thing whatever
 /// either leaves out. Exports and reads find their channel by row and
 /// column as before.
-pub(super) fn merge_rows(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
+pub(crate) fn merge_rows(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
     let mut done = std::collections::BTreeSet::new();
     let mut at = 0;
     while at < elements.len() {
@@ -753,6 +753,16 @@ fn fitted_order(start: u32, slots: &[Option<Vec<u8>>], free: &[Vec<u8>]) -> Vec<
     order
 }
 
+/// Each lane initializes one primitive and can replace only that primitive.
+/// Keep the declared maxima for the signature, but do not ask the rasterizer
+/// to draw indices no lane could have written.
+fn set_mesh_counts(s: &mut Shader, mesh: Mesh, threads: u32) -> V {
+    let v = s.m.i32(mesh.max_vertices);
+    let p = s.m.i32(mesh.max_primitives.min(threads));
+    s.op(s.entry, "setMeshOutputCounts", Attr::NoUnwind, s.t.void, 168, &[v, p]);
+    p
+}
+
 impl Lower<'_> {
     /// Pixel: the discard that stands in for the clipper where the pair's
     /// clip distances are an ordinary element ([`soften_clip`]): first
@@ -794,11 +804,8 @@ impl Lower<'_> {
     /// Mesh: the counts and the primitives no lane exports. The console's
     /// counts come from one lane's allocation request, which DXIL cannot
     /// express (one call, dominating every output write).
-    // shortcut: the counts are the declared maxima and each lane first culls
-    // its primitive (all indices 0, zero area), so primitives past the
-    // program's count are culled and vertices past it unused; this costs
-    // the host the unused vertex and primitive slots. Pass the program's own
-    // counts if that shows in frame time.
+    // Each lane first culls its primitive (all indices 0, zero area)
+    // so a lane that never exports a primitive leaves nothing visible.
     pub(super) fn mesh_prologue(&mut self, mesh: Mesh) -> Result<(), Why> {
         let threads = self.s.threads.expect("mesh")[0];
         if mesh.topology != 2 {
@@ -807,14 +814,9 @@ impl Lower<'_> {
         if threads > 128 || mesh.max_vertices > 256 || mesh.max_primitives > 256 {
             return Err("a mesh shader beyond the host's limits");
         }
-        let e = self.s.entry;
         let void = self.s.t.void;
-        let (v, p) = (
-            self.s.m.i32(mesh.max_vertices),
-            self.s.m.i32(mesh.max_primitives),
-        );
-        self.s
-            .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        let e = self.s.entry;
+        let p = set_mesh_counts(&mut self.s, mesh, threads);
         let flat = self.mesh_thread();
         let guard = (threads > mesh.max_primitives).then(|| self.s.m.cmp(e, pred::IULT, flat, p));
         let at = self.begin_guarded(guard);
@@ -854,6 +856,20 @@ impl Lower<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_counts_only_include_primitives_a_lane_can_initialize() {
+        use crate::emit::bitcode::Term;
+        for (threads, max_primitives, expected) in [(32, 128, 32), (32, 32, 32), (32, 17, 17)] {
+            let mut s = Shader::new(false);
+            let mesh = Mesh { max_vertices: 128, max_primitives, topology: 2 };
+            set_mesh_counts(&mut s, mesh, threads);
+            s.m.terminate(s.entry, Term::Ret);
+            let op = "dx.op.setMeshOutputCounts";
+            assert_eq!(s.m.constant_call_args_i64(op, 1), [Some(128)]);
+            assert_eq!(s.m.constant_call_args_i64(op, 2), [Some(expected)]);
+        }
+    }
 
     fn element(name: &str, index: u32, kind: u8, comp: u8, row: u32, col: u8, cols: u8) -> SigElement {
         SigElement {

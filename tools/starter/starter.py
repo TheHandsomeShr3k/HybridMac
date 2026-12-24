@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""WinMac Hybrid from the Terminal. The app (tools/starter/app) calls exactly this file, so both can do the same.
+Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra packages.
+
+  starter.py show                      this Mac, your settings, what works here and what is untested
+  starter.py check   [options]         check everything and show what would be started. Starts nothing
+  starter.py start   [options]         start the game
+  starter.py game    [PATH TO .exe]    show or choose your copy of the game
+  starter.py shaders status|all|warm   shaders for exactly this graphics chip: progress, prepare all, only prewarm
+  starter.py saves   list|original|restore ID
+  starter.py logs    list|show|pack|note|upload|delete
+  starter.py update  status|check|install|switch|back|original
+  starter.py env --json                only the switches of the game (for tools/shader-werkstatt)
+
+Without options the last settings count. --profile NAME takes one of the profiles in profiles.json."""
+import argparse
+import json
+import os
+import signal
+import subprocess as sp
+import sys
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+sys.path.insert(0, str(HIER))
+from kern import optionen as o, profile, spiel, umgebung     # noqa: E402
+from kern.lage import Lage                                    # noqa: E402
+from kern.orte import PRIVAT, Orte                            # noqa: E402
+
+UPDATE = HIER.parent/'update/update.py'
+
+
+def sagen(*text):
+    print(*text, flush=True)
+
+
+def json_zeile(wert):
+    sagen(json.dumps(wert, ensure_ascii=False, separators=(',', ':')))
+
+
+def auswahl_lesen(lage):
+    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt."""
+    try:
+        return o.fertig(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return profile.anwenden(profile.empfehlung(lage.geraet)[0], o.STANDARD)
+
+
+def auswahl_merken(orte, wunsch):
+    orte.ordner.mkdir(parents=True, exist_ok=True)
+    tmp = orte.ordner/('auswahl.json.%d' % os.getpid())
+    tmp.write_text(json.dumps(wunsch, ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(tmp, orte.ordner/'auswahl.json')
+
+
+def wuenschen(args, lage, grund=None):
+    """(Wunsch, Wahl, Sätze). Der Wunsch wird gemerkt, die Wahl ist der Wunsch ohne das, was hier gerade nicht geht.
+    Was jemand ausdrücklich verlangt und was nicht geht, ist ein Fehler und wird nicht still geändert."""
+    wunsch = dict(grund or auswahl_lesen(lage))
+    if args.profile:
+        wunsch = profile.anwenden(args.profile, wunsch)
+    klar = {n: getattr(args, n) for n in o.NACH_ID if getattr(args, n, None) is not None}
+    for name, wert in klar.items():
+        wunsch[name] = o.wert_lesen(name, wert)
+    wahl, saetze = o.angepasst(wunsch, lage)
+    streit = [o.sperre(n, wunsch[n], dict(wahl, **{n: wunsch[n]}), lage) or 'It does not fit the other settings.'
+              for n in klar if wahl[n] != wunsch[n]]
+    if streit:
+        raise ValueError(' '.join(dict.fromkeys(streit)))
+    return wunsch, wahl, saetze
+
+
+def kopf(lage, wunsch, wahl):
+    from kern import fenster
+    sagen(lage.zeile())
+    if wahl['version'] == 'original':
+        sagen('Original WinMac, it uses its own settings')
+    else:
+        sagen('Profile %s%s · %s' % (profile.name(profile.profil_von(wunsch)), '' if all(wunsch[n] == wahl[n] for n in o.IM_PROFIL) else
+                                     ' (not everything in it works here, see below)', fenster.groessentext(wahl)))
+
+
+def tabelle(wahl, lage):
+    for x in (x for x in o.OPTIONEN if o.gilt(x.id, wahl)):
+        wort = o.marke(x.id, wahl[x.id], wahl, lage)
+        grau = ['%s: %s' % (w.name, g) for w in x.werte for g in [o.sperre(x.id, w.id, wahl, lage)] if g and w.id != wahl[x.id]]
+        sagen('  %-20s %-24s %s' % (x.titel, o.zeigen(x.id, wahl[x.id]), wort))
+        for g in grau:
+            sagen('  %-20s   not here · %s' % ('', g))
+    sagen('  %-20s %-24s' % ('Hang protection', 'not in Original' if wahl['version'] == 'original' else 'always on'))
+
+
+def zeigen(args):
+    lage = Lage.lesen(args.pfade, frisch=True)
+    wunsch, wahl, saetze = wuenschen(args, lage)
+    kopf(lage, wunsch, wahl)
+    sagen(profile.empfehlung(lage.geraet)[1]+'\n')
+    tabelle(wahl, lage)
+    for satz in saetze+[x for x in [lage.ungeprueft(), lage.start_fehlt(wahl)] if x]:
+        sagen('\n'+satz)
+    return 0
+
+
+def pruefen(args):
+    """Alles, was vor einem Start geprüft wird, ohne zu starten und ohne etwas anzulegen."""
+    from kern import lauf, original
+    lage = Lage.lesen(args.pfade, frisch=True)
+    wunsch, wahl, saetze = wuenschen(args, lage)
+    lauf.stille()
+    fehlt = lage.start_fehlt(wahl)
+    if wahl['version'] == 'original':
+        e, angaben, befehl = ({}, {}, []) if fehlt else (original.umgebung(lage.orte, wahl), {}, original.befehl(lage.orte))
+    else:
+        e, angaben = umgebung.bauen(wahl, lage, lage.orte.laeufe/'SESSION')
+        befehl = [] if fehlt else umgebung.befehl(wahl, lage.orte, angaben['konsole'])
+    if not fehlt:
+        lauf.vorbedingungen(lage, wahl)
+    if args.json:
+        json_zeile(dict(choice=wahl, notes=saetze, details=angaben, env=e, missing=fehlt, command=befehl))
+        return 1 if fehlt else 0
+    kopf(lage, wunsch, wahl)
+    if lage.orte.privat:
+        sagen('Private folder found: '+', '.join(PRIVAT[f] for f in lage.orte.privat))
+    sagen()
+    tabelle(wahl, lage)
+    for satz in saetze+(umgebung.unterschiede(lage, angaben) if angaben else []):
+        sagen('\n'+satz)
+    if args.env:
+        sagen()
+        for k in sorted(e):
+            sagen('%s=%s' % (k, e[k] if len(e[k]) < 160 else e[k][:120]+' … (%d characters)' % len(e[k])))
+    if fehlt:
+        sagen('\nThe game cannot start like this yet. '+fehlt)
+        return 1
+    sagen('\nCommand:\n  '+' '.join(befehl))
+    sagen('\nAll good. Nothing was started.')
+    return 0
+
+
+def starten(args):
+    from kern import lauf
+    lage = Lage.lesen(args.pfade, frisch=True)
+    wunsch, wahl, saetze = wuenschen(args, lage)
+    auswahl_merken(lage.orte, wunsch)
+    return lauf.starten(lage, wahl, saetze, melden=args.for_app)
+
+
+def umgebung_zeigen(args):
+    """Für andere Werkzeuge: genau die Schalter, mit denen das Spiel hier startet. Grundlage ist das Profil "Standard", nicht die
+    letzte Wahl, damit das Ergebnis immer gleich ist. Was dieser Mac nicht kann, ist schon heraus: Dafür soll die Werkstatt
+    auch keine Shader vorbereiten."""
+    lage = Lage.lesen(args.pfade)
+    e = umgebung.bauen(wuenschen(args, lage, grund=o.STANDARD)[1], lage)[0]
+    if args.json:
+        json_zeile(e)
+    else:
+        for k in sorted(e):
+            sagen('%s=%s' % (k, e[k]))
+    return 0
+
+
+def lage_zeigen(args):
+    """Alles, was die App auf einen Blick braucht, als eine JSON-Zeile."""
+    from kern import fenster
+    sys.path.insert(0, str(UPDATE.parent))
+    import update
+    lage = Lage.lesen(args.pfade)
+    wunsch = auswahl_lesen(lage)
+    if args.choice:
+        wunsch = o.fertig(json.loads(args.choice), wunsch)
+    if args.profile:
+        wunsch = profile.anwenden(args.profile, wunsch)
+    if args.save and (args.choice or args.profile):
+        auswahl_merken(lage.orte, wunsch)
+    json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte)))
+    return 0
+
+
+def eingerichtet(args):
+    """Rückgabe 0, wenn dieser Mac eingerichtet ist. Danach fragt Start.command."""
+    return 0 if Orte.lesen(args.pfade).da else 1
+
+
+def spiel_waehlen(args):
+    orte = Orte.lesen(args.pfade)
+    if args.path:
+        spiel.merken(orte.ordner/'pfade.json', args.path)
+        orte = Orte.lesen(args.pfade)
+    grund = spiel.pruefen(orte.spiel_exe)
+    if args.json:
+        json_zeile(dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name))
+    else:
+        sagen(grund or 'Your copy of the game: %s. Everything needed is there.' % orte.spiel_exe)
+    return 1 if grund else 0
+
+
+def shader(args):
+    from kern import werkstatt
+    orte = Orte.lesen(args.pfade)
+    if args.what == 'status':
+        z = werkstatt.stand(orte)
+        if args.json:
+            json_zeile(z)
+        else:
+            sagen(z['text'] or '%d of %d ready for this graphics chip' % (z['ready'], z['total']))
+        return 0 if z['ok'] else 1
+    return werkstatt.aufrufen(orte, args.what, args.json)
+
+
+def staende(args):
+    from kern import fenster, lauf
+    from kern.staende import Staende
+    orte = Orte.lesen(args.pfade)
+    grund = spiel.pruefen(orte.spiel_exe)
+    if grund:
+        raise ValueError(grund)
+    s = Staende(orte)
+    if args.what == 'list':
+        satz = s.satz()
+    else:
+        with lauf.allein(orte):
+            satz = s.zuruecksetzen() if args.what == 'original' else s.holen(args.id or '')
+    if args.json:
+        json_zeile(fenster.spielstaende(orte))
+    else:
+        sagen(satz)
+        for n in s.liste():
+            sagen('  %s   %s' % (n, fenster.zeit(n)))
+    return 0
+
+
+def logs(args):
+    from kern import protokoll
+    orte = Orte.lesen(args.pfade)
+    alle = protokoll.alle(orte)
+    if args.what == 'can-upload':
+        repo, grund = protokoll.eigenes_repo()
+        json_zeile(dict(ok=bool(repo), repo=repo, reason=grund))
+        return 0 if repo else 1
+    if args.what == 'list':
+        z = [protokoll.angaben(p) for p in alle]
+        if args.json:
+            json_zeile(z)
+        else:
+            for x in z:
+                sagen('%s   %5.1f MB   %s   %s' % (x['name'], x['bytes']/1e6, '%.1f FPS' % x['fps'] if x['fps'] else x['ended'], x['note']))
+            sagen('%d logs, %.1f MB' % (len(z), sum(x['bytes'] for x in z)/1e6))
+        return 0
+    if args.what == 'delete':
+        if not args.yes and (not sys.stdin.isatty() or input('Delete %d logs for good? [y/N] ' % len(alle)).strip().lower() not in ('y', 'yes')):
+            raise ValueError('Nothing was deleted. Say --yes to delete all logs for good.')
+        n = protokoll.loeschen(orte)
+        json_zeile(dict(ok=True, bytes=n)) if args.json else sagen('%.1f MB deleted.' % (n/1e6))
+        return 0
+    if args.what == 'pack':
+        offen = [r for r in protokoll.unsere_laeufe(orte) if (r/'fertig').exists() and (not args.path or str(r) == args.path)]
+        if not offen:
+            raise ValueError('There is no session left whose log could be saved.')
+        z = protokoll.packen(offen[0], orte, args.text or '')
+        from kern.lauf import wegwerfen
+        wegwerfen(orte, offen[0])
+    else:
+        # Nur Dateien aus dem eigenen Ordner, gleich wie der Pfad geschrieben ist
+        p = next((x for x in alle if not args.path or x.name == Path(args.path).name), None)
+        if p is None:
+            raise ValueError('There is no such session log.')
+        if args.what == 'upload':
+            satz = protokoll.hochladen(p, orte)
+            json_zeile(dict(ok=True, text=satz)) if args.json else sagen(satz)
+            return 0
+        z = protokoll.notiz_dazu(p, orte, args.text or '') if args.what == 'note' else protokoll.angaben(p)
+    if args.json:
+        json_zeile(z)
+    else:
+        sagen(z['summary']+'\n'+'\n'.join('  %-16s %9d bytes' % (d['name'], d['bytes']) for d in z['files'])+'\n\n'+z['path'])
+    return 0
+
+
+def aktualisieren(args):
+    os.execv(sys.executable, [sys.executable, '-I', '-B', str(UPDATE), *(['--pfade', args.pfade] if args.pfade else []), *(args.rest or ['status'])])
+
+
+def parser():
+    p = argparse.ArgumentParser(prog='starter.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--pfade', metavar='FILE', help='another pfade.json (otherwise ~/Library/Application Support/WinMac-Hybrid)')
+    u = p.add_subparsers(dest='tun', metavar='COMMAND')
+    wahl = argparse.ArgumentParser(add_help=False)
+    wahl.add_argument('--profile', choices=list(profile.PROFILE), help='; '.join('%s = %s' % (k, v['name']) for k, v in profile.PROFILE.items()))
+    for x in o.OPTIONEN:
+        art = '|'.join([w.id for w in x.werte]+(['%g to %g' % (x.regler.von, x.regler.bis)] if x.regler else []))
+        wahl.add_argument('--'+x.id.replace('_', '-'), dest=x.id, metavar='VALUE', help='%s: %s' % (x.titel, art.replace('%', '%%')))
+    for name, tun, hilfe, zweit in (('show', zeigen, 'this Mac and your settings', []), ('check', pruefen, 'check, start nothing', []),
+                                    ('start', starten, 'start the game', []), ('env', umgebung_zeigen, 'only print the switches', ['umgebung'])):
+        q = u.add_parser(name, parents=[wahl], help=hilfe, description=hilfe, aliases=zweit)
+        q.set_defaults(los=tun)
+        if name in ('check', 'env'):
+            q.add_argument('--json', action='store_true', help='as one line of JSON')
+        if name == 'check':
+            q.add_argument('--env', action='store_true', help='show all switches too')
+        if name == 'env':
+            q.add_argument('--fitted', action='store_true', help=argparse.SUPPRESS)      # gilt inzwischen immer
+        if name == 'start':
+            q.add_argument('--for-app', action='store_true', help=argparse.SUPPRESS)
+    u.add_parser('ready').set_defaults(los=eingerichtet)
+    q = u.add_parser('state')         # ohne Hilfetext: nur für die App, steht nicht in der Liste
+    q.add_argument('--json', action='store_true')
+    q.add_argument('--choice', metavar='JSON')
+    q.add_argument('--profile', choices=list(profile.PROFILE))
+    q.add_argument('--save', action='store_true')
+    q.set_defaults(los=lage_zeigen)
+    q = u.add_parser('game', help='show or choose your copy of the game')
+    q.add_argument('path', nargs='?')
+    q.set_defaults(los=spiel_waehlen)
+    q = u.add_parser('shaders', help='shaders for this graphics chip')
+    q.add_argument('what', choices=('status', 'all', 'warm'))
+    q.set_defaults(los=shader)
+    q = u.add_parser('saves', help='which save the next start uses')
+    q.add_argument('what', choices=('list', 'original', 'restore'), nargs='?', default='list')
+    q.add_argument('id', nargs='?')
+    q.set_defaults(los=staende)
+    q = u.add_parser('logs', help='session logs')
+    q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
+    q.add_argument('path', nargs='?', help='which log, otherwise the newest')
+    q.add_argument('--text', help='what happened (for note and pack)')
+    q.add_argument('--yes', action='store_true')
+    q.set_defaults(los=logs)
+    for name in ('game', 'shaders', 'saves', 'logs'):
+        u.choices[name].add_argument('--json', action='store_true', help='as one line of JSON')
+    q = u.add_parser('update', help='updates of this repo and of the original')
+    q.add_argument('rest', nargs=argparse.REMAINDER)
+    q.set_defaults(los=aktualisieren)
+    return p
+
+
+def main(argv):
+    p = parser()
+    args = p.parse_args(argv)
+    if not args.tun:
+        args = p.parse_args([*argv, 'show'])
+    return args.los(args)
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError) as fehler:
+        from kern.wache import klartext
+        if '--json' in sys.argv or '--for-app' in sys.argv:
+            json_zeile(dict(art='error', ok=False, text=klartext(fehler), reason=klartext(fehler)))
+        else:
+            print('\n'+klartext(fehler), file=sys.stderr, flush=True)
+        sys.exit(1)

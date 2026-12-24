@@ -1,0 +1,113 @@
+# Shader workshop
+
+A Windows game brings its shaders in a form no Mac can run. The workshop turns the shaders of **your own copy of the game** into
+programs for **the graphics chip of this Mac**, improves them and prepares the pipelines, so the game does not have to do it while you
+play. In the starter it is the card **Shaders**; in a terminal:
+
+```sh
+/usr/bin/python3 tools/shader-werkstatt/werkstatt.py trial     # a small sample first: does it work here?
+/usr/bin/python3 tools/shader-werkstatt/werkstatt.py all       # everything
+/usr/bin/python3 tools/shader-werkstatt/werkstatt.py status
+```
+
+This repository contains only the tools. It contains no shader, no list of shaders and nothing taken from a game, and it must stay that
+way: the workshop refuses to write into a Git folder, needs no network, and nothing it makes is meant to be passed on. Another Mac makes
+its own.
+
+## What happens
+
+| Step | What it does | Can be stopped |
+|---|---|---|
+| Reading the shader pack | lists the pipelines the pack in the chosen game folder describes; the folder is only read | yes |
+| Translating shaders | our translator turns every program into DXIL | after every program |
+| Converting for this graphics chip | Apple's Metal Shader Converter, from your own Game Porting Toolkit, turns them into Metal code | after 4,096 pipelines |
+| Improving shaders | our optimizers rewrite the Metal code so that it computes the same with less work; LLVM checks every file, and a file that fails any check keeps its original | after 200 files |
+| Preparing pipelines | Metal compiles every pipeline for exactly this chip and macOS and writes an archive | after 2,048 pipelines |
+| Checking | loads every pipeline again; each one must come from the archive | yes |
+| Finishing | puts the finished store in place in one move; until then the previous one stays | |
+
+Ctrl+C stops at any time. The next call goes on where it stopped; only the block it was working on is done again. A finished step runs again
+only if something it depends on changed: the game's pack, our translator, Apple's converter, the optimizers, macOS or the chip.
+After a macOS update only the last three steps are needed.
+A new version of WinMac Hybrid reads the list of pipelines again, about 15 seconds, and makes only what is new in it.
+
+## How long it takes
+
+Measured on one MacBook Pro with M5 Pro (15 processor cores, 16 graphics cores, macOS 27.2.1), at low priority and with other work running
+beside it:
+
+| Step | Time |
+|---|---|
+| Reading the shader pack | 14 seconds |
+| Translating shaders | 3 min 40 s for 25,889 programs |
+| Converting for this graphics chip | about 5 minutes for 26,903 pipelines |
+| Improving shaders | 6 min 45 s for 13,040 files |
+| Preparing pipelines | 9 min 20 s for 26,890 pipelines |
+| Checking, finishing | 1 min 20 s |
+
+Together about 27 minutes. The finished store takes about 4 GB, with the intermediate files about 6 GB. No other Mac was measured.
+
+While it works, every line says how much time is left, calculated from the last 45 seconds. `status` says it after a stop, as soon as the
+steps that are left were measured once on the same Mac. A sample (`trial`) is too small for that.
+
+## Where everything is
+
+```
+~/Library/Application Support/WinMac-Hybrid/speicher/<graphics chip>/
+    Warmcache/     the finished store; the starter copies it for each session
+    werkstatt/     intermediate files and logs; `werkstatt.py tidy` deletes what is not needed any more
+    beweis.json    what was proven about the optimizers on this chip
+    tempo.json     measured speeds of this Mac
+```
+
+One folder per graphics chip: pipelines of an M5 Pro are useless on an M5 Max, so nothing is shared between them.
+
+## What the optimizers may do
+
+`optimierer/` rewrites the converted Metal code. Every rule was written once, for all programs: nothing in here knows a single shader.
+Some rules rely on how the graphics chip treats zeros, tiny numbers and values that are no number. `beweis/beweis.m` checks exactly that on
+**your** chip first, with small calculations of its own and where possible for all 4,294,967,296 numbers there are. A rule that is not proven here
+is not used here. `rezepte.json` says which steps run for which kind of program.
+
+## What the workshop cannot do
+
+- **27 programs we rewrote by hand** for our own test version are not here, because they came from reading single shaders of the game. Without
+  them the graphics chip needs 0.7 to 1 ms more per frame on an M5 Pro (calculated from small tests and the share each program has in one
+  outdoor scene; not measured in the game). A private folder can hold them ([../einrichten/README.md](../einrichten/README.md)). A later step is meant to produce such versions on your own Mac. Its place is prepared (`nativ.py`).
+- **Ray tracing** uses 64 replacement programs, and 8 more replace ordinary ones. They are not here for the same reason. Setup builds them on your Mac from the
+  source the original's author publishes ([../einrichten/README.md](../einrichten/README.md)); without them ray tracing stays off.
+- **Both settings of ray tracing** at once. It prepares for ray tracing where this Mac can do it and the replacements are there, otherwise without. No other
+  option in the starter changes a shader. If you switch ray tracing off, the game makes the programs that differ (at most 74) when it first needs them.
+- **Every pipeline** cannot be known in advance. The pack describes about 28,000. About 1,000 of them use a state this version cannot name, and the
+  game builds some pipelines that are described nowhere. Of the 6,073 pipelines noted in our own sessions, 57 % are in the list the workshop
+  prepares (compared by name). The game makes the others when it first needs them, and the starter keeps them for the next time.
+- **Settings for single programs.** In our test version more than 300 of 15,911 files had settings of their own, chosen one by one. Here one rule for all large
+  compute programs takes their place (`large_from` in `rezepte.json`). Judged by Apple's compiled code it reaches about three quarters of the same gain; the
+  rest is worth about 0.1 ms per frame on an M5 Pro (calculated, not measured).
+- **What it brings** in the game was measured once, on an M5 Pro: the careful recipe saved 1.1 to 1.3 ms of graphics time per frame. The newer recipe
+  should save about 0.3 ms more, which is calculated and not proven in the game. On any other chip nothing was measured.
+
+## For other programs
+
+With `--json` every line is one object: `{"v":1, "art":..., "text":...}`.
+
+| `art` | meaning | more fields |
+|---|---|---|
+| `progress` | at most twice a second | `schritt`, `name`, `fertig`, `gesamt`, `rest_s` (seconds or null) |
+| `note` | something worth reading | `schritt` |
+| `done` | finished | `sekunden` |
+| `paused` | stopped by the user, can continue | |
+| `error` | the reason in one sentence | |
+
+`status --json` prints one object: `gpu`, `laeuft`, `bereit`, `fertig`, `gesamt`, `text`, `ordner`, `schritte`, and `rest_s` once the speeds are known.
+Exit codes: 0 finished, 1 error, 3 stopped. The workshop holds `werkstatt/sperre` and the starter's `starter.lock`, so it never runs next to the game.
+
+## Files
+
+| | |
+|---|---|
+| `werkstatt.py` | the steps, status, stopping and continuing |
+| `kern.py` | places, settings, and the call of our program under Wine: without a window, without network, writing only into the workshop folder |
+| `verbessern.py`, `rezepte.json`, `optimierer/` | the optimizers |
+| `beweisen.py`, `beweis/` | the checks on the graphics chip |
+| `pruefen/` | tests; they need no game, no Wine and no graphics card |

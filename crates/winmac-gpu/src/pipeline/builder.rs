@@ -69,9 +69,11 @@ pub(crate) fn created_by_builder(code: &[*const u8]) -> bool {
 fn callers() -> Vec<usize> {
     #[cfg(windows)]
     {
+        #[cfg(not(target_arch = "arm64ec"))]
         use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
         let mut frames = [std::ptr::null_mut(); 24];
         // SAFETY: room for that many frames.
+        #[cfg(not(target_arch = "arm64ec"))]
         let n = unsafe {
             RtlCaptureStackBackTrace(
                 1,
@@ -80,6 +82,8 @@ fn callers() -> Vec<usize> {
                 std::ptr::null_mut(),
             )
         };
+        #[cfg(target_arch = "arm64ec")]
+        let n = crate::profile::callers(1, &mut frames);
         frames[..usize::from(n)]
             .iter()
             .map(|&f| f as usize)

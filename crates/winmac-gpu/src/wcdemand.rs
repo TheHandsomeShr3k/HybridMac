@@ -188,6 +188,7 @@ fn install() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
+    #[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_outside"))]
     unsafe extern "system" fn outside(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
@@ -227,6 +228,15 @@ fn install() {
     // SAFETY: a handler that reads the record it is given and commits
     // memory of ours.
     ONCE.call_once(|| unsafe {
+        #[cfg(not(target_arch = "arm64ec"))]
         AddVectoredExceptionHandler(1, Some(outside));
+        #[cfg(target_arch = "arm64ec")]
+        {
+            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            unsafe extern "system" {
+                fn winmac_x64_handler_wcdemand(info: *mut EXCEPTION_POINTERS) -> i32;
+            }
+            AddVectoredExceptionHandler(1, Some(winmac_x64_handler_wcdemand));
+        }
     });
 }

@@ -171,8 +171,15 @@ impl Table {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExposeOutcome {
+    Ready,
+    Materialized { gpu: u64, len: u64 },
+    Unresolved,
+}
+
 /// A wrap the tables name.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Named {
     va: u64,
     gpu: u64,
@@ -183,16 +190,33 @@ struct Named {
     /// (`super::memory::lazy_residency`): made so when a page of it is
     /// exposed, the moment a shader can reach it by an address it computes.
     lazy: Option<Handle>,
+    /// mac (`WINMAC_METAL_LAZY_MAT=1`): deferred `MTLBuffer` backing for a
+    /// 32 MiB `LAZY_STEP` whose buffer is created only on first GPU exposure.
+    backing: Option<Arc<super::memory::LazyBacking>>,
 }
 
 impl Named {
     /// A page of this wrap is named in the page tables.
-    fn expose(&mut self) {
+    fn expose(&mut self) -> ExposeOutcome {
+        if let Some(backing) = self.backing.as_ref() {
+            let Some(w) = backing.materialize_whole_resident() else {
+                return ExposeOutcome::Unresolved;
+            };
+            backing.mark_pair_published();
+            self.backing = None;
+            self.exposed = true;
+            if self.gpu != w.gpu {
+                self.gpu = w.gpu;
+                return ExposeOutcome::Materialized { gpu: w.gpu, len: self.len };
+            }
+            return ExposeOutcome::Ready;
+        }
         self.exposed = true;
         if let Some(handle) = self.lazy.take() {
             super::memory::section_pages_used(handle, self.gpu, self.len as usize);
             super::memory::resident_now(handle, 1);
         }
+        ExposeOutcome::Ready
     }
 }
 
@@ -328,20 +352,33 @@ impl Owners {
             return None;
         }
         let id = (word & 0xffff_ffff) as u32 - 1;
-        self.ids[id as usize].map(|n| (id, n.va))
+        self.ids[id as usize].as_ref().map(|n| (id, n.va))
+    }
+
+    fn expose_named(&mut self, named: Option<(u32, u64)>) -> (Option<(u32, u64)>, Option<(u32, u64, u64)>) {
+        let Some((id, va)) = named else {
+            return (None, None);
+        };
+        let Some(Some(n)) = self.ids.get_mut(id as usize) else {
+            return (None, None);
+        };
+        match n.expose() {
+            ExposeOutcome::Ready => (Some((id, va)), None),
+            ExposeOutcome::Materialized { gpu, len } => (Some((id, va)), Some((id, gpu, len))),
+            ExposeOutcome::Unresolved => (None, None),
+        }
     }
 
     fn own(&mut self, entry: usize, owner: Option<(u32, u32)>) {
         let word = owner.map_or(0, |(id, bytes)| u64::from(id + 1) | u64::from(bytes) << 32);
         self.blocks[entry / BLOCK - 1].owner[entry % BLOCK] = word;
-        let named = self.named(entry);
-        if let Some((id, _)) = named
-            && let Some(Some(n)) = self.ids.get_mut(id as usize)
-        {
-            n.expose();
-        }
+        let raw_named = self.named(entry);
+        let (eff_named, pair_up) = self.expose_named(raw_named);
         for t in self.live() {
-            t.name(entry, named);
+            if let Some((id, gpu, len)) = pair_up {
+                t.pair(id, gpu, len);
+            }
+            t.name(entry, eff_named);
         }
     }
 
@@ -363,14 +400,13 @@ impl Owners {
                 } else {
                     bits[p >> 6].fetch_and(!mask, Ordering::Release);
                 }
-                let named = self.named(entry);
-                if let Some((id, _)) = named
-                    && let Some(Some(n)) = self.ids.get_mut(id as usize)
-                {
-                    n.expose();
-                }
+                let raw_named = self.named(entry);
+                let (eff_named, pair_up) = self.expose_named(raw_named);
                 for t in self.live() {
-                    t.name(entry, named);
+                    if let Some((id, gpu, len)) = pair_up {
+                        t.pair(id, gpu, len);
+                    }
+                    t.name(entry, eff_named);
                 }
             }
         }
@@ -395,14 +431,141 @@ pub(crate) fn buffer_released(start: u64, len: u64) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PAGES_RANGE_DIAG: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opt-in count-only multi-page coverage audit in [`name_holding`] (`WINMAC_PAGES_NAME_RANGE_DIAG=1`,
+/// default 0): uses 64-bit word scans (`1` atomic load per `4 MiB`) to count early-return misses
+/// where page 0 is covered but a later 64 KiB page in `[address, address + len)` is uncovered.
+fn pages_range_diag_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_PAGES_RANGE_DIAG.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_PAGES_NAME_RANGE_DIAG");
+        if on {
+            tracing::info!(
+                "WINMAC_PAGES_NAME_RANGE_DIAG=1: enabling count-only 64-bit word-scan range audit in pages::name_holding"
+            );
+        }
+        on
+    })
+}
+
+/// `[multipage_early_checks, early_return_misses, cross_32m_step_misses, same_32m_step_misses, max_miss_len]` (5s window).
+static NH_DIAG: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static NH_CUMULATIVE_MISSES: AtomicU64 = AtomicU64::new(0);
+static NH_LOGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the first uncovered 64 KiB page index in `[address, address + len.max(1))` (clamped to `TOP`),
+/// or `None` if every page in the range is covered in [`COVERED`].
+/// Uses 64-bit word scans (`1` atomic load per `4 MiB`).
+#[inline]
+fn first_uncovered_page_in_range(address: u64, len: u64) -> Option<u64> {
+    let end = address.saturating_add(len.max(1)).min(TOP);
+    if address >= end {
+        return None;
+    }
+    let first = (address >> PAGE_SHIFT) as usize;
+    let last = ((end - 1) >> PAGE_SHIFT) as usize;
+    let Some(bits) = COVERED.get() else {
+        return Some(first as u64);
+    };
+    let w_first = first >> 6;
+    let b_first = first & 63;
+    let w_last = last >> 6;
+    let b_last = last & 63;
+
+    if w_first == w_last {
+        let count = b_last - b_first + 1; // 1..=64
+        let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << b_first };
+        let missing = mask & !bits[w_first].load(Ordering::Acquire);
+        return (missing != 0).then(|| ((w_first << 6) + missing.trailing_zeros() as usize) as u64);
+    }
+
+    // 1. Head partial word [b_first..=63]
+    let head_mask = u64::MAX << b_first;
+    let head_missing = head_mask & !bits[w_first].load(Ordering::Acquire);
+    if head_missing != 0 {
+        return Some(((w_first << 6) + head_missing.trailing_zeros() as usize) as u64);
+    }
+
+    // 2. Interior full 64-bit words (4 MiB per load)
+    for w in (w_first + 1)..w_last {
+        let word = bits[w].load(Ordering::Acquire);
+        if word != u64::MAX {
+            let missing = !word;
+            return Some(((w << 6) + missing.trailing_zeros() as usize) as u64);
+        }
+    }
+
+    // 3. Tail partial word [0..=b_last]
+    let tail_mask = u64::MAX >> (63 - b_last);
+    let tail_missing = tail_mask & !bits[w_last].load(Ordering::Acquire);
+    if tail_missing != 0 {
+        return Some(((w_last << 6) + tail_missing.trailing_zeros() as usize) as u64);
+    }
+    None
+}
+
+/// Logs the 5-second `WINMAC_PAGES_NAME_RANGE_DIAG=1` summary (no-op when off).
+pub(crate) fn log_name_holding_diag() {
+    if !pages_range_diag_on() {
+        return;
+    }
+    let checked = NH_DIAG[0].swap(0, Ordering::Relaxed);
+    let misses = NH_DIAG[1].swap(0, Ordering::Relaxed);
+    let cross_step = NH_DIAG[2].swap(0, Ordering::Relaxed);
+    let same_step = NH_DIAG[3].swap(0, Ordering::Relaxed);
+    let max_len = NH_DIAG[4].swap(0, Ordering::Relaxed);
+    let cum = NH_CUMULATIVE_MISSES.load(Ordering::Relaxed);
+    tracing::info!(
+        "pages::name_holding diag (5s): multipage_checked={checked} misses={misses} \
+         (cross_32m_step={cross_step}, same_step={same_step}, max_len={max_len}) | cumulative_misses={cum}"
+    );
+}
+
 /// Names the memory draws use at `address` (`len` bytes), as the D3D12 path
 /// copies it on first use: the title buffer holding it, else a window of
 /// [`WINDOW`] bytes around it, kept for the run.
+#[track_caller]
 pub(crate) fn name_holding(address: u64, len: u64) {
     if address < 0x10000 || address >= TOP {
         return;
     }
     if is_page_covered(address) {
+        if pages_range_diag_on() && len > 1 {
+            let end = address.saturating_add(len).min(TOP);
+            if (address >> PAGE_SHIFT) < ((end - 1) >> PAGE_SHIFT) {
+                NH_DIAG[0].fetch_add(1, Ordering::Relaxed);
+                if let Some(miss_page) = first_uncovered_page_in_range(address, len) {
+                    let miss_va = miss_page << PAGE_SHIFT;
+                    let cross_step = (miss_va >> 25) != (address >> 25);
+                    NH_DIAG[1].fetch_add(1, Ordering::Relaxed);
+                    NH_DIAG[if cross_step { 2 } else { 3 }].fetch_add(1, Ordering::Relaxed);
+                    NH_DIAG[4].fetch_max(len, Ordering::Relaxed);
+                    NH_CUMULATIVE_MISSES.fetch_add(1, Ordering::Relaxed);
+                    let hit_n = NH_LOGGED.fetch_add(1, Ordering::Relaxed);
+                    if hit_n < 20 {
+                        let caller = std::panic::Location::caller();
+                        tracing::warn!(
+                            hit = hit_n + 1,
+                            address = format_args!("{address:#x}"),
+                            len,
+                            end = format_args!("{end:#x}"),
+                            miss_va = format_args!("{miss_va:#x}"),
+                            cross_step,
+                            caller = format_args!("{}:{}", caller.file(), caller.line()),
+                            "pages::name_holding early-return miss: first page covered, later page uncovered"
+                        );
+                    }
+                }
+            }
+        }
         return;
     }
     if let Some((start, len)) = crate::shadow::buffer_holding(address, len) {
@@ -416,10 +579,35 @@ pub(crate) fn name_holding(address: u64, len: u64) {
     }
 }
 
+/// [`name_holding`], without the call where it has nothing to do: the first page is covered, as nearly always.
+#[inline]
+#[track_caller]
+pub(crate) fn name_covered(address: u64, len: u64) {
+    if address >= TOP || !is_page_covered(address) || pages_range_diag_on() {
+        name_holding(address, len);
+    }
+}
+
 /// A wrap of `len` bytes of title memory at `va`, GPU address `gpu`: its
 /// id (none: past [`IDS`]); it takes the pages it holds more of than their
 /// owners.
 pub(crate) fn added(va: u64, len: u64, gpu: u64, lazy: Option<Handle>) -> Option<u32> {
+    added_inner(va, len, gpu, lazy, None)
+}
+
+/// Registers a deferred `LazyBacking` step `[va, va + len)` whose `MTLBuffer`
+/// will be materialized only on first GPU lookup or page-table exposure.
+pub(crate) fn added_lazy(va: u64, len: u64, backing: Arc<super::memory::LazyBacking>) -> Option<u32> {
+    added_inner(va, len, 0, None, Some(backing))
+}
+
+fn added_inner(
+    va: u64,
+    len: u64,
+    gpu: u64,
+    lazy: Option<Handle>,
+    backing: Option<Arc<super::memory::LazyBacking>>,
+) -> Option<u32> {
     let mut o = owners();
     let id = match o.free.pop_front() {
         Some(id) => id,
@@ -429,7 +617,7 @@ pub(crate) fn added(va: u64, len: u64, gpu: u64, lazy: Option<Handle>) -> Option
         }
         None => return None,
     };
-    o.ids[id as usize] = Some(Named { va, gpu, len, exposed: false, lazy });
+    o.ids[id as usize] = Some(Named { va, gpu, len, exposed: false, lazy, backing });
     for t in o.live() {
         t.pair(id, gpu, len);
     }
@@ -442,6 +630,47 @@ pub(crate) fn added(va: u64, len: u64, gpu: u64, lazy: Option<Handle>) -> Option
     Some(id)
 }
 
+/// Publishes the materialized GPU address of a `LazyBacking` wrap into `id`'s
+/// pair slot across all live view-heap tables.
+pub(crate) fn publish_lazy_pair(id: u32, gpu: u64, len: u64) {
+    if gpu == 0 {
+        return;
+    }
+    let mut o = owners();
+    if let Some(Some(n)) = o.ids.get_mut(id as usize) {
+        n.backing = None;
+        if n.gpu != gpu {
+            n.gpu = gpu;
+            for t in o.live() {
+                t.pair(id, gpu, len);
+            }
+        }
+    }
+}
+
+/// Atomically transitions an unexposed eager wrap slot `id` to an on-demand
+/// `LazyBacking` under a single [`OWNERS`] lock acquisition (`WINMAC_WRAP_COLD_REAP=1`).
+///
+/// Returns `false` WITHOUT mutating `OWNERS` or any live view-heap table if `id`
+/// is missing or has already been exposed (`n.exposed == true`), eliminating any
+/// live GPU zero-window on `pair[id]`.
+pub(crate) fn replace_if_unexposed(id: u32, backing: Arc<super::memory::LazyBacking>) -> bool {
+    let mut o = owners();
+    let Some(Some(n)) = o.ids.get_mut(id as usize) else {
+        return false;
+    };
+    if n.exposed {
+        return false;
+    }
+    n.gpu = 0;
+    n.lazy = None;
+    n.backing = Some(backing);
+    for t in o.live() {
+        t.pair(id, 0, 0);
+    }
+    true
+}
+
 /// Wrap `id` (`len` bytes at `va`) is gone: the pages it held go to the
 /// wrap `best` finds holding most of each (page start and end, from the
 /// wraps left: its id and the bytes of the page it holds), else to none,
@@ -451,8 +680,9 @@ pub(crate) fn added(va: u64, len: u64, gpu: u64, lazy: Option<Handle>) -> Option
 /// GPU shaders may have indexed it.
 pub(crate) fn unmap(id: u32, va: u64, len: u64, best: impl Fn(u64, u64) -> Option<(u32, u32)>) -> (bool, bool) {
     let mut o = owners();
-    let Some(was) = o.ids.get(id as usize).copied().flatten() else {
-        return (false, false);
+    let was_exposed = match o.ids.get(id as usize) {
+        Some(Some(n)) => n.exposed,
+        _ => return (false, false),
     };
     for (page, _) in pages(va, len) {
         let Some(entry) = o.entry(page, false) else { continue };
@@ -466,7 +696,7 @@ pub(crate) fn unmap(id: u32, va: u64, len: u64, best: impl Fn(u64, u64) -> Optio
     for t in o.live() {
         t.pair(id, 0, 0);
     }
-    (true, was.exposed)
+    (true, was_exposed)
 }
 
 /// Allocates a descriptor-heap pair slot (`len` bytes at GPU address `gpu`)
@@ -482,7 +712,7 @@ pub(crate) fn add_pair(gpu: u64, len: u64) -> Option<u32> {
         }
         None => return None,
     };
-    o.ids[id as usize] = Some(Named { va: 0, gpu, len, exposed: true, lazy: None });
+    o.ids[id as usize] = Some(Named { va: 0, gpu, len, exposed: true, lazy: None, backing: None });
     for t in o.live() {
         t.pair(id, gpu, len);
     }
@@ -493,7 +723,7 @@ pub(crate) fn add_pair(gpu: u64, len: u64) -> Option<u32> {
 /// caller must return `id` via [`free_ids`] once in-flight GPU work finishes.
 pub(crate) fn unmap_pair(id: u32) -> bool {
     let mut o = owners();
-    if o.ids.get(id as usize).copied().flatten().is_none() {
+    if o.ids.get(id as usize).and_then(Option::as_ref).is_none() {
         return false;
     }
     o.ids[id as usize] = None;
@@ -527,17 +757,24 @@ pub(crate) fn table(entries: *mut Entry, first: u32) -> Option<Arc<Table>> {
         t.set(region, block);
     }
     for (id, named) in o.ids.iter().enumerate() {
-        let n = named.unwrap_or(Named { va: 0, gpu: 0, len: 0, exposed: false, lazy: None });
-        t.pair(id as u32, n.gpu, n.len);
+        if let Some(n) = named.as_ref() {
+            t.pair(id as u32, n.gpu, n.len);
+        } else {
+            t.pair(id as u32, 0, 0);
+        }
     }
     for b in 0..o.blocks.len() {
         for page in 0..BLOCK {
             let entry = (b + 1) * BLOCK + page;
-            if let Some(named) = o.named(entry) {
-                if let Some(Some(n)) = o.ids.get_mut(named.0 as usize) {
-                    n.expose();
+            if let Some(raw_named) = o.named(entry) {
+                let (eff_named, pair_up) = o.expose_named(Some(raw_named));
+                if let Some((id, gpu, len)) = pair_up {
+                    t.pair(id, gpu, len);
+                    for live_t in o.live() {
+                        live_t.pair(id, gpu, len);
+                    }
                 }
-                t.name(entry, Some(named));
+                t.name(entry, eff_named);
             }
         }
     }
@@ -622,6 +859,69 @@ static VIEW_WRITES_BUF: OnceLock<Option<Ours>> = OnceLock::new();
 pub(crate) fn view_writes() -> Option<u64> {
     let bytes = (winmac_shader::emit::VIEW_WRITES_BYTES as usize).next_multiple_of(1 << 16);
     VIEW_WRITES_BUF.get_or_init(|| Ours::new(bytes)).as_ref().map(|w| w.gpu)
+}
+
+/// `0AM` read-only counter: reads the cumulative `ATOMIC_LOCKS_GAVE_UP_AT` dword from
+/// `VIEW_WRITES_BUF` without ever writing to it (no `free_atomic_locks()` on Metal 4!).
+pub(crate) fn atomic_locks_gave_up_total() -> u32 {
+    const _: () = assert!(winmac_shader::emit::ATOMIC_LOCKS_GAVE_UP_AT % 4 == 0);
+    const _: () = assert!(
+        winmac_shader::emit::ATOMIC_LOCKS_GAVE_UP_AT + 4 <= winmac_shader::emit::VIEW_WRITES_BYTES
+    );
+    let Some(w) = VIEW_WRITES_BUF.get().and_then(|o| o.as_ref()) else {
+        return 0;
+    };
+    let off = winmac_shader::emit::ATOMIC_LOCKS_GAVE_UP_AT as usize;
+    // SAFETY: `VIEW_WRITES_BUF` is `VirtualAlloc`-backed (64 KiB aligned) and at least
+    // `VIEW_WRITES_BYTES` long; `ATOMIC_LOCKS_GAVE_UP_AT` is 4-byte aligned inside it.
+    unsafe {
+        let p = w.at.add(off).cast::<u32>();
+        std::sync::atomic::AtomicU32::from_ptr(p).load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// mac (`WINMAC_M4_ERHOLUNG`): the locks of the 64-bit image atomics; none before a program with locks was bound.
+pub(super) fn atomic_locks() -> &'static [std::sync::atomic::AtomicU32] {
+    let Some(w) = VIEW_WRITES_BUF.get().and_then(|o| o.as_ref()) else {
+        return &[];
+    };
+    // SAFETY: the lock words lie in the buffer, aligned (asserted in `scan_held_atomic_locks`); it is never freed.
+    unsafe {
+        let first = w.at.add(winmac_shader::emit::ATOMIC_LOCKS_AT as usize);
+        std::slice::from_raw_parts(first.cast(), winmac_shader::emit::ATOMIC_LOCKS as usize)
+    }
+}
+
+/// `0AM` read-only diagnostic (`WINMAC_METAL_LOCK_SCAN=1`): scans all `ATOMIC_LOCKS`
+/// (65,536) lock words without writing a single byte. Returns `(total_nonzero, sample)`.
+pub(crate) fn scan_held_atomic_locks(limit: usize) -> (usize, Vec<(u32, u32)>) {
+    const _: () = assert!(winmac_shader::emit::ATOMIC_LOCKS_AT % 4 == 0);
+    const _: () = assert!(
+        winmac_shader::emit::ATOMIC_LOCKS_AT + 4 * winmac_shader::emit::ATOMIC_LOCKS
+            <= winmac_shader::emit::VIEW_WRITES_BYTES
+    );
+    let Some(w) = VIEW_WRITES_BUF.get().and_then(|o| o.as_ref()) else {
+        return (0, Vec::new());
+    };
+    let base = winmac_shader::emit::ATOMIC_LOCKS_AT as usize;
+    let count = winmac_shader::emit::ATOMIC_LOCKS as usize;
+    let mut total = 0usize;
+    let mut sample = Vec::new();
+    // SAFETY: read-only relaxed loads over the `ATOMIC_LOCKS` 32-bit words in `VIEW_WRITES_BUF`.
+    unsafe {
+        let p = w.at.add(base).cast::<u32>();
+        for i in 0..count {
+            let v = std::sync::atomic::AtomicU32::from_ptr(p.add(i))
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if v != 0 {
+                total += 1;
+                if sample.len() < limit {
+                    sample.push((i as u32, v));
+                }
+            }
+        }
+    }
+    (total, sample)
 }
 
 /// A zeroed buffer nothing writes: what a vertex buffer slot the title left
@@ -711,5 +1011,167 @@ mod tests {
         let none = winmac_shader::emit::VIEW_MARK_NONE;
         assert_eq!(words, [none, 0, none, 0, none, 0]);
         assert!(view_writes().is_some());
+    }
+
+    #[test]
+    fn lazy_backing_named_entry_publishes_pair_idempotently_and_withholds_unmaterialized_zero_gpu() {
+        let at = 0x78_4000_0000u64;
+        let len = 0x20_0000u64;
+        let backing = Arc::new(super::super::memory::LazyBacking::new(at as usize, len as usize));
+        let id = added_lazy(at, len, backing.clone()).expect("allocated page-table id");
+        {
+            let o = owners();
+            let n = o.ids[id as usize].as_ref().expect("named slot present");
+            assert_eq!(n.gpu, 0);
+            assert!(!n.exposed);
+            assert!(n.backing.is_some());
+        }
+        // Without a live Metal bridge in host unit tests, repeated `expose_named` calls
+        // must keep `backing` intact and never fall through to exposing `gpu == 0`.
+        if super::super::metal().is_none() {
+            for _ in 0..2 {
+                let (eff, pair_up) = owners().expose_named(Some((id, at)));
+                assert_eq!(eff, None);
+                assert_eq!(pair_up, None);
+            }
+            let o = owners();
+            let n = o.ids[id as usize].as_ref().expect("named slot still present");
+            assert!(n.backing.is_some());
+            assert!(!n.exposed);
+        }
+        // Explicit `publish_lazy_pair` clears `backing` and updates `gpu` idempotently.
+        publish_lazy_pair(id, 0x9_8000_0000, len);
+        publish_lazy_pair(id, 0x9_8000_0000, len);
+        {
+            let o = owners();
+            let n = o.ids[id as usize].as_ref().expect("named slot still present");
+            assert_eq!(n.gpu, 0x9_8000_0000);
+            assert!(n.backing.is_none());
+        }
+        let (was_live, was_exposed) = unmap(id, at, len, |_, _| None);
+        assert!(was_live);
+        assert!(!was_exposed);
+        free_ids(&[id]);
+    }
+
+    #[test]
+    fn replace_if_unexposed_is_atomic_and_leaves_exposed_slots_untouched() {
+        let at_cold = 0x78_6000_0000u64;
+        let at_hot = 0x78_6400_0000u64;
+        let len = 0x20_0000u64;
+        let id_cold = added(at_cold, len, 0xB_0000_0000, Some(0x1111)).expect("cold id");
+        let id_hot = added(at_hot, len, 0xB_0400_0000, Some(0x2222)).expect("hot id");
+
+        // Unexposed slot transitions atomically in-place without changing `id`.
+        let backing_cold = Arc::new(super::super::memory::LazyBacking::new_cold_reaped(at_cold as usize, len as usize));
+        assert!(replace_if_unexposed(id_cold, backing_cold));
+        {
+            let o = owners();
+            let n = o.ids[id_cold as usize].as_ref().expect("cold slot still present");
+            assert_eq!(n.gpu, 0);
+            assert!(!n.exposed);
+            assert!(n.lazy.is_none());
+            assert!(n.backing.is_some());
+        }
+
+        // Exposed slot must return `false` and keep `gpu`, `exposed`, and `backing == None` intact.
+        name_buffer(at_hot, 1 << 16);
+        let backing_hot = Arc::new(super::super::memory::LazyBacking::new_cold_reaped(at_hot as usize, len as usize));
+        assert!(!replace_if_unexposed(id_hot, backing_hot));
+        {
+            let o = owners();
+            let n = o.ids[id_hot as usize].as_ref().expect("hot slot still present");
+            assert_eq!(n.gpu, 0xB_0400_0000);
+            assert!(n.exposed);
+            assert!(n.backing.is_none());
+        }
+
+        buffer_released(at_hot, 1 << 16);
+        let (l1, _) = unmap(id_cold, at_cold, len, |_, _| None);
+        let (l2, _) = unmap(id_hot, at_hot, len, |_, _| None);
+        assert!(l1 && l2);
+        free_ids(&[id_cold, id_hot]);
+    }
+
+    #[test]
+    fn pages_first_uncovered_word_scan_edge_cases() {
+        // Default switch is OFF.
+        assert!(!pages_range_diag_on());
+
+        // Single-word partial mask (b_first=3..=17) inside 4 MiB block 0x79_0000_0000.
+        let base_single = 0x79_0000_0000u64;
+        let b3 = base_single + (3 << PAGE_SHIFT);
+        let span_15 = 15u64 << PAGE_SHIFT; // pages 3..=17
+        name_buffer(b3, span_15);
+        assert_eq!(first_uncovered_page_in_range(b3, span_15), None);
+        // Extend by 1 page past page 17 -> page 18 is uncovered.
+        assert_eq!(
+            first_uncovered_page_in_range(b3, 16u64 << PAGE_SHIFT),
+            Some((base_single >> PAGE_SHIFT) + 18)
+        );
+        buffer_released(b3, span_15);
+
+        // Single-word full mask (b_first=0..=63): entire 4 MiB word covered.
+        let base_full = 0x79_0040_0000u64;
+        name_buffer(base_full, 64u64 << PAGE_SHIFT);
+        assert_eq!(first_uncovered_page_in_range(base_full, 64u64 << PAGE_SHIFT), None);
+        buffer_released(base_full, 64u64 << PAGE_SHIFT);
+
+        // Multi-word scan spanning 3 words (12 MiB) at 0x79_0100_0000:
+        // gap in head, gap in middle, gap in tail, then fully covered -> None.
+        let mbase = 0x79_0100_0000u64;
+        let mlen = 12u64 << 20;
+        // 1. Cover middle + tail, leave page 10 in head uncovered.
+        name_buffer(mbase + (4u64 << 20), 8u64 << 20);
+        name_buffer(mbase, 10u64 << PAGE_SHIFT);
+        assert_eq!(
+            first_uncovered_page_in_range(mbase, mlen),
+            Some((mbase >> PAGE_SHIFT) + 10)
+        );
+        buffer_released(mbase, 10u64 << PAGE_SHIFT);
+        buffer_released(mbase + (4u64 << 20), 8u64 << 20);
+
+        // 2. Cover head + tail, leave middle word uncovered.
+        name_buffer(mbase, 4u64 << 20);
+        name_buffer(mbase + (8u64 << 20), 4u64 << 20);
+        assert_eq!(
+            first_uncovered_page_in_range(mbase, mlen),
+            Some((mbase + (4u64 << 20)) >> PAGE_SHIFT)
+        );
+        // 3. Cover middle too -> fully covered.
+        name_buffer(mbase + (4u64 << 20), 4u64 << 20);
+        assert_eq!(first_uncovered_page_in_range(mbase, mlen), None);
+        // Extend into tail partial gap (page 0 of word 3 uncovered).
+        assert_eq!(
+            first_uncovered_page_in_range(mbase, mlen + (1u64 << PAGE_SHIFT)),
+            Some((mbase + mlen) >> PAGE_SHIFT)
+        );
+        buffer_released(mbase, 4u64 << 20);
+        buffer_released(mbase + (4u64 << 20), 4u64 << 20);
+        buffer_released(mbase + (8u64 << 20), 4u64 << 20);
+
+        // 32 MiB step boundary: address = 0x79_01FF_0000 (last page of 32 MiB step 0),
+        // len = 0x2_0000 (crosses into 0x79_0200_0000, step 1).
+        let step_edge = 0x79_01FF_0000u64;
+        name_buffer(step_edge, 1u64 << PAGE_SHIFT);
+        TEST_PAGES_RANGE_DIAG.with(|c| c.set(Some(true)));
+        let before_misses = NH_DIAG[1].load(Ordering::Relaxed);
+        let before_cross = NH_DIAG[2].load(Ordering::Relaxed);
+        name_holding(step_edge, 0x2_0000);
+        assert_eq!(NH_DIAG[1].load(Ordering::Relaxed), before_misses + 1);
+        assert_eq!(NH_DIAG[2].load(Ordering::Relaxed), before_cross + 1);
+
+        // len=0 and len=1 never trigger a multipage miss.
+        let after_misses = NH_DIAG[1].load(Ordering::Relaxed);
+        name_holding(step_edge, 0);
+        name_holding(step_edge, 1);
+        assert_eq!(NH_DIAG[1].load(Ordering::Relaxed), after_misses);
+        TEST_PAGES_RANGE_DIAG.with(|c| c.set(None));
+        buffer_released(step_edge, 1u64 << PAGE_SHIFT);
+
+        // TOP clamping: address = TOP - 0x10000, len = 0x4_0000 -> no panic / OOB.
+        let top_edge = TOP - (1u64 << PAGE_SHIFT);
+        let _ = first_uncovered_page_in_range(top_edge, 0x4_0000);
+        assert_eq!(first_uncovered_page_in_range(TOP, 0x1_0000), None);
     }
 }

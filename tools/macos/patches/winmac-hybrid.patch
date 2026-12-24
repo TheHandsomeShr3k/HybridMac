@@ -1,0 +1,1635 @@
+WinMac Hybrid's changes to CodeWeavers' CrossOver 26.3.0 Wine (LGPL-2.1-or-later, like Wine itself), December 2026.
+Applied after the other patches in this folder. Every change is behind a switch that is off unless it is set:
+
+  WINMAC_FAST_TRY=1        __TRY on the Unix side makes no system call for the signal mask (ntdll, signal_x86_64.c)
+  WINMAC_LEAN_DISPATCH=1   some system calls save only the registers they need instead of the whole vector state (the same)
+  WINMAC_QPC_DIRECT=1      RtlQueryPerformanceCounter reads the clock without a system call (ntdll, time.c)
+  WINMAC_MSYNC_QUIET=1     an event that nobody sleeps on is set without a system call (ntdll, msync.c)
+  WINMAC_MSYNC_PRIVATE=1   the threads of one process wake each other by the cheaper, private form of the calls
+  WINMAC_MSYNC_COUNT=1     counts what the two above save
+  WINMAC_TON_*             sound: steadier timer, a reserve, counters (list at the top of the coreaudio.c part)
+
+--- a/dlls/ntdll/time.c
++++ b/dlls/ntdll/time.c
+@@ -382,6 +382,16 @@
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH RtlQueryPerformanceCounter( LARGE_INTEGER *counter )
+ {
++#if defined(__x86_64__) && !defined(__arm64ec__)
++    /* WINMAC_QPC_DIRECT: the Unix side found rdtsc to be this very clock in nanoseconds (signal_init_process) */
++    if (*(const volatile ULONG *)0x7ffe1010)
++    {
++        ULONG lo, hi;
++        __asm__ __volatile__( "rdtsc" : "=a" (lo), "=d" (hi) );
++        counter->QuadPart = (((ULONGLONG)hi << 32) | lo) / 100;
++        return TRUE;
++    }
++#endif
+     NtQueryPerformanceCounter( counter, NULL );
+     return TRUE;
+ }
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -51,7 +51,9 @@
+ #include <os/lock.h>
+ #include <AvailabilityMacros.h>
+ #include <dlfcn.h>
++#include <pthread.h>
+ #include <sched.h>
++#include <signal.h>
+ #include <unistd.h>
+ 
+ #include "ntstatus.h"
+@@ -77,6 +79,7 @@
+     return timeleft;
+ }
+ 
++#define UL_COMPARE_AND_WAIT         0x1
+ #define UL_COMPARE_AND_WAIT_SHARED  0x3
+ #define ULF_WAKE_ALL                0x00000100
+ #define ULF_NO_ERRNO                0x01000000
+@@ -298,8 +301,166 @@
+         ERR("Failed to send server remove wait: %#x\n", mr);
+ }
+ 
+-static inline NTSTATUS msync_wait_single( int obj, void *obj_shm,
+-                                          ULONGLONG *end, int tid )
++/* Three switches, all off by default and read once in msync_init().
++ *
++ * WINMAC_MSYNC_QUIET=1: SetEvent() makes no system call while nobody sleeps on the event, and a wait without a timeout
++ * does not ask for the time. __ulock_wake() costs over half a microsecond under Rosetta even with nobody there.
++ * Threads that are about to sleep on an event count themselves in its "unused" field, on top of the value the server
++ * creates events with. They always do, whatever the switches say, so that processes with and without them can share events.
++ * WINMAC_MSYNC_QUIET=check: every wake goes to the kernel as before, and the kernel's answer is held against the count.
++ *
++ * WINMAC_MSYNC_PRIVATE=1 (includes QUIET): the threads of one process wake each other through the private form of the
++ * system calls. The shared form looks the address up in the process' memory map each time, under the map's lock: some
++ * 6000 instructions for each wake and sleep, and more waiting the more threads ask at once.
++ * Another process, and that includes the server, cannot wake a private sleeper. Therefore:
++ *  - an event goes private only after this process has set it 64 times itself. Those that the server or
++ *    somebody else sets stay shared.
++ *  - every WATCH_MS a thread looks for private sleepers whose event stays set, and wakes them. A deadline for each sleep
++ *    would do as well, but arming and stopping the timer costs half of what is won.
++ *  - somebody who wakes up, finds the event set and sees that this process has not set it since, has the proof that it
++ *    was set from outside. The event stays shared from then on.
++ * So a wake from outside can come late, as a rule once for an event and by no more than WATCH_MS and a bit, but it
++ * cannot get lost.
++ * WINMAC_MSYNC_PRIVATE=check: everybody sleeps the shared way, and the wakes that would have been late are counted.
++ *
++ * WINMAC_MSYNC_COUNT=1: the counts every ten seconds, how long the sleeps were, and how fresh the events were that were
++ * set already when somebody came to wait. The latter is what QUIET and PRIVATE can lose: they get a thread back sooner from
++ * setting one event, and if the next one it waits for is not set by then, it sleeps where it did not before. Below some
++ * 5 us between the two this costs more than it wins. The check modes include the counts. */
++#define EVENT_NOBODY_WAITS 0xdeadbeefu
++#define PRIVATE_SLEEPER    0x10000u     /* what a private sleeper adds to the count; a shared one adds 1 */
++#define PRIVATE_AFTER      128          /* own_sets counts twice for each time */
++#define SET_OUTSIDE        0x80000000u
++#define WATCH_MS           50
++
++enum { SWITCH_OFF, SWITCH_ON, SWITCH_CHECK };
++static int quiet_wakes, private_wakes, counting;
++static int watching;   /* the watcher runs; nobody sleeps privately before */
++
++/* What this process knows about the event in a slot: how often it has set it itself, counted before and after, plus
++ * SET_OUTSIDE if others do, too. */
++static unsigned int own_sets[1 << 20];
++
++enum { N_SET, N_ALREADY, N_NOBODY, N_WRONG, N_SHARED_WAKE, N_PRIVATE_WAKE, N_SHARED_SLEEP, N_PRIVATE_SLEEP, N_AGAIN, N_OUTSIDE, N_COUNTS };
++static struct { long long n; char pad[120]; } counts[N_COUNTS];
++
++/* Sleeps on events by their length. Those in the first class did not sleep: the event was set on the way down. */
++static const unsigned int slept_us[] = { 2, 5, 10, 20, 50, 100, 1000 };
++static struct { long long n; char pad[120]; } slept[ARRAY_SIZE(slept_us) + 1];
++
++/* Events that were set already when somebody came to wait, by their age. */
++static const unsigned int found_us[] = { 1, 2, 3, 5, 10, 100 };
++static struct { long long n; char pad[120]; } found[ARRAY_SIZE(found_us) + 1];
++static unsigned int set_at[ARRAY_SIZE(own_sets)];   /* in units of 16 ns, only while counting */
++
++static inline unsigned int uptime_16ns(void)
++{
++    return clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) >> 4;
++}
++
++static void count_found( unsigned int obj )
++{
++    unsigned int age;
++    int i;
++
++    if (obj >= ARRAY_SIZE(set_at)) return;
++    age = uptime_16ns() - __atomic_load_n( &set_at[obj], __ATOMIC_RELAXED );
++    for (i = 0; i < ARRAY_SIZE(found_us) && age >= found_us[i] * 1000 / 16; i++) ;
++    __atomic_add_fetch( &found[i].n, 1, __ATOMIC_RELAXED );
++}
++
++static void count_sleep( ULONGLONG start )
++{
++    ULONGLONG ns = clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) - start;
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(slept_us) && ns >= slept_us[i] * 1000; i++) ;
++    __atomic_add_fetch( &slept[i].n, 1, __ATOMIC_RELAXED );
++}
++
++static inline void count_one( int what )
++{
++    if (counting) __atomic_add_fetch( &counts[what].n, 1, __ATOMIC_RELAXED );
++}
++
++/* No stdio: a thread may be suspended here, and must not hold a lock then. */
++static void __WINE_PRINTF_ATTR(1,2) say( const char *format, ... )
++{
++    char buffer[512];
++    va_list args;
++    int len;
++
++    va_start( args, format );
++    len = vsnprintf( buffer, sizeof(buffer), format, args );
++    va_end( args );
++    if (len > 0) write( 2, buffer, min( len, (int)sizeof(buffer) - 1 ));
++}
++
++static void report_counts(void)
++{
++    static long long last;
++    long long prev = __atomic_load_n( &last, __ATOMIC_RELAXED ), n[N_COUNTS];
++    LARGE_INTEGER now;
++    int i, ms;
++
++    NtQueryPerformanceCounter( &now, NULL );
++    if (prev && now.QuadPart - prev < 10 * TICKSPERSEC) return;
++    if (!__atomic_compare_exchange_n( &last, &prev, now.QuadPart, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED ) || !prev) return;
++    for (i = 0; i < N_COUNTS; i++) n[i] = __atomic_exchange_n( &counts[i].n, 0, __ATOMIC_RELAXED );
++    ms = (now.QuadPart - prev) / (TICKSPERSEC / 1000);
++    say( "winmac msync: %d.%03d s, pid %d: %lld events set, %lld were set already; nobody asleep %lld (wrong: %lld); wakes shared %lld, private %lld; "
++             "sleeps shared %lld, private %lld, back to sleep %lld; set from outside %lld\n",
++             ms / 1000, ms % 1000, (int)getpid(), n[N_SET], n[N_ALREADY], n[N_NOBODY], n[N_WRONG], n[N_SHARED_WAKE],
++             n[N_PRIVATE_WAKE], n[N_SHARED_SLEEP], n[N_PRIVATE_SLEEP], n[N_AGAIN], n[N_OUTSIDE] );
++    for (i = 0; i < ARRAY_SIZE(slept); i++) n[i] = __atomic_exchange_n( &slept[i].n, 0, __ATOMIC_RELAXED );
++    say( "winmac msync: pid %d sleeps under 2 us %lld, 5 us %lld, 10 us %lld, 20 us %lld, 50 us %lld, 100 us %lld, 1 ms %lld, longer %lld\n",
++         (int)getpid(), n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] );
++    for (i = 0; i < ARRAY_SIZE(found); i++) n[i] = __atomic_exchange_n( &found[i].n, 0, __ATOMIC_RELAXED );
++    say( "winmac msync: pid %d waits that found the event set, since under 1 us %lld, 2 us %lld, 3 us %lld, 5 us %lld, 10 us %lld, 100 us %lld, longer %lld\n",
++         (int)getpid(), n[0], n[1], n[2], n[3], n[4], n[5], n[6] );
++}
++
++static int read_switch( const char *name )
++{
++    const char *env = getenv( name );
++
++    if (!env) return SWITCH_OFF;
++    if (!strcmp( env, "check" )) return SWITCH_CHECK;
++    return atoi( env ) ? SWITCH_ON : SWITCH_OFF;
++}
++
++static void read_switches(void)
++{
++    quiet_wakes = read_switch( "WINMAC_MSYNC_QUIET" );
++    private_wakes = read_switch( "WINMAC_MSYNC_PRIVATE" );
++    counting = read_switch( "WINMAC_MSYNC_COUNT" ) || quiet_wakes == SWITCH_CHECK || private_wakes == SWITCH_CHECK;
++    if (private_wakes == SWITCH_ON && !quiet_wakes) quiet_wakes = SWITCH_ON;
++    if (private_wakes == SWITCH_CHECK) watching = 1;   /* nobody to watch, all sleep the shared way */
++    if (quiet_wakes || private_wakes || counting)
++        say( "winmac msync: pid %d quiet=%d private=%d count=%d (0 off, 1 on, 2 check)\n", (int)getpid(), quiet_wakes, private_wakes, counting );
++}
++
++static void set_from_outside( int obj )
++{
++    static int told;
++
++    count_one( N_OUTSIDE );
++    if (__atomic_fetch_or( &own_sets[obj], SET_OUTSIDE, __ATOMIC_SEQ_CST ) & SET_OUTSIDE) return;
++    if (__atomic_add_fetch( &told, 1, __ATOMIC_RELAXED ) <= 20)
++        say( "winmac msync: pid %d event %d is set from outside, back to shared wakes\n", (int)getpid(), obj );
++}
++
++/* The count of sleepers of an object, or NULL if it is no event. */
++static inline unsigned int *event_sleepers( void *shm )
++{
++    struct event *event = shm;
++
++    if (event->msync_type != MSYNC_AUTO_EVENT && event->msync_type != MSYNC_MANUAL_EVENT) return NULL;
++    return (unsigned int *)&event->unused;
++}
++
++static inline NTSTATUS msync_sleep_single( int obj, void *obj_shm,
++                                           ULONGLONG *end, int tid, uint32_t operation )
+ {
+     int ret, val = 0;
+     ULONGLONG ns_timeleft = 0;
+@@ -321,13 +482,44 @@
+             ns_timeleft = update_timeout( *end ) * 100;
+             if (!ns_timeleft) return STATUS_TIMEOUT;
+         }
+-        ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, obj_shm, val, ns_timeleft );
++        ret = ulock_wait( operation | ULF_NO_ERRNO, obj_shm, val, ns_timeleft );
+     } while (ret == -EINTR || ret == -EFAULT);
+ 
+     if (ret == -ETIMEDOUT)
+         return STATUS_TIMEOUT;
+ 
+     return STATUS_SUCCESS;
++}
++
++static inline NTSTATUS msync_wait_single( int obj, void *obj_shm,
++                                          ULONGLONG *end, int tid )
++{
++    unsigned int *sleepers = event_sleepers( obj_shm ), sets = 0;
++    int learned, private;
++    ULONGLONG start = 0;
++    NTSTATUS status;
++
++    if (!sleepers) return msync_sleep_single( obj, obj_shm, end, tid, UL_COMPARE_AND_WAIT_SHARED );
++
++    if (private_wakes && obj < ARRAY_SIZE(own_sets)) sets = __atomic_load_n( &own_sets[obj], __ATOMIC_SEQ_CST );
++    learned = sets >= PRIVATE_AFTER && sets < SET_OUTSIDE && __atomic_load_n( &watching, __ATOMIC_ACQUIRE );
++    private = learned && private_wakes == SWITCH_ON;
++    count_one( learned ? N_PRIVATE_SLEEP : N_SHARED_SLEEP );
++    if (counting) start = clock_gettime_nsec_np( CLOCK_UPTIME_RAW );
++
++    /* Paired with msync_set_event_obj(): it sets the event, then looks at the count; we count ourselves, then look at the
++     * event (here and once more in the kernel). One of the two sees the other. */
++    __atomic_add_fetch( sleepers, private ? PRIVATE_SLEEPER : 1, __ATOMIC_SEQ_CST );
++    status = msync_sleep_single( obj, obj_shm, end, tid, private ? UL_COMPARE_AND_WAIT : UL_COMPARE_AND_WAIT_SHARED );
++    __atomic_sub_fetch( sleepers, private ? PRIVATE_SLEEPER : 1, __ATOMIC_SEQ_CST );
++    if (counting && status == STATUS_SUCCESS) count_sleep( start );
++
++    if (learned && status != STATUS_PENDING && __atomic_load_n( (int *)obj_shm, __ATOMIC_SEQ_CST ))
++    {
++        if (__atomic_load_n( &own_sets[obj], __ATOMIC_SEQ_CST ) == sets) set_from_outside( obj );
++        if (private && status == STATUS_TIMEOUT) status = STATUS_PENDING;  /* it may have been set in time */
++    }
++    return status;
+ }
+ 
+ static inline int check_shm_contention( void **objs_shm, void *alert_obj_shm, int count, int tid )
+@@ -565,6 +757,8 @@
+ 
+     TRACE( "obj=%d.\n", obj );
+ 
++    if (private_wakes && obj < ARRAY_SIZE(own_sets)) __atomic_store_n( &own_sets[obj], 0, __ATOMIC_SEQ_CST );
++
+     send_header.msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND);
+     send_header.msgh_id = obj | (1 << 28);
+     send_header.msgh_size = sizeof(send_header);
+@@ -612,6 +806,8 @@
+         snprintf( message_port_name, 28, "wine-%lx%08lx-msync", (unsigned long)((unsigned long long)st.st_ino >> 32), (unsigned long)st.st_ino );
+     else
+         snprintf( message_port_name, 28, "wine-%lx-msync", (unsigned long)st.st_ino );
++
++    read_switches();
+ 
+     pagesize = (long)vm_kernel_page_size;
+ 
+@@ -643,15 +839,112 @@
+     {
+         ERR("Failed to map tid shared memory");
+         exit(1);
++    }
++}
++
++/* Set, and still somebody in here has not come back from a private sleep on it. */
++static int looks_forgotten( struct event *event )
++{
++    unsigned int *sleepers = event_sleepers( event );
++
++    return sleepers && (__atomic_load_n( sleepers, __ATOMIC_SEQ_CST ) - EVENT_NOBODY_WAITS) / PRIVATE_SLEEPER &&
++           __atomic_load_n( &event->signaled, __ATOMIC_SEQ_CST );
++}
++
++static void *watch_private_sleepers( void *arg )
++{
++    static struct event *pages[ARRAY_SIZE(own_sets) / (4096 / sizeof(struct event))];
++    const int per_page = pagesize / sizeof(struct event);
++    int i, j, look, count;
++
++    __atomic_store_n( &watching, 1, __ATOMIC_RELEASE );
++    for (;;)
++    {
++        usleep( WATCH_MS * 1000 );
++
++        os_unfair_lock_lock( &shm_addrs_lock );
++        count = min( shm_addrs_size, (int)ARRAY_SIZE(pages) );
++        memcpy( pages, shm_addrs, count * sizeof(pages[0]) );
++        os_unfair_lock_unlock( &shm_addrs_lock );
++
++        for (i = 0; i < count; i++)
++        {
++            if (!pages[i]) continue;
++            for (j = 0; j < per_page; j++)
++            {
++                /* It looks the same while a sleeper is on its way out. So look again; one wake too many does no harm. */
++                for (look = 0; look < 3 && looks_forgotten( &pages[i][j] ); look++) usleep( 1000 );
++                if (look == 3) __ulock_wake( UL_COMPARE_AND_WAIT | ULF_WAKE_ALL | ULF_NO_ERRNO, &pages[i][j], 0 );
++            }
++        }
++    }
++    return NULL;
++}
++
++static void start_watcher(void)
++{
++    static int started;
++    sigset_t all, old;
++    pthread_attr_t attr;
++    pthread_t thread;
++
++    if (__atomic_exchange_n( &started, 1, __ATOMIC_SEQ_CST )) return;
++
++    /* It hardly ever runs, but it has to be on time when all cores are busy. It has no TEB, so it must not get any signal. */
++    pthread_attr_init( &attr );
++    pthread_attr_set_qos_class_np( &attr, QOS_CLASS_USER_INTERACTIVE, 0 );
++    sigfillset( &all );
++    pthread_sigmask( SIG_SETMASK, &all, &old );
++    if (!pthread_create( &thread, &attr, watch_private_sleepers, NULL )) pthread_detach( thread );
++    else say( "winmac msync: pid %d cannot start the watcher, everything stays shared\n", (int)getpid() );
++    pthread_sigmask( SIG_SETMASK, &old, NULL );
++    pthread_attr_destroy( &attr );
++}
++
++/* Called before and after an event is set. A thread that is stopped right there leaves the event set and one of the two
++ * missing. With only one of them, a waiter would take that for the proof that somebody else has set it. */
++static inline void count_own_set( unsigned int obj )
++{
++    if (!private_wakes || obj >= ARRAY_SIZE(own_sets)) return;
++    if (__atomic_add_fetch( &own_sets[obj], 1, __ATOMIC_SEQ_CST ) == PRIVATE_AFTER && private_wakes == SWITCH_ON) start_watcher();
++}
++
++/* Wake those who sleep on an event that was just set. */
++static void wake_event_sleepers( struct event *event, unsigned int obj, unsigned int *sleepers )
++{
++    unsigned int asleep;
++
++    count_own_set( obj );
++    asleep = __atomic_load_n( sleepers, __ATOMIC_SEQ_CST ) - EVENT_NOBODY_WAITS;
++    if (asleep / PRIVATE_SLEEPER)
++    {
++        count_one( N_PRIVATE_WAKE );
++        __ulock_wake( UL_COMPARE_AND_WAIT | ULF_WAKE_ALL | ULF_NO_ERRNO, event, 0 );
+     }
++    if (asleep % PRIVATE_SLEEPER || quiet_wakes != SWITCH_ON)
++    {
++        int ret = __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL | ULF_NO_ERRNO, event, 0 );
++
++        count_one( N_SHARED_WAKE );
++        /* A thread may have fallen asleep after we looked, if another one has taken the event meanwhile: a few are no fault. */
++        if (!(asleep % PRIVATE_SLEEPER) && ret != -ENOENT) count_one( N_WRONG );
++    }
++    if (counting)
++    {
++        count_one( N_SET );
++        if (!asleep) count_one( N_NOBODY );
++        if (!(__atomic_load_n( &counts[N_SET].n, __ATOMIC_RELAXED ) & 63)) report_counts();
++    }
+ }
+ 
+ static inline void signal_all( void *shm, unsigned int shm_idx )
+ {
+     __thread static mach_msg_header_t send_header;
+     struct event *event_obj = (struct event *)shm;
++    unsigned int *sleepers = event_sleepers( shm );
+ 
+-    __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, shm, 0 );
++    if (sleepers && (quiet_wakes || private_wakes || counting)) wake_event_sleepers( event_obj, shm_idx, sleepers );
++    else __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, shm, 0 );
+ 
+     if (!__atomic_load_n( &event_obj->multiple_waiters, __ATOMIC_SEQ_CST ))
+         return;
+@@ -699,8 +992,14 @@
+     struct event *event = get_shm( obj );
+     LONG current;
+ 
++    /* Not between the count and the event: a waiter that looks at the count in between may take our own set for one from outside. */
++    if (counting && obj < ARRAY_SIZE(set_at) && !__atomic_load_n( &event->signaled, __ATOMIC_RELAXED ))
++        __atomic_store_n( &set_at[obj], uptime_16ns(), __ATOMIC_RELAXED );
++    count_own_set( obj );
+     if (!(current = __atomic_exchange_n( &event->signaled, 1, __ATOMIC_SEQ_CST )))
+         signal_all( (void *)event, obj );
++    else
++        count_one( N_ALREADY );
+ 
+     if (prev_state) *prev_state = current;
+ 
+@@ -727,6 +1026,7 @@
+     /* This isn't really correct; an application could miss the write.
+      * Unfortunately we can't really do much better. Fortunately this is rarely
+      * used (and publicly deprecated). */
++    count_own_set( obj );
+     if (!(current = __atomic_exchange_n( &event->signaled, 1, __ATOMIC_SEQ_CST )))
+         signal_all( (void *)event, obj );
+ 
+@@ -810,7 +1110,7 @@
+     static __thread void *objs_shm[MAXIMUM_WAIT_OBJECTS];
+     int *alert_obj_shm = NULL;
+     LARGE_INTEGER now;
+-    int single_wait = 0;
++    int single_wait = 0, waited = 0;
+     ULONGLONG end;
+     int i, ret;
+ 
+@@ -826,7 +1126,9 @@
+         if (count == 1) single_wait = 1;
+     }
+ 
+-    NtQuerySystemTime( &now );
++    now.QuadPart = 0;
++    if (quiet_wakes != SWITCH_ON || (timeout && timeout->QuadPart != TIMEOUT_INFINITE && (timeout->QuadPart || (!wait_any && count > 1))))
++        NtQuerySystemTime( &now );
+     if (timeout)
+     {
+         if (timeout->QuadPart == TIMEOUT_INFINITE)
+@@ -903,7 +1205,10 @@
+                     int signaled = 1;
+ 
+                     if (__atomic_compare_exchange_n(&event->signaled, &signaled, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
++                    {
++                        if (counting && !waited) count_found( objs[i] );
+                         return i;
++                    }
+ 
+                     break;
+                 }
+@@ -913,7 +1218,10 @@
+                     struct event *event = objs_shm[i];
+ 
+                     if (__atomic_load_n(&event->signaled, __ATOMIC_SEQ_CST))
++                    {
++                        if (counting && !waited) count_found( objs[i] );
+                         return i;
++                    }
+ 
+                     break;
+                 }
+@@ -932,6 +1240,8 @@
+                 return STATUS_TIMEOUT;
+             }
+ 
++            if (waited++) count_one( N_AGAIN );
++
+             if (alert_obj && single_wait)
+                 ret = msync_wait_single( alert_obj, alert_obj_shm, timeout ? &end : NULL, current_tid );
+             else if (single_wait)
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -524,6 +524,20 @@
+ 
+ static unsigned int frame_size;
+ static unsigned int xstate_size = sizeof(XSAVE_AREA_HEADER);
++
++#ifdef __APPLE__
++/* Two switches, both off by default and read once at process start.
++ * WINMAC_FAST_TRY=1: __TRY in the Unix side does not save the signal mask. On macOS setjmp() asks the kernel for it
++ *   (a system call); the fault handler's sigreturn puts the mask back anyway.
++ * WINMAC_LEAN_DISPATCH=1: the system calls marked in winmac_lean_syscalls save xmm6-15 and mxcsr on entry, as
++ *   __wine_unix_call_dispatcher does, instead of the whole vector state. Under Rosetta xsave waits for all floating
++ *   point work in flight and costs some 30 ns more. They also return where they were called from, which keeps
++ *   Rosetta's return prediction. */
++int winmac_fast_try;
++static int winmac_lean;
++unsigned char winmac_lean_syscalls[0x4000];
++#define RESTORE_FLAGS_RAW_SYSCALL 0x00040000  /* came through sigsys_handler(): the return address is not our stub's */
++#endif
+ static UINT64 xstate_extended_features;
+ 
+ #ifdef __linux__
+@@ -1055,7 +1069,31 @@
+ }
+ 
+ 
++#ifdef __APPLE__
+ /***********************************************************************
++ *           complete_lean_frame
++ *
++ * Fill in what a lean system call entry left out, for the code that reads the whole state from the frame.
++ */
++static void complete_lean_frame( struct syscall_frame *frame )
++{
++    XSAVE_FORMAT now;
++
++    if (!winmac_lean || !(frame->restore_flags & RESTORE_FLAGS_INCOMPLETE_FRAME_CONTEXT)) return;
++    frame->restore_flags &= ~RESTORE_FLAGS_INCOMPLETE_FRAME_CONTEXT;
++    __asm__ volatile( "fxsave64 %0" : "=m" (now) );
++    memcpy( &now.XmmRegisters[6], &frame->xsave.XmmRegisters[6], 10 * sizeof(*now.XmmRegisters) );
++    now.MxCsr = frame->xsave.MxCsr;
++    frame->xsave = now;
++    memset( &frame->xstate, 0, sizeof(frame->xstate) );
++    if (user_shared_data->XState.CompactionEnabled)
++        frame->xstate.CompactionMask = 0x8000000000000000 | user_shared_data->XState.EnabledFeatures;
++    frame->xstate.Mask = XSTATE_MASK_LEGACY;
++}
++#endif
++
++
++/***********************************************************************
+  *           restore_context
+  *
+  * Build a sigcontext from the register values.
+@@ -1119,6 +1157,9 @@
+     BOOL self = (handle == GetCurrentThread());
+     struct syscall_frame *frame = get_syscall_frame();
+ 
++#ifdef __APPLE__
++    if (self) complete_lean_frame( frame );
++#endif
+     if ((flags & CONTEXT_XSTATE) && xstate_extended_features)
+     {
+         CONTEXT_EX *context_ex = (CONTEXT_EX *)(context + 1);
+@@ -1221,6 +1262,9 @@
+     DWORD needed_flags = context->ContextFlags & ~CONTEXT_AMD64;
+     BOOL self = (handle == GetCurrentThread());
+ 
++#ifdef __APPLE__
++    if (self) complete_lean_frame( frame );
++#endif
+     /* debug registers require a server call */
+     if (needed_flags & CONTEXT_DEBUG_REGISTERS) self = FALSE;
+ 
+@@ -2331,7 +2375,11 @@
+         TRACE_(seh)( "returning to handler\n" );
+         RDI_sig(sigcontext) = (ULONG_PTR)ntdll_get_thread_data()->jmp_buf;
+         RSI_sig(sigcontext) = 1;
++#ifdef __APPLE__
++        RIP_sig(sigcontext) = winmac_fast_try ? (ULONG_PTR)_longjmp : (ULONG_PTR)longjmp;
++#else
+         RIP_sig(sigcontext) = (ULONG_PTR)longjmp;
++#endif
+         ntdll_get_thread_data()->jmp_buf = NULL;
+     }
+     else
+@@ -2818,7 +2866,7 @@
+     frame->rip = RIP_sig(ucontext) + 0xb;
+     frame->rcx = RIP_sig(ucontext);
+     frame->eflags = EFL_sig(ucontext);
+-    frame->restore_flags = 0;
++    frame->restore_flags = winmac_lean ? RESTORE_FLAGS_RAW_SYSCALL : 0;
+     if (instrumentation_callback) frame->restore_flags |= RESTORE_FLAGS_INSTRUMENTATION;
+     RCX_sig(ucontext) = (ULONG_PTR)frame;
+     R11_sig(ucontext) = frame->eflags;
+@@ -2965,6 +3013,55 @@
+ #endif
+ 
+ 
++#ifdef __APPLE__
++static void winmac_read_switches(void)
++{
++    /* Calls that never look at their frame's vector state themselves. Those that can run an APC on the way get it
++     * from complete_lean_frame(). */
++    void * const lean[] =
++    {
++        NtSetEvent, NtResetEvent, NtWaitForSingleObject, NtWaitForMultipleObjects, NtReleaseSemaphore,
++        NtReleaseMutant, NtWaitForAlertByThreadId, NtAlertThreadByThreadId, NtQueryPerformanceCounter,
++        NtReadVirtualMemory, NtYieldExecution, NtDelayExecution, NtReadFile, NtProtectVirtualMemory,
++        NtAllocateVirtualMemory, NtFreeVirtualMemory
++    };
++    const char *env;
++    unsigned int i, j;
++
++    if ((env = getenv( "WINMAC_FAST_TRY" )) && atoi( env )) winmac_fast_try = 1;
++    if (!(env = getenv( "WINMAC_LEAN_DISPATCH" )) || !atoi( env )) return;
++    winmac_lean = 1;
++    for (i = 0; i < KeServiceDescriptorTable[0].ServiceLimit; i++)
++        for (j = 0; j < ARRAY_SIZE(lean); j++)
++            if (KeServiceDescriptorTable[0].ServiceTable[i] == (ULONG_PTR)lean[j]) winmac_lean_syscalls[i] = 1;
++}
++
++/* WINMAC_QPC_DIRECT=1: RtlQueryPerformanceCounter() (dlls/ntdll/time.c) reads the time stamp counter instead of making a
++ * system call. Under Rosetta rdtsc is the hardware clock in nanoseconds, the same that mach_continuous_time() and with it
++ * NtQueryPerformanceCounter() count. Only where that holds right now. */
++static ULONG winmac_qpc_from_tsc(void)
++{
++    const char *env = getenv( "WINMAC_QPC_DIRECT" );
++    unsigned int i, lo, hi;
++
++    if (!is_rosetta2 || !env || !atoi( env )) return 0;
++    for (i = 0; i < 100; i++)
++    {
++        ULONG64 before, after;
++        LARGE_INTEGER counter;
++
++        __asm__ volatile( "rdtsc" : "=a" (lo), "=d" (hi) );
++        before = ((ULONG64)hi << 32 | lo) / 100;
++        NtQueryPerformanceCounter( &counter, NULL );
++        __asm__ volatile( "rdtsc" : "=a" (lo), "=d" (hi) );
++        after = ((ULONG64)hi << 32 | lo) / 100;
++        if (counter.QuadPart < before || counter.QuadPart > after) return 0;
++    }
++    return 1;
++}
++#endif
++
++
+ /**********************************************************************
+  *		signal_init_process
+  */
+@@ -2975,6 +3072,9 @@
+     struct ntdll_thread_data *thread_data = ntdll_get_thread_data();
+     void *ptr, *kernel_stack = (char *)thread_data->kernel_stack + kernel_stack_size;
+ 
++#ifdef __APPLE__
++    winmac_read_switches();
++#endif
+     if (user_shared_data->XState.Size) xstate_size = user_shared_data->XState.Size - sizeof(XSAVE_FORMAT);
+     frame_size = offsetof( struct syscall_frame, xstate ) + xstate_size;
+ 
+@@ -3010,6 +3110,7 @@
+         else
+             is_rosetta2 = ret;
+     }
++    *(ULONG *)((char *)ptr + 0x10) = winmac_qpc_from_tsc();
+ 
+     /* CW Hack 23427: __builtin_available presumably isn't signal-safe. */
+     if (__builtin_available( macOS 15.0, * ))
+@@ -3227,6 +3328,30 @@
+                    __ASM_CFI_REG_IS_AT2(rbp, rcx, 0x98, 0x01)
+                    "movq %gs:0x30,%r13\n\t"        /* teb */
+                    "movl %eax,0xb0(%rcx)\n\t"      /* frame->syscall_id */
++#ifdef __APPLE__
++                   /* WINMAC_LEAN_DISPATCH: rbx and r14 are saved already */
++                   "movl %eax,%ebx\n\t"
++                   "andl $0x3fff,%ebx\n\t"
++                   "leaq " __ASM_NAME("winmac_lean_syscalls") "(%rip),%r14\n\t"
++                   "cmpb $0,(%r14,%rbx)\n\t"
++                   "jz 5f\n\t"
++                   "cmpl $0,0xb4(%rcx)\n\t"     /* frame->restore_flags: only the plain way in */
++                   "jnz 5f\n\t"
++                   "orl $0x20000,0xb4(%rcx)\n\t" /* frame->restore_flags |= RESTORE_FLAGS_INCOMPLETE_FRAME_CONTEXT */
++                   "stmxcsr 0xd8(%rcx)\n\t"      /* frame->xsave.MxCsr */
++                   "movdqa %xmm6,0x1c0(%rcx)\n\t"
++                   "movdqa %xmm7,0x1d0(%rcx)\n\t"
++                   "movdqa %xmm8,0x1e0(%rcx)\n\t"
++                   "movdqa %xmm9,0x1f0(%rcx)\n\t"
++                   "movdqa %xmm10,0x200(%rcx)\n\t"
++                   "movdqa %xmm11,0x210(%rcx)\n\t"
++                   "movdqa %xmm12,0x220(%rcx)\n\t"
++                   "movdqa %xmm13,0x230(%rcx)\n\t"
++                   "movdqa %xmm14,0x240(%rcx)\n\t"
++                   "movdqa %xmm15,0x250(%rcx)\n\t"
++                   "jmp 3f\n"
++                   "5:\n\t"
++#endif
+                    /* Legends of Runeterra hooks the first system call return instruction, and
+                     * depends on us returning to it. Adjust the return address accordingly. */
+                    "subq $0xb,0x70(%rcx)\n\t"
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -92,6 +92,19 @@
+ #include "unix_private.h"
+ #include "wine/debug.h"
+ 
++#ifdef __APPLE__
++/* WINMAC_FAST_TRY (signal_x86_64.c): __TRY without a system call for the signal mask. */
++extern int winmac_fast_try;
++#undef __EXCEPT
++#define __EXCEPT \
++             } while(0); \
++             ntdll_set_exception_jmp_buf( NULL ); \
++             break; \
++         } else { \
++             if (winmac_fast_try ? _setjmp( __jmp ) : setjmp( __jmp )) { \
++                 do {
++#endif
++
+ WINE_DEFAULT_DEBUG_CHANNEL(virtual);
+ WINE_DECLARE_DEBUG_CHANNEL(module);
+ WINE_DECLARE_DEBUG_CHANNEL(virtual_ranges);
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,13 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ #include <os/lock.h>
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <mach/thread_policy.h>
++#include <dispatch/dispatch.h>
++#include <pthread.h>
++#include <math.h>
++#include <time.h>
+ 
+ #undef LoadResource
+ #undef CompareString
+@@ -78,6 +85,102 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
+ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+ 
++/* WinMac sound switches. All of them are off unless set, and with all of them off every path below is Wine's own.
++ *
++ * WINMAC_TON_ZAEHLER=<s>      one line on stderr every <s> seconds (and at the end of a stream): how often the
++ *                             device found too little, how late the timer woke, ticks the client never saw, ...
++ *                             and whether what the client wrote has holes of its own (its mixer came too late)
++ * WINMAC_TON_STUMM=1          the whole path runs as usual, but the device is handed zeros (inaudible measurement)
++ * WINMAC_TON_POLSTER_MS=<ms>  0..100: frames kept in reserve for event-driven shared render streams; adds that latency
++ * WINMAC_TON_TAKT=1|2         1: the stream's timer sleeps on an absolute grid without Wine's yield before the sleep
++ *                             2: the same, and the grid follows the reserve in front of the device: a tick the client
++ *                                missed is made up for, and the timer neither runs dry nor full when the clocks drift
++ * WINMAC_TON_TAKT_RT=1        that timer thread on the real-time policy
++ * WINMAC_TON_VOLL=1           a full ring takes the new block and drops the oldest sound instead (10 ms). Without it the
++ *                             client is refused, and one that takes this for a lost stream opens a new one
++ * WINMAC_TON_WAISE=1          a stream that nobody has written to for 3 s, or whose event a newer stream has taken over,
++ *                             stops its audio unit and its ticks until somebody writes again. Wine keeps a released
++ *                             spatial stream alive for as long as one of its objects is held, with its unit running and
++ *                             its time-critical timer thread waking 100 times a second
++ * WINMAC_TON_WACHE=1          every render stream follows the default output, whatever endpoint it was opened on, and a
++ *                             unit that has not asked for sound for half a second (its device went away) is started again
++ * WINMAC_TON_IO_BILDER=<n>    frames per device callback of this process (64..4096), for tests
++ * WINMAC_TON_PROBE_MS=<ms>    stop each stream's unit once, that long after it was opened, for tests of WINMAC_TON_WACHE */
++struct ton_schalter
++{
++    BOOL an, stumm, takt_rt, voll, waise, wache;
++    int zaehler, polster_ms, takt, io_bilder, probe_ms;
++    double abs_je_ns;
++};
++static struct ton_schalter ton;
++
++#define TON_LISTE 48
++#define TON_WAISE_MS 3000
++#define TON_PLATZ 4096
++#define TON_SPUR 16384      /* frames of the client's own past that a new block is compared with (a third of a second) */
++
++struct ton_luecke
++{
++    UINT64 um;      /* host time of the first callback that found too little */
++    UINT32 bilder;  /* frames of silence it was given, up to the first complete callback */
++};
++
++/* Everything here is written under the stream's lock, except what the timer thread alone writes (takt_*). */
++struct ton_stand
++{
++    unsigned int nr;        /* the stream's number in this process, for the lines on stderr */
++    UINT32 kunde_frames;    /* the buffer size that the client is told */
++    UINT32 polster;         /* reserve asked for, frames */
++    BOOL halten, anlauf;    /* playback waits for the reserve; it is the wait at the stream's start */
++    UINT32 halt_ziel, gehalten;
++    UINT64 geschrieben_um;  /* host time of the client's last write */
++    double reserve;         /* smoothed: frames left when the next write is due */
++    BOOL reserve_gilt;
++
++    UINT64 rufe, leer_rufe, leer_bilder, luecken;
++    BOOL in_luecke;
++    UINT32 luecke_bilder, luecke_max;
++    UINT64 luecke_um, ruf_um, ruf_abstand_max;
++    UINT32 io_bilder, rest_min;
++    UINT64 rest_summe, rest_anzahl;
++    double reserve_min;
++    double zeit_probe0, zeit_probe1;
++    UINT64 zeit_host0, zeit_host1;
++
++    UINT64 holen, zu_voll, holen_max;
++    UINT64 takt_um, takte, takt_verloren, takt_spaet2, takt_spaet5, takt_spaet10;
++    INT64 takt_spaet_max;
++    UINT64 nachgeholt;
++
++    UINT64 geholt_um;       /* host time of the client's last request for a buffer (or of the start) */
++    BOOL wecken;            /* a parked stream is wanted again */
++    BOOL verwaist;          /* a newer stream uses this one's event */
++    BOOL geparkt, probe_getan;                  /* timer thread only */
++    pthread_mutex_t park_m;                     /* a parked timer thread sleeps on these */
++    pthread_cond_t park_c;
++    UINT64 wache_um, neustarts;                 /* timer thread only */
++    UINT32 wache_n, gleiches_ereignis;
++    INT64 vorlauf_min;      /* least time (host) between a callback and the moment its first frame plays */
++    BOOL angemeldet;
++    struct coreaudio_stream *naechster;         /* the process' render streams, under ton_liste_m */
++
++    struct ton_luecke liste[TON_LISTE];
++    UINT32 liste_n;
++
++    /* What the client itself wrote (float streams): holes of exact zeros inside sound, and blocks it had already written. */
++    UINT32 *spur;           /* one hash per frame, 0 = all channels zero */
++    UINT32 spur_n, null_lauf, laut_lauf, s_max;
++    float spitze, pegel, pegel_vor;
++    UINT64 s_null, s_hart, s_null_bilder, s_wieder, s_abstand;
++
++    UINT64 anfang_um, zeile_um;
++    UINT64 g_rufe, g_leer, g_luecken, g_verloren, g_takte, g_zu_voll, g_luecke_max, g_s_hart, g_s_wieder;
++    pthread_t melder;
++    pthread_mutex_t melder_m;
++    pthread_cond_t melder_c;
++    BOOL melder_laeuft, melder_ende;
++};
++
+ struct coreaudio_stream
+ {
+     os_unfair_lock lock;
+@@ -103,6 +206,8 @@
+     INT32 getbuf_last;
+     WAVEFORMATEX *fmt;
+     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
++
++    struct ton_stand ton;
+ };
+ 
+ static const REFERENCE_TIME def_period = 100000;
+@@ -203,6 +308,8 @@
+     return ret;
+ }
+ 
++static void ton_schalter_lesen(void);
++
+ static NTSTATUS unix_process_attach(void *args)
+ {
+ #ifdef _WIN64
+@@ -214,6 +321,7 @@
+         zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
+     }
+ #endif
++    ton_schalter_lesen();
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -389,8 +497,645 @@
+         memset(buffer, 128, frames * stream->fmt->nBlockAlign);
+     else
+         memset(buffer, 0, frames * stream->fmt->nBlockAlign);
++}
++
++/* ---- WinMac sound switches (see struct ton_schalter) ---- */
++
++static UINT64 ton_ueberlast, ton_wechsel;   /* CoreAudio's own overload reports, changes of the default device */
++static pthread_mutex_t ton_liste_m = PTHREAD_MUTEX_INITIALIZER;
++static struct coreaudio_stream *ton_liste;  /* render streams that are open */
++static unsigned int ton_offen, ton_angelegt, ton_nummer;
++static int ton_geparkt;
++static AudioDeviceID default_output_dev_id(void);
++static AudioDeviceID current_stream_dev_id(const struct coreaudio_stream *stream);
++
++static int ton_zahl(const char *name, int von, int bis)
++{
++    const char *env = getenv(name);
++    int n = env ? atoi(env) : 0;
++    return n < von ? von : n > bis ? bis : n;
++}
++
++static void ton_schalter_lesen(void)
++{
++    mach_timebase_info_data_t tb;
++
++    ton.zaehler = ton_zahl("WINMAC_TON_ZAEHLER", 0, 3600);
++    ton.stumm = ton_zahl("WINMAC_TON_STUMM", 0, 1);
++    ton.polster_ms = ton_zahl("WINMAC_TON_POLSTER_MS", 0, 100);
++    ton.takt = ton_zahl("WINMAC_TON_TAKT", 0, 2);
++    ton.takt_rt = ton_zahl("WINMAC_TON_TAKT_RT", 0, 1);
++    ton.io_bilder = ton_zahl("WINMAC_TON_IO_BILDER", 0, 4096);
++    ton.voll = ton_zahl("WINMAC_TON_VOLL", 0, 1);
++    ton.waise = ton_zahl("WINMAC_TON_WAISE", 0, 1);
++    ton.wache = ton_zahl("WINMAC_TON_WACHE", 0, 1);
++    ton.probe_ms = ton_zahl("WINMAC_TON_PROBE_MS", 0, 3600000);
++    ton.an = ton.zaehler || ton.stumm || ton.polster_ms || ton.takt || ton.takt_rt || ton.io_bilder ||
++             ton.voll || ton.waise || ton.wache || ton.probe_ms;
++    mach_timebase_info(&tb);
++    ton.abs_je_ns = (double)tb.denom / tb.numer;
++    if(ton.an)
++        dprintf(2, "winmac_ton: zaehler=%d stumm=%d polster_ms=%d takt=%d takt_rt=%d voll=%d waise=%d wache=%d io_bilder=%d probe_ms=%d\n",
++                ton.zaehler, ton.stumm, ton.polster_ms, ton.takt, ton.takt_rt, ton.voll, ton.waise, ton.wache, ton.io_bilder, ton.probe_ms);
++}
++
++static double ton_ms(UINT64 abs)
++{
++    return abs / ton.abs_je_ns / 1e6;
+ }
+ 
++/* Playback waits until the reserve is there. */
++static void ton_halten(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    t->halten = TRUE;
++    t->anlauf = !t->geschrieben_um || !t->reserve_gilt;
++    t->halt_ziel = t->anlauf || ton.takt != 2 ? t->polster : 0;
++    t->gehalten = 0;
++}
++
++/* Frames that the client's next write still has to cover: a whole period right after a write, nothing when the next
++ * one is due. What the buffer holds minus this is the reserve, whatever the phase between timer and device is. */
++static double ton_ausstehend(const struct coreaudio_stream *stream, UINT64 jetzt)
++{
++    double alt = ton_ms(jetzt - stream->ton.geschrieben_um) * 1e4 / stream->period;
++    return alt >= 1 ? 0 : stream->period_frames * (1 - alt);
++}
++
++static void ton_strom_anfang(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    t->nr = __atomic_add_fetch(&ton_nummer, 1, __ATOMIC_RELAXED);
++    t->anfang_um = t->zeile_um = t->geholt_um = t->wache_um = mach_absolute_time();
++    t->rest_min = ~0;
++    t->vorlauf_min = INT64_MAX;
++    pthread_mutex_init(&t->park_m, NULL);
++    pthread_cond_init(&t->park_c, NULL);
++    t->reserve_min = 1e9;
++    if(stream->flow != eRender || stream->share != AUDCLNT_SHAREMODE_SHARED) return;
++    if(ton.io_bilder){
++        static const AudioObjectPropertyAddress adr = { kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++        UInt32 bilder = max(ton.io_bilder, 64);
++        OSStatus sc = AudioObjectSetPropertyData(stream->dev_id, &adr, 0, NULL, sizeof(bilder), &bilder);
++        dprintf(2, "winmac_ton: %u Bilder je Rueckruf: %d\n", (unsigned)bilder, (int)sc);
++    }
++    if(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK){
++        t->polster = muldiv(ton.polster_ms, stream->fmt->nSamplesPerSec, 1000);
++        /* The client keeps the size it knows. The reserve comes on top, and room for a device that takes more at a time
++         * (AirPods with their microphone on: 1024 to 1536 frames): where the timer follows the reserve that costs no latency. */
++        stream->bufsize_frames += t->polster;
++        if(ton.takt == 2) stream->bufsize_frames += TON_PLATZ;
++        else if(t->polster) stream->bufsize_frames += 2 * stream->period_frames;
++    }
++    if(ton.zaehler)
++        dprintf(2, "winmac_ton strom=%u angelegt: %u Hz, %u Kanaele, %u Bit, Ereignis %d, Takt %u Bilder, Ring %u Bilder (dem Kunden gemeldet %u)\n",
++                stream->ton.nr, (unsigned)stream->fmt->nSamplesPerSec, stream->fmt->nChannels, stream->fmt->wBitsPerSample,
++                !!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK), (unsigned)stream->period_frames, (unsigned)stream->bufsize_frames, (unsigned)t->kunde_frames);
++}
++
++/* Before a callback copies: may it start? */
++static void ton_vor_ruf(struct coreaudio_stream *stream, UINT32 nframes)
++{
++    struct ton_stand *t = &stream->ton;
++
++    if(!t->halten || !stream->playing) return;
++    if(stream->held_frames >= nframes &&
++       (stream->held_frames - nframes >= t->halt_ziel + ton_ausstehend(stream, mach_absolute_time()) ||
++        t->gehalten > t->polster + 4 * stream->period_frames + 2 * nframes))
++        t->halten = t->anlauf = FALSE;
++    else
++        t->gehalten += nframes;
++}
++
++/* After a callback copied: count, and measure the reserve. */
++static void ton_nach_ruf(struct coreaudio_stream *stream, const AudioTimeStamp *ts, BYTE *puffer, UINT32 nframes, UINT32 kopiert)
++{
++    struct ton_stand *t = &stream->ton;
++    UINT64 jetzt = mach_absolute_time();
++    UINT32 fehlt = nframes - kopiert;
++    double v;
++
++    t->rufe++;
++    t->io_bilder = nframes;
++    if(t->ruf_um && jetzt - t->ruf_um > t->ruf_abstand_max) t->ruf_abstand_max = jetzt - t->ruf_um;
++    t->ruf_um = jetzt;
++    if((ts->mFlags & (kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid)) ==
++       (kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid)){
++        if(!t->zeit_host0 || ts->mSampleTime < t->zeit_probe1){ t->zeit_probe0 = ts->mSampleTime; t->zeit_host0 = ts->mHostTime; }
++        t->zeit_probe1 = ts->mSampleTime;
++        t->zeit_host1 = ts->mHostTime;
++        if((INT64)(ts->mHostTime - jetzt) < t->vorlauf_min) t->vorlauf_min = ts->mHostTime - jetzt;
++    }
++
++    if(stream->playing && t->geschrieben_um && !(t->halten && t->anlauf)){
++        if(fehlt){
++            t->leer_rufe++;
++            t->leer_bilder += fehlt;
++            if(!t->in_luecke){
++                t->in_luecke = TRUE;
++                t->luecken++;
++                t->luecke_um = jetzt;
++                t->luecke_bilder = 0;
++            }
++            t->luecke_bilder += fehlt;
++            if(t->polster && !t->halten) ton_halten(stream);
++        }else if(t->in_luecke){
++            t->in_luecke = FALSE;
++            if(t->luecke_bilder > t->luecke_max) t->luecke_max = t->luecke_bilder;
++            if(t->liste_n < TON_LISTE){
++                t->liste[t->liste_n].um = t->luecke_um;
++                t->liste[t->liste_n].bilder = t->luecke_bilder;
++            }
++            t->liste_n++;
++        }
++        if(stream->held_frames < t->rest_min) t->rest_min = stream->held_frames;
++        t->rest_summe += stream->held_frames;
++        t->rest_anzahl++;
++        if(!t->halten){
++            v = stream->held_frames - ton_ausstehend(stream, jetzt) - fehlt;
++            if(!t->reserve_gilt) t->reserve = v;
++            else t->reserve += (v - t->reserve) / 16;
++            t->reserve_gilt = TRUE;
++            if(v < t->reserve_min) t->reserve_min = v;
++        }
++    }
++
++    if(ton.stumm) silence_buffer(stream, puffer, nframes);
++}
++
++/* The client's own holes. A mixer that comes too late hands over zeros in the middle of sound, or what it had already
++ * handed over; the device plays both without a complaint. "hart": the sound before the hole was cut off, not faded out. */
++static void ton_inhalt(struct coreaudio_stream *stream, const BYTE *puffer, UINT32 bilder)
++{
++    struct ton_stand *t = &stream->ton;
++    const UINT32 kanaele = stream->fmt->nChannels;
++    const float *f = (const float *)puffer;
++    const UINT32 *b = (const UINT32 *)puffer;
++    UINT32 i, k, m, von, zurueck;
++    float a;
++
++    if(stream->fmt->wBitsPerSample != 32 || !t->spur) return;
++    t->spitze *= 0.99f;     /* per 10 ms: half in 0.7 s */
++    for(i = 0; i < bilder; i++, f += kanaele, b += kanaele){
++        for(k = m = 0, a = 0; k < kanaele; k++){
++            if(b[k] << 1) m = m * 0x01000193 + b[k] + k + 1;
++            if(fabsf(f[k]) > a) a = fabsf(f[k]);
++        }
++        if(a > 0 && !m) m = 1;
++        t->spur[t->spur_n++ % TON_SPUR] = m;
++        if(!m){
++            t->null_lauf++;
++            continue;
++        }
++        if(t->null_lauf >= 24 && t->null_lauf <= stream->fmt->nSamplesPerSec / 2 && t->laut_lauf >= stream->period_frames){
++            t->s_null++;
++            t->s_null_bilder += t->null_lauf;
++            if(t->null_lauf > t->s_max) t->s_max = t->null_lauf;
++            if(t->pegel_vor > t->spitze * 0.1f) t->s_hart++;
++        }
++        if(t->null_lauf >= 24) t->laut_lauf = 0;
++        t->null_lauf = 0;
++        t->laut_lauf++;
++        t->pegel_vor = max(a, t->pegel_vor * 0.9f);
++        if(a > t->spitze) t->spitze = a;
++        if(a > t->pegel) t->pegel = a;
++    }
++
++    /* 64 frames from the middle of the block: are they in the past already, bit for bit? */
++    if(bilder < 128 || t->spur_n < 2 * TON_SPUR) return;
++    von = t->spur_n - bilder / 2;
++    m = t->spur[von % TON_SPUR];
++    for(k = 1; k < 64 && t->spur[(von + k) % TON_SPUR] == m; k++) ;
++    if(k == 64) return;     /* silence, or a constant */
++    for(zurueck = 64; zurueck < TON_SPUR - bilder; zurueck++){
++        if(t->spur[(von - zurueck) % TON_SPUR] != m) continue;
++        for(k = 1; k < 64 && t->spur[(von - zurueck + k) % TON_SPUR] == t->spur[(von + k) % TON_SPUR]; k++) ;
++        if(k < 64) continue;
++        t->s_wieder++;
++        t->s_abstand = zurueck;
++        break;
++    }
++}
++
++/* The timer thread of a parked stream shall look again. */
++static void ton_wecken(struct coreaudio_stream *stream)
++{
++    pthread_mutex_lock(&stream->ton.park_m);
++    pthread_cond_signal(&stream->ton.park_c);
++    pthread_mutex_unlock(&stream->ton.park_m);
++}
++
++/* The client asks for a buffer, or starts the stream. */
++static void ton_gebraucht(struct coreaudio_stream *stream, UINT64 jetzt)
++{
++    stream->ton.geholt_um = jetzt;
++    if(!stream->ton.geparkt) return;
++    stream->ton.wecken = TRUE;
++    ton_wecken(stream);
++}
++
++static void ton_beim_holen(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    UINT64 um = t->takt_um, jetzt = mach_absolute_time();
++
++    t->holen++;
++    ton_gebraucht(stream, jetzt);
++    if(um && jetzt > um && jetzt - um > t->holen_max) t->holen_max = jetzt - um;
++}
++
++/* The oldest frames make room for a new block. */
++static void ton_platz(struct coreaudio_stream *stream, UINT32 bilder)
++{
++    stream->lcl_offs_frames = (stream->lcl_offs_frames + bilder) % stream->bufsize_frames;
++    stream->held_frames -= bilder;
++}
++
++static void ton_anmelden(struct coreaudio_stream *stream)
++{
++    pthread_mutex_lock(&ton_liste_m);
++    stream->ton.angemeldet = TRUE;
++    stream->ton.naechster = ton_liste;
++    ton_liste = stream;
++    ton_offen++;
++    ton_angelegt++;
++    pthread_mutex_unlock(&ton_liste_m);
++}
++
++static void ton_abmelden(struct coreaudio_stream *stream)
++{
++    struct coreaudio_stream **s;
++
++    if(!stream->ton.angemeldet) return;
++    pthread_mutex_lock(&ton_liste_m);
++    for(s = &ton_liste; *s && *s != stream; s = &(*s)->ton.naechster) ;
++    if(*s) *s = stream->ton.naechster;
++    ton_offen--;
++    if(stream->ton.geparkt) ton_geparkt--;
++    pthread_mutex_unlock(&ton_liste_m);
++}
++
++/* A client that hands a new stream the event of an older one has given the older one up: two timers on one event wake it
++ * twice per period, and it writes twice of what the device takes. */
++static void ton_ereignis(struct coreaudio_stream *stream)
++{
++    struct coreaudio_stream *s;
++
++    pthread_mutex_lock(&ton_liste_m);
++    for(s = ton_liste; s; s = s->ton.naechster){
++        if(s == stream || !s->event || NtCompareObjects(s->event, stream->event)) continue;
++        s->ton.verwaist = TRUE;
++        stream->ton.gleiches_ereignis++;
++    }
++    pthread_mutex_unlock(&ton_liste_m);
++    if(ton.zaehler && stream->ton.gleiches_ereignis)
++        dprintf(2, "winmac_ton strom=%u: Ereignis gehoert auch %u aelteren Stroemen\n",
++                stream->ton.nr, stream->ton.gleiches_ereignis);
++}
++
++/* Looks after the unit: parks a stream nobody writes to, and starts a unit again that has stopped asking. Runs on the
++ * stream's timer thread and without its lock, because stopping a unit waits for its callback, which takes the lock. The
++ * unit is not disposed of before this thread has ended. TRUE while the stream is parked. */
++static BOOL ton_pflegen(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    const unsigned int nr = stream->ton.nr;
++    UINT64 jetzt, geholt, ruf;
++    BOOL spielt, wecken;
++    OSStatus sc;
++
++    os_unfair_lock_lock(&stream->lock);
++    jetzt = mach_absolute_time();
++    geholt = t->geholt_um;
++    ruf = t->ruf_um;
++    spielt = stream->playing;
++    wecken = t->wecken;
++    t->wecken = FALSE;
++    os_unfair_lock_unlock(&stream->lock);
++
++    if(t->geparkt){
++        if(!wecken) return TRUE;
++        sc = AudioOutputUnitStart(stream->unit);
++        pthread_mutex_lock(&ton_liste_m);
++        t->geparkt = t->verwaist = FALSE;
++        ton_geparkt--;
++        pthread_mutex_unlock(&ton_liste_m);
++        t->wache_um = mach_absolute_time();
++        if(ton.zaehler) dprintf(2, "winmac_ton strom=%u wieder gebraucht: %d\n", nr, (int)sc);
++        return FALSE;
++    }
++
++    if(ton.waise && (t->verwaist || ton_ms(jetzt - geholt) > TON_WAISE_MS)){
++        AudioOutputUnitStop(stream->unit);
++        pthread_mutex_lock(&ton_liste_m);
++        t->geparkt = TRUE;
++        ton_geparkt++;
++        pthread_mutex_unlock(&ton_liste_m);
++        if(ton.zaehler) dprintf(2, "winmac_ton strom=%u geparkt (%s), offen %u, davon geparkt %d\n", nr,
++                                t->verwaist ? "Ereignis hat ein neuerer Strom" : "niemand schreibt", ton_offen, ton_geparkt);
++        return TRUE;
++    }
++
++    if(ton.probe_ms && !t->probe_getan && ton_ms(jetzt - t->anfang_um) > ton.probe_ms){
++        t->probe_getan = TRUE;
++        sc = AudioOutputUnitStop(stream->unit);
++        dprintf(2, "winmac_ton strom=%u zur Probe angehalten: %d\n", nr, (int)sc);
++    }
++
++    if(ton.wache && spielt){
++        if(ruf > t->wache_um){
++            t->wache_um = ruf;
++            t->wache_n = 0;
++        }
++        if(ton_ms(jetzt - t->wache_um) > (500 << min(t->wache_n, 4))){
++            AudioOutputUnitStop(stream->unit);
++            if(t->wache_n){     /* starting alone did not help */
++                AudioUnitUninitialize(stream->unit);
++                AudioUnitInitialize(stream->unit);
++            }
++            sc = AudioOutputUnitStart(stream->unit);
++            t->wache_n++;
++            t->neustarts++;
++            t->wache_um = mach_absolute_time();
++            dprintf(2, "winmac_ton strom=%u holt keinen Ton mehr, neu gestartet: %d (Geraet %u)\n", nr, (int)sc,
++                    (unsigned)current_stream_dev_id(stream));
++        }
++    }
++    return FALSE;
++}
++
++static void ton_echtzeit(UINT64 periode)
++{
++    thread_time_constraint_policy_data_t p;
++    static BOOL gemeldet;
++    kern_return_t kr;
++
++    p.period = periode;
++    p.computation = 200000 * ton.abs_je_ns;
++    p.constraint = 1000000 * ton.abs_je_ns;
++    p.preemptible = TRUE;
++    kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
++                           (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
++    if(!gemeldet) dprintf(2, "winmac_ton: Zeitgeber in Echtzeit: %s\n", kr == KERN_SUCCESS ? "ja" : "abgelehnt");
++    gemeldet = TRUE;
++}
++
++/* How much to add to the next period (host time) so that the reserve goes back to its goal within about a second. */
++static INT64 ton_regeln(struct coreaudio_stream *stream, UINT64 periode)
++{
++    struct ton_stand *t = &stream->ton;
++    double anteil = 0, ziel = max(t->polster, stream->fmt->nSamplesPerSec / 1000);
++
++    os_unfair_lock_lock(&stream->lock);
++    if(t->reserve_gilt && !t->halten && stream->playing)
++        anteil = (t->reserve - ziel) / stream->fmt->nSamplesPerSec;
++    os_unfair_lock_unlock(&stream->lock);
++    if(anteil > 0.05) anteil = 0.05;
++    if(anteil < -0.05) anteil = -0.05;
++    return (INT64)(anteil * periode);
++}
++
++/* The timer thread while its stream is parked. Somebody may be waiting for a tick before he writes again, so it goes on
++ * ticking twice a second for as long as the ticks are taken; one that stays is enough to bring him back. */
++static void ton_parken(struct coreaudio_stream *stream)
++{
++    static const struct timespec halbe_sekunde = { 0, 500000000 };
++    struct ton_stand *t = &stream->ton;
++    LONG liegt = 0;
++
++    while(!stream->please_quit && ton_pflegen(stream)){
++        if(!t->verwaist && !liegt) NtSetEvent(stream->event, &liegt);
++        pthread_mutex_lock(&t->park_m);
++        if(!stream->please_quit && !t->wecken){
++            if(t->verwaist || liegt) pthread_cond_wait(&t->park_c, &t->park_m);
++            else pthread_cond_timedwait_relative_np(&t->park_c, &t->park_m, &halbe_sekunde);
++        }
++        pthread_mutex_unlock(&t->park_m);
++    }
++}
++
++static void ton_takt_schleife(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    const UINT64 periode = stream->period * 100 * ton.abs_je_ns;
++    UINT64 soll, jetzt, wecken, schritt, x, guthaben, n = 0;
++    LARGE_INTEGER delay, next, last;
++    INT64 spaet;
++    LONG vorher;
++    int adjust;
++
++anfang:
++    delay.QuadPart = -stream->period;
++    NtQueryPerformanceCounter(&last, NULL);
++    next.QuadPart = last.QuadPart + stream->period;
++    soll = mach_absolute_time();
++    guthaben = 0;
++
++    while(!stream->please_quit){
++        if((ton.waise || ton.wache || ton.probe_ms) && ton_pflegen(stream)){
++            ton_parken(stream);
++            goto anfang;
++        }
++        /* Not at once: the priority the client gives this thread arrives a moment after it starts. */
++        if(ton.takt_rt && (n == 3 || n == 30 || n % 500 == 499)) ton_echtzeit(periode);
++        n++;
++
++        vorher = 0;
++        t->takt_um = mach_absolute_time();
++        NtSetEvent(stream->event, &vorher);
++        t->takte++;
++        if(vorher) t->takt_verloren++;   /* the client had not seen the one before: that period is never written */
++
++        if(!ton.takt){
++            NtDelayExecution(FALSE, &delay);
++            NtQueryPerformanceCounter(&last, NULL);
++
++            adjust = next.QuadPart - last.QuadPart;
++            if(adjust > stream->period / 2)
++                adjust = stream->period / 2;
++            else if(adjust < -stream->period / 2)
++                adjust = -stream->period / 2;
++
++            spaet = last.QuadPart - next.QuadPart;
++            delay.QuadPart = -(stream->period + adjust);
++            next.QuadPart += stream->period;
++        }else{
++            schritt = periode;
++            if(ton.takt == 2){
++                if(vorher && guthaben < 2 * periode) guthaben += periode;
++                if(guthaben){
++                    x = min(guthaben, periode / 4);
++                    schritt -= x;
++                    if(!(guthaben -= x)) t->nachgeholt++;
++                }else
++                    schritt += ton_regeln(stream, periode);
++            }
++            soll += schritt;
++            jetzt = mach_absolute_time();
++            if(jetzt > soll + 3 * periode) soll = jetzt;
++            /* Late: catch up, but leave the client time to see each tick. */
++            wecken = max(soll, jetzt + periode / 4);
++            while((jetzt = mach_absolute_time()) < wecken && !stream->please_quit) mach_wait_until(wecken);
++            spaet = (INT64)(jetzt - soll) / ton.abs_je_ns / 100;
++        }
++        if(spaet > t->takt_spaet_max) t->takt_spaet_max = spaet;
++        if(spaet > 20000) t->takt_spaet2++;
++        if(spaet > 50000) t->takt_spaet5++;
++        if(spaet > 100000) t->takt_spaet10++;
++    }
++}
++
++static void ton_uhrzeit(char *text, size_t gross, UINT64 um)
++{
++    struct timespec ts;
++    struct tm tm;
++    double her = ton_ms(mach_absolute_time() - um) / 1e3;
++    double sek;
++
++    clock_gettime(CLOCK_REALTIME, &ts);
++    sek = ts.tv_sec + ts.tv_nsec / 1e9 - her;
++    ts.tv_sec = sek;
++    gmtime_r(&ts.tv_sec, &tm);
++    snprintf(text, gross, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, (int)((sek - ts.tv_sec) * 1000));
++}
++
++static void ton_zeile(struct coreaudio_stream *stream, BOOL ende)
++{
++    struct ton_stand *t = &stream->ton, a;
++    double sek, rate = stream->fmt->nSamplesPerSec, hz = 0;
++    char uhr[32], text[1800];
++    UINT64 jetzt = mach_absolute_time();
++    UINT32 i;
++    int n;
++
++    os_unfair_lock_lock(&stream->lock);
++    a = *t;
++    t->g_rufe += a.rufe; t->g_leer += a.leer_bilder; t->g_luecken += a.luecken; t->g_takte += a.takte;
++    t->g_verloren += a.takt_verloren; t->g_zu_voll += a.zu_voll;
++    if(a.luecke_max > t->g_luecke_max) t->g_luecke_max = a.luecke_max;
++    t->g_s_hart += a.s_hart; t->g_s_wieder += a.s_wieder;
++    t->rufe = t->leer_rufe = t->leer_bilder = t->luecken = t->luecke_max = t->ruf_abstand_max = 0;
++    t->rest_summe = t->rest_anzahl = t->holen = t->zu_voll = t->holen_max = 0;
++    t->rest_min = ~0; t->reserve_min = 1e9;
++    t->liste_n = 0;
++    t->zeit_host0 = 0;
++    t->zeile_um = jetzt;
++    t->s_null = t->s_hart = t->s_null_bilder = t->s_wieder = 0;
++    t->s_max = 0;
++    t->pegel = 0;
++    t->vorlauf_min = INT64_MAX;
++    t->takte = t->takt_verloren = t->takt_spaet2 = t->takt_spaet5 = t->takt_spaet10 = t->nachgeholt = 0;
++    t->takt_spaet_max = 0;
++    a.g_rufe = t->g_rufe; a.g_leer = t->g_leer; a.g_luecken = t->g_luecken; a.g_takte = t->g_takte;
++    a.g_s_hart = t->g_s_hart; a.g_s_wieder = t->g_s_wieder;
++    a.g_verloren = t->g_verloren; a.g_zu_voll = t->g_zu_voll; a.g_luecke_max = t->g_luecke_max;
++    os_unfair_lock_unlock(&stream->lock);
++
++    sek = ton_ms(jetzt - a.zeile_um) / 1e3;
++    if(a.zeit_host1 > a.zeit_host0 && a.zeit_host0)
++        hz = (a.zeit_probe1 - a.zeit_probe0) / (ton_ms(a.zeit_host1 - a.zeit_host0) / 1e3);
++    ton_uhrzeit(uhr, sizeof(uhr), jetzt);
++    n = snprintf(text, sizeof(text), "winmac_ton zeit=%s strom=%u sek=%.2f spielt=%d io=%u rufe=%lu luecken=%lu leer_ms=%.2f leer_rufe=%lu "
++        "luecke_max_ms=%.2f rest_min=%d rest_mittel=%.0f reserve=%.0f reserve_min=%.0f ruf_abstand_max_ms=%.2f takte=%lu verloren=%lu "
++        "nachgeholt=%lu spaet_max_ms=%.2f spaet2=%lu spaet5=%lu spaet10=%lu holen=%lu holen_max_ms=%.2f zu_voll=%lu "
++        "ueberlast=%lu wechsel=%lu geraet_hz=%.2f pegel=%.5f spiel_loecher=%lu spiel_hart=%lu spiel_loch_ms=%.2f spiel_loch_max_ms=%.2f spiel_wieder=%lu wieder_abstand=%lu "
++        "offen=%u angelegt=%u geparkt=%d neustart=%lu vorlauf_min_ms=%.2f geraet=%u"
++        " | gesamt sek=%.0f luecken=%lu leer_ms=%.2f luecke_max_ms=%.2f verloren=%lu/%lu zu_voll=%lu spiel_hart=%lu spiel_wieder=%lu%s\n",
++        uhr, stream->ton.nr, sek, stream->playing, a.io_bilder, a.rufe, a.luecken, a.leer_bilder * 1e3 / rate, a.leer_rufe,
++        a.luecke_max * 1e3 / rate, (int)a.rest_min, a.rest_anzahl ? (double)a.rest_summe / a.rest_anzahl : 0, a.reserve,
++        a.reserve_min < 1e8 ? a.reserve_min : 0, ton_ms(a.ruf_abstand_max), a.takte, a.takt_verloren, a.nachgeholt, a.takt_spaet_max / 1e4,
++        a.takt_spaet2, a.takt_spaet5, a.takt_spaet10, a.holen, ton_ms(a.holen_max), a.zu_voll, ton_ueberlast, ton_wechsel, hz,
++        a.pegel, a.s_null, a.s_hart, a.s_null_bilder * 1e3 / rate, a.s_max * 1e3 / rate, a.s_wieder, a.s_abstand,
++        ton_offen, ton_angelegt, ton_geparkt, a.neustarts, a.vorlauf_min == INT64_MAX ? 0 : (double)a.vorlauf_min / ton.abs_je_ns / 1e6,
++        (unsigned)current_stream_dev_id(stream),
++        ton_ms(jetzt - a.anfang_um) / 1e3, a.g_luecken, a.g_leer * 1e3 / rate, a.g_luecke_max * 1e3 / rate, a.g_verloren, a.g_takte, a.g_zu_voll,
++        a.g_s_hart, a.g_s_wieder, ende ? " ENDE" : "");
++    write(2, text, min(n, (int)sizeof(text) - 1));
++
++    if(!a.liste_n) return;
++    n = snprintf(text, sizeof(text), "winmac_ton luecken:");
++    for(i = 0; i < a.liste_n && i < TON_LISTE && n < (int)sizeof(text) - 40; i++){
++        ton_uhrzeit(uhr, sizeof(uhr), a.liste[i].um);
++        n += snprintf(text + n, sizeof(text) - n, " %s=%.2fms", uhr, a.liste[i].bilder * 1e3 / rate);
++    }
++    if(i < a.liste_n) n += snprintf(text + n, sizeof(text) - n, " (und %u weitere)", a.liste_n - i);
++    if(n > (int)sizeof(text) - 2) n = sizeof(text) - 2;
++    text[n++] = '\n';
++    write(2, text, n);
++}
++
++static void *ton_melder(void *arg)
++{
++    struct coreaudio_stream *stream = arg;
++    struct ton_stand *t = &stream->ton;
++    const struct timespec dauer = { ton.zaehler, 0 };
++
++    pthread_setname_np("winmac ton zaehler");
++    pthread_mutex_lock(&t->melder_m);
++    while(!t->melder_ende){
++        while(!t->melder_ende && pthread_cond_timedwait_relative_np(&t->melder_c, &t->melder_m, &dauer) != ETIMEDOUT) ;
++        ton_zeile(stream, t->melder_ende);
++    }
++    pthread_mutex_unlock(&t->melder_m);
++    return NULL;
++}
++
++/* CoreAudio's reports about cycles it had to skip, and changes of the default device. */
++static void ton_ohr(void)
++{
++    static const AudioObjectPropertyAddress ueber = { kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++    static const AudioObjectPropertyAddress standard = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++    static dispatch_once_t einmal;
++    static AudioObjectID geraet;
++
++    dispatch_once(&einmal, ^{
++        dispatch_queue_t reihe = dispatch_queue_create("winmac.ton.ohr", DISPATCH_QUEUE_SERIAL);
++        AudioObjectPropertyListenerBlock last = Block_copy(^(UInt32 n, const AudioObjectPropertyAddress *a){ ton_ueberlast++; });
++        AudioObjectPropertyListenerBlock neu = ^(UInt32 n, const AudioObjectPropertyAddress *a){
++            AudioObjectID jetzt = default_output_dev_id();
++            if(jetzt == geraet) return;
++            ton_wechsel++;
++            AudioObjectRemovePropertyListenerBlock(geraet, &ueber, reihe, last);
++            geraet = jetzt;
++            AudioObjectAddPropertyListenerBlock(geraet, &ueber, reihe, last);
++        };
++        geraet = default_output_dev_id();
++        AudioObjectAddPropertyListenerBlock(geraet, &ueber, reihe, last);
++        AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &standard, reihe, neu);
++    });
++}
++
++static void ton_melder_start(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    ton_ohr();
++    if(stream->flow == eRender) t->spur = calloc(TON_SPUR, sizeof(*t->spur));
++    pthread_mutex_init(&t->melder_m, NULL);
++    pthread_cond_init(&t->melder_c, NULL);
++    t->melder_laeuft = !pthread_create(&t->melder, NULL, ton_melder, stream);
++}
++
++static void ton_melder_ende(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    if(!t->melder_laeuft) return;
++    pthread_mutex_lock(&t->melder_m);
++    t->melder_ende = TRUE;
++    pthread_cond_signal(&t->melder_c);
++    pthread_mutex_unlock(&t->melder_m);
++    pthread_join(t->melder, NULL);
++    free(t->spur);
++    t->spur = NULL;
++    pthread_mutex_destroy(&t->melder_m);
++    pthread_cond_destroy(&t->melder_c);
++}
++
++/* ---- end of the WinMac sound switches ---- */
++
++
+ /* CA is pulling data from us */
+ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+         const AudioTimeStamp *ts, UInt32 bus, UInt32 nframes,
+@@ -401,7 +1146,9 @@
+ 
+     os_unfair_lock_lock(&stream->lock);
+ 
+-    if(stream->playing){
++    if(ton.an) ton_vor_ruf(stream, nframes);
++
++    if(stream->playing && !stream->ton.halten){
+         lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
+         to_copy_frames = min(nframes, stream->held_frames);
+         to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
+@@ -423,6 +1170,8 @@
+     if(nframes > to_copy_frames)
+         silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);
+ 
++    if(ton.an) ton_nach_ruf(stream, ts, data->mBuffers[0].mData, nframes, to_copy_frames);
++
+     os_unfair_lock_unlock(&stream->lock);
+ 
+     return noErr;
+@@ -787,6 +1536,7 @@
+     stream->period = params->period;
+     stream->period_frames = muldiv(params->period, stream->fmt->nSamplesPerSec, 10000000);
+     stream->dev_id = dev_id_from_device(params->device);
++    if(ton.wache && params->flow == eRender && stream->dev_id == kAudioObjectUnknown) stream->dev_id = default_output_dev_id();
+     stream->flow = params->flow;
+     stream->flags = params->flags;
+     stream->share = params->share;
+@@ -794,10 +1544,12 @@
+     stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
+     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
++    stream->ton.kunde_frames = stream->bufsize_frames;
++    if(ton.an) ton_strom_anfang(stream);
+ 
+     stream->follow_default = stream->flow == eRender
+         && follow_default_output()
+-        && stream->dev_id == default_output_dev_id();
++        && (ton.wache || stream->dev_id == default_output_dev_id());
+     if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id, stream->follow_default))){
+         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+         goto end;
+@@ -877,6 +1629,8 @@
+     } else {
+         *params->channel_count = params->fmt->nChannels;
+         *params->stream = (stream_handle)(UINT_PTR)stream;
++        if(ton.an && stream->flow == eRender) ton_anmelden(stream);
++        if(ton.zaehler) ton_melder_start(stream);
+     }
+ 
+     return STATUS_SUCCESS;
+@@ -890,9 +1644,12 @@
+ 
+     if(params->timer_thread){
+         stream->please_quit = TRUE;
++        if(ton.an) ton_wecken(stream);
+         NtWaitForSingleObject(params->timer_thread, FALSE, NULL);
+         NtClose(params->timer_thread);
+     }
++    if(ton.an) ton_abmelden(stream);
++    if(ton.zaehler) ton_melder_ende(stream);
+ 
+     if(stream->unit){
+         AudioOutputUnitStop(stream->unit);
+@@ -1073,8 +1830,9 @@
+     UInt32 size;
+     OSStatus sc;
+     int i;
+-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
++    AudioDeviceID dev_id = dev_id_from_device(params->device);
+ 
++    if(ton.wache && params->flow == eRender && dev_id == kAudioObjectUnknown) dev_id = default_output_dev_id();
+     params->fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+ 
+     addr.mScope = get_scope(params->flow);
+@@ -1304,7 +2062,7 @@
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+ 
+     os_unfair_lock_lock(&stream->lock);
+-    *params->frames = stream->bufsize_frames;
++    *params->frames = stream->ton.kunde_frames;
+     os_unfair_lock_unlock(&stream->lock);
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+@@ -1416,6 +2174,7 @@
+ 
+     os_unfair_lock_lock(&stream->lock);
+     *params->padding = get_current_padding_nolock(stream);
++    if(stream->ton.polster) *params->padding -= min(*params->padding, stream->ton.polster);
+     os_unfair_lock_unlock(&stream->lock);
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+@@ -1434,6 +2193,10 @@
+         params->result = AUDCLNT_E_NOT_STOPPED;
+     else{
+         stream->playing = TRUE;
++        if(ton.an){
++            ton_gebraucht(stream, mach_absolute_time());
++            if(stream->ton.polster) ton_halten(stream);
++        }
+         params->result = S_OK;
+     }
+ 
+@@ -1496,6 +2259,11 @@
+     LARGE_INTEGER delay, next, last;
+     int adjust;
+ 
++    if(ton.an && (stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)){
++        ton_takt_schleife(stream);
++        return STATUS_SUCCESS;
++    }
++
+     delay.QuadPart = -stream->period;
+     NtQueryPerformanceCounter(&last, NULL);
+     next.QuadPart = last.QuadPart + stream->period;
+@@ -1537,9 +2305,15 @@
+         params->result = S_OK;
+         goto end;
+     }
++    if(ton.an) ton_beim_holen(stream);
+     if(pad + params->frames > stream->bufsize_frames){
+-        params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
+-        goto end;
++        stream->ton.zu_voll++;
++        if(ton.voll && params->frames <= stream->bufsize_frames)
++            ton_platz(stream, pad + params->frames - stream->bufsize_frames);
++        else{
++            params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
++            goto end;
++        }
+     }
+ 
+     if(stream->wri_offs_frames + params->frames > stream->bufsize_frames){
+@@ -1610,6 +2384,8 @@
+         stream->held_frames += params->written_frames;
+         stream->written_frames += params->written_frames;
+         stream->getbuf_last = 0;
++        if(ton.an) stream->ton.geschrieben_um = mach_absolute_time();
++        if(stream->ton.spur) ton_inhalt(stream, buffer, params->written_frames);
+ 
+         params->result = S_OK;
+     }
+@@ -1839,6 +2615,7 @@
+     else
+         stream->event = params->event;
+     os_unfair_lock_unlock(&stream->lock);
++    if(ton.an && hr == S_OK) ton_ereignis(stream);
+ 
+     params->result = hr;
+     return STATUS_SUCCESS;

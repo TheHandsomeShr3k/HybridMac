@@ -5,7 +5,50 @@
 
 use super::*;
 
+// Split 1/(2^w - 1) so that every in-range integer times the high part
+// is exact. The rounded low product corrects the last bit of the sum.
+fn norm_scale(w: u32) -> (u32, u32) {
+    match w {
+        2 => (0x3eaa_aaa8, 0x33aa_aaab),
+        8 => (0x3b80_8000, 0x3380_8081),
+        10 => (0x3a80_2000, 0x3080_2008),
+        15 => (0x3800_0000, 0x3080_0100),
+        _ => unreachable!(),
+    }
+}
+
 impl Lower<'_> {
+    fn split_norm(&mut self, x: V, w: u32, nonneg: bool) -> V {
+        let (hi, lo) = norm_scale(w);
+        let f = self.s.m.cast(self.cur, Cast::SiToFp, x, self.s.t.f32);
+        let (hi, lo) = (self.s.m.f32(hi), self.s.m.f32(lo));
+        let err = self.s.m.bin(self.cur, Bin::Mul, f, lo);
+        let r = self.fmad(f, hi, err);
+        if self.x.mac.m5_flush_prod_on() {
+            self.note_flushed(r);
+            if nonneg {
+                self.note_nonneg(r);
+            }
+        }
+        self.as_int(r)
+    }
+    /// Both typed overloads name the same view. Keep the integer annotation
+    /// separate but carry the already validated index and its uniformity.
+    fn integer_handle(&mut self, site: Site, src: &Source, h: V, u: u32) -> Result<V, Why> {
+        if let Some(&index) = self.s.view_index.get(&h)
+            && let Some(&(_, per_lane, props)) = self.s.checked_views.get(&index)
+        {
+            return Ok(self.s.heap_handle(
+                self.cur,
+                index,
+                false,
+                per_lane,
+                (props, TYPED_I32_PROPS),
+            ));
+        }
+        self.handle(site, src, false, (10 | u, TYPED_I32_PROPS))
+    }
+
     /// A 32-bit typed load through independently annotated float and integer
     /// handles. The view's format is dynamic, so the overloads must be in
     /// mutually exclusive branches: executing `bufferLoad.i32` on a float view
@@ -128,6 +171,17 @@ impl Lower<'_> {
             // may divide through a reciprocal and land just below 1.0: RDNA
             // 4 loaded 16_16_UNORM's 65535 as the half 0x3BFF, not 0x3C00.
             let x = match numeric {
+                Numeric::Unorm if self.x.mac.m5_norm_class_opt && matches!(w, 2 | 8 | 10) => {
+                    self.split_norm(field, w, true)
+                }
+                Numeric::Snorm if self.x.mac.m5_norm_class_opt && w == 16 => {
+                    let s = signed(self);
+                    // The two lowest codes both represent -1.
+                    let floor = self.s.m.i32((-32767i32) as u32);
+                    let min = self.s.m.cmp(c, pred::SLT, s, floor);
+                    let s = self.s.m.select(c, min, floor, s);
+                    self.split_norm(s, 15, false)
+                }
                 Numeric::Unorm => {
                     let top = (1u64 << w) - 1;
                     let q = if w <= 16 {
@@ -141,6 +195,10 @@ impl Lower<'_> {
                     let (high, one) = (self.s.m.i32(top as u32), self.s.m.f32(1.0f32.to_bits()));
                     let at_top = self.s.m.cmp(c, pred::EQ, field, high);
                     let q = self.s.m.select(c, at_top, one, q);
+                    if self.x.mac.m5_flush_prod_on() {
+                        self.note_flushed(q);
+                        self.note_nonneg(q);
+                    }
                     float(self, q)
                 }
                 Numeric::Snorm => {
@@ -170,15 +228,27 @@ impl Lower<'_> {
                     let minus_one = self.s.m.f32((-1.0f32).to_bits());
                     let at_bottom = self.s.m.cmp(c, pred::SLE, s, low);
                     let q = self.s.m.select(c, at_bottom, minus_one, q);
+                    if self.x.mac.m5_flush_prod_on() {
+                        self.note_flushed(q);
+                    }
                     float(self, q)
                 }
                 Numeric::Uscaled => {
                     let f = self.s.m.cast(c, Cast::UiToFp, field, f32t);
+                    if self.x.mac.m5_flush_prod_on() {
+                        self.note_from_int(f);
+                        self.note_flushed(f);
+                        self.note_nonneg(f);
+                    }
                     float(self, f)
                 }
                 Numeric::Sscaled => {
                     let s = signed(self);
                     let f = self.s.m.cast(c, Cast::SiToFp, s, f32t);
+                    if self.x.mac.m5_flush_prod_on() {
+                        self.note_from_int(f);
+                        self.note_flushed(f);
+                    }
                     float(self, f)
                 }
                 Numeric::Uint => field,
@@ -569,7 +639,7 @@ impl Lower<'_> {
                 };
                 let integer = self.integer_view(h).map(|(integer, _)| integer);
                 let integer_h = if integer.is_some() {
-                    Some(self.handle(site, src, false, (10 | u, TYPED_I32_PROPS))?)
+                    Some(self.integer_handle(site, src, h, u)?)
                 } else {
                     None
                 };
@@ -757,7 +827,7 @@ impl Lower<'_> {
             let index = index.unwrap_or(self.s.m.i32(0));
             let index = self.gapped(h, index);
             let xs = if let Some((integer, _)) = self.integer_view(h) {
-                let integer_h = self.handle(site, src, false, (10 | u, TYPED_I32_PROPS))?;
+                let integer_h = self.integer_handle(site, src, h, u)?;
                 self.typed_buffer_load(h, integer_h, index, integer, count)
             } else {
                 let r = self.s.op(
@@ -865,5 +935,36 @@ impl Lower<'_> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::norm_scale;
+
+    fn check(code: i32, width: u32) {
+        let (hi, lo) = norm_scale(width);
+        let (hi, lo) = (f32::from_bits(hi), f32::from_bits(lo));
+        let x = code as f32;
+        let expected = (f64::from(code) / f64::from((1 << width) - 1)) as f32;
+        assert_eq!(f64::from(x * hi), f64::from(x) * f64::from(hi));
+        assert_eq!((x * hi + x * lo).to_bits(), expected.to_bits());
+        assert_eq!(x.mul_add(hi, x * lo).to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn metal_unorm_rounds_every_code() {
+        for width in [2, 8, 10] {
+            for code in 0..1 << width {
+                check(code, width);
+            }
+        }
+    }
+
+    #[test]
+    fn metal_snorm16_rounds_every_code() {
+        for code in i16::MIN..=i16::MAX {
+            check(i32::from(code).max(-32767), 15);
+        }
     }
 }

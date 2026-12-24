@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>WinMac Hybrid</string>
+<key>CFBundleIdentifier</key><string>local.winmac-hybrid.starter</string>
+<key>CFBundleName</key><string>WinMac Hybrid</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>WinMac.icns</string>
+<key>CFBundleShortVersionString</key><string>0.1.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSDownloadsFolderUsageDescription</key><string>WinMac Hybrid reads your own copy of the game from here.</string>
+<key>NSDesktopFolderUsageDescription</key><string>WinMac Hybrid reads its own files or your own copy of the game from here.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>WinMac Hybrid reads its own files or your own copy of the game from here.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>WinMac Hybrid reads your own copy of the game from here.</string>
+</dict></plist>

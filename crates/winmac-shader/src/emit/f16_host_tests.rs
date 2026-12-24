@@ -132,7 +132,7 @@ fn rtz16(x: f32) -> u16 {
 
 /// `Lower::narrow16`, the exact form, operation for operation (`rtz`: its
 /// toward-zero form).
-fn exact_narrow16(x: u32, rtz: bool) -> u16 {
+pub(super) fn exact_narrow16(x: u32, rtz: bool) -> u16 {
     let sign = x >> 16 & 0x8000;
     let a = x & 0x7FFF_FFFF;
     let rebased = a.wrapping_sub(0x3800_0000);
@@ -233,6 +233,31 @@ fn conversion_inputs() -> Vec<u32> {
         0xFF7F_FFFF, // overflow
     ]);
     xs
+}
+
+/// CPU model of the add-and-extract rounding sequence in lower/exact.rs.
+/// Compare against the independent f64 midpoint search, including both
+/// neighbours of every representable half and every tie between them.
+#[test]
+fn f16_rne_addition_matches_ieee_rounding_and_nan_payloads() {
+    let nan_payloads = (0..1024).flat_map(|payload| {
+        let bits = 0x7f80_0001 | (payload << 13);
+        [bits, bits | 0x8000_0000]
+    });
+    for bits in conversion_inputs().into_iter().chain(nan_payloads) {
+        let abs = bits & 0x7fff_ffff;
+        let capped = abs.min(65520.0f32.to_bits());
+        let exponent = (capped >> 23).max(113);
+        let addend = f32::from_bits((exponent + 13) << 23);
+        let steps = (addend + f32::from_bits(capped)).to_bits() & 0x007f_ffff;
+        let magnitude = if abs > f32::INFINITY.to_bits() {
+            ((abs >> 13) & 0x3ff) | 0x7e00
+        } else {
+            ((exponent - 113) << 10) + steps
+        };
+        let observed = ((bits >> 16) & 0x8000) | magnitude;
+        assert_eq!(observed, u32::from(rne16(f32::from_bits(bits))), "input {bits:#010x}");
+    }
 }
 
 /// The exact form is IEEE rounding (nearest even, or toward zero in its
@@ -671,6 +696,37 @@ fn mac(f16_host: bool) -> Mac {
 /// then "off" cannot be had and the comparisons are skipped.
 fn forced() -> bool {
     std::env::var("WINMAC_F16_HOST").is_ok_and(|v| v == "1")
+}
+
+#[test]
+fn f16_rne_only_shortens_nearest_even_without_the_host_override() {
+    if forced() {
+        return;
+    }
+    let cvt = vop1(0x00a, 0, v(1));
+    let enabled = Mac { f16_rne: true, ..mac(false) };
+    let old = lowered(&[cvt], mac(false));
+    let new = lowered(&[cvt], enabled);
+    assert!(new.shape.instructions < old.shape.instructions);
+    assert_eq!(new.f16_calls[0], 0);
+    let rtz = [ROUND16_TOWARD_ZERO, cvt];
+    assert_eq!(lowered(&rtz, mac(false)).dxil, lowered(&rtz, enabled).dxil);
+    let both = Mac { f16_host: true, ..enabled };
+    assert_eq!(lowered(&[cvt], mac(true)).dxil, lowered(&[cvt], both).dxil);
+}
+
+#[test]
+fn norm_split_shortens_normalized_loads_and_preserves_float_loads() {
+    let enabled = Mac { norm_split: true, ..mac(false) };
+    // tbuffer_load_format_x v0, off, s[8:11], 0. First component only.
+    let load = |format: u32| [0x3a << 26 | format << 19, 0x8002_0000];
+    for format in [56, 24, 30] { // 8-bit UNORM, 16-bit SNORM, 11-bit UNORM
+        let old = lowered(&load(format), mac(false));
+        let new = lowered(&load(format), enabled);
+        assert!(new.shape.instructions < old.shape.instructions, "format {format}");
+        assert_eq!(new.f16_calls[1], old.f16_calls[1] + 1);
+    }
+    assert_eq!(lowered(&load(13), mac(false)).dxil, lowered(&load(13), enabled).dxil);
 }
 
 /// The f16 operations the title's matrix multiplies use, and the others
@@ -1171,5 +1227,100 @@ mod gpu {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+
+#[test]
+fn native_half_only_rounds_nearest_and_keeps_fallback() {
+    if forced() {
+        return;
+    }
+    let cvt = vop1(0x00a, 0, v(1));
+    let before = Mac {
+        f16_rne: true,
+        ..mac(false)
+    };
+    let active = Mac {
+        m5_exact: true,
+        ..before
+    };
+    let a = lowered(&[cvt], before);
+    let b = lowered(&[cvt], active);
+    assert_ne!(a.dxil, b.dxil);
+    assert!(a.shape.instructions > b.shape.instructions);
+    assert_eq!(b.f16_calls[0], 0);
+    let rtz = [ROUND16_TOWARD_ZERO, cvt];
+    assert_eq!(lowered(&rtz, before).dxil, lowered(&rtz, active).dxil);
+}
+
+#[test]
+fn round_to_odd_then_half_agrees_with_128_bit_fused_reference() {
+    fn corrected(a: u16, b: u16, c: u16, sat: bool) -> u16 {
+        let p = widen(a) * widen(b);
+        let z = widen(c);
+        let sum = p + z;
+        let hi = sum - p;
+        let lo = (p - (sum - hi)) + (z - hi);
+        let x = if sat { sum.clamp(0., 1.) } else { sum };
+        let bits = x.to_bits();
+        let delta = f32::from_bits(lo.to_bits() ^ (bits & 0x80000000));
+        let next = if bits & 1 == 0 && bits & 0x7fffffff != 0 {
+            bits.wrapping_add(u32::from(delta > 0.))
+                .wrapping_sub(u32::from(delta < 0.))
+        } else {
+            bits
+        };
+        exact_narrow16(next, false)
+    }
+    let check = |a, b, c| {
+        let r = fma_exact(a, b, c);
+        let new = corrected(a, b, c, false);
+        if r & 0x7fff > 0x7c00 {
+            assert!(new & 0x7fff > 0x7c00);
+            return;
+        }
+        assert_eq!(new, r, "{a:#06x} {b:#06x} {c:#06x}");
+        let sum = widen(a) * widen(b) + widen(c);
+        let clipped = if sum < 0. {
+            0
+        } else if sum > 1. {
+            0x3c00
+        } else {
+            r
+        };
+        assert_eq!(corrected(a, b, c, true), clipped);
+    };
+    let mut rnd = 0x9e3779b9u32;
+    let mut word = || {
+        rnd ^= rnd << 13;
+        rnd ^= rnd >> 17;
+        rnd ^= rnd << 5;
+        rnd as u16
+    };
+    for _ in 0..500_000 {
+        check(word(), word(), word());
+    }
+    for b in 0..=u16::MAX {
+        for c in [0, 1, 0x8001, 0x0400, 0x8400, 0x8000, 0x7bff, 0xfbff] {
+            check(0x3e00, b, c);
+            check(0xbe00, b, c);
+        }
+    }
+}
+
+#[test]
+fn narrow_native_bitfield_counts() {
+    for opcode in [0x148, 0x149] {
+        let ins = vop3(opcode, 0, [v(1), v(2), v(3)], false);
+        let old = lowered(&ins, mac(false));
+        let b = lowered(
+            &ins,
+            Mac {
+                m5_exact: true,
+                ..mac(false)
+            },
+        );
+        assert!(b.shape.instructions < old.shape.instructions);
+        assert_ne!(b.dxil, old.dxil);
     }
 }

@@ -12,6 +12,9 @@
 //! interrupted pre-build keeps its work, and the next one finds those
 //! pipelines there.
 
+#[path = "metal_plan.rs"]
+mod metal_plan;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -79,8 +82,14 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
                         let Some(bytes) = source.bytes() else {
                             continue;
                         };
+                        // Several containers can hold the same native program. The first one in the pack
+                        // counts, not the fastest thread: the pipelines keep their keys from one start to the next.
                         for (id, stage) in program_ids(&bytes) {
-                            lock(&programs).entry(id).or_insert((f, i, stage));
+                            let mut programs = lock(&programs);
+                            let found = programs.entry(id).or_insert((f, i, stage));
+                            if (f, i) < (found.0, found.1) {
+                                *found = (f, i, stage);
+                            }
                         }
                     }
                 });
@@ -196,9 +205,77 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     }
     let skipped: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
     let skip = |why: String| *lock(&skipped).entry(why).or_default() += 1;
-    // First every record's key, which needs no translation: what a
-    // pre-build put in the library is skipped, what an earlier run drew
-    // with is made first.
+    // The workshop's pass (tools/shader-werkstatt): `WINMAC_WARM_METAL=all|recent|part` makes the pack's
+    // pipelines for this Mac's GPU in `WINMAC_METAL_CACHE`. `part` takes the keys (one per line, at most
+    // 8192) of the file `WINMAC_WARM_METAL_LIST` names, so that the work can be cut into blocks and resumed.
+    // With `WINMAC_METAL_IR_ONLY=1` the bridge only converts the programs and compiles nothing.
+    if let Some(raw) = std::env::var_os("WINMAC_WARM_METAL") {
+        anyhow::ensure!(keys_only.is_none(), "choose diagnostics or native preparation");
+        anyhow::ensure!(
+            std::env::var("WINMAC_GPU").as_deref() == Ok("metal")
+                && std::env::var("WINMAC_METAL_CACHE").is_ok_and(|v| !v.is_empty() && v != "0")
+                && std::env::var_os("WINMAC_METAL_NO_CACHE").is_none()
+                && std::env::var_os("WINMAC_METAL_ARCHIVE_REBUILD").is_none()
+                && std::env::var_os("MTL_DEBUG_LAYER").is_none()
+                && std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+            "a writable native Metal cache with sidecar mode is required"
+        );
+        let label = raw.to_str().ok_or_else(||anyhow::anyhow!("unknown selection"))?;
+        let subset = std::env::var_os("WINMAC_WARM_METAL_LIST")
+            .map(std::fs::read_to_string).transpose()?;
+        let scope = metal_plan::parse(label, subset.as_deref()).map_err(anyhow::Error::msg)?;
+        // Keep the first description per key. Do not mix D3D library state
+        // or the D3D list of completed jobs with this private Metal cache.
+        let mut unique = BTreeMap::new();
+        let mut no_key = 0usize;
+        for &job in &jobs {
+            match prepare(job) {
+                Ok(p) => { unique.entry(p.key()).or_insert(job); }
+                Err(why) => { no_key += 1; skip(why); }
+            }
+        }
+        let count = unique.len();
+        let list = metal_plan::select(&scope, unique, pipeline::wanted_early)
+            .map_err(anyhow::Error::msg)?;
+        println!("PREP BEGIN v=1 scope={label} records={} no_key={no_key} unique={count} requested={}", jobs.len(), list.len());
+        let next = AtomicUsize::new(0);
+        let done = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..threads.clamp(1, 16).min(list.len()) {
+                s.spawn(|| {
+                    while let Some((key, job)) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let outcome = prepare(*job).and_then(|p| {
+                            if p.key() != *key {
+                                return Err("pipeline description changed".to_owned());
+                            }
+                            p.make_metal_archive_entry()
+                        });
+                        match outcome {
+                            Ok(()) => {
+                                println!("PREP RESOLVED {key}");
+                                done.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(why) => {
+                                println!("PREP REFUSED {key}");
+                                skip(why);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let (hits, misses) = winmac_gpu::shader_cache::counts();
+        println!("PREP CACHE v=1 hits={hits} misses={misses}");
+        let (ok, dirty, pending) = pipeline::finish_metal_archive()
+            .ok_or_else(||anyhow::anyhow!("no active Metal archive"))?;
+        for (why, n) in lock(&skipped).iter() {
+            println!("  {n:>7}  skipped: {why}");
+        }
+        let made = done.into_inner();
+        println!("PREP END v=1 made={made} failed={} ok={ok} dirty={dirty} pending={pending}", list.len() - made);
+        anyhow::ensure!(ok == 1 && pending == 0 && made > 0, "archive not confirmed");
+        return Ok(());
+    }
     let lines: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let todo: Mutex<Vec<(bool, Job)>> = Mutex::new(Vec::new());
     let listed = AtomicUsize::new(0);

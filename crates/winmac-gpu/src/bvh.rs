@@ -12,7 +12,55 @@
 //! title's. The four imports are placed together or not at all (`apps/winmac`,
 //! `bvh_builder`).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+thread_local! {
+    static PACKED_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static PACKED_HDR_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static PACKED_HEADERS: RefCell<HashMap<u64, [u32; 3]>> = RefCell::new(HashMap::new());
+}
+
+/// RAII scope active for one `rt::built` / `rt::rehydrated` call so format-53 headers
+/// read by `packed_indices` are reused at `metal/rt.rs` without ever leaking across calls.
+pub(crate) struct PackedHeaderScope(bool);
+
+impl PackedHeaderScope {
+    pub(crate) fn enter(enabled: bool) -> Self {
+        let prev = PACKED_HDR_ACTIVE.with(|f| f.replace(enabled));
+        if enabled {
+            PACKED_HEADERS.with(|m| {
+                if let Ok(mut map) = m.try_borrow_mut() {
+                    map.clear();
+                }
+            });
+        }
+        Self(prev)
+    }
+}
+
+impl Drop for PackedHeaderScope {
+    fn drop(&mut self) {
+        let was_enabled = PACKED_HDR_ACTIVE.with(|f| f.replace(self.0));
+        if was_enabled {
+            PACKED_HEADERS.with(|m| {
+                if let Ok(mut map) = m.try_borrow_mut() {
+                    map.clear();
+                }
+            });
+        }
+    }
+}
+
+/// Returns the 12-byte format-53 header read earlier during the active `WINMAC_RT_BLOCK_READ=1`
+/// build call, or `None` when not cached.
+pub(crate) fn cached_packed_header(ib: u64) -> Option<[u32; 3]> {
+    if !PACKED_HDR_ACTIVE.with(Cell::get) {
+        return None;
+    }
+    PACKED_HEADERS.with(|m| m.try_borrow().ok()?.get(&ib).copied())
+}
 
 /// The bytes of an index buffer in the console's
 /// packed format (DXGI format 53 in a geometry description), at `ib`, as the builder's
@@ -23,12 +71,61 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// from the block records (all of them read); 0 if the header cannot be read. Title memory is
 /// read where it is, not from a system copy of a piece's address.
 pub(crate) fn packed_indices(ib: u64) -> u64 {
-    let (Some(d0), Some(d1)) = (crate::rt::read::<u32>(ib), crate::rt::read::<u32>(ib + 4)) else {
+    let (d0, d1) = if crate::rt::rt_block_read_on() {
+        if let Some(hdr) = crate::rt::read::<[u32; 3]>(ib) {
+            if PACKED_HDR_ACTIVE.with(Cell::get) {
+                PACKED_HEADERS.with(|m| {
+                    if let Ok(mut map) = m.try_borrow_mut() {
+                        map.insert(ib, hdr);
+                    }
+                });
+            }
+            (hdr[0], hdr[1])
+        } else if let (Some(d0), Some(d1)) = (crate::rt::read::<u32>(ib), crate::rt::read::<u32>(ib + 4)) {
+            (d0, d1)
+        } else {
+            return 0;
+        }
+    } else if let (Some(d0), Some(d1)) = (crate::rt::read::<u32>(ib), crate::rt::read::<u32>(ib + 4)) {
+        (d0, d1)
+    } else {
         return 0;
     };
     let blocks = u64::from(d0 & 0x1FFFF);
-    let mut records = vec![0u8; (blocks * 16) as usize];
-    if records.is_empty() || crate::host::read_into((ib + 12) as *const u8, &mut records) {
+    let need = (blocks * 16) as usize;
+    if need == 0 {
+        return packed_indices_len(d0, d1, &[]);
+    }
+    if crate::rt::rt_block_read_on() {
+        return PACKED_SCRATCH.with(|cell| {
+            if let Ok(mut records) = cell.try_borrow_mut() {
+                records.clear();
+                records.resize(need, 0);
+                let len = if crate::host::read_into((ib + 12) as *const u8, &mut records) {
+                    packed_indices_len(d0, d1, &records)
+                } else {
+                    // The records could not be read: the furthest placement falls back
+                    // to the format's maximum.
+                    packed_indices_len(d0, d1, &[])
+                };
+                if records.capacity() > 256 * 1024 {
+                    *records = Vec::new();
+                } else {
+                    records.clear();
+                }
+                len
+            } else {
+                let mut records = vec![0u8; need];
+                if crate::host::read_into((ib + 12) as *const u8, &mut records) {
+                    packed_indices_len(d0, d1, &records)
+                } else {
+                    packed_indices_len(d0, d1, &[])
+                }
+            }
+        });
+    }
+    let mut records = vec![0u8; need];
+    if crate::host::read_into((ib + 12) as *const u8, &mut records) {
         packed_indices_len(d0, d1, &records)
     } else {
         // The records could not be read: the furthest placement falls back

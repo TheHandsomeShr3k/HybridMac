@@ -100,14 +100,15 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// from the field at bit 12, or 40 bits without one: the console keeps
 /// title memory there, and its ray-tracing structures must be (the
 /// title's BVH builder refuses one above; the title asks for its GPU heap
-/// with no field). Decision 0001.
+/// with no field). Decision 0001. mac: in an ARM64 Wine from higher up
+/// (`winmac_gpu::title_floor`), where a native process has room.
 fn address_range(flags: u64) -> (usize, usize) {
     let bits = match (flags & ADDRESS_32BIT, flags >> 12 & 7) {
         (0, 0) => 40,
         (0, field) => 47 - field,
         _ => return (0, u32::MAX as usize),
     };
-    (1 << 32, (1 << bits) - 1)
+    (winmac_gpu::title_floor(), (1 << bits) - 1)
 }
 
 pub extern "system" fn XMemVirtualAlloc(
@@ -905,6 +906,96 @@ fn physical_read() -> PhysicalRead {
     }
 }
 
+/// Opt-in diagnostic counter (`WINMAC_XMEM_0DC0_DIAG=0|1`, default off):
+/// records when Series-S `SharedPool` (`n == 0x0DC0` = 3,520 64-KiB pages = 220 MiB)
+/// is allocated via `XMemAllocatePhysicalPages`, and tracks how many distinct pages
+/// of that pool are actually mapped via `XMemMapPhysicalPages` (zero behavioral change).
+fn xmem_0dc0_diag_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_XMEM_0DC0_DIAG")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
+        if on {
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                "WINMAC_XMEM_0DC0_DIAG=1: tracking distinct 64-KiB pages mapped from 0x0DC0 SharedPool"
+            );
+        }
+        on
+    })
+}
+
+struct SharedPool0dc0Diag {
+    ranges: Vec<(usize, usize)>,
+    seen: std::collections::HashSet<usize>,
+    map_calls: u64,
+    map_pages: u64,
+    last_log_calls: u64,
+}
+
+static SHARED_POOL_0DC0_DIAG: OnceLock<std::sync::Mutex<SharedPool0dc0Diag>> = OnceLock::new();
+
+fn shared_pool_0dc0_diag() -> &'static std::sync::Mutex<SharedPool0dc0Diag> {
+    SHARED_POOL_0DC0_DIAG.get_or_init(|| {
+        std::sync::Mutex::new(SharedPool0dc0Diag {
+            ranges: Vec::new(),
+            seen: std::collections::HashSet::new(),
+            map_calls: 0,
+            map_pages: 0,
+            last_log_calls: 0,
+        })
+    })
+}
+
+fn note_0dc0_alloc(first: usize, n: usize) {
+    let end = first.saturating_add(n.saturating_mul(FRAMES));
+    let mut g = shared_pool_0dc0_diag().lock().unwrap_or_else(|e| e.into_inner());
+    g.ranges.push((first, end));
+    tracing::info!(
+        target: "winmac_gpu::metal",
+        first = format_args!("{first:#x}"),
+        end = format_args!("{end:#x}"),
+        pages = n,
+        mib = (n * PAGE) >> 20,
+        pools = g.ranges.len(),
+        "WINMAC_XMEM_0DC0_DIAG: recorded 0x0DC0 SharedPool physical page range"
+    );
+}
+
+fn note_0dc0_map_pages(pages: &[usize]) {
+    let mut g = shared_pool_0dc0_diag().lock().unwrap_or_else(|e| e.into_inner());
+    if g.ranges.is_empty() {
+        return;
+    }
+    let mut matched = 0u64;
+    for &p in pages {
+        if g.ranges.iter().any(|&(lo, hi)| p >= lo && p < hi && (p - lo).is_multiple_of(FRAMES)) {
+            matched += 1;
+            g.seen.insert(p);
+        }
+    }
+    if matched > 0 {
+        g.map_calls += 1;
+        g.map_pages += matched;
+        if g.map_calls == 1
+            || g.map_calls == 64
+            || g.map_calls.saturating_sub(g.last_log_calls) >= 2_000
+        {
+            g.last_log_calls = g.map_calls;
+            let unique_pages = g.seen.len();
+            tracing::info!(
+                target: "winmac_gpu::metal",
+                map_calls = g.map_calls,
+                map_pages = g.map_pages,
+                unique_pages,
+                unique_mib = (unique_pages * PAGE) >> 20,
+                "WINMAC_XMEM_0DC0_DIAG: 0x0DC0 SharedPool XMemMapPhysicalPages usage"
+            );
+        }
+    }
+}
+
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
@@ -920,14 +1011,21 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         return 0;
     };
     if winmac_gpu::metal_physical_heaps() {
-        // mac (`WINMAC_METAL_ALIAS_LAZY`): the alias pool's pages as small sections, each a buffer that is not
-        // resident until something uses it (`winmac_gpu::metal::poolheap`).
-        let lazy = winmac_gpu::alias_pool_lazy_section(n);
-        let most = if lazy { winmac_gpu::ALIAS_POOL_LAZY_PAGES } else { n };
+        // mac (`WINMAC_METAL_ALIAS_MACH_VM` / `WINMAC_METAL_ALIAS_LAZY`): the alias pool's pages
+        // (`winmac_gpu::metal::poolheap`). Mach-VM keeps a single anonymous VM object with lazy
+        // `MTLBuffer` slices; fallback to eager `MetalPhysicalHeap::new` if single-VM probe fails.
+        let mach_vm = winmac_gpu::alias_pool_mach_vm_section(n);
+        let lazy = !mach_vm && winmac_gpu::alias_pool_lazy_section(n);
+        let most = if lazy { winmac_gpu::alias_pool_lazy_pages() } else { n };
         let Some(sections) = allocate_sections(n, most, |pages| {
             let size = pages * PAGE;
-            let metal_heap =
-                if lazy { winmac_gpu::MetalPhysicalHeap::new_lazy(size)? } else { winmac_gpu::MetalPhysicalHeap::new(size)? };
+            let metal_heap = if mach_vm {
+                winmac_gpu::MetalPhysicalHeap::new_mach_vm(size, winmac_gpu::alias_pool_mach_vm_slice_bytes())?
+            } else if lazy {
+                winmac_gpu::MetalPhysicalHeap::new_lazy(size)?
+            } else {
+                winmac_gpu::MetalPhysicalHeap::new(size)?
+            };
             // SAFETY: plain section creation; file supplies Wine's placeholder metadata.
             let handle = unsafe {
                 CreateFileMappingW(
@@ -980,6 +1078,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
                 unsafe { pages.add(page).write(number) };
                 page += 1;
             }
+        }
+        if n == 0x0DC0 && xmem_0dc0_diag_on() {
+            note_0dc0_alloc(first, n);
         }
         return 1;
     }
@@ -1164,58 +1265,59 @@ impl Drop for View {
 /// title's own mapping calls share with every DirectStorage worker. `None`
 /// if a page is unknown or `pages` ends early.
 fn runs(pages: &[usize], offset: usize, len: usize) -> Option<Vec<(Slice, usize)>> {
+    if !winmac_gpu::rc_xmem() {
+        return rc_original_runs(pages, offset, len);
+    }
     let end = offset.checked_add(len)?;
     let pages = pages.get(offset / PAGE..end.div_ceil(PAGE))?;
     let mut wait_serial = 0u64;
     let locking = std::time::Instant::now();
-    if shared_lookups() {
-        // Nothing to change when no page waits for the GPU (`unmapped_until`): look under the shared lock.
+    let runs = {
+        // Inspect the entire request without consuming any pending serial. A page list
+        // can still contain unfilled entries. Such a request must have no side effects.
         let physical = physical_read();
         DEST_NS[0].fetch_add(locking.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let mut runs: Vec<(Slice, usize)> = Vec::new();
-        let mut plain = true;
+        let pending = !physical.unmapped_until.is_empty();
         for page in pages {
             let slice = physical.pages.get(page)?;
-            if physical.unmapped_until.contains_key(&slice.key(0)) {
-                plain = false;
-                break;
+            if pending && let Some(&serial) = physical.unmapped_until.get(&slice.key(0)) {
+                wait_serial = wait_serial.max(serial);
             }
             match runs.last_mut() {
                 Some((first, n)) if Arc::ptr_eq(&first.section, &slice.section) && slice.index == first.index + *n => *n += 1,
                 _ => runs.push((slice.clone(), 1)),
             }
         }
-        if plain {
-            return Some(runs);
-        }
-    }
-    let locking = std::time::Instant::now();
-    let runs = {
-        let mut physical = physical();
-        DEST_NS[0].fetch_add(locking.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let mut runs: Vec<(Slice, usize)> = Vec::new();
-        for page in pages {
-            let slice = physical.pages.get(page)?.clone();
-            if let Some(s) = physical.unmapped_until.remove(&slice.key(0)) {
-                wait_serial = wait_serial.max(s);
-            }
-            match runs.last_mut() {
-                Some((first, n))
-                    if Arc::ptr_eq(&first.section, &slice.section)
-                        && slice.index == first.index + *n =>
-                {
-                    *n += 1;
-                }
-                _ => runs.push((slice, 1)),
-            }
-        }
         runs
     };
-    if wait_serial != 0 {
+    // Never hold the page table lock over a wait. Keep the token visible to
+    // overlapping requests and remaps. Arc keeps each exact allocation alive.
+    while wait_serial != 0 {
         let waiting = std::time::Instant::now();
-        winmac_gpu::metal_wait_serial(wait_serial);
+        let done = winmac_gpu::metal_wait_page_token(wait_serial);
         DEST_NS[1].fetch_add(waiting.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         DEST_N[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !done {
+            return None;
+        }
+        let locking = std::time::Instant::now();
+        let mut physical = physical();
+        DEST_NS[0].fetch_add(locking.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let mut newer = 0u64;
+        for (first, count) in &runs {
+            for k in 0..*count {
+                let key = first.key(k);
+                if let std::collections::hash_map::Entry::Occupied(e) = physical.unmapped_until.entry(key) {
+                    if *e.get() <= wait_serial {
+                        e.remove();
+                    } else {
+                        newer = newer.max(*e.get());
+                    }
+                }
+            }
+        }
+        wait_serial = newer;
     }
     Some(runs)
 }
@@ -1357,6 +1459,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     }
     // SAFETY: the title passes `n` page numbers.
     let pages = unsafe { std::slice::from_raw_parts(pages, n) };
+    if xmem_0dc0_diag_on() {
+        note_0dc0_map_pages(pages);
+    }
     let mut i = 0;
     while i < n {
         let Some(first) = physical.pages.get(&pages[i]).cloned() else {
@@ -1563,6 +1668,28 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice) -> bool {
     map_with_batch(physical, base, len, slice, None)
 }
 
+// Called under the unique mapping guard. Preserve every pending token if a
+// wait returns early (e.g. after a failed submission). No partial removal.
+fn ready_to_map(physical: &mut Physical, slice: &Slice, count: usize) -> bool {
+    if physical.unmapped_until.is_empty() {
+        return true;
+    }
+    let token = (0..count)
+        .filter_map(|k| physical.unmapped_until.get(&slice.key(k)).copied())
+        .max()
+        .unwrap_or(0);
+    if token == 0 {
+        return true;
+    }
+    if !winmac_gpu::metal_wait_page_token(token) {
+        return false;
+    }
+    for k in 0..count {
+        physical.unmapped_until.remove(&slice.key(k));
+    }
+    true
+}
+
 /// [`map`]; with `batched_aliased` the remap notice and the aliases found
 /// are left to the caller, which gives them once for all its runs.
 fn map_with_batch(
@@ -1574,16 +1701,22 @@ fn map_with_batch(
 ) -> bool {
     #[cfg(test)]
     tests::MAPS.with(|m| m.set(m.get() + 1));
-    // Wait only if any of these exact physical pages was unmapped from a Metal
-    // view whose GPU work has not yet finished.
-    let mut wait_serial = 0u64;
-    for k in 0..len / PAGE {
-        if let Some(s) = physical.unmapped_until.remove(&slice.key(k)) {
-            wait_serial = wait_serial.max(s);
+    if winmac_gpu::rc_xmem() {
+        if !ready_to_map(physical, &slice, len / PAGE) {
+            return false;
         }
-    }
-    if wait_serial != 0 {
-        winmac_gpu::metal_wait_serial(wait_serial);
+    } else {
+        // Wait only if any of these exact physical pages was unmapped from a Metal
+        // view whose GPU work has not yet finished.
+        let mut wait_serial = 0u64;
+        for k in 0..len / PAGE {
+            if let Some(s) = physical.unmapped_until.remove(&slice.key(k)) {
+                wait_serial = wait_serial.max(s);
+            }
+        }
+        if wait_serial != 0 {
+            winmac_gpu::metal_wait_serial(wait_serial);
+        }
     }
     // Direct-mapped Metal physical reservation: remap the shared MTLBuffer
     // slice directly into the committed VA range with zero wineserver IPC.
@@ -1689,13 +1822,10 @@ fn map_with_batch(
     }
     // mac: `WINMAC_PHYSICAL_RUNS` counts what refreshes copy from runs of a section's pages.
     if let Some(metal) = &slice.section.metal {
-        let (handle, offset, gpu) = metal.slice(slice.index * PAGE);
-        winmac_gpu::physical_mapped_metal(
+        metal.register_mapped(
             base,
             len,
-            handle,
-            offset,
-            gpu,
+            slice.index * PAGE,
             Arc::as_ptr(&slice.section) as usize,
             slice.index,
         );
@@ -1940,13 +2070,10 @@ fn unmap(physical: &mut Physical, base: usize, len: usize, detach: bool, notify_
             // Untouched remnants stay mapped in hardware; restore their metadata only.
             if at < lo {
                 let left_len = lo - at;
-                let (handle, offset, gpu) = metal.slice(slice.index * PAGE);
-                winmac_gpu::physical_mapped_metal(
+                metal.register_mapped(
                     at,
                     left_len,
-                    handle,
-                    offset,
-                    gpu,
+                    slice.index * PAGE,
                     Arc::as_ptr(&slice.section) as usize,
                     slice.index,
                 );
@@ -1955,13 +2082,10 @@ fn unmap(physical: &mut Physical, base: usize, len: usize, detach: bool, notify_
             if hi < at + size {
                 let right_len = at + size - hi;
                 let right_index = slice.index + (hi - at) / PAGE;
-                let (handle, offset, gpu) = metal.slice(right_index * PAGE);
-                winmac_gpu::physical_mapped_metal(
+                metal.register_mapped(
                     hi,
                     right_len,
-                    handle,
-                    offset,
-                    gpu,
+                    right_index * PAGE,
                     Arc::as_ptr(&slice.section) as usize,
                     right_index,
                 );
@@ -2398,6 +2522,23 @@ mod tests {
         assert!((p as usize) + (16 << 30) <= 1 << 40, "{p:p}");
         // SAFETY: our own reservation.
         assert_ne!(unsafe { VirtualFree(p, 0, MEM_RELEASE) }, 0);
+    }
+
+    /// Two reservations of 24 GiB, as the title makes them: they lie where title memory belongs, and looking for
+    /// them is no walk over what macOS holds itself (`winmac_gpu::title_floor`; the times are printed).
+    #[test]
+    fn reservations_of_24_gib_are_found_from_the_floor_on() {
+        const SIZE: usize = 24 << 30;
+        let mut at = [std::ptr::null_mut(); 2];
+        for p in &mut at {
+            let began = std::time::Instant::now();
+            *p = XMemVirtualAlloc(std::ptr::null_mut(), SIZE, MEM_RESERVE | PAGES_64K, GRAPHICS, PAGE_NOACCESS);
+            println!("24 GiB at {p:p} after {:?}", began.elapsed());
+            assert!(!p.is_null() && *p as usize >= winmac_gpu::title_floor() && *p as usize + SIZE <= 1 << 40, "{p:p}");
+        }
+        for p in at {
+            assert_ne!(title_virtual_free(p, 0, MEM_RELEASE), 0);
+        }
     }
 
     #[test]
@@ -2976,6 +3117,26 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_page_list_preserves_pending_serial() {
+        let pages = allocate(2);
+        let keys = {
+            let mut p = physical();
+            let keys = [p.pages[&pages[0]].key(0), p.pages[&pages[1]].key(0)];
+            p.unmapped_until.insert(keys[0], 23);
+            p.unmapped_until.insert(keys[1], 81);
+            keys
+        };
+        let missing = runs(&[pages[0], pages[1], 0], 0, 3 * PAGE).is_none();
+        let kept = {
+            let mut p = physical();
+            keys.map(|key| p.unmapped_until.remove(&key))
+        };
+        assert_eq!(XMemFreePhysicalPages(2, pages.as_ptr()), 1);
+        assert!(missing);
+        assert_eq!(kept, [Some(23), Some(81)]);
+    }
+
+    #[test]
     fn runs_group_consecutive_pages_of_one_allocation() {
         let (a, b) = (allocate(3), allocate(1));
         let lengths = |pages: &[usize], offset, len| {
@@ -3383,4 +3544,61 @@ pub mod low_guards {
             }
         }
     }
+}
+
+fn rc_original_runs(pages: &[usize], offset: usize, len: usize) -> Option<Vec<(Slice, usize)>> {
+    let end = offset.checked_add(len)?;
+    let pages = pages.get(offset / PAGE..end.div_ceil(PAGE))?;
+    let mut wait_serial = 0u64;
+    let locking = std::time::Instant::now();
+    if shared_lookups() {
+        // Nothing to change when no page waits for the GPU (`unmapped_until`): look under the shared lock.
+        let physical = physical_read();
+        DEST_NS[0].fetch_add(locking.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let mut runs: Vec<(Slice, usize)> = Vec::new();
+        let mut plain = true;
+        for page in pages {
+            let slice = physical.pages.get(page)?;
+            if physical.unmapped_until.contains_key(&slice.key(0)) {
+                plain = false;
+                break;
+            }
+            match runs.last_mut() {
+                Some((first, n)) if Arc::ptr_eq(&first.section, &slice.section) && slice.index == first.index + *n => *n += 1,
+                _ => runs.push((slice.clone(), 1)),
+            }
+        }
+        if plain {
+            return Some(runs);
+        }
+    }
+    let locking = std::time::Instant::now();
+    let runs = {
+        let mut physical = physical();
+        DEST_NS[0].fetch_add(locking.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let mut runs: Vec<(Slice, usize)> = Vec::new();
+        for page in pages {
+            let slice = physical.pages.get(page)?.clone();
+            if let Some(s) = physical.unmapped_until.remove(&slice.key(0)) {
+                wait_serial = wait_serial.max(s);
+            }
+            match runs.last_mut() {
+                Some((first, n))
+                    if Arc::ptr_eq(&first.section, &slice.section)
+                        && slice.index == first.index + *n =>
+                {
+                    *n += 1;
+                }
+                _ => runs.push((slice, 1)),
+            }
+        }
+        runs
+    };
+    if wait_serial != 0 {
+        let waiting = std::time::Instant::now();
+        winmac_gpu::metal_wait_serial(wait_serial);
+        DEST_NS[1].fetch_add(waiting.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        DEST_N[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(runs)
 }

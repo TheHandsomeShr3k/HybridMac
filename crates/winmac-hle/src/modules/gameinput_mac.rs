@@ -489,6 +489,15 @@ impl Rearm {
         !self.hung && finished >= self.asked
     }
 
+    /// A request of our own to the helper thread (`WINMAC_CONTROLLER=auto`), counted as asked at `now`; the slots
+    /// start afresh after it.
+    pub(super) fn ordered(&mut self, now: u64) {
+        self.slots = std::array::from_fn(|i| RearmSlot { rumble: self.slots[i].rumble, ..RearmSlot::default() });
+        self.wanted = false;
+        self.asked += 1;
+        self.asked_at = now;
+    }
+
     /// A re-arm wanted since the last call, counted as asked at `now`.
     pub(super) fn take_wanted(&mut self, now: u64) -> bool {
         if !std::mem::take(&mut self.wanted) || self.hung {
@@ -698,6 +707,74 @@ pub(super) fn rumble_dropped() -> bool {
     })
 }
 
+/// Maximum wait for the main XInput module's first `XInputGetState` return
+/// before the pad-rearm helper stops waiting (bounded fallback when host pads
+/// are disabled, e.g. `WINMAC_HOST_PADS=0`).
+#[cfg(windows)]
+const SECOND_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Serialises the second XInput module's initial `SetupDiGetClassDevsW`
+/// enumeration behind the main module's first `XInputGetState` return,
+/// preventing Wine's lockless `setupapi` `devinst_table` init race
+/// (`setupapi.dll+0x2b16a`).
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct SecondGate {
+    state: std::sync::Mutex<SecondGateState>,
+    cv: std::sync::Condvar,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct SecondGateState {
+    ready: bool,
+    closed: bool,
+}
+
+#[cfg(any(windows, test))]
+impl SecondGate {
+    fn signal_ready(&self) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.ready {
+            s.ready = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn close(&self) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.closed {
+            s.closed = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.ready {
+            return true;
+        }
+        if s.closed {
+            return false;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        while !s.ready && !s.closed {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (guard, res) = self
+                .cv
+                .wait_timeout(s, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            s = guard;
+            if res.timed_out() {
+                break;
+            }
+        }
+        s.ready
+    }
+}
+
 /// `WINMAC_PAD_REARM` on the host: the switch, the decisions, and the helper
 /// thread that re-arms XInput and holds the second module.
 #[cfg(windows)]
@@ -705,6 +782,7 @@ pub(super) fn rumble_dropped() -> bool {
 pub(super) struct PadRearm {
     /// `None` until the environment was read.
     on: Option<bool>,
+    main_ready: bool,
     rearm: Rearm,
     helper: Option<helper::Helper>,
 }
@@ -733,13 +811,16 @@ impl PadRearm {
             }
         }
         if on {
-            match helper::Helper::start() {
+            match helper::Helper::start(true) {
                 Ok(helper) => {
                     tracing::info!(
                         still_s = secs(REARM_STILL),
                         wait_s = secs(REARM_WAIT),
                         "pad rearm: a host pad off rest with the same packet number re-arms its read; a pad still frozen that the second XInput module finds gone reads at rest (WINMAC_PAD_REARM)"
                     );
+                    if self.main_ready {
+                        helper.signal_main_ready();
+                    }
                     self.helper = Some(helper);
                 }
                 Err(e) => {
@@ -752,13 +833,44 @@ impl PadRearm {
         on
     }
 
+    /// `WINMAC_CONTROLLER=auto`: XInput's read threads to rest, or awake again, on the helper thread (setting a pad's
+    /// reads may block, and reads belong to the thread that issued them, so it must be one that never ends).
+    pub(super) fn order(&mut self, order: super::controller::Order, now: u64) {
+        if self.helper.is_none() {
+            // Without the watchdog there is no helper yet, and no second module.
+            match helper::Helper::start(false) {
+                Ok(helper) => self.helper = Some(helper),
+                Err(e) => {
+                    tracing::warn!(error = %e, "controller: no helper thread; XInput's threads stay as they are");
+                    return;
+                }
+            }
+        }
+        if let Some(helper) = &self.helper {
+            self.rearm.ordered(now);
+            helper.order(order);
+        }
+    }
+
     /// Whether XInput may be asked about pads, or set their rumble, now.
     pub(super) fn may_ask(&mut self, now: u64) -> bool {
-        if !self.on() {
+        if !self.on() && self.helper.is_none() {
             return true;
         }
         let finished = self.helper.as_ref().map_or(0, helper::Helper::finished);
         self.rearm.may_ask(finished, now)
+    }
+
+    /// Records that the main XInput module's first `XInputGetState` call has
+    /// returned, unblocking the helper thread to load the second module.
+    pub(super) fn note_main_ready(&mut self) {
+        if self.main_ready {
+            return;
+        }
+        self.main_ready = true;
+        if let Some(helper) = &self.helper {
+            helper.signal_main_ready();
+        }
     }
 
     /// The title set slot `slot`'s rumble; whether XInput may be told now.
@@ -812,21 +924,28 @@ mod helper {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputEnable};
 
+    use super::super::controller::Order;
+
     pub(super) type GetState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+    type Enable = unsafe extern "system" fn(i32);
+
+    /// What the thread is asked: a re-arm (`None`), or an order of `WINMAC_CONTROLLER=auto`.
+    type Ask = Option<Order>;
 
     /// Modules with an XInput of their own in Wine (`PARENTSRC` of
     /// `xinput1_3`); ours is `xinput1_4.dll`.
     const SECOND: [&str; 3] = ["xinput1_3.dll", "xinput1_2.dll", "xinput1_1.dll"];
 
     pub(super) struct Helper {
-        requests: mpsc::Sender<()>,
+        requests: mpsc::Sender<Ask>,
         finished: Arc<AtomicU64>,
         second: Arc<OnceLock<Option<GetState>>>,
+        gate: Arc<super::SecondGate>,
     }
 
     /// The second module's `XInputGetState`; its first call starts its read
-    /// thread, which opens the pads there.
-    fn load_second() -> Option<GetState> {
+    /// thread, which opens the pads there. And its `XInputEnable`.
+    fn load_second() -> Option<(GetState, Option<Enable>)> {
         for name in SECOND {
             let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
             // SAFETY: a nul-terminated name; the module stays loaded.
@@ -848,8 +967,12 @@ mod helper {
                     unsafe { get(slot, &mut state) == 0 }
                 })
                 .collect();
+            // SAFETY: a loaded module and a nul-terminated name; `XInputEnable`'s documented signature.
+            let enable = unsafe {
+                GetProcAddress(module, c"XInputEnable".as_ptr().cast()).map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Enable>(f))
+            };
             tracing::info!(module = name, pads = ?slots, "pad rearm: second XInput module ready");
-            return Some(get);
+            return Some((get, enable));
         }
         tracing::warn!(
             "pad rearm: no second XInput module; frozen pads are re-armed but never put at rest"
@@ -858,25 +981,56 @@ mod helper {
     }
 
     impl Helper {
-        pub(super) fn start() -> std::io::Result<Helper> {
-            let (requests, asked) = mpsc::channel::<()>();
+        /// `second`: with the second module (`WINMAC_PAD_REARM`).
+        pub(super) fn start(second_too: bool) -> std::io::Result<Helper> {
+            let (requests, asked) = mpsc::channel::<Ask>();
             let finished = Arc::new(AtomicU64::new(0));
             let second = Arc::new(OnceLock::new());
-            let (done, module) = (finished.clone(), second.clone());
+            let gate = Arc::new(super::SecondGate::default());
+            let (done, module, gate_bg) = (finished.clone(), second.clone(), gate.clone());
             std::thread::Builder::new()
                 .name("pad rearm".into())
                 .spawn(move || {
-                    let _ = module.set(load_second());
+                    let mut second_enable = None;
+                    if !second_too {
+                        let _ = module.set(None);
+                    } else if !gate_bg.wait(super::SECOND_GATE_TIMEOUT) {
+                        tracing::info!(
+                            "pad rearm: main XInput never polled before gate closed/timed out; skipping second module"
+                        );
+                        return;
+                    } else {
+                        let second = load_second();
+                        second_enable = second.and_then(|(_, enable)| enable);
+                        let _ = module.set(second.map(|(get, _)| get));
+                    }
                     // `XInputEnable(TRUE)` issues each pad's next read from
                     // this thread, and Wine cancels the reads of a thread
                     // that ends: this one never does.
                     loop {
-                        if asked.recv().is_err() {
+                        let Ok(ask) = asked.recv() else {
                             loop {
                                 std::thread::park();
                             }
-                        }
+                        };
                         let start = Instant::now();
+                        if let Some(order) = ask {
+                            let on = i32::from(order == Order::Wake);
+                            // SAFETY: plain calls.
+                            unsafe {
+                                XInputEnable(on);
+                                if let Some(enable) = second_enable {
+                                    enable(on);
+                                }
+                            }
+                            done.fetch_add(1, Ordering::Release);
+                            tracing::info!(
+                                ?order,
+                                ms = start.elapsed().as_secs_f64() * 1e3,
+                                "controller: XInput's read threads"
+                            );
+                            continue;
+                        }
                         // SAFETY: plain calls.
                         unsafe {
                             XInputEnable(0);
@@ -893,7 +1047,12 @@ mod helper {
                 requests,
                 finished,
                 second,
+                gate,
             })
+        }
+
+        pub(super) fn signal_main_ready(&self) {
+            self.gate.signal_ready();
         }
 
         pub(super) fn finished(&self) -> u64 {
@@ -905,7 +1064,17 @@ mod helper {
         }
 
         pub(super) fn rearm(&self) {
-            let _ = self.requests.send(());
+            let _ = self.requests.send(None);
+        }
+
+        pub(super) fn order(&self, order: Order) {
+            let _ = self.requests.send(Some(order));
+        }
+    }
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            self.gate.close();
         }
     }
 }
@@ -1562,5 +1731,73 @@ mod tests {
         mac.latch(1, pad(A, 0.0), 40);
         assert_eq!(mac.latch(1, None, 50), None);
         assert_eq!(mac.latch(1, pad(0, 0.0), 60).unwrap().buttons, 0);
+    }
+
+    #[test]
+    fn second_gate_blocks_until_main_ready_then_unblocks_immediately() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::{Duration, Instant};
+
+        let gate = Arc::new(SecondGate::default());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (g, l) = (gate.clone(), loads.clone());
+        let handle = std::thread::spawn(move || {
+            let ok = g.wait(Duration::from_secs(5));
+            if ok {
+                l.fetch_add(1, Ordering::SeqCst);
+            }
+            ok
+        });
+
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            0,
+            "second module must not load before main XInput returns"
+        );
+
+        let t0 = Instant::now();
+        gate.signal_ready();
+        gate.signal_ready(); // idempotent
+        assert!(handle.join().unwrap());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "gate must unblock immediately once signaled"
+        );
+    }
+
+    #[test]
+    fn second_gate_exits_cleanly_on_shutdown_and_timeout() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::{Duration, Instant};
+
+        // Shutdown via close() unblocks immediately without calling loader.
+        let gate = Arc::new(SecondGate::default());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (g, l) = (gate.clone(), loads.clone());
+        let handle = std::thread::spawn(move || {
+            let ok = g.wait(Duration::from_secs(5));
+            if ok {
+                l.fetch_add(1, Ordering::SeqCst);
+            }
+            ok
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let t0 = Instant::now();
+        gate.close();
+        assert!(!handle.join().unwrap());
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+
+        // Bounded timeout fallback never hangs if no main poll happens.
+        let gate2 = SecondGate::default();
+        assert!(!gate2.wait(Duration::from_millis(20)));
     }
 }

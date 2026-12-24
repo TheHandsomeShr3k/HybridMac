@@ -35,6 +35,46 @@ fn check_cpu_features() -> Result<()> {
     check_cpu_features_with(has_avx2, skip.as_deref())
 }
 
+/// macOS port (`WINMAC_CALL_CENSUS=1`, a diagnostic): resolves as `inner` does, with a counting stub in front of each
+/// function of the layer or of Windows (`winmac_gpu::call_census`); what the title's own DLLs export stays as it is.
+#[cfg(windows)]
+struct Counted<'a> {
+    inner: &'a dyn winmac_loader::ImportResolver,
+    /// The title DLL that imports, empty for the executable.
+    by: &'a str,
+    stubs: std::cell::RefCell<winmac_gpu::call_census::Batch>,
+}
+
+#[cfg(windows)]
+impl winmac_loader::ImportResolver for Counted<'_> {
+    fn resolve(&self, dll: &str, symbol: &winmac_pe::ImportSymbol) -> winmac_loader::Resolution {
+        use winmac_loader::{Provenance, Resolution};
+        match self.inner.resolve(dll, symbol) {
+            Resolution::Found { address, provenance } if provenance != Provenance::Title => {
+                let group = if self.by.is_empty() { dll.to_owned() } else { format!("{}>{dll}", self.by) };
+                let address = self.stubs.borrow_mut().counted(&group, &symbol.to_string(), address);
+                Resolution::Found { address, provenance }
+            }
+            other => other,
+        }
+    }
+}
+
+/// Runs `bind` with `inner`, or with [`Counted`] around it where calls are counted.
+#[cfg(windows)]
+fn counted_imports(
+    inner: &dyn winmac_loader::ImportResolver,
+    by: &str,
+    bind: impl FnOnce(&dyn winmac_loader::ImportResolver) -> Result<winmac_loader::BindReport>,
+) -> Result<winmac_loader::BindReport> {
+    let stubs = if winmac_gpu::call_census::on() { winmac_gpu::call_census::Batch::new() } else { None };
+    let Some(stubs) = stubs else { return bind(inner) };
+    let counted = Counted { inner, by, stubs: std::cell::RefCell::new(stubs) };
+    let report = bind(&counted);
+    counted.stubs.into_inner().done();
+    report
+}
+
 #[cfg(windows)]
 pub fn run(
     exe: &Path,
@@ -50,6 +90,12 @@ pub fn run(
     if execute {
         check_cpu_features()?;
     }
+    // Asked here, so that the log says once by whom the memory calls to macOS go.
+    #[cfg(target_arch = "arm64ec")]
+    println!(
+        "runtime        ARM64 code (ARM64EC) beside the title's x86-64 code; ARM64 Wine: {}",
+        winmac_gpu::crossarch()
+    );
     // A title that relaunched itself: the old process must be gone first.
     winmac_hle::modules::lifecycle::wait_for_previous();
     if execute {
@@ -87,6 +133,15 @@ pub fn run(
             winmac_gpu::title_defaults::give(defaults);
         }
         Err(why) => println!("shader names   {why}: the switches that name programs have no default"),
+    }
+    // The programs some switches apply to and the console syncs that only renew caches: the profile's alone.
+    match crate::tables::programs(None) {
+        Ok(Some(lists)) => {
+            println!("programs       the switches' lists of the title's programs are from the profile");
+            winmac_gpu::title_programs::give(lists);
+        }
+        Ok(None) => println!("programs       left out: no [compute] or [console_sync] in a title profile"),
+        Err(why) => println!("programs       left out: {why}"),
     }
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     if execute {
@@ -135,6 +190,14 @@ pub fn run(
         image.base(),
         image.info().image_base
     );
+    // The title's own thread-local loads without a call each (winmac_loader's
+    // `tls`, `WINMAC_TLS_DIRECT`); no line without the switch.
+    #[cfg(windows)]
+    match winmac_loader::direct_loads() {
+        None => {}
+        Some(0) => println!("title tls      WINMAC_TLS_DIRECT=1, but the loads go through the thunks (the log says why)"),
+        Some(loads) => println!("title tls      {loads} loads read a word of the thread's own (WINMAC_TLS_DIRECT=1)"),
+    }
     // clwb faults under Rosetta, an exception per write-back loop.
     // Only there, the same check fault tracking uses; `WINMAC_NOP_CLWB=0`
     // turns it off and `1` turns it on elsewhere.
@@ -162,6 +225,11 @@ pub fn run(
     if std::env::var("WINMAC_NATIVE_SSE4A").as_deref() == Ok("1") {
         let (count, found) = winmac_loader::amd_sites::translate_insertq_found(image.base() as usize, image.info());
         println!("insertq        {count} of {} found translated to SSE2 {}", found.len(), sites(&found));
+    }
+    #[cfg(windows)]
+    if std::env::var("WINMAC_NATIVE_MWAITX").as_deref() == Ok("1") {
+        let (count, found) = winmac_loader::translate_mwaitx_found(image.base() as usize, image.info());
+        println!("mwaitx         {count} of {} found translated to native wait trampolines {}", found.len(), sites(&found));
     }
     // The title's hang watchdog off, for world loads from slow storage.
     #[cfg(windows)]
@@ -364,20 +432,44 @@ pub fn run(
     }
     // The title's output size, one of its display modes (winmac_loader::resolution); off unless asked
     // for.
+    let mut output_size: Option<(u32, u32)> = None;
     if let Ok(asked) = std::env::var(winmac_loader::resolution::SWITCH) {
         let series_s = matches!(console, Console::SeriesS);
         match crate::tables::resolution(None) {
             Ok((table, origin)) => match winmac_loader::resolution::wanted(&asked, &table, series_s)
                 .and_then(|(w, h)| winmac_loader::resolution::patch(image.base() as u64, w, h, &table).map(|()| (w, h)))
             {
-                Ok((w, h)) => println!(
-                    "resolution     on: the title's output is {w}x{h} ({}, {origin})",
-                    winmac_loader::resolution::SWITCH
-                ),
+                Ok((w, h)) => {
+                    output_size = Some((w, h));
+                    println!(
+                        "resolution     on: the title's output is {w}x{h} ({}, {origin})",
+                        winmac_loader::resolution::SWITCH
+                    );
+                }
                 Err(why) => println!("resolution     not applied: {why} ({origin})"),
             },
             Err(why) => println!("resolution     not applied: {why}"),
         }
+    }
+    // The interface on a plane of its own over an output below 3840x2160 (winmac_loader::resolution, `HudPlane`); off
+    // unless asked for.
+    if winmac_loader::resolution::hud_1080p_wanted() {
+        use winmac_loader::resolution::{HUD_1080P_SWITCH, SWITCH, patch_hud};
+        let line = match (console, output_size) {
+            (Console::SeriesS, _) => "skipped: the Series S profile has the plane already".to_owned(),
+            (_, None) => format!("skipped: needs {SWITCH} below 3840x2160"),
+            (_, Some((w, h))) if u64::from(w) * u64::from(h) >= 3840 * 2160 => {
+                format!("skipped: an output of {w}x{h} shows the interface at its own size")
+            }
+            (_, Some((w, h))) => match crate::tables::hud_plane(None) {
+                None => "left out: no [hud_plane] in a title profile".to_owned(),
+                Some(table) => match table.and_then(|t| patch_hud(image.base() as u64, w, h, &t)) {
+                    Ok(mib) => format!("on: the interface has a plane of its own over {w}x{h} (both {mib} MiB)"),
+                    Err(why) => format!("not applied: {why}"),
+                },
+            },
+        };
+        println!("hud 1080p      {line} ({HUD_1080P_SWITCH})");
     }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
@@ -470,14 +562,22 @@ pub fn run(
         }
     };
     for (name, dll) in &dlls {
-        show(name, dll.bind_imports(&with_dlls, policy)?);
+        show(name, counted_imports(&with_dlls, name, |r| dll.bind_imports(r, policy))?);
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
-    show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    show(&exe_name, counted_imports(&with_dlls, "", |r| image.bind_imports(r, policy))?);
+    if execute && winmac_gpu::call_census::on() {
+        winmac_gpu::call_census::count_tables();
+        winmac_gpu::call_census::start();
+        println!("call census    on (WINMAC_CALL_CENSUS=1): the title's calls are counted, by function");
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(0);
     }
+    // Two races of the title's own (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`), where the title profile knows them.
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { crate::title_fixes::install(image.base()) };
     // mac (`WINMAC_METAL_RT=1`): the title's calls into its ray-tracing structure
     // builder are observed.
     if winmac_hle::bvh::wanted() {
@@ -767,7 +867,7 @@ impl LateDlls {
                         "title dll      {name} at {:#x} (loaded by the title)",
                         dll.base()
                     );
-                    show(name, dll.bind_imports(&resolver, self.policy)?);
+                    show(name, counted_imports(&resolver, name, |r| dll.bind_imports(r, self.policy))?);
                     set_image_path(dll.base(), &self.title_dir.join(name));
                     winmac_gpu::pipeline::note_title_dll(
                         name,

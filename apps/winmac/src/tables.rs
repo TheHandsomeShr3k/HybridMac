@@ -12,7 +12,10 @@ use std::fmt;
 
 use winmac_core::profile::{self, Profile};
 use winmac_game::profile as sec;
+use winmac_gpu::title_programs::Lists;
 use winmac_loader::{map_budget, probe_guard, resolution, stream_budget, time_step};
+
+use crate::title_fixes::{RainFix, RangeFix};
 
 /// Where a table came from, for the start-up lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,19 +580,141 @@ pub fn shaders(profile: Option<&Profile>) -> Result<(winmac_gpu::title_defaults:
     choose(found, winmac_gpu::title_defaults::built_in)
 }
 
-/// The same defaults for a command other than `run`, which has no
-/// executable to check a profile against: the `[shaders]` of the profile
-/// `WINMAC_TITLE_PROFILE` or `title_profile` names (read, not checked), else
-/// the built-in values, so that a cache `translate` warms keys as a run's.
-pub fn shaders_for_tools(cfg: &winmac_core::Config) -> winmac_gpu::title_defaults::Defaults {
+/// The same defaults, and [`programs`], for a command other than `run`,
+/// which has no executable to check a profile against: the `[shaders]`,
+/// `[compute]` and `[console_sync]` of the profile `WINMAC_TITLE_PROFILE` or
+/// `title_profile` names (read, not checked), else the built-in values and
+/// no lists, so that a cache `translate` warms keys as a run's.
+pub fn shaders_for_tools(cfg: &winmac_core::Config) -> (winmac_gpu::title_defaults::Defaults, Lists) {
     let source = profile::source(std::env::var_os(profile::SWITCH), cfg.title_profile.as_deref(), &cfg.data_dir);
     if let profile::Source::File(path) = source {
-        match profile::read(&path).and_then(|p| shaders(Some(&p))) {
-            Ok((defaults, _)) => return defaults,
+        match profile::read(&path).and_then(|p| Ok((shaders(Some(&p))?.0, programs(Some(&p))?.unwrap_or_default()))) {
+            Ok(read) => return read,
             Err(why) => tracing::warn!("{}: {why}: the shader switches take the built-in defaults", path.display()),
         }
     }
-    winmac_gpu::title_defaults::built_in()
+    (winmac_gpu::title_defaults::built_in(), Lists::default())
+}
+
+/// The programs some switches apply to and the console syncs that only renew
+/// caches (`winmac_gpu::title_programs`): the profile's `[compute]` and
+/// `[console_sync]`; `Ok(None)` where it has neither. There is no built-in
+/// table of them, nor of the sections below.
+pub fn programs(profile: Option<&Profile>) -> Result<Option<Lists>, String> {
+    let compute = from_profile(profile, "compute", |p| p.section::<sec::Compute>("compute")).transpose()?;
+    let sync = from_profile(profile, "console_sync", |p| p.section::<sec::ConsoleSync>("console_sync")).transpose()?;
+    if compute.is_none() && sync.is_none() {
+        return Ok(None);
+    }
+    let (c, s) = (compute.unwrap_or_default(), sync.unwrap_or_default());
+    if let Some(hash) = c.fc_chain.iter().chain(&c.barrier_after).find(|h| h.len() != 16 || u64::from_str_radix(h, 16).is_err()) {
+        return Err(format!("the profile's [compute]: {hash} is not a hash of 16 hex digits"));
+    }
+    Ok(Some(Lists {
+        early: c.early,
+        early_within: c.early_within,
+        tiers: [c.tier1, c.tier2, c.tier3, c.tier4],
+        bar_fuse: c.bar_fuse,
+        bar_fuse_more: c.bar_fuse_more,
+        fc_chain: c.fc_chain,
+        barrier_after: c.barrier_after,
+        sync_cache_only: s.cache_only,
+        sync_top_cache_only: s.top_cache_only,
+    }))
+}
+
+/// A direct call at an offset, its five bytes.
+fn five(c: &sec::Code) -> Result<(usize, [u8; 5]), String> {
+    let bytes: [u8; 5] = c.bytes.as_slice().try_into().map_err(|_| format!("the call at {:#x} is not five bytes", c.rva))?;
+    Ok((c.rva as usize, bytes))
+}
+
+/// The range allocator's race (`WINMAC_RANGE_FIX`, `crate::title_fixes`).
+pub fn range_fix(profile: Option<&Profile>) -> Option<Result<RangeFix, String>> {
+    from_profile(profile, "range_fix", |p| {
+        let s = match p.section::<sec::RangeFix>("range_fix")? {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        Some((|| {
+            let sites = &p.patches(&s.free_node).ok_or_else(|| format!("no [patches.{}]", s.free_node))?.sites;
+            let [site] = &sites[..] else { return Err(format!("[patches.{}] has {} sites, not one", s.free_node, sites.len())) };
+            Ok(RangeFix {
+                slot_ensure: entry(p, &s.slot_ensure)?,
+                lock_object: global(p, &s.lock_object)? as usize,
+                lock: called(p, &s.lock)?,
+                unlock: called(p, &s.unlock)?,
+                free_node: (site.rva, site.old.clone(), site.new.clone()),
+            })
+        })())
+    })
+}
+
+/// The rain's height range (`WINMAC_RAIN_RANGE_FIX`, `crate::title_fixes`).
+pub fn rain_fix(profile: Option<&Profile>) -> Option<Result<RainFix, String>> {
+    from_profile(profile, "rain_fix", |p| {
+        let s = match p.section::<sec::RainFix>("rain_fix")? {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        Some((|| {
+            let [first, second] = &s.reads[..] else { return Err(format!("{} reads, not two", s.reads.len())) };
+            Ok(RainFix { prepare: entry(p, &s.prepare)?, reads: [five(first)?, five(second)?], range_at: s.range_at })
+        })())
+    })
+}
+
+/// The interface's own plane (`WINMAC_HUD_1080P`, `winmac_loader::resolution`).
+pub fn hud_plane(profile: Option<&Profile>) -> Option<Result<resolution::HudPlane, String>> {
+    from_profile(profile, "hud_plane", |p| {
+        Some(p.section::<sec::HudPlane>("hud_plane")?.map(|s| resolution::HudPlane {
+            setup: code(s.setup),
+            padding: s.padding,
+            code: s.code,
+            pool: code(s.pool),
+            pool_at: s.pool_at,
+            pools: s.pools,
+        }))
+    })
+}
+
+/// The title's choice of upscaler, from the profile's `[series_x_temporal]`.
+#[derive(Debug, Clone, Copy)]
+pub struct Temporal {
+    /// The function that chooses, which takes nothing and returns the choice.
+    pub choose: winmac_game::hooks::Function,
+    /// Where the byte is that says what there is, and the bit of it that must be set.
+    pub features: usize,
+    pub feature: u8,
+    /// The choice that is changed, and what it becomes.
+    pub from: u32,
+    pub to: u32,
+}
+
+/// The title's choice of upscaler (`WINMAC_SERIES_X_TEMPORAL`,
+/// `crate::hooks`). Called once, before the title runs: its entry is kept
+/// for the run.
+pub fn series_x_temporal(profile: Option<&Profile>) -> Option<Result<Temporal, String>> {
+    from_profile(profile, "series_x_temporal", |p| {
+        let s = match p.section::<sec::SeriesXTemporal>("series_x_temporal")? {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        Some((|| {
+            let f = entry(p, &s.choose)?;
+            Ok(Temporal {
+                choose: winmac_game::hooks::Function {
+                    rva: f.rva,
+                    entry: kept_slice(f.entry),
+                    rip_relative: kept_slice(f.rip_relative),
+                },
+                features: global(p, &s.features)? as usize,
+                feature: s.feature,
+                from: s.from,
+                to: s.to,
+            })
+        })())
+    })
 }
 
 /// A patch site: its offset, the bytes there, the bytes put there.

@@ -40,6 +40,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 static MICROTILES: AtomicBool = AtomicBool::new(false);
 /// Subresources detiled that way since [`take_microtile_count`] last asked.
 static MICROTILE_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Opt-in fast micro-tile tiling (`WINMAC_TEXBACK_FAST_TILE=1`, default off):
+/// whole 256-byte micro tiles of a subresource are tiled one at a time
+/// ([`Layout::tile_microtiles`]), matching [`Layout::detile_microtiles`].
+static TILE_MICROTILES: AtomicBool = AtomicBool::new(false);
+/// Subresources tiled by whole micro tiles since [`take_tile_microtile_count`] last asked.
+static TILE_MICROTILE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Detile whole micro tiles where a subresource is made of them (`on`), or
 /// walk rows as before.
@@ -52,6 +58,17 @@ pub fn take_microtile_count() -> u64 {
     MICROTILE_COUNT.swap(0, Relaxed)
 }
 
+/// Tile whole 256-byte micro tiles where a subresource is made of them (`on`),
+/// or use the macro-tile walk as before.
+pub fn set_tile_microtiles(on: bool) {
+    TILE_MICROTILES.store(on, Relaxed);
+}
+
+/// Subresources tiled by whole micro tiles since the last call.
+pub fn take_tile_microtile_count() -> u64 {
+    TILE_MICROTILE_COUNT.swap(0, Relaxed)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests: this thread's copies by the row walk alone, as before the
@@ -59,6 +76,8 @@ thread_local! {
     static TEST_OLD_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: this thread's detiles with whole micro tiles or without.
     static TEST_MICROTILES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Tests: this thread's tiles with whole micro tiles or without.
+    static TEST_TILE_MICROTILES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 fn microtiles() -> bool {
@@ -67,6 +86,18 @@ fn microtiles() -> bool {
         return on;
     }
     MICROTILES.load(Relaxed)
+}
+
+fn tile_microtiles_on() -> bool {
+    #[cfg(test)]
+    if TEST_OLD_WALK.get() {
+        return false;
+    }
+    #[cfg(test)]
+    if let Some(on) = TEST_TILE_MICROTILES.get() {
+        return on;
+    }
+    TILE_MICROTILES.load(Relaxed)
 }
 
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
@@ -444,8 +475,9 @@ const BLOCK_256_3D: [[u32; 3]; 5] = [[8, 4, 8], [4, 4, 8], [4, 4, 4], [4, 2, 4],
 const BLOCK_1K_3D: [[u32; 3]; 5] = [[16, 8, 8], [8, 8, 8], [8, 8, 4], [8, 4, 4], [4, 4, 4]];
 
 impl Layout {
-    pub fn new(desc: &Desc) -> Result<Layout, Error> {
-        let d = *desc;
+    /// Validate a plane description and return `block_log2` without
+    /// allocating mip tables (7c43b85).
+    fn validate_desc(d: &Desc) -> Result<u32, Error> {
         let block_log2 = d.swizzle.block_log2().ok_or(Error::Invalid)?;
         let valid = (1..=MAX_EXTENT).contains(&d.width)
             && (1..=MAX_EXTENT).contains(&d.height)
@@ -464,6 +496,12 @@ impl Layout {
         if !valid {
             return Err(Error::Invalid);
         }
+        Ok(block_log2)
+    }
+
+    pub fn new(desc: &Desc) -> Result<Layout, Error> {
+        let d = *desc;
+        let block_log2 = Self::validate_desc(&d)?;
         if block_log2 == 0 {
             Ok(Layout::linear(d))
         } else {
@@ -1136,6 +1174,16 @@ impl Layout {
             MICROTILE_COUNT.fetch_add(1, Relaxed);
             return Ok(());
         }
+        // Opt-in (`WINMAC_TEXBACK_FAST_TILE=1` / `set_tile_microtiles`): inverse
+        // whole-micro-tile copy for `Buffers::Tile` (water texture readbacks).
+        if tile_microtiles_on()
+            && row_range == (0..m.height)
+            && let Buffers::Tile { tiled, linear } = &mut copy
+            && self.tile_microtiles(linear, tiled, m, first, row_pitch)
+        {
+            TILE_MICROTILE_COUNT.fetch_add(1, Relaxed);
+            return Ok(());
+        }
 
         // mac: a mip in the tail keeps the row walk (`walk_runs`): measured
         // on this Mac it is 1.2 to 1.5 times as fast there as the column
@@ -1323,6 +1371,67 @@ impl Layout {
         true
     }
 
+    /// Exact inverse of [`Layout::detile_microtiles`]: copies each complete
+    /// 256-byte micro tile of mip `m` of array slice `slice` from `src` (linear,
+    /// rows `pitch` bytes apart) into `dst` (tiled) while each 256-byte tile stays
+    /// hot in L1 cache. Returns `false` (writing nothing) for thick/3D layouts,
+    /// tail mips, or dimensions not divisible by the micro-tile dimensions.
+    fn tile_microtiles(&self, src: &[u8], dst: &mut [u8], m: &Mip, slice: u32, pitch: usize) -> bool {
+        if self.thick || m.depth != 1 || m.tail.is_some() {
+            return false;
+        }
+        match (self.desc.swizzle.display(), self.desc.element_bytes) {
+            (false, 1) => self.tile_micro_rows::<0, 0, 16, 16>(src, dst, m, slice, pitch),
+            (true, 1) => self.tile_micro_rows::<1, 0, 16, 8>(src, dst, m, slice, pitch),
+            (false, 2) => self.tile_micro_rows::<0, 1, 8, 16>(src, dst, m, slice, pitch),
+            (true, 2) => self.tile_micro_rows::<1, 1, 8, 16>(src, dst, m, slice, pitch),
+            (false, 4) => self.tile_micro_rows::<0, 2, 8, 16>(src, dst, m, slice, pitch),
+            (true, 4) => self.tile_micro_rows::<1, 2, 8, 16>(src, dst, m, slice, pitch),
+            (false, 8) => self.tile_micro_rows::<0, 3, 4, 16>(src, dst, m, slice, pitch),
+            (true, 8) => self.tile_micro_rows::<1, 3, 4, 16>(src, dst, m, slice, pitch),
+            (false, 16) => self.tile_micro_rows::<0, 4, 4, 16>(src, dst, m, slice, pitch),
+            (true, 16) => self.tile_micro_rows::<1, 4, 4, 32>(src, dst, m, slice, pitch),
+            _ => false,
+        }
+    }
+
+    /// [`Layout::tile_microtiles`] for micro tiles of `ROWS` rows whose rows are
+    /// made of `CHUNK`-byte runs (`KIND` and `ELEMENT_LOG2` as in [`MICRO`]).
+    fn tile_micro_rows<const KIND: usize, const ELEMENT_LOG2: usize, const ROWS: usize, const CHUNK: usize>(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        m: &Mip,
+        slice: u32,
+        pitch: usize,
+    ) -> bool {
+        let row_bytes = 256 / ROWS;
+        let width = row_bytes >> ELEMENT_LOG2;
+        if !(m.width as usize).is_multiple_of(width) || !(m.height as usize).is_multiple_of(ROWS) {
+            return false;
+        }
+        let order = const { micro_order(KIND, ELEMENT_LOG2, ROWS, CHUNK) };
+        let base = (u64::from(self.split(slice).0) * self.slice_size + m.offset) as usize;
+        let block_width = self.block[0] as usize;
+        let shift = self.alignment.trailing_zeros();
+        for y in (0..m.height as usize).step_by(ROWS) {
+            let row = base + self.row(m, y as u32, 0) as usize;
+            for x in (0..m.width as usize).step_by(width) {
+                let at = row + ((x >> block_width.trailing_zeros()) << shift) + self.axes()[0][x & (block_width - 1)] as usize;
+                let tile = dst[at..at + 256].as_chunks_mut::<CHUNK>().0;
+                let left = (x << ELEMENT_LOG2) + y * pitch;
+                for dy in 0..ROWS {
+                    let first = left + dy * pitch;
+                    let src_chunks = src[first..first + row_bytes].as_chunks::<CHUNK>().0;
+                    for (dx, chunk) in src_chunks.iter().enumerate() {
+                        tile[order[dy * (row_bytes / CHUNK) + dx] as usize] = *chunk;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn walk_runs<const N: usize>(
         &self,
@@ -1427,7 +1536,7 @@ pub fn walk_changed(at: usize, kept: &mut [u8], fresh: &[u8], runs: &mut Vec<(us
     }
 }
 
-/// Scans one differing block of `kept` and `fresh` 8 bytes at a time,
+/// Scans one differing block of `kept` and `fresh` (SSE2 64B mask on x86-64, 4903e70),
 /// updating `kept` in place and appending `(at + offset, len)` runs.
 /// Runs that touch the previous run pushed during the same `changed_runs`
 /// call (`runs.len() > base_runs`) are merged across internal block boundaries.
@@ -1438,6 +1547,74 @@ fn scan_changed_block(
     runs: &mut Vec<(usize, usize)>,
     base_runs: usize,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    let (at, kept, fresh) = {
+        use std::arch::x86_64::*;
+        let (dst, kept_tail) = kept.as_chunks_mut::<64>();
+        let (src, fresh_tail) = fresh.as_chunks::<64>();
+        for (index, (a, b)) in dst.iter_mut().zip(src).enumerate() {
+            let start = at + index * 64;
+            // SAFETY: x86-64 includes SSE2. Each unaligned 16-byte load
+            // stays within the current 64-byte chunk.
+            let equal = unsafe {
+                let mask = |j| {
+                    let x = _mm_loadu_si128(a.as_ptr().add(j).cast());
+                    let y = _mm_loadu_si128(b.as_ptr().add(j).cast());
+                    _mm_movemask_epi8(_mm_cmpeq_epi8(x, y)) as u64
+                };
+                mask(0) | (mask(16) << 16) | (mask(32) << 32) | (mask(48) << 48)
+            };
+            let mut changed = !equal;
+            if changed == u64::MAX {
+                a.copy_from_slice(b);
+                push_change(runs, base_runs, start, 64);
+            } else if changed != 0 {
+                a.copy_from_slice(b);
+                while changed != 0 {
+                    let first = changed.trailing_zeros();
+                    let len = (changed >> first).trailing_ones();
+                    push_change(runs, base_runs, start + first as usize, len as usize);
+                    // Adding the low bit clears the entire lowest contiguous run of ones.
+                    changed &= changed.wrapping_add(changed & changed.wrapping_neg());
+                }
+            }
+        }
+        (at + src.len() * 64, kept_tail, fresh_tail)
+    };
+    // The same with NEON (an ARM64EC build): each byte that is equal gives its bit, three pairwise additions
+    // gather the 64 bits in the order `_mm_movemask_epi8` has.
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
+    let (at, kept, fresh) = {
+        use std::arch::aarch64::*;
+        let (dst, kept_tail) = kept.as_chunks_mut::<64>();
+        let (src, fresh_tail) = fresh.as_chunks::<64>();
+        const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        for (index, (a, b)) in dst.iter_mut().zip(src).enumerate() {
+            let start = at + index * 64;
+            // SAFETY: ARM64 includes NEON. Each 16-byte load stays within the current 64-byte chunk.
+            let equal = unsafe {
+                let bits = vld1q_u8(BITS.as_ptr());
+                let lane = |j| vandq_u8(vceqq_u8(vld1q_u8(a.as_ptr().add(j)), vld1q_u8(b.as_ptr().add(j))), bits);
+                let (low, high) = (vpaddq_u8(lane(0), lane(16)), vpaddq_u8(lane(32), lane(48)));
+                let all = vpaddq_u8(low, high);
+                vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(all, all)))
+            };
+            let mut changed = !equal;
+            if changed == u64::MAX {
+                a.copy_from_slice(b);
+                push_change(runs, base_runs, start, 64);
+            } else if changed != 0 {
+                a.copy_from_slice(b);
+                while changed != 0 {
+                    let first = changed.trailing_zeros();
+                    let len = (changed >> first).trailing_ones();
+                    push_change(runs, base_runs, start + first as usize, len as usize);
+                    changed &= changed.wrapping_add(changed & changed.wrapping_neg());
+                }
+            }
+        }
+        (at + src.len() * 64, kept_tail, fresh_tail)
+    };
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     let n = fresh.len();
@@ -1480,17 +1657,41 @@ fn scan_changed_block(
             i += 1;
         }
         kept[first..i].copy_from_slice(&fresh[first..i]);
-        let run_start = at + first;
-        let run_len = i - first;
-        if runs.len() > base_runs
-            && let Some(last) = runs.last_mut()
-            && last.0 + last.1 == run_start
-        {
-            last.1 += run_len;
-        } else {
-            runs.push((run_start, run_len));
+        push_change(runs, base_runs, at + first, i - first);
+    }
+}
+
+fn push_change(runs: &mut Vec<(usize, usize)>, base_runs: usize, start: usize, len: usize) {
+    if runs.len() > base_runs
+        && let Some(last) = runs.last_mut()
+        && last.0 + last.1 == start
+    {
+        last.1 += len;
+    } else {
+        runs.push((start, len));
+    }
+}
+
+/// Whether `a` and `b` hold the same bytes: 256 bytes a step in Rust so
+/// Wine's 8-byte `memcmp` is avoided under Rosetta (f69a873).
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    const STEP: usize = 256;
+    if a.len() != b.len() {
+        return false;
+    }
+    let (x, x_rest) = a.as_chunks::<STEP>();
+    let (y, y_rest) = b.as_chunks::<STEP>();
+    for (x, y) in x.iter().zip(y) {
+        let mut differ = 0u64;
+        for i in 0..STEP / 8 {
+            differ |= u64::from_ne_bytes(x[i * 8..][..8].try_into().unwrap())
+                ^ u64::from_ne_bytes(y[i * 8..][..8].try_into().unwrap());
+        }
+        if differ != 0 {
+            return false;
         }
     }
+    x_rest == y_rest
 }
 
 /// The compare core of an untracked texture refresh: the runs of bytes
@@ -1514,11 +1715,11 @@ pub fn changed_runs(at: usize, kept: &mut [u8], fresh: &[u8], runs: &mut Vec<(us
     let mut outer = 0;
     while outer < n {
         let outer_end = (outer + OUTER).min(n);
-        if kept[outer..outer_end] != fresh[outer..outer_end] {
+        if !same_bytes(&kept[outer..outer_end], &fresh[outer..outer_end]) {
             let mut offset = outer;
             while offset < outer_end {
                 let end = (offset + INNER).min(outer_end);
-                if kept[offset..end] != fresh[offset..end] {
+                if !same_bytes(&kept[offset..end], &fresh[offset..end]) {
                     scan_changed_block(
                         at + offset,
                         &mut kept[offset..end],
@@ -2032,6 +2233,45 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// Validate `desc` with the exact same rules as [`Texture::new`] and
+    /// return its resolved swizzle mode without allocating plane or mip
+    /// vectors (7c43b85).
+    pub fn validate(desc: &TextureDesc) -> Result<Swizzle, Error> {
+        let f = format(desc.format).ok_or(Error::Invalid)?;
+        let depth3d = if desc.dimension == Dimension::Tex3d {
+            desc.depth_or_array
+        } else {
+            1
+        };
+        let mips = match desc.mips {
+            0 => {
+                32 - desc
+                    .width
+                    .max(desc.height)
+                    .max(depth3d)
+                    .max(1)
+                    .leading_zeros()
+            }
+            n => n,
+        };
+        let plane = |bytes| Desc {
+            dimension: desc.dimension,
+            width: desc.width,
+            height: desc.height,
+            depth: desc.depth_or_array,
+            mips,
+            element_bytes: bytes,
+            block: f.block,
+            samples: desc.samples.max(1),
+            swizzle: desc.swizzle,
+        };
+        Layout::validate_desc(&plane(f.bytes))?;
+        if f.stencil {
+            Layout::validate_desc(&plane(1))?;
+        }
+        Ok(desc.swizzle)
+    }
+
     pub fn new(desc: &TextureDesc) -> Result<Texture, Error> {
         let f = format(desc.format).ok_or(Error::Invalid)?;
         let depth3d = if desc.dimension == Dimension::Tex3d {
@@ -3689,5 +3929,74 @@ mod tests {
             checked > 100,
             "only {checked} random descriptions were valid"
         );
+    }
+
+    #[test]
+    fn tile_microtiles_matches_reference_for_all_water_and_general_formats() {
+        let mut rng = Rng(0x5741_5445_5236_344B);
+        // The four shapes of `WINMAC_TEXTURE_BACK`'s default (256x256 R32F/RG32F, 64x64 RG32F, 128x128 RG16U)
+        // plus 1/2/16-byte formats across Standard and Display swizzles.
+        let cases = [
+            ([256, 256], 4u32),
+            ([256, 256], 8u32),
+            ([64, 64], 8u32),
+            ([128, 128], 4u32),
+            ([64, 64], 1u32),
+            ([64, 64], 2u32),
+            ([64, 64], 16u32),
+        ];
+        TEST_TILE_MICROTILES.set(Some(true));
+        let mut hit = 0u64;
+        for swizzle in [5, 6, 9, 10].map(Swizzle) {
+            for ([w, h], elem) in cases {
+                let d = desc3(Dimension::Tex2d, [w, h, 1], 1, elem, 1, swizzle);
+                let l = Layout::new(&d).expect("valid layout");
+                let row_bytes = w as usize * elem as usize;
+                for extra in [0usize, 256] {
+                    let pitch = row_bytes + extra;
+                    let mut linear = vec![0u8; pitch * h as usize];
+                    fill_pattern(&mut linear, rng.next());
+                    let mut want = vec![0x5Au8; l.size as usize];
+                    let mut got = want.clone();
+                    old(|| l.tile(&mut want, 0, 0, &linear, pitch, linear.len())).expect("old tile");
+                    let _ = take_tile_microtile_count();
+                    l.tile(&mut got, 0, 0, &linear, pitch, linear.len()).expect("fast tile");
+                    hit += take_tile_microtile_count();
+                    assert_same_bytes(
+                        &got,
+                        &want,
+                        &format!("tile_microtiles {w}x{h} bpp={elem} swizzle={swizzle:?} pitch={pitch}"),
+                    );
+                }
+            }
+        }
+        TEST_TILE_MICROTILES.set(None);
+        assert!(hit > 0, "expected tile_microtiles fast path to execute");
+    }
+
+    #[test]
+    fn same_bytes_and_validate_match_reference() {
+        let a: Vec<u8> = (0..70_000).map(|i| (i % 251) as u8).collect();
+        let mut b = a.clone();
+        for len in [0, 1, 7, 8, 255, 256, 257, 4096, 65_536, 70_000] {
+            assert!(same_bytes(&a[..len], &b[..len]), "{len}");
+            for at in [0, 1, 7, 8, 63, 64, 255, 256, 4095, 4096, 65_535, 65_536, 69_999] {
+                if at >= len {
+                    continue;
+                }
+                b[at] ^= 0x40;
+                assert!(!same_bytes(&a[..len], &b[..len]), "{len} {at}");
+                b[at] ^= 0x40;
+            }
+        }
+        assert!(!same_bytes(&a[..256], &a[..255]));
+        for desc in [
+            TextureDesc { dimension: Dimension::Tex2d, width: 256, height: 256, depth_or_array: 1, mips: 0, format: 28, samples: 1, swizzle: Swizzle::SW_4KB_S },
+            TextureDesc { dimension: Dimension::Tex2d, width: 128, height: 128, depth_or_array: 1, mips: 1, format: 45, samples: 4, swizzle: Swizzle::SW_64KB_Z_X },
+            TextureDesc { dimension: Dimension::Tex3d, width: 32, height: 32, depth_or_array: 32, mips: 1, format: 28, samples: 1, swizzle: Swizzle::SW_64KB_S },
+            TextureDesc { dimension: Dimension::Tex2d, width: 0, height: 64, depth_or_array: 1, mips: 1, format: 28, samples: 1, swizzle: Swizzle::SW_4KB_S },
+        ] {
+            assert_eq!(Texture::validate(&desc).ok(), Texture::new(&desc).ok().map(|t| t.planes[0].layout.desc.swizzle));
+        }
     }
 }

@@ -191,7 +191,7 @@ pub(super) fn open<T>(
             for b in wanted {
                 around[b] = true;
             }
-            let (p, skips) = ir::walk::walked(cur.0, &around)?;
+            let (p, skips) = ir::walk::walked_with(cur.0, &around, &cur.1.restored)?;
             let st = structure::structure(&p).ok()?;
             if !idle(&p, &st, &skips, whole_wave) {
                 return None;

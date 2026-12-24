@@ -34,11 +34,13 @@ thread_local! {
     static UNDER_WAY: RefCell<Vec<(usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_enter"))]
 extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
     UNDER_WAY.with_borrow_mut(|calls| calls.push((site, back, first)));
     SITES.lock().unwrap_or_else(|e| e.into_inner())[site].callee
 }
 
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_leave"))]
 extern "C" fn leave() -> usize {
     let (site, back, first) = UNDER_WAY.with_borrow_mut(|calls| calls.pop()).expect("a call that was entered");
     let site = SITES.lock().unwrap_or_else(|e| e.into_inner())[site];
@@ -50,6 +52,8 @@ unsafe extern "C" {
     fn winmac_after_thunk();
 }
 
+// ARM64EC: the same text, assembled as an x86-64 object (tools/macos/arm64ec/stubs.py).
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     "
     .globl winmac_after_thunk

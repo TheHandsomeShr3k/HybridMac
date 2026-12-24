@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Aus der Wahl wird die Umgebung und der Befehl, mit dem das Spiel startet. Nichts wird vom Terminal oder von der App
+uebernommen: Wine-, Metal- und Mitschnitt-Schalter von aussen koennten sonst unbemerkt mitlaufen.
+Die Grundwerte in grundschalter.json sind die der Fahrten vom 24.12.2026 (Profil "Standard")."""
+import json
+import os
+import pwd
+import re
+from pathlib import Path
+
+from . import optionen as o
+from .orte import kennt
+
+GRUND = json.loads((Path(__file__).resolve().parent/'grundschalter.json').read_text(encoding='utf-8'))
+# Gegen Haenger der Grafikkarte. Immer an, in keiner Oberflaeche abwaehlbar, vor jedem Start noch einmal geprueft.
+SCHUTZ = {'WINMAC_M4_RESID_WARTEN': '5', 'WINMAC_M4_FLUG': '1', 'WINMAC_M4_NOTBREMSE': '6'}
+# Nie Zwischenbilder, nur echte
+NIE = {'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
+LOG = ('warn,winmac::hooks=info,winmac_gpu::pipeline=info,winmac_gpu::metal=info,winmac_gpu::pipeline::make=info,'
+       'winmac_hle::modules::fidelityfx=info,winmac_hle::modules::gameinput=info,winmac_gpu::mac_switches=info,'
+       'winmac_gpu::shader_replace=info,winmac_gpu::metal::rt=info,winmac_hle::modules::dstorage=info,'
+       'winmac_gpu::descriptor::metal=info,winmac_gpu::pipeline::dxil_pack=info,winmac_gpu::mips=info')
+LOG_DAZU = (',winmac_gpu::thread_class=info,winmac_gpu::helpers=info,winmac_hle::modules=info,winmac_loader=info,'
+            'winmac::run=info,winmac_gpu::descriptor=info')
+STILL = {'WINMAC_METAL_HITCH_MS': '500', 'WINMAC_M4_SLOW_CB_MS': '500', 'WINMAC_METAL_MEMLOG': '0', 'WINMAC_AUDIO_DIAG': '0'}
+MITTEL = {'WINMAC_METAL_HITCH_MS': '50', 'WINMAC_M4_SLOW_CB_MS': '100', 'WINMAC_METAL_MEMLOG': '1', 'WINMAC_AUDIO_DIAG': '1',
+          'WINMAC_AUDIO_WATCH': '1'}
+# WINMAC_METAL_GPU_TIMES und WINMAC_M4_PASS_PROFILE gehoeren in keine Stufe: das eine umgeht Metal 4, das andere stoert die Messung.
+# FRAME_LEVELS schaltet ein vom Bildwechsel entkoppeltes Zeigen still ab (metal-bridge.sh), darum nur in High.
+STUFEN = {'off': STILL, 'low': dict(STILL, WINMAC_METAL_MEMLOG='1'), 'medium': MITTEL, 'high': dict(MITTEL, WINMAC_METAL_FRAME_LEVELS='1')}
+ANZEIGE = {'apple': ('1', '0'), 'bridge': ('0', '1'), 'off': ('0', '0')}      # MTL_HUD_ENABLED liest macOS selbst
+SDL_AUS = {'SDL_JOYSTICK_HIDAPI': '0', 'SDL_JOYSTICK_IOKIT': '0', 'SDL_JOYSTICK_MFI': '0'}
+CONTROLLER = {
+    'dualsense': dict(SDL_AUS, WINMAC_CONTROLLER='dualsense', WINMAC_DUALSENSE='1', WINMAC_DUALSENSE_LIGHT='0,0,0.25',
+                      WINMAC_HOST_PADS='1'),
+    'xbox': dict(WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='1'),
+    'keyboard': dict(SDL_AUS, WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='0')}
+# Ohne Strahlen: das geschaetzte Umgebungslicht, so wie play-main-mac.sh es ohne RAYS einstellt
+OHNE_STRAHLEN = {'WINMAC_AMBIENT': 'estimate', 'WINMAC_METAL_AMBIENT_RECIP': '1', 'WINMAC_METAL_AMBIENT_SHADE': '1',
+                 'WINMAC_METAL_AMBIENT_LARGE_GROUPS': '1', 'WINMAC_METAL_AMBIENT_UNROLL': '1', 'WINMAC_ALPHA_LIGHT': '0',
+                 'WINMAC_RAY_SKIP': 'activate,shadow'}
+MIT_STRAHLEN = {'WINMAC_METAL_RT': 'only', 'WINMAC_RAY_SKIP': '0', 'WINMAC_AMBIENT': '', 'WINMAC_ALPHA_LIGHT': ''}
+# Aus tools/macos/sets/16gb.txt. Alle acht liest unser Programm selbst (winmac-gpu, winmac-game), geprueft in test_belege.py.
+WENIG_SPEICHER = {'WINMAC_PATCH_MASKED': 'all', 'WINMAC_FAULT_TRACKING': '1', 'WINMAC_NO_HANG_WATCHDOG': '1', 'WINMAC_RAM_LOW': '0.15',
+                  'WINMAC_RAM_FREE': '0.20', 'WINMAC_EVICT_HEAP_UAV': '1', 'WINMAC_SPILL_SHADERS': '1', 'WINMAC_KEPT_MIPS_MB': '320'}
+FAMILIE_MAX = 1010      # weiter fragt die Bruecke nicht, auch nicht auf neueren Chips (metal-bridge.sh, gpu_family)
+
+
+def win(p):
+    """Pfad, wie ihn Wine sieht."""
+    return 'Z:'+str(p).replace('/', '\\')
+
+
+def familie(lage):
+    """GPU-Familie, so wie Bruecke und Shader-Speicher sie nennen."""
+    return min(lage.familie, FAMILIE_MAX) if lage.familie else None
+
+
+def bild(wahl):
+    """Schalter fuer Konsole, Ausgabe und innere Groesse. Die Regeln stehen in hooks.rs, render_mode()."""
+    e = dict(WINMAC_OUTPUT='%dx%d' % o.AUSGABE[wahl['output']])
+    if wahl['console'] == 's':
+        # Series S skaliert selbst: "quality" laesst die Groesse des Spiels (zwei Drittel), "balanced" waere kleiner als 1280x720
+        e.update(WINMAC_SERIES_X_TEMPORAL='0', WINMAC_TEST_SERIES_X_1440='0', WINMAC_UPSCALER_MODE='quality',
+                 WINMAC_HUD_1080P='0', WINMAC_PRESENT_PLANE='0', WINMAC_PRESENT_COMPOSITE='1')
+    else:
+        e.update(WINMAC_SERIES_X_TEMPORAL='1', WINMAC_TEST_SERIES_X_1440=str(int(wahl['inner'] == '1472x828')),
+                 WINMAC_UPSCALER_MODE='quality' if wahl['inner'] == 'game' else 'balanced', WINMAC_HUD_1080P='1')
+    return e
+
+
+def gerechnet(e, konsole):
+    """Innere Groesse, nachgerechnet wie render_mode() in apps/winmac/src/hooks.rs, aus der fertigen Umgebung."""
+    b, h = map(int, e['WINMAC_OUTPUT'].split('x'))
+    art = e.get('WINMAC_UPSCALER_MODE', '').strip()
+    if e.get('WINMAC_SERIES_X_TEMPORAL') == '1' and konsole == 'series-x' and e.get('WINMAC_FIDELITYFX_METALFX') == 'temporal':
+        if (b, h) == (1920, 1080):
+            return 1280, 720        # ohne titel.toml waehlt das Spiel seinen eigenen Skalierer, auch mit zwei Dritteln
+        if (b, h) == (2560, 1440) and e.get('WINMAC_TEST_SERIES_X_1440') == '1' and art == 'balanced':
+            return 1472, 828
+    m = re.fullmatch(r'(\d+)%', art)
+    prozent = 58 if art == 'balanced' else int(m[1]) if m and 58 <= int(m[1]) <= 66 else None
+    if prozent is None:
+        return round(b*2/3), round(h*2/3)
+    return tuple((x*prozent+800)//1600*16 for x in (b, h))
+
+
+def speicher(e, gb):
+    """Wie viel Speicher die Grafikkarte halten darf, bevor sie leere Bloecke zurueckgibt. 24 GB: 12, so liefen unsere
+    Fahrten. Sonst die Regel des Originals: 45 % bis 32 GB, darueber keine Grenze (play-main-mac.sh)."""
+    if not gb or gb == 24:
+        return
+    if gb > 32:
+        e.pop('WINMAC_METAL_BUDGET_GB', None)
+        return
+    e['WINMAC_METAL_BUDGET_GB'] = '%.1f' % (gb*.45)
+    if gb < 20:
+        e.update(WENIG_SPEICHER)
+        e.pop('WINMAC_KEPT_MIPS_AUTO_MB', None)
+        if 'WINMAC_METAL_RT_POSITIONS_MB' in e:
+            e['WINMAC_METAL_RT_POSITIONS_MB'] = '256'       # so gross wie im Original (rays.sh)
+
+
+def orte_eintragen(e, wahl, lage, lauf, bruecke):
+    """Alles, was einen Ort auf diesem Mac nennt. Fehlt ein Ort, fehlt der Schalter."""
+    orte, f = lage.orte, lage.orte.fassung(wahl['version'])
+    if f.wine:
+        e['WINE'] = str(f.lader)
+    if f.bruecke:
+        e.update(WINEDLLPATH=str(f.bruecke), WINMAC_METAL_DLL=win(f.dll))
+    if f.exe:
+        e['WINMAC_BIN'] = str(f.exe)
+    if orte.spiel:
+        e['WINMAC_GAME_DIR'] = win(orte.spiel)
+    if orte.msc:
+        e['WINMAC_MSC_LIB'] = str(orte.msc)
+    if orte.fsr4 and wahl['fsr4'] == 'on':
+        e['WINMAC_FSR4_ROOT'] = str(orte.fsr4)
+    if orte.paket_da():
+        e['WINMAC_DXIL_PACK'] = win(orte.paket)
+    # Private Angaben zum Spiel, die nicht im Repo stehen (Adressen und Kennungen aus der eigenen Spielkopie)
+    if orte.titel_datei('titel.toml'):
+        e['WINMAC_TITLE_PROFILE'] = win(orte.titel_datei('titel.toml'))
+    else:                   # Dort stehen auch die Programme, nach denen das Spiel eine Schranke vergisst. Ohne sie rechnet lieber alles nacheinander.
+        e['WINMAC_METAL_SERIAL_COMPUTE'] = '1'
+    if orte.titel_datei('schattenliste.txt'):
+        e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
+    if lauf:
+        w = lauf/'Spielkopie'
+        e.update(HOME=str(w/'home'), TMPDIR=str(w/'tmp')+'/', WINEPREFIX=str(w/'prefix'), WINMAC_CACHE_DIR=win(w/'cache'),
+                 WINMAC_METAL_CACHE=str(w/'cache'))
+        if wahl['log'] == 'on' and wahl['log_level'] != 'low' and 'WINMAC_RC_PTS' in bruecke:
+            e['WINMAC_RC_PTS'] = str(lauf/'frames.pts')
+
+
+def zusaetze(orte, fassung):
+    """Was diese Bruecke ueber die aus dem Repo hinaus kann: eigene Metal-Fassungen einzelner Programme (stehen nicht im
+    Repo, es sind Shader) und eine eigene Datei mit Bildzeiten."""
+    f = orte.fassung(fassung)
+    return kennt(f.so, 'WINMAC_NATIVE_MSL', 'WINMAC_RC_PTS') if f.bruecke else set()
+
+
+def bauen(wahl, lage, lauf=None):
+    """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig."""
+    wahl = o.fertig(wahl)
+    konsole = 'series-s' if wahl['console'] == 's' else 'series-x'
+    ich = pwd.getpwuid(os.getuid()).pw_name
+    e = dict(GRUND['system'], USER=ich, LOGNAME=ich)
+    e.update(GRUND['grund'])
+    e.update(GRUND['umbauten'])
+    e.update(bild(wahl))
+    e.update(WINMAC_FSR4='412' if wahl['fsr4'] == 'on' else '0', WINMAC_FIDELITYFX_METALFX='temporal')
+    if wahl['sharpness'] != 'game':
+        e['WINMAC_METALFX_SHARPNESS'] = '%.2f' % (wahl['sharpness']/100)
+    e.update(WINMAC_DRAW_SCALE='%g' % wahl['draw_distance'], WINMAC_CROWD_DENSITY='%g' % wahl['pedestrians'],
+             WINMAC_TRAFFIC_DENSITY='%g' % wahl['traffic'])
+    ersatz = []
+    if wahl['raytracing'] == 'on':
+        e.update(GRUND['strahlen'])
+        e.update(MIT_STRAHLEN)
+        ersatz = lage.einmal('ersatzliste', lage.orte.ersatzprogramme)
+        if ersatz:
+            e.update(WINMAC_SHADER_REPLACE=','.join(ersatz), WINMAC_SHADER_REPLACE_DIR=win(lage.orte.ersatz))
+    else:
+        e.update(OHNE_STRAHLEN)
+    speicher(e, lage.geraet.get('ram_gib'))
+    bruecke = lage.einmal('zusatz '+wahl['version'], lambda: zusaetze(lage.orte, wahl['version']))
+    if wahl['version'] == 'classic':      # diese Schalter liest nur unser umgebauter Tontreiber, den hat der Hybrid nicht
+        e.update(GRUND['ton_bisherige'])
+    e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1')
+    if wahl['display'] != 'window':
+        e['WINMAC_FULLSCREEN'] = '1'
+    e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]
+    stufe = wahl['log_level'] if wahl['log'] == 'on' else 'off'
+    e.update(STUFEN[stufe])
+    if stufe in ('medium', 'high') and wahl['version'] == 'classic':
+        e['WINMAC_TON_ZAEHLER'] = '5'
+    e['WINMAC_LOG'] = LOG+(LOG_DAZU if stufe in ('medium', 'high') else '')
+    e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
+    if familie(lage):
+        e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
+        if familie(lage) < 1010:            # Apple 7 bis 9 brauchen die Grenzpruefung in den Shadern
+            e['WINMAC_METAL_BOUNDS'] = '1'
+    orte_eintragen(e, wahl, lage, lauf, bruecke)
+    e.update(NIE)
+    e.update(SCHUTZ)
+    pruefen(e, konsole)
+    return e, dict(konsole=konsole, innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
+                   eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e)
+
+
+def pruefen(e, konsole):
+    """Letzte Pruefung vor dem Start, unabhaengig davon, wie die Umgebung entstanden ist."""
+    def muss(ok, was):
+        if not ok:
+            raise ValueError(was)
+    muss(all(isinstance(k, str) and isinstance(v, str) and '\0' not in v for k, v in e.items()), 'The environment is not valid.')
+    muss(all(e.get(k) == v for k, v in SCHUTZ.items()), 'The hang protection is not on.')
+    muss(all(e.get(k) == v for k, v in NIE.items()), 'Generated frames are switched on.')
+    b, h = gerechnet(e, konsole)
+    muss(b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
+    fremd = sorted(k for k in e if k.startswith(('WINMAC_OFFSCREEN', 'WINMAC_CODEX_', 'WINMAC_LOCAL_REPLAY', 'DYLD_', 'MTL_CAPTURE',
+                                                 'METAL_CAPTURE')) or k in ('WINMAC_KEYS', 'WINMAC_M4_PROF_TARGETS'))
+    muss(not fremd, 'A capture or replay mode is switched on: '+', '.join(fremd))
+
+
+def befehl(wahl, orte, konsole):
+    """Der Aufruf selbst. Davor setzt lauf.py nur noch den Zaun von macOS (sandbox-exec)."""
+    f = orte.fassung(wahl['version'])
+    return [str(f.programm(wahl['display'] == 'gamemode')), str(f.exe), 'run', '--execute', win(orte.spiel_exe), '--console', konsole]
+
+
+def unterschiede(lage, angaben):
+    """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
+    saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
+    if lage.orte.da and not angaben['titel']:
+        saetze.append('Without the title notes from your private folder (nur-lokal) the menu text can have the wrong size, and some speedups are off.')
+    if lage.orte.da and not angaben['eigene_shader']:
+        saetze.append('Without our hand-written Metal versions of single shaders, they are not in this repo. That costs some speed.')
+    if lage.orte.da and not angaben['paket']:
+        saetze.append('Without the packed shader file. That costs some memory.')
+    return saetze

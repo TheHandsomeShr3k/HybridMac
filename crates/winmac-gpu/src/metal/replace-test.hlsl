@@ -1,14 +1,13 @@
 // A program that binds exactly as one of the replacement shaders does (shaders/replace/README.md,
 // "Bindings"; src/shader_replace.rs): user data as root constants at b0 space0, the table lists at
 // t252 space1 and the shifts at t253 space1, views from the heap at the slots the lists give, and
-// the null slot of view_heap_layout.hlsli, which the build defines for the 2,097,152-slot heap.
+// the null slot, the last one of the 2,097,152-slot heap, which the build defines.
 // Built with no root signature: the test gives it the one the loader's interface makes.
 //
 // User data, 8 dwords: dword 4 is table 0 and dword 5 table 1 (each a table's dword as this port
 // fills it), dword 6 the first group (Other(260)). Thread i of group g writes four dwords at
 // byte 16 i of table 1 +0x0's raw UAV: texel (i % 4, i / 4 % 4) of table 0 +0x20's texture, dword i
 // of table 0 +0x40's raw SRV, the first dword of the null slot's view, and g.
-#include "../../../../shaders/replace/view_heap_layout.hlsli"
 
 cbuffer UserData : register(b0, space0) { uint4 ud[2]; };
 

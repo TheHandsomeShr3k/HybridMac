@@ -25,6 +25,8 @@
 mod crash;
 pub mod descriptor_sites;
 #[cfg(windows)]
+mod raise_again;
+#[cfg(windows)]
 mod after;
 #[cfg(windows)]
 pub mod detour;
@@ -58,9 +60,13 @@ pub use clzero::translate_clear_loops;
 #[cfg(windows)]
 mod insertq;
 #[cfg(windows)]
+mod mwaitx;
+#[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
+#[cfg(windows)]
+pub use mwaitx::translate_mwaitx_found;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]
@@ -87,7 +93,7 @@ pub use relocate::move_data;
 #[cfg(windows)]
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 #[cfg(windows)]
-pub use tls::title_tls_index;
+pub use tls::{direct_loads, title_tls_index};
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(all(windows, feature = "diagnostics"))]

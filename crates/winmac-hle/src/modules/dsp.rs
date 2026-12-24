@@ -22,6 +22,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 
+use super::audio_watch::{self, Ours};
 use super::xasync::{E_INVALIDARG, E_OUTOFMEMORY, E_POINTER};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
@@ -114,6 +115,8 @@ struct DspJob {
     channels: u32,
     gains: [f32; 2],
     ticket: u32,
+    /// When it was queued, where the watch is on (`audio_watch`).
+    queued: u64,
 }
 
 fn dsp_worker() -> &'static mpsc::Sender<DspJob> {
@@ -127,6 +130,7 @@ fn dsp_worker() -> &'static mpsc::Sender<DspJob> {
                 super::apu::promote_audio_thread("dsp-worker");
                 while let Ok(job) = rx.recv() {
                     run_dsp_job(&job);
+                    audio_watch::dsp_done(job.queued);
                     let (lock, cv) = &*job.in_flight;
                     let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
                     *n -= 1;
@@ -348,6 +352,8 @@ pub extern "system" fn XDspSubmitCommand(
     }
     #[cfg(windows)]
     super::apu::promote_audio_thread("dsp-caller");
+    let _ours = Ours::enter();
+    let entered = audio_watch::stamp();
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
     let samples = (stream.frames * stream.channels) as usize;
@@ -379,8 +385,10 @@ pub extern "system" fn XDspSubmitCommand(
                 channels: stream.channels,
                 gains: command.gains,
                 ticket: next,
+                queued: entered,
             };
             let _ = dsp_worker().send(job);
+            audio_watch::dsp_call(entered);
             if !ticket.is_null() {
                 // SAFETY: optional out parameter.
                 unsafe { ticket.write(next) };
@@ -403,6 +411,7 @@ pub extern "system" fn XDspSubmitCommand(
             convolve_block(convolver, input, output, stream.frames, stream.channels, command.gains);
         }
         drop(guard);
+        audio_watch::dsp_call(entered);
         #[cfg(windows)]
         if let Some(t0) = t0 {
             let us = t0.elapsed().as_micros() as u64;
@@ -584,6 +593,7 @@ mod tests {
             // Equal scales: the same block with the ramp on or off.
             gains: [0.5, 0.5],
             ticket: 1,
+            queued: 0,
         };
         dsp_worker().send(job).unwrap();
         let (lock, cv) = &*in_flight;

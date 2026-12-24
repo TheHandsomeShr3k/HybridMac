@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Session log: Nichts Persoenliches verlaesst den Mac (mit Koederwerten), die Datei bleibt klein, die Zahlen stimmen, und der
+Auswerter liest sie.   /usr/bin/python3 -I -B test_protokoll.py"""
+import csv
+import io
+import json
+import random
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+sys.path[:0] = [str(HIER), str(HIER.parent)]
+from bausteine import GERAET, mac_bauen, spiel_bauen          # noqa: E402
+from kern import nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
+from kern.orte import Orte                                     # noqa: E402
+
+AUSWERTER = HIER.parents[1]/'logs/analyze.py'
+MAC = {'<USER>': ['Karla Koeder', 'Karla', 'Koeder', 'kkoeder'], '<MAC NAME>': ['Karlas MacBook Pro', 'Karlas-MacBook-Pro.local', 'Karlas-MacBook-Pro'],
+       '<ID>': ['C02KOEDER123', '9A1B2C3D-0000-1111-2222-333344445555'], '<GITHUB>': ['karla-koeder'], '<DISK>': ['Karlas Platte']}
+# Erfundene Angaben. Zerschnitten sind sie, damit tools/sauber.py sie nicht fuer echte haelt.
+HAUS = '/Users/'+'kkoeder'
+KOEDER = [HAUS+'/Library', 'Z:'+HAUS.replace('/', '\\')+'\\Desktop\\x', 'Z:'+HAUS.replace('/', '\\\\')+'\\\\y', '/Users/'+'anderer/Bilder', 'Karlas MacBook Pro',
+          'KARLAS-MACBOOK-PRO', 'karla.koeder'+'@beispiel.org', '192.168.178.44', 'fe80::1c2d:3e4f:aabb:ccdd%en0', '2001:db8:0:1:2:3:4:5', 'a4:83:e7:00:11:22',
+          'C02KOEDER123', '9A1B2C3D-0000-1111-2222-333344445555', 'https://github.com/karla-koeder/WinMac-Hybrid', 'gh'+'p_abcdefghijklmnopqrstuvwxyz0123456789',
+          'github'+'_pat_11ABCDEFG0abcdefghijkl', 'Authorization: Bearer abcdefghijklmnop123456', '"crashReporterKey" : "11112222-3333-4444-5555-666677778888"',
+          '/Volumes/'+'Karlas Platte/Spiel']
+DUERFEN = ['WINMAC_OUTPUT=1920x1080', 'frame=1234 ms=52', '27.2.1', 'd3d12.dll', '0.1.1', 'https://github.com/sahib453/WinMac', '12:34:56', 'C:\\users\\crossover\\AppData',
+           '/Users/Shared/x', '16.9 GB', '16:9']
+
+
+class Privat(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        w = Path(self.d.name).resolve()
+        self.exe = spiel_bauen(w/'Karlas Spiel (1)')
+        self.orte = Orte(dict(spiel=str(self.exe.parent), spiel_exe=self.exe.name), w/'zustand')
+        self.sauber = privat.Sauber(self.orte, mac=MAC, haus=HAUS)
+
+    def test_koeder(self):
+        verraeter = ('koeder', 'karla', 'anderer', '192.168', 'fe80', '2001:db8', 'a4:83', 'C02', '9A1B', 'ghp_', 'github_pat', 'abcdefghijklmnop', '11112222', 'Platte')
+        for k in KOEDER:
+            t = self.sauber('vorher '+k+' nachher')
+            self.assertFalse([v for v in verraeter if v.lower() in t.lower()], (k, t))
+            self.assertTrue(t.startswith('vorher ') and t.endswith('nachher'), t)
+            self.assertTrue(self.sauber.reste(k), k)
+            self.assertEqual(self.sauber.reste(t), [], t)
+
+    def test_spielpfad_in_jeder_schreibweise(self):
+        p = str(self.exe)
+        for form in (p, 'Z:'+p.replace('/', '\\'), ('Z:'+p.replace('/', '\\')).replace('\\', '\\\\'), p.replace(' ', '%20'), p.upper()):
+            t = self.sauber(form)
+            self.assertIn('<GAME', t)
+            self.assertNotIn('spiel', t.lower())
+
+    def test_harmloses_bleibt(self):
+        for t in DUERFEN:
+            self.assertEqual(self.sauber(t), t)
+
+
+class Paket(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.w = Path(d.name).resolve()
+        self.pfade = mac_bauen(self.w)
+        self.orte = Orte.lesen(self.pfade)
+
+    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0):
+        """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %."""
+        run = self.w/'Laeufe.noindex'/name
+        run.mkdir(parents=True)
+        t, start = 10**12, 10**12
+        z = random.Random(1)
+        with (run/'Spiel.log').open('w') as log:
+            for i in range(1, bilder+1):
+                ms = 80 if i % 100 == 0 else 50
+                log.write('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*.1e6), t+int(ms*1e6)-1000, t+int(ms*1e6)))
+                t += int(ms*1e6)
+                log.write('GPUCLOCK p %d %d %d %d %d 1\n' % (i, t-2000, t-900, t, t+10))
+                if ms == 80:
+                    log.write('2026-12-24T10:00:00Z  WARN \x1b[2mm\x1b[0m: metal hitch: lange frame=%d ms=80 guard_wait_ms=1 submit_ms=2 gpu_ms=70 upload_ms=1 '
+                              'new_pipelines=[0, 0]\n' % i)
+            log.write('2026-12-24T10:00:01Z  WARN x: nicht da %s/geheim und %s\n' % (HAUS, self.orte.spiel))
+            for _ in range(muell):
+                log.write('%030x\n' % z.getrandbits(120)*32)
+        kopf = 'monotonic_ns fp_B peak_B swap_B compressor_B pressure thermal game_cores background_cores busy_pct'.split()
+        sekunden = int((t-start)/1e9)
+        with (run/'ram.tsv').open('w') as h:
+            h.write('\t'.join(kopf)+'\n'+''.join('%d\t%d\t%d\t0\t0\t1\t0\t4.0\t0.5\t40\n' % (start+i*10**9, 15*2**30, 16*2**30) for i in range(sekunden+1)))
+        with (run/'takt.tsv').open('w') as h:
+            h.write('monotonic_ns\tgame_cpu_mhz\tgame_fast_core_pct\tgame_cpu_W\tgpu_mhz\tgpu_active_pct\tgpu_W\n')
+            h.write(''.join('%d\t4000\t90\t8\t%d\t95\t20\n' % (start+i*10**9, mhz[0]+(mhz[1]-mhz[0])*i//max(sekunden, 1)) for i in range(sekunden+1)))
+        with (run/'faeden.tsv').open('w') as h:
+            h.write('monotonic_ns\ttid\tname\tcpu_ns\n'+''.join('%d\t7\tRender\t900000000\n' % (start+i*10**9) for i in range(sekunden+1)))
+        wahl = dict(o.STANDARD, log='on', log_level=stufe)
+        (run/'env.json').write_text(json.dumps({'WINMAC_OUTPUT': '1920x1080', 'HOME': HAUS, 'GH_TOKEN': 'ghp_'+'a'*30}))
+        (run/'Start.json').write_text(json.dumps(dict(starter='WinMac Hybrid', wahl=wahl, angaben=dict(innen=[1280, 720], ausgabe=[1920, 1080]), geraet=GERAET,
+                                                      start_utc='2026-12-24T10:00:00+00:00', monotonic_ns=start, fremdlast={})))
+        (run/'Ende.json').write_text(json.dumps(dict(game_exit=code, exit_utc='2026-12-24T10:05:00+00:00', belege=dict(console=True),
+                                                     protokoll=dict(schutz=True, innen=[1280, 720], skalierer='FSR 4'), wache=dict(laengste_pause_s=.2, auftraege=1))))
+        return run
+
+    def auswerten(self, *worte):
+        r = sp.run([sys.executable, '-I', '-B', str(AUSWERTER), *map(str, worte)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_zahlen_stufen_und_auswerter(self):
+        a = protokoll.packen(self.lauf(), self.orte, 'Es ruckelt am Strand')
+        with zipfile.ZipFile(a['path']) as z:
+            namen = set(z.namelist())
+            s = json.loads(z.read('summary.json'))
+            bilder = list(csv.DictReader(io.StringIO(z.read('frames.csv').decode())))
+            alles = b''.join(z.read(n) for n in namen)
+        self.assertEqual(namen, {'summary.txt', 'summary.json', 'seconds.csv', 'frames.csv', 'threads.csv', 'buffers.csv', 'game.log'})
+        self.assertAlmostEqual(s['performance']['average_fps'], 1000/50.3, 1)
+        self.assertAlmostEqual(s['performance']['slowest_1pct_fps'], 12.5, 1)
+        self.assertEqual((s['performance']['limited_by'], s['stutters']['by_cause']), ('graphics chip', {'graphics chip': 45}))
+        self.assertEqual({b['cause'] for b in bilder if float(b['interval_ms']) > 70}, {'graphics chip'})
+        for verraeter in (b'kkoeder', b'ghp_', str(self.w/'spiel').encode()):
+            self.assertNotIn(verraeter, alles)
+        self.assertIn(b'<GAME>', alles)
+        text = self.auswerten(a['path'])
+        self.assertIn('Es ruckelt am Strand', text)
+        self.assertIn('Limited by the graphics chip', text)
+        self.assertIn('Render', text)
+        self.assertIn('Nothing unusual', text)
+        leise = protokoll.packen(self.lauf(stufe='low', name='20261224-110000-000001_Hybrid_1'), self.orte)
+        with zipfile.ZipFile(leise['path']) as z:
+            self.assertEqual(set(z.namelist()), {'summary.txt', 'summary.json', 'seconds.csv', 'game.log'})
+        v = self.auswerten(a['path'], leise['path'])
+        self.assertIn('log_level                        high -> low', v)
+        daten = json.loads(self.auswerten('--json', a['path']))[0]
+        self.assertEqual(daten['notable'], [])
+
+    def test_notiz_bleibt_sauber(self):
+        a = protokoll.packen(self.lauf(bilder=400), self.orte)
+        self.assertIn('did not run long enough', a['summary'])
+        b = protokoll.notiz_dazu(Path(a['path']), self.orte, 'Schreib an karla'+'@beispiel.org\nzweite Zeile')
+        self.assertIn('What happened: Schreib an <EMAIL>', b['summary'])
+        self.assertEqual({f['name'] for f in a['files']}, {f['name'] for f in b['files']})
+
+    def test_bleibt_klein_und_nur_zehn(self):
+        self.assertEqual(protokoll.ZIP_MAX, 25*2**20)
+        self.addCleanup(setattr, protokoll, 'ZIP_MAX', protokoll.ZIP_MAX)
+        protokoll.ZIP_MAX = 100_000                                             # hier kleiner, damit die Pruefung kurz bleibt
+        a = protokoll.packen(self.lauf(bilder=100, muell=6000), self.orte)      # 6 MB Text, gepackt rund 130 KB
+        self.assertLess(a['bytes'], protokoll.ZIP_MAX)
+        with zipfile.ZipFile(a['path']) as z:
+            self.assertIn(b'MB left out here', z.read('game.log'))
+        for i in range(11):
+            protokoll.packen(self.lauf(bilder=5, name='20261225-1000%02d-000001_Hybrid_1' % i), self.orte)
+        self.assertEqual(len(protokoll.alle(self.orte)), 10)
+        self.assertNotIn(a['name'], [p.name for p in protokoll.alle(self.orte)])
+        self.assertGreater(protokoll.loeschen(self.orte), 0)
+        self.assertEqual((protokoll.alle(self.orte), protokoll.unsere_laeufe(self.orte)), ([], []))
+
+    def test_fremde_ordner_bleiben(self):
+        fremd = self.w/'Laeufe.noindex/20261224-100000-000001_Testmission_1'
+        fremd.mkdir(parents=True)
+        (fremd/'Start.json').write_text('{}')
+        self.assertEqual(protokoll.unsere_laeufe(self.orte), [])
+        protokoll.loeschen(self.orte)
+        self.assertTrue(fremd.is_dir())
+
+
+class LangeSitzung(Paket):
+    """Das rohe Protokoll darf waehrend des Spiels nicht ueber seine Grenze wachsen. Hier mit einer kleinen Grenze."""
+    test_zahlen_stufen_und_auswerter = test_notiz_bleibt_sauber = test_bleibt_klein_und_nur_zehn = test_fremde_ordner_bleiben = None
+
+    def setUp(self):
+        super().setUp()
+        for name, wert in (('HOECHSTENS', 2*2**20), ('KOPF', 2**19), ('ENDE', 2**19)):
+            self.addCleanup(setattr, rohlog, name, getattr(rohlog, name))
+            setattr(rohlog, name, wert)
+
+    def test_grenze(self):
+        self.doCleanups()       # die echten Werte
+        self.assertLessEqual(rohlog.HOECHSTENS, 200*2**20)
+        self.assertLess(rohlog.KOPF+rohlog.ENDE, rohlog.HOECHSTENS)
+
+    def test_neben_einem_schreibenden_programm(self):
+        p = self.w/'Spiel.log'
+        schreiber = 'import sys, time\nfor i in range(200000):\n    sys.stdout.write("Zeile %07d %s\\n" % (i, "x"*40))\n    i % 2000 or time.sleep(.01)\n'
+        with p.open('xb') as h:
+            job = sp.Popen([sys.executable, '-I', '-S', '-c', schreiber], stdout=h)
+        gekuerzt, groesste = 0, 0
+        while job.poll() is None:
+            gekuerzt += rohlog.kuerzen(p)
+            groesste = max(groesste, p.stat().st_blocks*512)
+            time.sleep(.02)
+        self.assertEqual((job.returncode, p.stat().st_size), (0, 200000*55))
+        self.assertGreater(gekuerzt, 1)
+        self.assertLess(groesste, 6*2**20)
+        weg = rohlog.glaetten(p)
+        zeilen = p.read_bytes().split(b'\n')
+        self.assertLess(p.stat().st_size, 6*2**20)
+        self.assertGreater(weg, 4*2**20)
+        schnitt = [i for i, z in enumerate(zeilen) if z.startswith(rohlog.LUECKE)]
+        self.assertEqual(len(schnitt), 1)
+        davor, danach = zeilen[:schnitt[0]-1], zeilen[schnitt[0]+1:-1]      # davor ist die letzte Zeile angeschnitten
+        nummern = lambda z: [int(x.split()[1]) for x in z]
+        self.assertEqual(nummern(davor), list(range(len(davor))))
+        self.assertEqual(nummern(danach), list(range(200000-len(danach), 200000)))
+        self.assertEqual(rohlog.glaetten(p), 0)         # jetzt ist es eine gewoehnliche Datei
+
+    def test_die_zahlen_bleiben_richtig(self):
+        run = self.lauf(bilder=20000)
+        self.assertTrue(rohlog.kuerzen(run/'Spiel.log'))
+        a = protokoll.packen(run, self.orte)
+        with zipfile.ZipFile(a['path']) as z:
+            s, text = json.loads(z.read('summary.json')), z.read('game.log')
+            bilder = list(csv.DictReader(io.StringIO(z.read('frames.csv').decode())))
+            sek = list(csv.DictReader(io.StringIO(z.read('seconds.csv').decode())))
+        self.assertGreater(s['left_out_MB'], .5)
+        self.assertIn('were left out', a['summary'])
+        self.assertIn(rohlog.LUECKE, text)
+        self.assertLess(max(float(b['interval_ms']) for b in bilder), 90)       # die Luecke ist kein Ruckler
+        self.assertAlmostEqual(s['performance']['average_fps'], 1000/50.3, 1)
+        self.assertAlmostEqual(nachher.bildrate(run/'Spiel.log')['fps'], 1000/50.3, 1)
+        leer = [i for i, z in enumerate(sek) if z['fps'] == '']
+        self.assertEqual(leer, list(range(leer[0], leer[-1]+1)))                # ein Stueck am Stueck
+        self.assertFalse([z for z in sek[2:-2] if z['fps'] not in ('',) and float(z['fps']) < 10])
+        self.assertTrue(all(z['memory_GB'] for z in sek))
+
+
+class Hochladen(unittest.TestCase):
+    """Mit einem nachgestellten gh. Es darf nur in ein eigenes, privates Repo mit Schreibrecht."""
+
+    def antwort(self, **z):
+        class R:
+            returncode, stdout, stderr = 0, json.dumps(z), ''
+        alt = protokoll.gh
+        protokoll.gh = lambda *a, **k: R
+        self.addCleanup(setattr, protokoll, 'gh', alt)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        (Path(d.name)/'.git').mkdir()
+        (Path(d.name)/'.git/config').write_text('[remote "origin"]\n\turl = https://github.com/a/b.git\n')
+        repo = privat.REPO
+        privat.REPO = Path(d.name)
+        self.addCleanup(setattr, privat, 'REPO', repo)
+        return protokoll.eigenes_repo()
+
+    def test_nur_privat_und_mit_schreibrecht(self):
+        self.assertEqual(self.antwort(isPrivate=True, viewerPermission='ADMIN', nameWithOwner='a/b'), ('a/b', ''))
+        self.assertIn('public', self.antwort(isPrivate=False, viewerPermission='ADMIN', nameWithOwner='a/b')[1])
+        self.assertIn('may not write', self.antwort(isPrivate=True, viewerPermission='READ', nameWithOwner='a/b')[1])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

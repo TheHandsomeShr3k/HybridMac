@@ -1,6 +1,7 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
-//! The title program's hash (the binding contract: `shaders/replace/README.md`).
-//! For the Metal
+//! The title program's hash (the binding contract: `shaders/replace/README.md`
+//! of the original WinMac; this fork ships no replacements, see
+//! docs/asset-policy.md). For the Metal
 //! path: `WINMAC_SHADER_REPLACE=<hash>[,<hash>...]` names the programs that
 //! take their replacement. Unset (or `0`, `off`, `none`), nothing is read and
 //! every shader is the translation's. Only the programs named are replaced,
@@ -9,8 +10,8 @@
 //! The folder ([`folder`]) is `WINMAC_SHADER_REPLACE_DIR=<folder>` when that
 //! is set, else the first that exists of `shader-replace` in the
 //! executable's folder (a distribution's layout), then the build tree's
-//! `target\shader-replace`, where the build compiles the replacements
-//! (`apps/winmac/build.rs`; [`candidates`] lists them). With the switch set
+//! `target\shader-replace`, where the build compiles the replacements of a
+//! source tree that has some (`apps/winmac/build.rs`; [`candidates`] lists them). With the switch set
 //! and no folder found, that is said once and nothing is replaced.
 //!
 //! The folder holds `<hash>.<stage>.dxil`: the 16 hex digits the layer
@@ -88,6 +89,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use crate::map_fold::FoldMap;
 use winmac_shader::emit::{
     HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, USER_DISPATCH_THREADS, USER_FRAME_SECONDS, UserData,
     VIEW_STRIDES,
@@ -247,11 +249,11 @@ struct File {
 }
 
 /// The usable files of the folder, or why the folder was not read.
-static FOLDER: OnceLock<Result<HashMap<(ReplacementHash, &'static str), File>, String>> = OnceLock::new();
+static FOLDER: OnceLock<Result<FoldMap<(ReplacementHash, &'static str), File>, String>> = OnceLock::new();
 
 /// The console layout's user-data dwords of each named program
 /// ([`note_layout`]), by the program's hash.
-static LAYOUTS: Mutex<Option<HashMap<ReplacementHash, u32>>> = Mutex::new(None);
+static LAYOUTS: Mutex<Option<FoldMap<ReplacementHash, u32>>> = Mutex::new(None);
 
 /// What `<hash>.<stage>.interface` declares, one per line (`#` begins a comment):
 /// - `user <index> group-base`: user-data dword `index` is the number of the first thread
@@ -341,6 +343,28 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     files()?.get(&(hash, stage))
 }
 
+/// Whether opt-in M5 lossless RT replacement variants (`<hash>.<stage>.m5opt.dxil`,
+/// `WINMAC_M5_RT_VBUF_OPT=1`) are preferred over stock `.dxil` files. Default off.
+fn m5_rt_vbuf_opt_in(value: Option<&str>) -> bool {
+    let Some(v) = value.map(str::trim) else {
+        return false;
+    };
+    matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+}
+
+fn m5_rt_vbuf_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = m5_rt_vbuf_opt_in(std::env::var("WINMAC_M5_RT_VBUF_OPT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "WINMAC_M5_RT_VBUF_OPT=1: preferring opt-in M5 lossless .m5opt.dxil RT replacements"
+            );
+        }
+        on
+    })
+}
+
 /// Whether a `WINMAC_SHADER_REPLACE` value is an off value: `0`, `off` or
 /// `none`, in any case, the spaces around it left out.
 fn off_value(value: &str) -> bool {
@@ -362,7 +386,7 @@ fn named_folder(value: &std::ffi::OsStr) -> Option<PathBuf> {
 
 /// The usable files, read at the first use; `None` when the folder was not
 /// found or read, which is said once.
-fn files() -> Option<&'static HashMap<(ReplacementHash, &'static str), File>> {
+fn files() -> Option<&'static FoldMap<(ReplacementHash, &'static str), File>> {
     FOLDER
         .get_or_init(|| {
             let read = folder().and_then(|dir| read(&dir).map(compact));
@@ -419,8 +443,31 @@ fn first_folder(looked: &[PathBuf]) -> Option<PathBuf> {
 }
 
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
+    read_with_opts(
+        dir,
+        m5_rt_vbuf_opt(),
+        crate::mac_switches::m5_codex_reopt(),
+        crate::mac_switches::metal_bounds_off_apple10(),
+    )
+}
+
+#[cfg(test)]
+fn read_with(dir: &Path, use_m5opt: bool) -> Result<HashMap<(String, &'static str), File>, String> {
+    read_with_opts(dir, use_m5opt, false, true)
+}
+
+fn read_with_opts(
+    dir: &Path,
+    use_m5opt: bool,
+    use_codex_reopt: bool,
+    bounds_off: bool,
+) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
+    let mut m5opt_loaded = 0u64;
+    let mut m5opt_keys = std::collections::HashSet::new();
+    let mut codex_reopt_ok = 0u64;
+    let mut codex_reopt_skip = 0u64;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
@@ -431,6 +478,11 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
+    let (m5opt_paths, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".m5opt.dxil"))
+    });
     for path in paths {
         match load(&path) {
             Ok((key, file)) => {
@@ -439,6 +491,94 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             Err(why) => {
                 refused += 1;
                 tracing::warn!(file = %path.display(), "shader replacement refused: {why}; the translation is used");
+            }
+        }
+    }
+    if use_m5opt {
+        for path in m5opt_paths {
+            match load_with_suffix(&path, ".m5opt.dxil") {
+                Ok((key, file)) => {
+                    m5opt_keys.insert(key.clone());
+                    files.insert(key, file);
+                    m5opt_loaded += 1;
+                }
+                Err(why) => {
+                    tracing::warn!(
+                        file = %path.display(),
+                        "M5 opt-in replacement refused: {why}; keeping stock replacement"
+                    );
+                }
+            }
+        }
+    }
+    if use_codex_reopt {
+        for (k, file) in &mut files {
+            if k.1 != "compute" || m5opt_keys.contains(k) {
+                continue;
+            }
+            let tgsm_disabled = std::env::var("WINMAC_M5_TGSM_SPILL")
+                .ok()
+                .is_some_and(|v| matches!(v.trim(), "0" | "off" | "false"));
+            let tgsm_slots = if tgsm_disabled {
+                0
+            } else {
+                let s = crate::mac_switches::m5_tgsm_spill();
+                if s != 0 { s } else { 48 }
+            };
+            let tgsm_color = crate::mac_switches::m5_tgsm_color().max(2);
+            let lazy_mat_sink = crate::mac_switches::m5_lazy_mat_sink();
+            let gather_opt = crate::mac_switches::m5_gather_opt();
+            let float_clean = crate::mac_switches::m5_float_clean().max(5);
+            let codex_reopt_v2 = crate::mac_switches::m5_codex_reopt_v2();
+            let raw_or = if codex_reopt_v2 {
+                crate::mac_switches::m5_raw_or().max(1)
+            } else {
+                crate::mac_switches::m5_raw_or()
+            };
+            let remat_ro = if codex_reopt_v2 { 4 } else { 3 };
+            let waterfall_v2 = crate::mac_switches::m5_waterfall_v2();
+            let remat_cheap = crate::mac_switches::m5_remat_cheap();
+            let lockstep_bar_fuse = crate::mac_switches::m5_lockstep_bar_fuse();
+            match winmac_shader::emit::reopt_compute_dxil_v12(
+                &file.bytes,
+                bounds_off,
+                tgsm_slots,
+                tgsm_color,
+                lazy_mat_sink,
+                codex_reopt_v2,
+                gather_opt,
+                float_clean,
+                codex_reopt_v2,
+                remat_ro,
+                raw_or,
+                waterfall_v2,
+                remat_cheap,
+                lockstep_bar_fuse,
+            ) {
+                Ok(reopt_bytes) => match checked(&reopt_bytes, ShaderKind::Compute, "compute") {
+                    Ok(reopt_bindings) => {
+                        file.bytes = reopt_bytes;
+                        file.bindings = reopt_bindings;
+                        codex_reopt_ok += 1;
+                    }
+                    Err(why) => {
+                        codex_reopt_skip += 1;
+                        tracing::warn!(
+                            file = %file.path.display(),
+                            "WINMAC_M5_CODEX_REOPT: re-optimised container failed validation ({why}); keeping stock replacement"
+                        );
+                    }
+                },
+                Err("DXC STAT chunk present") => {
+                    codex_reopt_skip += 1;
+                }
+                Err(why) => {
+                    codex_reopt_skip += 1;
+                    tracing::warn!(
+                        file = %file.path.display(),
+                        "WINMAC_M5_CODEX_REOPT: skipped ({why}); keeping stock replacement"
+                    );
+                }
             }
         }
     }
@@ -497,6 +637,9 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         usable = files.len(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
+        m5opt_loaded,
+        codex_reopt_ok,
+        codex_reopt_skip,
         refused,
         "shader replacements: folder read"
     );
@@ -506,7 +649,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     Ok(files)
 }
 
-fn compact(files: HashMap<(String, &'static str), File>) -> HashMap<(ReplacementHash, &'static str), File> {
+fn compact(files: HashMap<(String, &'static str), File>) -> FoldMap<(ReplacementHash, &'static str), File> {
     files
         .into_iter()
         .map(|((hash, stage), file)| {
@@ -659,8 +802,12 @@ fn interface_in(text: &str) -> Result<Interface, String> {
 /// A file of the folder: its key (hash, stage) and contents, or why it is
 /// refused.
 fn load(path: &Path) -> Result<((String, &'static str), File), String> {
+    load_with_suffix(path, ".dxil")
+}
+
+fn load_with_suffix(path: &Path, suffix: &str) -> Result<((String, &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let Some((hash, stage, kind)) = key(name, ".dxil") else {
+    let Some((hash, stage, kind)) = key(name, suffix) else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
@@ -874,7 +1021,7 @@ pub(crate) fn note_layout(hash: &str, words: u32) {
         return;
     }
     if let Some(hash) = ReplacementHash::parse(hash) {
-        LAYOUTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(hash, words);
+        LAYOUTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(FoldMap::default).insert(hash, words);
     }
 }
 
@@ -1065,6 +1212,10 @@ pub(crate) fn cache_key(container: &[u8]) -> Option<[u8; 32]> {
 /// format is an integer one, so the line shows each view's stride dword and whether its entry
 /// has a buffer and a typed view.
 pub(crate) fn logs_views(hash: &str) -> bool {
+    static MISC_DIAG_FAST: OnceLock<bool> = OnceLock::new();
+    if *MISC_DIAG_FAST.get_or_init(|| crate::switch::on("WINMAC_MISC_DIAG_FAST")) && !on() {
+        return false;
+    }
     static BINDS: Mutex<Option<HashMap<ReplacementHash, u32>>> = Mutex::new(None);
     let Some(hash) = ReplacementHash::parse(hash) else {
         return false;
@@ -1456,5 +1607,31 @@ mod env_tests {
         assert_eq!(named_folder(OsStr::new(r"D:\winmac\shader-replace")), Some(PathBuf::from(r"D:\winmac\shader-replace")));
         // Only spaces: as if unset, the default folders are looked for.
         assert_eq!(named_folder(OsStr::new("  ")), None);
+    }
+
+    #[test]
+    fn m5_rt_vbuf_opt_defaults_off_and_ignores_m5opt_files_without_refusals() {
+        assert!(!super::m5_rt_vbuf_opt_in(None));
+        for off in ["", "0", "false", "off", "no", " 0 "] {
+            assert!(!super::m5_rt_vbuf_opt_in(Some(off)), "{off:?}");
+        }
+        for on in ["1", "true", "ON", " Yes ", "1 "] {
+            assert!(super::m5_rt_vbuf_opt_in(Some(on)), "{on:?}");
+        }
+        let (h, stage, _) = super::key("a000000000000003.compute.m5opt.dxil", ".m5opt.dxil").unwrap();
+        assert_eq!((h.as_str(), stage), ("a000000000000003", "compute"));
+        assert!(super::key("a000000000000003.compute.dxil", ".m5opt.dxil").is_none());
+
+        // When OFF, a stray .m5opt.dxil in the folder is silently skipped (0 refusals, empty map).
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("winmac-m5opt-off-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a000000000000003.compute.m5opt.dxil"), b"not-parsed-when-off").unwrap();
+        let files = super::read_with(&dir, false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(files.is_empty());
     }
 }

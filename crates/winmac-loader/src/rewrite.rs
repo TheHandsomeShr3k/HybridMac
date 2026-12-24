@@ -186,9 +186,41 @@ pub(crate) mod tests {
         }
     }
 
-    fn cpuid(leaf: u32, register: fn(std::arch::x86_64::CpuidResult) -> u32, bit: u32) -> bool {
-        let max = std::arch::x86_64::__cpuid(leaf & 0x8000_0000).eax;
-        max >= leaf && register(std::arch::x86_64::__cpuid(leaf)) >> bit & 1 != 0
+    /// A vectored handler as a fault in x86-64 code needs it: for an ARM64EC build with an x86-64 jump in front
+    /// (`tools/macos/arm64ec/stubs.py`, `HANDLERS`), otherwise as it is.
+    pub(crate) fn handler(
+        f: unsafe extern "system" fn(*mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32,
+    ) -> unsafe extern "system" fn(*mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+        if cfg!(not(target_arch = "arm64ec")) {
+            return f;
+        }
+        // mov rax, f; jmp rax. Not `jmp [rip + n]`: Wine's look at a call from ARM64 code follows that by itself (it takes it for an
+        // import's jump), no x86-64 code runs between the fault and `NtContinue`, and the thread never comes back from there.
+        let mut code = vec![0x48, 0xb8];
+        code.extend_from_slice(&(f as usize).to_le_bytes());
+        code.extend_from_slice(&[0xff, 0xe0]);
+        // SAFETY: the page holds a jump to a function of this type.
+        unsafe { std::mem::transmute(page(&code)) }
+    }
+
+    /// The flags an x86-64 `cmp a, b` leaves, asked by x86-64 code: an ARM64EC build has none of its own.
+    #[cfg(target_arch = "arm64ec")]
+    pub(crate) fn compare_flags(a: u64, b: u64) -> u64 {
+        static PAGE: OnceLock<usize> = OnceLock::new();
+        // cmp rcx, rdx; pushfq; pop rax; ret
+        let at = *PAGE.get_or_init(|| page(&[0x48, 0x39, 0xd1, 0x9c, 0x58, 0xc3]) as usize);
+        // SAFETY: the page holds the complete function above.
+        unsafe { std::mem::transmute::<usize, extern "system" fn(u64, u64) -> u64>(at)(a, b) }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{__cpuid, CpuidResult};
+    #[cfg(target_arch = "arm64ec")]
+    use crate::crash::x64::{__cpuid, CpuidResult};
+
+    fn cpuid(leaf: u32, register: fn(CpuidResult) -> u32, bit: u32) -> bool {
+        let max = __cpuid(leaf & 0x8000_0000).eax;
+        max >= leaf && register(__cpuid(leaf)) >> bit & 1 != 0
     }
 
     #[test]

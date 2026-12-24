@@ -415,3 +415,96 @@ pub struct Resolution {
     /// The sizes the title has a display mode for, `[width, height]`.
     pub modes: Vec<[u32; 2]>,
 }
+
+// The sections from here on have no built-in table: what they hold is not part of WinMac. Without one its switch
+// changes nothing and says so.
+
+/// `[range_fix]` (`WINMAC_RANGE_FIX`, `apps/winmac` `title_fixes.rs`): the title's range allocator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeFix {
+    /// The function that gives a slot its range (detoured, with its entry).
+    pub slot_ensure: String,
+    /// The allocator's own recursive lock (a global) and the functions that take and give it back.
+    pub lock_object: String,
+    pub lock: String,
+    pub unlock: String,
+    /// The patch of the free node's test, by name in `[patches]`: one site.
+    pub free_node: String,
+}
+
+/// `[rain_fix]` (`WINMAC_RAIN_RANGE_FIX`, `apps/winmac` `title_fixes.rs`): the height range of the rain's view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RainFix {
+    /// The function that prepares the view (detoured, with its entry).
+    pub prepare: String,
+    /// The two calls of the view's getter whose results the range is read from.
+    pub reads: Vec<Code>,
+    /// Where the two floats of the range lie in the view.
+    pub range_at: usize,
+}
+
+/// `[hud_plane]` (`WINMAC_HUD_1080P`, `winmac_loader::resolution::HudPlane`): the interface's own plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HudPlane {
+    /// The block that sets the plane up; a call of `code` takes its place.
+    pub setup: Code,
+    /// Unused `int3` padding in the title's code, and what is put there.
+    pub padding: u32,
+    pub code: Vec<u8>,
+    /// Where the back buffers' memory is chosen, and the offset of the size in it.
+    pub pool: Code,
+    pub pool_at: usize,
+    /// `[pixels of output, bytes]`: the first with room for the output holds.
+    pub pools: Vec<(u64, u32)>,
+}
+
+/// `[series_x_temporal]` (`WINMAC_SERIES_X_TEMPORAL`, `apps/winmac` `hooks.rs`): the title's choice of upscaler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesXTemporal {
+    /// The function that chooses (detoured, with its entry) and the global whose byte says what there is.
+    pub choose: String,
+    pub features: String,
+    /// The bit of that byte that must be set, the choice that is changed, and what it becomes.
+    pub feature: u8,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// `[console_sync]` (`WINMAC_RAGE_SYNC_CLEAR_OPT`, `WINMAC_METAL_ENHANCED_BARRIER_OPT`): the flags of the console's
+/// pipeline syncs that only renew caches Apple GPUs keep whole by themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleSync {
+    /// Of either sync.
+    pub cache_only: u32,
+    /// Of the sync at the top of the pipe, which waits for no work.
+    pub top_cache_only: u32,
+}
+
+/// `[compute]`: the compute programs some switches apply to (`winmac_gpu::title_programs`). A name stands for every
+/// program whose name begins with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Compute {
+    /// `WINMAC_M4_EARLY_COMPUTE_OPT`; `early_within`: programs of any name that begins with the first and holds one of
+    /// the others.
+    pub early: Vec<String>,
+    pub early_within: Vec<String>,
+    /// `WINMAC_M4_MID_COMPUTE_OPT`, first and second tier.
+    pub tier1: Vec<String>,
+    pub tier2: Vec<String>,
+    /// `WINMAC_M4_IND_COMPUTE_OPT`: indirect producers and their receivers.
+    pub tier3: Vec<String>,
+    pub tier4: Vec<String>,
+    /// `WINMAC_M5_LOCKSTEP_BAR_FUSE=2`, and those `=3` adds.
+    pub bar_fuse: Vec<String>,
+    pub bar_fuse_more: Vec<String>,
+    /// `WINMAC_M5_FC_CHAIN`: whole hashes.
+    pub fc_chain: Vec<String>,
+    /// The default of `WINMAC_METAL_BARRIER_AFTER_PIPES`: whole hashes.
+    pub barrier_after: Vec<String>,
+}

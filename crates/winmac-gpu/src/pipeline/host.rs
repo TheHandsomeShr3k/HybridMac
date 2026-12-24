@@ -134,7 +134,7 @@ fn native_stages(
     for &(shader, visibility) in stages {
         let Some(t) = shader.translated() else { continue };
         let emulation = !gs.is_empty() && visibility == D3D12_SHADER_VISIBILITY_VERTEX;
-        let id = crate::native_metal::graphics_stage(visibility, params, samplers, inputs, &t.host.dxil, emulation);
+        let id = crate::native_metal::graphics_stage(visibility, params, samplers, inputs, t.dxil(), emulation);
         if visibility == D3D12_SHADER_VISIBILITY_PIXEL {
             pixel = id;
         } else if first.is_none() {
@@ -456,11 +456,18 @@ pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<
     let find = |stage| shaders.iter().find(|s| s.stage == stage);
     // The same test and the same call as in `HostPipeline::new`.
     let linked = find("mesh").filter(|_| super::link_mesh_outputs()).and_then(|ms| {
-        let bytes = winmac_shader::emit::mesh_outputs(&ms.translated()?.host.dxil)?.bytes();
-        if bytes <= super::link_mesh_over() {
+        let o = winmac_shader::emit::mesh_outputs(ms.translated()?.dxil())?;
+        let ps = find("pixel");
+        if !super::should_link_mesh_pair(
+            &o,
+            ps.is_some(),
+            super::link_mesh_over(),
+            super::mesh_prune_opt(),
+            || super::mesh_pair_vertex_savings(ms, ps.map(Arc::as_ref)),
+        ) {
             return None;
         }
-        super::translate_linked(ms, find("pixel").map(Arc::as_ref))
+        super::translate_linked(ms, ps.map(Arc::as_ref))
     });
     shaders
         .iter()
@@ -470,7 +477,7 @@ pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<
                 (Some((_, Some(ps))), "pixel") => Some(ps),
                 _ => None,
             };
-            let dxil = alone.unwrap_or(s).translated().map(|t| t.host.dxil.clone());
+            let dxil = alone.unwrap_or(s).translated().map(|t| t.dxil().to_vec());
             (
                 dxil.ok_or_else(|| "it does not translate (the log says why)".to_owned()),
                 alone.is_some(),
@@ -535,11 +542,18 @@ impl HostPipeline {
         // limit are re-translated together with their paired pixel shader,
         // pruning outputs the pixel shader never reads.
         let linked = mesh.filter(|_| super::link_mesh_outputs()).and_then(|ms| {
-            let bytes = winmac_shader::emit::mesh_outputs(&ms.translated()?.host.dxil)?.bytes();
-            if bytes <= super::link_mesh_over() {
+            let o = winmac_shader::emit::mesh_outputs(ms.translated()?.dxil())?;
+            let ps = find("pixel");
+            if !super::should_link_mesh_pair(
+                &o,
+                ps.is_some(),
+                super::link_mesh_over(),
+                super::mesh_prune_opt(),
+                || super::mesh_pair_vertex_savings(ms, ps.map(Arc::as_ref)),
+            ) {
                 return None;
             }
-            super::translate_linked(ms, find("pixel").map(Arc::as_ref))
+            super::translate_linked(ms, ps.map(Arc::as_ref))
         });
         let stages: Vec<(&Arc<Shader>, D3D12_SHADER_VISIBILITY)> = match &linked {
             Some((ms, ps)) => {
@@ -563,9 +577,9 @@ impl HostPipeline {
             // the rows were ordered by: the aligned layout above models the
             // clip distances differently and would refuse pairs that fit
             // and draw.
-            && let Some(bytes) = winmac_shader::emit::mesh_outputs(&t.host.dxil)
+            && let Some(bytes) = winmac_shader::emit::mesh_outputs(t.dxil())
                 .map(|o| if super::merge_mesh_rows() != 0 { o.metal_bytes() } else { o.bytes() })
-                .max(metal_mesh_bytes(&t.host.dxil).filter(|_| super::merge_mesh_rows() == 0))
+                .max(metal_mesh_bytes(t.dxil()).filter(|_| super::merge_mesh_rows() == 0))
             && bytes > winmac_shader::emit::METAL_MESH_OUTPUT_BYTES
         {
             tracing::warn!(
@@ -585,7 +599,7 @@ impl HostPipeline {
             let Some(t) = s.translated() else {
                 return false;
             };
-            winmac_shader::Container::parse(&t.host.dxil)
+            winmac_shader::Container::parse(t.dxil())
                 .ok()
                 .and_then(|c| {
                     c.part(winmac_shader::FourCC::SFI0)?
@@ -647,8 +661,8 @@ impl HostPipeline {
             stages.get(i).and_then(|(s, _)| s.translated()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
+                    pShaderBytecode: t.dxil().as_ptr().cast(),
+                    BytecodeLength: t.dxil().len(),
                 },
             )
         };
@@ -680,7 +694,7 @@ impl HostPipeline {
             // The native Metal backend's copy, made on the Mac side from the
             // same DXIL and root signature (`WINMAC_METAL=1`, M2).
             if let Some(t) = stages.first().and_then(|(s, _)| s.translated()) {
-                crate::native_metal::compute_pipeline(pso.as_raw() as usize, &params, &samplers, &t.host.dxil);
+                crate::native_metal::compute_pipeline(pso.as_raw() as usize, &params, &samplers, t.dxil());
             }
             return Some(HostPipeline {
                 compute: true,
@@ -707,7 +721,7 @@ impl HostPipeline {
         // A pixel shader reading non-provoking vertex values takes
         // them from a geometry shader made for the vertex shader.
         let ps = stages.get(1).and_then(|(s, _)| s.translated());
-        let deltas = ps.is_some_and(|ps| winmac_shader::emit::needs_vertex_deltas(&ps.host.dxil));
+        let deltas = ps.is_some_and(|ps| winmac_shader::emit::needs_vertex_deltas(ps.dxil()));
         if mesh.is_some() && deltas {
             return refuse("non-provoking vertex values in a mesh pipeline", shaders);
         }
@@ -812,7 +826,7 @@ impl HostPipeline {
                 if host_topology(g) != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE {
                     return refuse("non-provoking vertex values of points or lines", shaders);
                 }
-                match winmac_shader::emit::vertex_delta_gs(&vs.host.dxil, &ps.host.dxil) {
+                match winmac_shader::emit::vertex_delta_gs(vs.dxil(), ps.dxil()) {
                     Ok(gs) => gs,
                     Err(e) => {
                         tracing::warn!(error = %e, ?shaders, "no vertex value geometry shader");
@@ -820,7 +834,7 @@ impl HostPipeline {
                     }
                 }
             }
-            (RECTANGLES, Some(vs), _) => match winmac_shader::emit::rectangle_gs(&vs.host.dxil) {
+            (RECTANGLES, Some(vs), _) => match winmac_shader::emit::rectangle_gs(vs.dxil()) {
                 Ok(gs) => gs,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "no rectangle geometry shader");

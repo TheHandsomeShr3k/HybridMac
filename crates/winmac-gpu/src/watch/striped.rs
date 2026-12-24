@@ -40,6 +40,7 @@ const PAGE_STRIPES: usize = 512;
 const PAGE_STRIPE_SHIFT: usize = 6;
 
 static PAGE_LOCKS: [Mutex<()>; PAGE_STRIPES] = [const { Mutex::new(()) }; PAGE_STRIPES];
+static ACTIVE_STRIPES: [AtomicU32; PAGE_STRIPES] = [const { AtomicU32::new(0) }; PAGE_STRIPES];
 
 #[inline]
 pub(super) fn page_stripe(page: usize) -> usize {
@@ -47,11 +48,13 @@ pub(super) fn page_stripe(page: usize) -> usize {
 }
 
 pub(super) struct StripeLock {
+    stripe: usize,
     guard: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl Drop for StripeLock {
     fn drop(&mut self) {
+        ACTIVE_STRIPES[self.stripe].fetch_sub(1, Ordering::AcqRel);
         drop(self.guard.take());
         HOLDING_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     }
@@ -69,8 +72,55 @@ pub(super) fn page_lock(stripe: usize) -> StripeLock {
             g
         }
     };
+    ACTIVE_STRIPES[stripe].fetch_add(1, Ordering::AcqRel);
     HOLDING_DEPTH.with(|d| d.set(d.get() + 1));
-    StripeLock { guard: Some(guard) }
+    StripeLock { stripe, guard: Some(guard) }
+}
+
+fn watch_write_fast_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = striped_tests::WRITE_FAST.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_WATCH_WRITE_FAST");
+        if on {
+            tracing::info!(
+                "WINMAC_WATCH_WRITE_FAST=1: writing_striped skips quiescent unprotected 4 MiB stripes without second GUARDS locks"
+            );
+        }
+        on
+    })
+}
+
+fn active_write_stripe_mask(
+    g: &Guards,
+    ranges: &[(usize, usize)],
+    include_inflight: bool,
+) -> [u64; STRIPE_MASK_WORDS] {
+    let mut mask = [0u64; STRIPE_MASK_WORDS];
+    for &(first, last) in ranges {
+        for &p in g.protected.range(first..last) {
+            let s = page_stripe(p);
+            mask[s >> 6] |= 1u64 << (s & 63);
+        }
+    }
+    if include_inflight {
+        let overlapped = stripe_mask_for_ranges(ranges);
+        for (wi, &w) in overlapped.iter().enumerate() {
+            let mut rem = w & !mask[wi];
+            while rem != 0 {
+                let bit = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                let s = wi * 64 + bit;
+                if ACTIVE_STRIPES[s].load(Ordering::Acquire) != 0 {
+                    mask[wi] |= 1u64 << bit;
+                }
+            }
+        }
+    }
+    mask
 }
 
 /// Restores `PAGE_READWRITE` on `[first, last)` outside `GUARDS` while the
@@ -259,6 +309,8 @@ fn keep_open_striped(g: &mut Guards, whole: &mut Vec<usize>, hot: &[usize]) -> (
     });
     for p in closing {
         close(g, p);
+        // mac: `WINMAC_HOT_TEX`: the next fault on it opens it again.
+        keep_streak(g, p);
     }
     let mut to_vp = Vec::new();
     let mut extra_open = Vec::new();
@@ -589,15 +641,23 @@ fn changed_collect_guarded(g: &mut Guards, first: usize, last: usize, save: bool
 pub(super) fn writing_striped(at: usize, len: usize) -> Writing {
     // The length is the title's (`fread`'s size times count, saturated).
     let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
-    {
+    let fast = watch_write_fast_on();
+    let mask = {
         let mut g = guards();
         g.busy.push((first, last));
         let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
         mark_changed_with_aliases(&mut g, first, last, true);
+        fast.then(|| active_write_stripe_mask(&g, &[(first, last)], true))
+    };
+    // Barrier on overlapped stripes that currently hold protected pages or have
+    // an in-flight `PAGE_LOCKS[s]` holder (`fault_striped` / `protect_*`).
+    if let Some(m) = mask {
+        if m.iter().any(|&w| w != 0) {
+            open_ranges_with_mask(&[(first, last)], m, true, false);
+        }
+    } else {
+        open_ranges_by_stripe(&[(first, last)], true, false);
     }
-    // Barrier on every stripe overlapped by `[first, last)` so any in-flight
-    // `on_write` or `take` `VirtualProtect` completes before kernel I/O writes.
-    open_ranges_by_stripe(&[(first, last)], true, false);
     Writing { first, last }
 }
 
@@ -608,14 +668,22 @@ pub(super) fn writing_runs_striped(runs: &[(usize, usize)]) -> WritingRuns {
     if runs.is_empty() {
         return WritingRuns { runs: Vec::new() };
     }
-    {
+    let fast = watch_write_fast_on();
+    let mask = {
         let mut g = guards();
         for &(first, last) in runs {
             g.busy.push((first, last));
             mark_changed_with_aliases(&mut g, first, last, true);
         }
+        fast.then(|| active_write_stripe_mask(&g, runs, true))
+    };
+    if let Some(m) = mask {
+        if m.iter().any(|&w| w != 0) {
+            open_ranges_with_mask(runs, m, true, false);
+        }
+    } else {
+        open_ranges_by_stripe(runs, true, false);
     }
-    open_ranges_by_stripe(runs, true, false);
     WritingRuns {
         runs: runs.to_vec(),
     }
@@ -1103,13 +1171,18 @@ impl Tracked {
             Vec::new()
         } else {
             let frame = crate::frame::current();
-            hot_open()
+            let mut hot = hot_open()
                 .map(|k| {
                     let mut h = self.streak(from / PAGE, to.div_ceil(PAGE), &pages, k);
                     h.retain(|&p| faulted_recently(p, frame));
                     h
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            // mac: `WINMAC_HOT_TEX`: a texture's pages by their write faults.
+            if hot.is_empty() && self.changed.5 == crate::nmt_pages::Kind::Texture {
+                hot = hot_by_faults(&pages, frame);
+            }
+            hot
         };
         if pages.is_empty() {
             return (Vec::new(), Vec::new());
@@ -1129,9 +1202,9 @@ impl Tracked {
         // lock shared if nothing is to be guarded (all pages already guarded
         // or hot-open), else what Windows says of the pages to guard, asked
         // before the lock is taken for writing.
-        let hot_k = hot_open();
+        let hot_on = leaves_open();
         let asked = if crate::nmt_copies::locks() {
-            match self.take_guarded(&whole, hot_k.is_some()) {
+            match self.take_guarded(&whole, hot_on) {
                 Ok(()) => return split_runs(&pages, from, to, &[]),
                 Err(asked) => asked,
             }
@@ -1155,7 +1228,7 @@ impl Tracked {
                 crate::nmt_pages::add(crate::nmt_pages::C::KeptViews, kept);
             }
             let (opening, to_open_vp) =
-                if hot_k.is_some() { keep_open_striped(&mut g, &mut whole, &hot) } else { (Vec::new(), Vec::new()) };
+                if hot_on { keep_open_striped(&mut g, &mut whole, &hot) } else { (Vec::new(), Vec::new()) };
             let mut alias_pages: Vec<usize> = whole
                 .iter()
                 .flat_map(|p| g.alias_of.get(p).into_iter().flatten().copied())
@@ -1229,6 +1302,7 @@ impl Tracked {
         let t_col = timed.then(std::time::Instant::now);
         let mut out: Vec<(Runs, Runs)> = Vec::with_capacity(reqs.len());
         let hot_k = hot_open();
+        let hot_on = leaves_open();
         let frame = crate::frame::current();
         // `whole` is `None` when identical to `pages` (the common full-tracker case),
         // avoiding a duplicate `Vec<usize>` allocation per request.
@@ -1255,6 +1329,9 @@ impl Tracked {
                 let faulted_pages: Vec<usize> =
                     pages.iter().copied().filter(|&p| faulted_recently(p, frame)).collect();
                 all_hot.extend(t.streak_recent_at(&faulted_pages, k, frame));
+            } else if t.changed.5 == crate::nmt_pages::Kind::Texture {
+                // mac: `WINMAC_HOT_TEX`: a texture's pages by their write faults.
+                all_hot.extend(hot_by_faults(&pages, frame));
             }
             let all_covered = from <= t.start && to >= t.end;
             let mut whole_opt: Option<Vec<usize>> = if all_covered {
@@ -1411,7 +1488,7 @@ impl Tracked {
                     read_taken.clear();
                     let g = guards_read();
                     let busy = |p: &usize| g.busy.iter().any(|&(a, b)| (a..b).contains(p));
-                    let check_open = hot_k.is_some() && OPEN_PAGES.load(Ordering::Relaxed) > 0;
+                    let check_open = hot_on && OPEN_PAGES.load(Ordering::Relaxed) > 0;
                     let stays_open = |p: &usize| {
                         check_open && g.open.get(p).is_some_and(|t| t.load(Ordering::Relaxed) + 1 < RECHECK)
                     };
@@ -1524,7 +1601,7 @@ impl Tracked {
                 let (opening, to_open_vp, alias_pages) = {
                     let mut g = guards();
                     let (opening, to_open_vp) =
-                        if hot_k.is_some() { keep_open_striped(&mut g, &mut need_write, &all_hot) } else { (Vec::new(), Vec::new()) };
+                        if hot_on { keep_open_striped(&mut g, &mut need_write, &all_hot) } else { (Vec::new(), Vec::new()) };
                     let mut alias_pages: Vec<usize> = need_write
                         .iter()
                         .flat_map(|p| g.alias_of.get(p).into_iter().flatten().copied())
@@ -1666,17 +1743,42 @@ impl Tracked {
     }
 }
 
+pub(super) fn keep_writable_for_wrap_striped(first: usize, last: usize) -> WrapWritable {
+    let fast = watch_write_fast_on();
+    let mask = {
+        let mut g = guards();
+        g.busy.push((first, last));
+        fast.then(|| active_write_stripe_mask(&g, &[(first, last)], true))
+    };
+    if let Some(m) = mask {
+        if m.iter().any(|&w| w != 0) {
+            open_ranges_with_mask(&[(first, last)], m, false, false);
+        }
+    } else {
+        open_ranges_by_stripe(&[(first, last)], false, false);
+    }
+    WrapWritable { first, last }
+}
+
 impl Writing {
     pub(super) fn drop_striped(&mut self) {
-        {
+        let fast = watch_write_fast_on();
+        let mask = {
             let mut g = guards();
             if let Some(i) = g.busy.iter().position(|&r| r == (self.first, self.last)) {
                 g.busy.swap_remove(i);
             }
             let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
             mark_changed_with_aliases(&mut g, self.first, self.last, false);
+            fast.then(|| active_write_stripe_mask(&g, &[(self.first, self.last)], false))
+        };
+        if let Some(m) = mask {
+            if m.iter().any(|&w| w != 0) {
+                open_ranges_with_mask(&[(self.first, self.last)], m, false, false);
+            }
+        } else {
+            open_ranges_by_stripe(&[(self.first, self.last)], false, false);
         }
-        open_ranges_by_stripe(&[(self.first, self.last)], false, false);
     }
 }
 
@@ -1692,7 +1794,8 @@ impl WritingRuns {
         let mut sorted_taken: Vec<usize> = taken.to_vec();
         sorted_taken.sort_unstable();
         sorted_taken.dedup();
-        {
+        let fast = watch_write_fast_on();
+        let mask = {
             let mut g = guards();
             for &(first, last) in &runs {
                 if let Some(i) = g.busy.iter().position(|&r| r == (first, last)) {
@@ -1709,9 +1812,16 @@ impl WritingRuns {
                 alias_pages.sort_unstable();
                 alias_pages.dedup();
             }
-        }
+            (!runs.is_empty() && fast).then(|| active_write_stripe_mask(&g, &runs, false))
+        };
         if !runs.is_empty() {
-            open_ranges_by_stripe(&runs, false, false);
+            if let Some(m) = mask {
+                if m.iter().any(|&w| w != 0) {
+                    open_ranges_with_mask(&runs, m, false, false);
+                }
+            } else {
+                open_ranges_by_stripe(&runs, false, false);
+            }
         }
         let mut alias_unmapped = Vec::new();
         if !alias_pages.is_empty() {
@@ -1735,7 +1845,8 @@ impl WritingRuns {
             return;
         }
         let runs = std::mem::take(&mut self.runs);
-        {
+        let fast = watch_write_fast_on();
+        let mask = {
             let mut g = guards();
             for &(first, last) in &runs {
                 if let Some(i) = g.busy.iter().position(|&r| r == (first, last)) {
@@ -1743,8 +1854,15 @@ impl WritingRuns {
                 }
                 mark_changed_with_aliases(&mut g, first, last, false);
             }
+            fast.then(|| active_write_stripe_mask(&g, &runs, false))
+        };
+        if let Some(m) = mask {
+            if m.iter().any(|&w| w != 0) {
+                open_ranges_with_mask(&runs, m, false, false);
+            }
+        } else {
+            open_ranges_by_stripe(&runs, false, false);
         }
-        open_ranges_by_stripe(&runs, false, false);
     }
 }
 
@@ -1785,6 +1903,7 @@ fn read_ahead() -> bool {
 /// The stripes' switches are read where the handler is installed, not in it.
 pub(super) fn read_switches() {
     read_ahead();
+    hot_tex_value();
 }
 
 /// The read-ahead: after block `page` left the guard set at
@@ -1907,6 +2026,8 @@ fn fault_opens(g: &mut Guards, at: usize) -> usize {
             }
         }
     }
+    // mac: and what `WINMAC_HOT_TEX` counts (one load without it).
+    note_streaks(g, page, end);
     if end > page + 1 {
         DIAG[6].fetch_add((end - page - 1) as u64, Ordering::Relaxed);
     }
@@ -2074,6 +2195,259 @@ pub(super) fn subs_after_alias(blocks: Vec<usize>, new: &[usize]) {
         let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Alias);
         for &page in new {
             mark_changed_with_aliases(&mut g, page, page + 1, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod striped_tests {
+    use super::*;
+
+    thread_local! {
+        pub(super) static WRITE_FAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn writing_runs_drop_striped_fast_path_skips_quiescent_stripes_and_opens_guarded_ones() {
+        // 1. Quiescent unprotected stripe: holding `PAGE_LOCKS[quiescent_stripe]` on a helper
+        //    thread proves `WritingRuns::drop_striped` under `WINMAC_WATCH_WRITE_FAST=1`
+        //    never touches `PAGE_LOCKS` or takes a second `GUARDS` lock for quiescent stripes,
+        //    while still removing the busy interval under the single `GUARDS` hold.
+        let q_page = 0x03ff_0000usize;
+        let q_stripe = page_stripe(q_page);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = PAGE_LOCKS[q_stripe].lock().unwrap_or_else(|e| e.into_inner());
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        ready_rx.recv().unwrap();
+
+        WRITE_FAST.with(|c| c.set(Some(true)));
+        {
+            let mut g = guards();
+            g.busy.push((q_page, q_page + 2));
+            assert_eq!(active_write_stripe_mask(&g, &[(q_page, q_page + 2)], false), [0u64; STRIPE_MASK_WORDS]);
+        }
+        let mut quiescent_runs = WritingRuns { runs: vec![(q_page, q_page + 2)] };
+        quiescent_runs.drop_striped();
+        assert!(!guards().busy.contains(&(q_page, q_page + 2)));
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+
+        // 2. Protected stripe alongside a quiescent stripe: `drop_striped` opens the guarded
+        //    stripe back to read-write and marks its tracker changed.
+        if super::super::stripes() {
+            use windows_sys::Win32::System::Memory::{
+                MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+            };
+            const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+            // SAFETY: fresh 2-page write-watched allocation owned exclusively by this test and freed below.
+            let p = unsafe {
+                VirtualAlloc(
+                    std::ptr::null(),
+                    2 * PAGE,
+                    MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                    PAGE_READWRITE,
+                ) as usize
+            };
+            assert_ne!(p, 0);
+            let t = super::super::track(p, PAGE, true).expect("pool tracked");
+            assert_eq!(t.take(p, p + PAGE), [(p, p + PAGE)]);
+            assert!(!writable(p));
+            let first = p / PAGE;
+            guards().busy.push((first, first + 1));
+            let mut active_runs = WritingRuns { runs: vec![(first, first + 1)] };
+            active_runs.drop_striped();
+            assert!(!guards().busy.contains(&(first, first + 1)));
+            assert!(writable(p), "protected stripe opened on drop_striped");
+            assert!(t.changed(first));
+            drop(t);
+            // SAFETY: `p` was allocated by `VirtualAlloc` above and no tracker holds it.
+            unsafe {
+                VirtualFree(p as *mut _, 0, MEM_RELEASE);
+            }
+        }
+        WRITE_FAST.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn wrap_writable_keeps_pages_writable_across_concurrent_take_and_rearms_after_drop() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        // SAFETY: fresh 2-page write-watched allocation owned exclusively by this test and freed below.
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                2 * PAGE,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            ) as usize
+        };
+        assert_ne!(p, 0);
+        let first = p / PAGE;
+        let t = super::super::track(p, PAGE, true).expect("pool tracked");
+        assert_eq!(t.take(p, p + PAGE), [(p, p + PAGE)]);
+        assert!(!writable(p), "page starts guarded read-only after take");
+
+        // Hold WrapWritable across the guarded page: page opens writable and stays writable
+        // even when a concurrent thread calls `take()` over the same page.
+        let hold = super::super::keep_writable_for_wrap(p, PAGE);
+        assert!(writable(p), "keep_writable_for_wrap must open guarded page");
+        assert!(guards().busy.contains(&(first, first + 1)));
+
+        let t_ptr = &t as *const Tracked as usize;
+        let racer = std::thread::spawn(move || {
+            // SAFETY: `t` outlives `racer` (joined immediately below).
+            let t_ref = unsafe { &*(t_ptr as *const Tracked) };
+            let _ = t_ref.take(p, p + PAGE);
+        });
+        racer.join().unwrap();
+        assert!(writable(p), "page must remain writable while WrapWritable is held despite concurrent take()");
+
+        // Dropping WrapWritable clears `g.busy` and NEVER restores PAGE_READONLY.
+        drop(hold);
+        assert!(!guards().busy.contains(&(first, first + 1)));
+        assert!(writable(p), "dropping WrapWritable must never slam PAGE_READONLY back");
+
+        // Once dropped, a subsequent `take()` can re-guard the page normally.
+        // Touch the page first so write-watch marks it dirty, then re-take.
+        // SAFETY: `p` is writable and owned by this test.
+        unsafe { (p as *mut u8).write_volatile(0x5A) };
+        let _ = t.take(p, p + PAGE);
+        assert!(!writable(p), "page must re-guard normally after WrapWritable drops");
+
+        drop(t);
+        // SAFETY: `p` was allocated by `VirtualAlloc` above and no tracker holds it.
+        unsafe {
+            VirtualFree(p as *mut _, 0, MEM_RELEASE);
+        }
+    }
+
+    /// Real 2-thread stress race (10,000 rounds):
+    /// Thread A loops `take()` -> `writing()` -> real memory store;
+    /// Thread B loops `metal::memory::with_writable_pages(p, PAGE, true, ...)` (the exact
+    /// `wrap_writable` VirtualQuery/VirtualProtect/restore loop with `_keep_rw`).
+    /// Must never slam `PAGE_READONLY` back onto a live writer in either striped or unstriped mode.
+    #[test]
+    fn wrap_writable_stress_race_with_writing_never_reprotects_live_writer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        const ROUNDS: usize = 10_000;
+        // SAFETY: fresh 2-page write-watched allocation owned exclusively by this test and freed below.
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                2 * PAGE,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            ) as usize
+        };
+        assert_ne!(p, 0);
+        let t = super::super::track(p, PAGE, true).expect("pool tracked");
+        let _ = t.take(p, p + PAGE);
+
+        let done = AtomicBool::new(false);
+        let t_ptr = &t as *const Tracked as usize;
+        let done_ptr = &done as *const AtomicBool as usize;
+
+        let writer = std::thread::spawn(move || {
+            // SAFETY: `t` and `done` outlive `writer` (joined below).
+            let t_ref = unsafe { &*(t_ptr as *const Tracked) };
+            let done_ref = unsafe { &*(done_ptr as *const AtomicBool) };
+            for i in 0..ROUNDS {
+                let _ = t_ref.take(p, p + PAGE);
+                let _w = super::super::writing(p, PAGE);
+                assert!(
+                    writable(p),
+                    "round {i}: page became non-writable while watch::writing() was active!"
+                );
+                // Real store into the guarded page while holding `watch::writing`.
+                // SAFETY: `p` is owned by this test and must be writable here.
+                unsafe { (p as *mut u8).write_volatile((i & 0xFF) as u8) };
+                if i % 64 == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            done_ref.store(true, Ordering::Release);
+        });
+
+        let wrapper = std::thread::spawn(move || {
+            // SAFETY: `done` outlives `wrapper` (joined below).
+            let done_ref = unsafe { &*(done_ptr as *const AtomicBool) };
+            let mut wraps = 0usize;
+            while !done_ref.load(Ordering::Acquire) || wraps < ROUNDS {
+                crate::metal::memory::with_writable_pages(p, PAGE, true, || {
+                    assert!(writable(p), "page must be writable inside wrap_writable body");
+                    if wraps % 32 == 0 {
+                        std::thread::yield_now();
+                    }
+                });
+                wraps += 1;
+                if wraps >= ROUNDS && done_ref.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+
+        writer.join().expect("writer thread panicked or faulted during wrap_writable race");
+        wrapper.join().expect("wrapper thread panicked");
+
+        drop(t);
+        // SAFETY: `p` was allocated by `VirtualAlloc` above and no tracker holds it.
+        unsafe {
+            VirtualFree(p as *mut _, 0, MEM_RELEASE);
+        }
+    }
+
+    /// Counter-proof: running the exact same `with_writable_pages`
+    /// loop WITHOUT `_keep_rw` (`guard_watch = false`) deterministically slams `PAGE_READONLY`
+    /// back onto a live `watch::writing()` holder (the exact `0xc0000005` bug from A0b).
+    #[test]
+    fn wrap_writable_without_keep_rw_reproduces_readonly_restore_bug() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                2 * PAGE,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            ) as usize
+        };
+        assert_ne!(p, 0);
+        let t = super::super::track(p, PAGE, true).expect("pool tracked");
+        assert_eq!(t.take(p, p + PAGE), [(p, p + PAGE)]);
+        assert!(!writable(p), "page starts PAGE_READONLY");
+
+        // Inside the unguarded `wrap_writable` body (after VirtualQuery recorded old=PAGE_READONLY
+        // and flipped to PAGE_READWRITE), a concurrent `watch::writing()` acquires the page and
+        // removes it from `g.protected`. When `with_writable_pages(..., false, ...)` exits, it
+        // slams `PAGE_READONLY` back on top of the active `Writing` guard!
+        let mut active_writer = None;
+        crate::metal::memory::with_writable_pages(p, PAGE, false, || {
+            active_writer = Some(super::super::writing(p, PAGE));
+            assert!(writable(p));
+        });
+        assert!(
+            !writable(p),
+            "counter-proof failed: unguarded wrap_writable must reproduce slamming PAGE_READONLY onto live watch::writing()"
+        );
+        // Restore writability cleanly before dropping test allocation.
+        let _fix = super::super::keep_writable_for_wrap(p, PAGE);
+        drop(active_writer);
+        drop(_fix);
+        drop(t);
+        unsafe {
+            VirtualFree(p as *mut _, 0, MEM_RELEASE);
         }
     }
 }

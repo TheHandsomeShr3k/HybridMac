@@ -10,15 +10,25 @@
 pub(crate) mod bridge;
 pub(crate) mod format;
 pub(crate) mod governor;
+pub(crate) mod gate;
+pub(crate) mod kept;
 pub(crate) mod memory;
 pub(crate) mod mipcard;
 pub(crate) mod pages;
+pub(crate) mod again;
 pub(crate) mod poolheap;
 pub(crate) mod queue;
+// `WINMAC_M4_ERHOLUNG`: what is put right after a command buffer's error.
+pub(crate) mod recovery;
 // `WINMAC_METAL_RT`: Metal acceleration structures beside the console's.
 pub(crate) mod rt;
 pub(crate) mod stream;
+// `WINMAC_SUBMIT_TRACE`: when a submission passes each stage on its way to the GPU.
+pub(crate) mod submit_trace;
 pub(crate) mod texture;
+// `WINMAC_WIRE_OVERLAY`: overhead wires drawn again at output resolution after the upscale.
+#[cfg(windows)]
+pub(crate) mod wire_overlay;
 #[cfg(test)]
 mod tests;
 
@@ -75,14 +85,16 @@ pub(crate) fn metal() -> Option<&'static Metal> {
 }
 
 /// Words the library writes: the last serial the GPU finished, and how many
-/// command buffers ended in an error.
+/// command buffers ended in an error (with `WINMAC_M4_ERHOLUNG`, behind that
+/// word, which: [`recovery`]).
 static COMPLETED: AtomicU64 = AtomicU64::new(0);
-static ERRORS: AtomicU64 = AtomicU64::new(0);
+static ERRORS: [AtomicU64; recovery::WORDS] = [const { AtomicU64::new(0) }; recovery::WORDS];
 /// The GPU's time running command buffers, summed (ns; the library adds).
 static GPU_NS: AtomicU64 = AtomicU64::new(0);
 
 fn make() -> Result<Metal, String> {
     let bridge = Bridge::load()?;
+    recovery::prepare(&ERRORS);
     let mut init = InitArgs {
         abi: bridge::ABI,
         ok: 0,
@@ -191,6 +203,9 @@ pub(crate) struct Object {
     pub(crate) resource_id: u64,
 }
 
+/// What the bridge leaves in `gpu` where it knows `Call::Wrap` with `ok` 6 to 9.
+const MEM_CALL_DONE: u64 = 0x0052_454d_4150;
+
 impl Metal {
     /// Wraps `len` bytes of our memory at `va` (both page-aligned) as a Metal
     /// buffer, with no copy; resident until released.
@@ -211,6 +226,88 @@ impl Metal {
         (a.ok != 0).then_some(Wrapped { handle: a.handle, gpu: a.gpu })
     }
 
+    /// Probes whether `[va, va + len)` is a single contiguous writable-max Mach
+    /// VM object (zero unmapped holes, constant non-zero `object_id`, not
+    /// `IOGPU`-aliased) without creating a buffer (`Call::Wrap` with `ok == 3`).
+    pub(crate) fn wrap_probe_single_vm(&self, va: *const u8, len: usize) -> bool {
+        let mut a = WrapArgs { va: va as u64, len: len as u64, ok: 3, ..Default::default() };
+        // SAFETY: the entry's struct (`ok == 3` runs read-only `mach_vm_region_recurse`).
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        a.ok != 0
+    }
+
+    /// Replaces `[va, va + len)` with a single named Mach VM object
+    /// (`mach_make_memory_entry_64` + `mach_vm_map(VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)`)
+    /// and verifies it with `probe_single_vm_object` (`Call::Wrap` with `ok == 5`),
+    /// avoiding XNU's 128 MiB anonymous `vm_map_entry` split.
+    pub(crate) fn wrap_ensure_single_vm(&self, va: *const u8, len: usize) -> bool {
+        let mut a = WrapArgs { va: va as u64, len: len as u64, ok: 5, ..Default::default() };
+        // SAFETY: `[va, va + len)` is a freshly allocated anonymous RW region owned by the caller.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        a.ok != 0
+    }
+
+    /// `mach_vm_remap` (`copy = FALSE`, fixed, over what is there) by the
+    /// bridge's native side: `[target, target + len)` shows the pages at
+    /// `source` from then on (`Call::Wrap` with `ok == 6`). The kernel's
+    /// answer, 0 is success; -1 from a bridge too old to know the call.
+    ///
+    /// # Safety
+    /// Replaces whatever is mapped at `target`; both ranges are page aligned
+    /// and the caller's.
+    pub(crate) unsafe fn remap_shared(&self, target: u64, source: u64, len: u64) -> i32 {
+        let mut a = WrapArgs { va: target, len, ok: 6, handle: source, ..Default::default() };
+        // SAFETY: the entry's struct; the ranges are the caller's.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        if a.gpu != MEM_CALL_DONE {
+            return -1;
+        }
+        if a.ok == 1 { 0 } else { (a.handle as i32).max(1) }
+    }
+
+    /// Fresh zeroed private pages at `[target, target + len)` by the bridge's
+    /// native side (`mmap` fixed; `Call::Wrap` with `ok == 7`).
+    ///
+    /// # Safety
+    /// Replaces whatever is mapped at `target`, page aligned and the caller's.
+    pub(crate) unsafe fn unmap_to_anon(&self, target: u64, len: u64) -> bool {
+        let mut a = WrapArgs { va: target, len, ok: 7, ..Default::default() };
+        // SAFETY: the entry's struct; the range is the caller's.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        a.gpu == MEM_CALL_DONE && a.ok == 1
+    }
+
+    /// Does `what` (`file_pages.rs`) with the pages macOS keeps of an open
+    /// file (`Call::Wrap` with `ok == 8`): the bytes that were there and
+    /// those that are left, where they are counted, else those of all files
+    /// in macOS's cache. `fd` goes to the bridge. `None` where a step failed.
+    pub(crate) fn file_pages(&self, fd: i32, what: u64) -> Option<(u64, u64)> {
+        let mut a = WrapArgs { va: fd as u64, ok: 8, handle: what, ..Default::default() };
+        // SAFETY: the entry's struct; the descriptor is the caller's to give.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        (a.gpu == MEM_CALL_DONE && a.ok == 1).then_some((a.handle, a.len))
+    }
+
+    /// As [`Metal::file_pages`], for every file the bridge was told to keep
+    /// and those the read-only pipeline archives came from (`ok == 9`); how
+    /// many there are, first.
+    pub(crate) fn kept_files(&self, what: u64) -> Option<(u64, u64, u64)> {
+        let mut a = WrapArgs { ok: 9, handle: what, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        (a.gpu == MEM_CALL_DONE && a.ok == 1).then_some((a.va, a.handle, a.len))
+    }
+
+    /// Probes CPU-resident pages in `[va, va + len)` via read-only `mincore()`
+    /// (`Call::Wrap` with `ok == 4`): returns `(resident_bytes, slice_16m_bits)`
+    /// with zero page faults and zero writes.
+    pub(crate) fn probe_mincore(&self, va: *const u8, len: usize) -> Option<(u64, u64)> {
+        let mut a = WrapArgs { va: va as u64, len: len as u64, ok: 4, ..Default::default() };
+        // SAFETY: read-only `mincore()` probe over live backing memory.
+        unsafe { self.bridge.call(Call::Wrap, &mut a) };
+        (a.ok != 0).then_some((a.handle, a.gpu))
+    }
+
     /// Makes a buffer of [`Metal::wrap_deferred`] resident, and returns
     /// when it is (the set committed and asked to be resident): work the
     /// GPU already has may reach it at once. One that is resident stays so.
@@ -224,6 +321,20 @@ impl Metal {
     /// resident until released (directly or via its owning heap).
     pub(crate) fn new_buffer(&self, len: usize) -> Option<SharedBuffer> {
         let mut a = NewBufferArgs { len: len as u64, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::NewBuffer, &mut a) };
+        (a.ok != 0 && a.cpu != 0).then_some(SharedBuffer {
+            handle: a.handle,
+            gpu: a.gpu,
+            cpu: a.cpu as usize,
+        })
+    }
+
+    /// Allocates a shared, untracked Metal buffer of `len` bytes whose payload
+    /// is overwritten by the caller before any GPU or CPU read (`ok = 3`),
+    /// skipping synchronous `memset(0)` on pooled heap reuse (`WINMAC_M4_FAST_BUF_POOL`).
+    pub(crate) fn new_buffer_unzeroed(&self, len: usize) -> Option<SharedBuffer> {
+        let mut a = NewBufferArgs { len: len as u64, ok: 3, ..Default::default() };
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::NewBuffer, &mut a) };
         (a.ok != 0 && a.cpu != 0).then_some(SharedBuffer {
@@ -260,11 +371,33 @@ impl Metal {
 
     /// `WINMAC_METAL_RT`: a Metal acceleration structure of `size` bytes, resident until
     /// released; its resource ID is what an indirect instance names it by.
+    #[cfg(test)]
     pub(crate) fn structure(&self, size: u64) -> Option<Object> {
-        let mut a = bridge::StructureArgs { op: 1, size, ..Default::default() };
+        self.structure_in_heap(size, false, false).map(|made| made.0)
+    }
+
+    /// `WINMAC_METAL_RT`: a Metal acceleration structure of `size` bytes, resident until released (its resource ID is
+    /// what an indirect instance names it by), and the heap it lies in (0: in none, or a bridge that does not say).
+    /// `dynamic` is the lifetime hint in `StructureArgs::count` (false: static/compacted BLAS pool, true: dynamic
+    /// `allow_refit` / TLAS pool under `WINMAC_M4_AS_HEAP_SPLIT=1`; ignored when split pooling is disabled).
+    /// `standing`: only into a heap that stands and is not the one being emptied, else nothing
+    /// ([`Metal::structure_heaps`]).
+    pub(crate) fn structure_in_heap(&self, size: u64, dynamic: bool, standing: bool) -> Option<(Object, u64)> {
+        let mut a = bridge::StructureArgs { op: 1, count: u64::from(dynamic) | u64::from(standing) << 1, size, ..Default::default() };
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::Structure, &mut a) };
-        (a.ok != 0).then_some(Object { handle: a.handle, resource_id: a.resource_id })
+        (a.ok != 0).then_some((Object { handle: a.handle, resource_id: a.resource_id }, a.descs))
+    }
+
+    /// The heaps the structures lie in. From now on no new structure goes into the heap `spared` (0: none) while
+    /// another one that stands has the room. Nothing from a bridge that does not know the call.
+    pub(crate) fn structure_heaps(&self, spared: u64) -> Option<Vec<bridge::StructureHeap>> {
+        let mut out = vec![bridge::StructureHeap::default(); 128];
+        let mut a = bridge::StructureArgs { op: 2, count: out.len() as u64, descs: out.as_mut_ptr() as u64, size: spared, ..Default::default() };
+        // SAFETY: the entry's struct; it writes at most `count` heaps.
+        unsafe { self.bridge.call(Call::Structure, &mut a) };
+        out.truncate(a.count as usize);
+        (a.ok != 0).then_some(out)
     }
 
     /// Releases a handle the library handed out.
@@ -277,11 +410,15 @@ impl Metal {
     /// A compute pipeline from a DXIL container that carries its root
     /// signature.
     pub(crate) fn compute_pipeline(&self, dxil: &[u8]) -> Result<ComputePipeline, String> {
+        self.compute_pipeline_tagged(dxil, 0)
+    }
+
+    pub(crate) fn compute_pipeline_tagged(&self, dxil: &[u8], dxil_hash: u64) -> Result<ComputePipeline, String> {
         let mut a = PipelineArgs {
             kind: 0,
             dxil: dxil.as_ptr() as u64,
             len: dxil.len() as u64,
-            ok: 0,
+            ok: dxil_hash,
             handle: 0,
             threads: [0; 3],
             convert_us: 0,
@@ -306,6 +443,17 @@ impl Metal {
         fragment: Option<&[u8]>,
         targets: &RenderTargets,
         inputs: &[VertexInput],
+    ) -> Result<RenderPipeline, String> {
+        self.render_pipeline_tagged(first, fragment, targets, inputs, 0)
+    }
+
+    pub(crate) fn render_pipeline_tagged(
+        &self,
+        first: Program<'_>,
+        fragment: Option<&[u8]>,
+        targets: &RenderTargets,
+        inputs: &[VertexInput],
+        dxil_hash: u64,
     ) -> Result<RenderPipeline, String> {
         let mut input = [VertexInput::default(); 16];
         for (to, from) in input.iter_mut().zip(inputs) {
@@ -334,7 +482,7 @@ impl Metal {
             blend: targets.blend,
             inputs: inputs.len().min(16) as u64,
             input,
-            ok: 0,
+            ok: dxil_hash,
             handle: 0,
             threads: [0; 3],
             convert_us: 0,
@@ -348,6 +496,49 @@ impl Metal {
         }
         tracing::debug!(convert_us = a.convert_us, build_us = a.build_us, mesh, "metal: render pipeline");
         Ok(RenderPipeline { handle: a.handle, threads: a.threads })
+    }
+
+
+    /// `WINMAC_WIRE_OVERLAY`: a vertex (or, with `mesh`, a mesh) program (a DXIL container carrying its
+    /// root signature) with the bridge's wire coverage fragment program (kind flag [`bridge::WIRE_OVERLAY`]):
+    /// one `R16Float` target with additive blending, no depth.
+    #[cfg(windows)]
+    pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64) -> Result<Handle, String> {
+        let one = 1; // MTLBlendFactorOne
+        let mut colors = [0; 8];
+        colors[0] = format::mtl::R16_FLOAT;
+        let mut blend = [0; 8];
+        blend[0] = blend_word(true, [one, one, 0], [one, one, 0], 15);
+        let mut a = bridge::GraphicsArgs {
+            kind: (if mesh { 2 } else { 1 }) | bridge::WIRE_OVERLAY,
+            first: first.as_ptr() as u64,
+            first_len: first.len() as u64,
+            geometry: 0,
+            geometry_len: 0,
+            fragment: 0,
+            fragment_len: 0,
+            colors,
+            depth: 0,
+            stencil: 0,
+            samples: 1,
+            alpha_to_coverage: 0,
+            topology,
+            blend,
+            inputs: 0,
+            input: [VertexInput::default(); 16],
+            ok: 0,
+            handle: 0,
+            threads: [0; 3],
+            convert_us: 0,
+            build_us: 0,
+            err: [0; 256],
+        };
+        // SAFETY: the entry's struct; the container outlives the call.
+        unsafe { self.bridge.call(Call::Graphics, &mut a) };
+        if a.ok != 1 {
+            return Err(bridge::text(&a.err));
+        }
+        Ok(a.handle)
     }
 
     /// A depth-stencil state.
@@ -390,7 +581,7 @@ impl Metal {
 
     /// Command buffers that ended in an error so far.
     pub(crate) fn errors(&self) -> u64 {
-        ERRORS.load(Ordering::Relaxed)
+        ERRORS[0].load(Ordering::Relaxed)
     }
 
     /// Waits until the GPU has finished `serial` or `timeout` passed; the
@@ -483,6 +674,25 @@ struct Presenting {
     gpu_seen: u64,
     /// Frames since the last report done with `WINMAC_METAL_CLEAN_VERIFY`'s fast checks.
     fast_verify_frames: u64,
+    /// `WINMAC_METAL_RT_DIAG=1`: per-present GPU-ns and error-count watermarks for slow-CB BAD-log bypass.
+    rt_diag_gpu_seen: u64,
+    rt_diag_err_seen: u64,
+    /// `0AM` read-only: previous `ATOMIC_LOCKS_GAVE_UP_AT` value, window delta sum, last-frame delta,
+    /// and remaining presents to scan lock words when `WINMAC_METAL_LOCK_SCAN=1`.
+    locks_gave_up_prev: u32,
+    locks_gave_up_report: u32,
+    locks_gave_up_hitch: u32,
+    lock_scan_left: u8,
+}
+
+fn misc_diag_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WINMAC_MISC_DIAG_FAST").is_some_and(|v| v == "1"))
+}
+
+fn lock_scan_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WINMAC_METAL_LOCK_SCAN").is_some_and(|v| v == "1"))
 }
 
 /// mac, diagnostics: `WINMAC_METAL_HITCH_MS=<n>` (off unless set) writes a
@@ -525,8 +735,9 @@ pub(crate) fn watch_hitches(dump: fn()) {
         const FROZEN_S: u64 = 5;
         const FREEZES: u32 = 2;
         let (mut freezes, mut frozen_at, mut frozen_dumps) = (0u32, 0u64, 0u64);
+        let sleep_ms = if most == 0 && misc_diag_fast() { 250 } else { 10 };
         loop {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(sleep_ms));
             let last = LAST_PRESENT_NS.load(Ordering::Relaxed);
             let usual = FRAME_NS.load(Ordering::Relaxed);
             if last == 0 || usual == 0 || usual > 83_000_000 {
@@ -568,6 +779,20 @@ fn hitch_ms() -> u64 {
 const REPORT: Duration = Duration::from_secs(5);
 /// Frames between checks that the drawable still has the window's size.
 pub(crate) const REFIT: u64 = 30;
+/// `WINMAC_METAL_EVENT_REFIT=1` (off by default): replace the periodic 30-frame
+/// synchronous `flush_submits()` + `present()` resize poll with event-driven
+/// AppKit window-resize/backing-scale notifications inside the Metal bridge.
+pub(crate) fn event_refit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_EVENT_REFIT"))
+}
+
+/// Whether `present()` must drain the submit worker and run synchronously on the
+/// calling thread (always while attaching the layer, and every [`REFIT`] frames
+/// only when [`event_refit`] is off).
+pub(crate) fn should_sync_present(has_layer: bool, frame: u64, event_refit: bool) -> bool {
+    !has_layer || (!event_refit && frame.is_multiple_of(REFIT))
+}
 /// Tries for a layer before presenting stops for the run.
 const TRIES: u32 = 20;
 
@@ -615,6 +840,30 @@ impl Metal {
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::PollMouse, &mut a) };
         (a.ok != 0).then_some(a)
+    }
+
+    /// Calls the native DualSense backend (`bridge::DualSenseArgs`, ABI 29 entry 24).
+    pub(crate) fn dualsense(&self, a: &mut bridge::DualSenseArgs) -> bool {
+        // SAFETY: fixed-size 88-byte `#[repr(C)]` struct matching `wm_dualsense_args`.
+        unsafe { self.bridge.call(Call::DualSense, a) };
+        a.ok != 0
+    }
+
+    /// Calls macOS system `libz` inflate via the bridge (`bridge::InflateArgs`, ABI 34 entry 26).
+    /// Returns `Some(written)` only when libz finished with `Z_STREAM_END`, else `None`.
+    pub(crate) fn inflate(&self, src: &[u8], out: &mut [u8]) -> Option<usize> {
+        let mut a = bridge::InflateArgs {
+            src: src.as_ptr() as u64,
+            src_len: src.len() as u64,
+            dst: out.as_mut_ptr() as u64,
+            dst_len: out.len() as u64,
+            out_len: 0,
+            ok: 0,
+        };
+        // SAFETY: fixed-size 48-byte `#[repr(C)]` struct matching `struct inflate_args`;
+        // `src` and `out` stay live and disjoint for this synchronous call.
+        unsafe { self.bridge.call(Call::Inflate, &mut a) };
+        (a.ok != 0 && a.out_len <= out.len() as u64).then_some(a.out_len as usize)
     }
 
     /// The device's memory now (`governor`): `target` is what the layer
@@ -688,13 +937,22 @@ impl Metal {
         if crate::overlay::mac::wanted() || crate::live::pending() {
             self.panels(p.size);
         }
+        if rt::diag_on() {
+            let gpu = GPU_NS.load(Ordering::Relaxed);
+            let delta_gpu_ns = if gpu >= p.rt_diag_gpu_seen { gpu - p.rt_diag_gpu_seen } else { gpu };
+            p.rt_diag_gpu_seen = gpu;
+            let errs = self.errors();
+            let new_err = errs > p.rt_diag_err_seen;
+            p.rt_diag_err_seen = errs;
+            rt::note_frame_gpu_telemetry(frame, delta_gpu_ns, new_err);
+        }
         // `WINMAC_METAL_RT`: its counters' line, once a second.
         rt::tick();
         // `WINMAC_HEAP_PROFILE`: its lines, every ten seconds.
         crate::heapprof::tick();
         let mut args = PresentArgs {
             frame,
-            refit: u64::from(frame % REFIT == 0),
+            refit: u64::from(!event_refit() && frame % REFIT == 0),
             texture,
             overlay,
             pipes_left: crate::pipeline::making(),
@@ -709,6 +967,43 @@ impl Metal {
         p.frames += 1;
         p.cpu_ns += args.cpu_ns;
         p.fast_verify_frames += u64::from(texture::advance_verify_mode(now).unwrap_or(false));
+        // `0AM` read-only check in EVERY present (before `if limit != 0`).
+        let locks_cur = pages::atomic_locks_gave_up_total();
+        let locks_delta = locks_cur.wrapping_sub(p.locks_gave_up_prev);
+        p.locks_gave_up_prev = locks_cur;
+        p.locks_gave_up_hitch = locks_delta;
+        p.locks_gave_up_report = p.locks_gave_up_report.wrapping_add(locks_delta);
+        if locks_delta > 0 {
+            tracing::warn!(
+                frame,
+                delta = locks_delta,
+                total = locks_cur,
+                "metal atomic locks: lanes gave up waiting (0AM read-only)"
+            );
+            if lock_scan_on() {
+                p.lock_scan_left = 3;
+            }
+        }
+        if p.lock_scan_left > 0 {
+            p.lock_scan_left -= 1;
+            let (held_total, held_sample) = pages::scan_held_atomic_locks(32);
+            if held_total > 0 {
+                tracing::warn!(
+                    frame,
+                    held_total,
+                    sample = ?held_sample,
+                    scans_left = p.lock_scan_left,
+                    "metal atomic locks: held lock words (WINMAC_METAL_LOCK_SCAN=1, read-only)"
+                );
+            } else {
+                tracing::info!(
+                    frame,
+                    held_total,
+                    scans_left = p.lock_scan_left,
+                    "metal atomic locks: held lock words (WINMAC_METAL_LOCK_SCAN=1, read-only)"
+                );
+            }
+        }
         if let Some(last) = p.last.replace(now) {
             let took = (now - last).as_nanos() as u64;
             p.worst_ns = p.worst_ns.max(took);
@@ -740,6 +1035,7 @@ impl Metal {
                         upload_ms = format_args!("{:.0}", ms(3)),
                         new_pipelines = ?new,
                         new_wraps = wraps as i64 - p.before.1 as i64,
+                        atomic_locks_gave_up = p.locks_gave_up_hitch,
                         "metal hitch: a frame longer than WINMAC_METAL_HITCH_MS"
                     );
                 }
@@ -755,10 +1051,19 @@ impl Metal {
             let frames = p.frames.max(1) as f64;
             let seconds = elapsed.as_secs_f64();
             FRAME_NS.store((seconds * 1e9 / frames) as u64, Ordering::Relaxed);
-            let gpu_ms = GPU_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+            let gpu_raw = GPU_NS.swap(0, Ordering::Relaxed);
+            if rt::diag_on() {
+                let delta_gpu_ns = if gpu_raw >= p.rt_diag_gpu_seen { gpu_raw - p.rt_diag_gpu_seen } else { gpu_raw };
+                let errs = self.errors();
+                let new_err = errs > p.rt_diag_err_seen;
+                p.rt_diag_err_seen = errs;
+                rt::note_frame_gpu_telemetry(frame, delta_gpu_ns, new_err);
+            }
+            p.rt_diag_gpu_seen = 0;
+            let gpu_ms = gpu_raw as f64 / 1e6 / frames;
             p.gpu_seen = 0;
             let upload_ms = queue::take_upload_ns() as f64 / 1e6 / frames;
-            let (bytes, wraps, ..) = memory::counts();
+            let (bytes, wraps, refused, crossings, misses) = memory::counts();
             let (pinned, buried, grave) = memory::held();
             let (physical, physical_bytes) = crate::alias::metal_physical_live();
             let (shadows, shadow_bytes, shadow_data) = crate::descriptor::metal::shadow_typed_live();
@@ -769,6 +1074,9 @@ impl Metal {
             crate::descriptor::metal::null_views_log(frames);
             crate::descriptor::metal::make_kinds_log(frames);
             crate::descriptor::metal::buffer_cache_log(frames);
+            again::log(frames);
+            crate::list::metal::bind::check_log();
+            memory::dual_va_diag_log();
             tracing::info!(
                 frame,
                 fps = format_args!("{:.2}", frames / seconds),
@@ -779,6 +1087,9 @@ impl Metal {
                 drawable = format_args!("{}x{}", p.size.0, p.size.1),
                 wrapped_mib = bytes >> 20,
                 wraps,
+                refused,
+                crossings,
+                misses,
                 physical,
                 physical_mib = physical_bytes >> 20,
                 pinned,
@@ -796,8 +1107,13 @@ impl Metal {
                 hitches = p.hitches,
                 held_poll = queue::take_poll_runs(),
                 skipped = crate::pipeline::take_pending_skips(),
+                atomic_locks_gave_up = p.locks_gave_up_report,
+                atomic_locks_gave_up_total = locks_cur,
+                depth_bounds_non01 = crate::list::depth_bounds_non01(),
                 "metal frame summary"
             );
+            queue::log_diag(frames, seconds);
+            pages::log_name_holding_diag();
             if let Some(line) = crate::exception_sites::line(frames) {
                 tracing::info!("{line}");
                 // With it, the guard lock's waits and the protection calls a frame, as the D3D12 host's frame line has them.
@@ -853,6 +1169,10 @@ impl Metal {
             }
             // mac: 4 KiB pages opened beside trackers' bytes (`WINMAC_WATCH_SUBPAGES`; nothing without it).
             if let Some(line) = crate::watch::subpages_line(frames) {
+                tracing::info!("{line}");
+            }
+            // mac: texture pages the title writes again and again (`WINMAC_HOT_TEX`; nothing without it).
+            if let Some(line) = crate::watch::hot_tex_line(frames) {
                 tracing::info!("{line}");
             }
             // mac: guarded pages and write faults by what holds the page (`WINMAC_NMT_PAGES`; nothing without it).
@@ -923,6 +1243,7 @@ impl Metal {
             }
             (p.frames, p.cpu_ns, p.since) = (0, 0, Some(now));
             (p.worst_ns, p.hitches) = (0, 0);
+            p.locks_gave_up_report = 0;
         }
     }
 

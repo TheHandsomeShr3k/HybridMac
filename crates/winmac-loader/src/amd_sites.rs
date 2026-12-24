@@ -5,8 +5,8 @@
 //!   image's exception table (`.pdata`) lists from its start, and the gaps between them (leaf functions
 //!   have no entry) from the end of the function before, so only whole instructions count and no bytes
 //!   inside another instruction are taken for one;
-//! - every CLZERO line-clearing loop, by its 12-byte shape (`clzero`, `add rax, 64`, a compare with a
-//!   limit register, and a `jb` back to the `clzero`).
+//! - every CLZERO line-clearing loop, by both its 12-byte Shape-1 (`clzero`, `add rax, 64`, `cmp rax, limit`,
+//!   `jb -12`) and 15-byte Shape-2 (`mov rax, a`, `add a, 64`, `clzero`, `cmp a, b`, `jb -15`) forms.
 //!
 //! Nothing here is particular to one executable. An `insertq` or loop not found still runs: the crash
 //! handler emulates it where it traps, one exception each time.
@@ -95,17 +95,20 @@ pub(crate) fn insertq(image: &[u8], info: &ImageInfo) -> Vec<u32> {
     found
 }
 
-/// Every CLZERO line-clearing loop of `image` that `crate::clzero` translates, as RVAs, sorted.
+/// Every CLZERO line-clearing loop (Shape 1 and Shape 2) of `image` that `crate::clzero`
+/// translates, as RVAs, sorted.
 pub(crate) fn clear_loops(image: &[u8], info: &ImageInfo) -> Vec<u32> {
     let mut found = Vec::new();
     for s in info.sections.iter().filter(|s| s.characteristics & MEM_EXECUTE != 0) {
         let start = s.rva as usize;
         let end = start.saturating_add(s.virtual_size.min(s.file_size) as usize).min(image.len());
-        for at in start..end.saturating_sub(crate::clzero::LOOP_BYTES - 1) {
-            let window: &[u8; crate::clzero::LOOP_BYTES] =
-                image[at..at + crate::clzero::LOOP_BYTES].try_into().expect("the window's length");
-            if crate::clzero::limit_compare(window).is_some() {
+        let mut at = start;
+        while at + crate::clzero::LOOP_BYTES <= end {
+            if let Some(lp) = crate::clzero::decode_loop(&image[at..end]) {
                 found.push(at as u32);
+                at += lp.len();
+            } else {
+                at += 1;
             }
         }
     }
@@ -153,7 +156,8 @@ mod tests {
             0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x10, // insertq xmm0, xmm1, 8, 16
             0x48, 0xb8, 0xf2, 0x0f, 0x78, 0xc1, 0x08, 0x10, 0x00, 0x00, // mov rax, imm64 (the bytes inside)
         ];
-        code.extend([0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4]); // the loop
+        code.extend([0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4]); // Shape-1 loop
+        code.extend([0x4c, 0x89, 0xd0, 0x49, 0x83, 0xc2, 0x40, 0x0f, 0x01, 0xfc, 0x4d, 0x39, 0xda, 0x72, 0xf1]); // Shape-2 loop
         code.push(0xc3);
         image[0x1000..0x1000 + code.len()].copy_from_slice(&code);
         // A leaf function after the listed one, with no entry: padding, then an `insertq` and a `ret`.
@@ -196,6 +200,6 @@ mod tests {
     #[test]
     fn clear_loops_are_found_by_their_shape() {
         let (image, info) = image();
-        assert_eq!(clear_loops(&image, &info), [0x1010]);
+        assert_eq!(clear_loops(&image, &info), [0x1010, 0x101c]);
     }
 }

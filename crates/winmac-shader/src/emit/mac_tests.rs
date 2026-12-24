@@ -135,6 +135,43 @@ const EARLY: Mac = Mac {
     across: false,
     wide_loads: false,
     f16_host: false,
+    norm_split: false,
+    f16_rne: false,
+    m5_exact: false,
+    m5_float_opt: 0,
+    m5_wide_window: 0,
+    m5_remat_ro: 0,
+    m5_narrow16: 0,
+    m5_med3: false,
+    m5_float_clean: 0,
+    m5_skin_unorm8: false,
+    m5_light_descalar: 0,
+    m5_tgsm_spill: 0,
+    m5_tgsm_color: 0,
+    m5_addr_wide_v2: false,
+    m5_lds_opt: false,
+    m5_lockstep_pp: false,
+    m5_lockstep_bar_fuse: false,
+    m5_lockstep_bar_fuse_v2: false,
+    m5_abort_no_discard: false,
+    m5_coil_low: false,
+    m5_stride_licm: false,
+    m5_ps_waterfall: false,
+    m5_lazy_mat_sink: false,
+    m5_lazy_mat_sink_v2: false,
+    m5_gather_opt: 0,
+    m5_raw_or: 0,
+    m5_waterfall_v2: false,
+    m5_coil_all: 0,
+    m5_remat_cheap: false,
+    m5_material_ballot: false,
+    m5_raw_coalesce_v2: false,
+    m5_wrlf_opt: 0,
+    m5_norm_class_opt: false,
+    m5_opt_gvn: false,
+    m5_flush_prod: false,
+    m5_fc_chain: false,
+    m5_tgsm_dup_fix: false,
     quad_swap: false,
     bvh_miss: false,
     bvh_branch: 0,
@@ -312,6 +349,43 @@ const WRITERS: Mac = Mac {
     across: false,
     wide_loads: false,
     f16_host: false,
+    norm_split: false,
+    f16_rne: false,
+    m5_exact: false,
+    m5_float_opt: 0,
+    m5_wide_window: 0,
+    m5_remat_ro: 0,
+    m5_narrow16: 0,
+    m5_med3: false,
+    m5_float_clean: 0,
+    m5_skin_unorm8: false,
+    m5_light_descalar: 0,
+    m5_tgsm_spill: 0,
+    m5_tgsm_color: 0,
+    m5_addr_wide_v2: false,
+    m5_lds_opt: false,
+    m5_lockstep_pp: false,
+    m5_lockstep_bar_fuse: false,
+    m5_lockstep_bar_fuse_v2: false,
+    m5_abort_no_discard: false,
+    m5_coil_low: false,
+    m5_stride_licm: false,
+    m5_ps_waterfall: false,
+    m5_lazy_mat_sink: false,
+    m5_lazy_mat_sink_v2: false,
+    m5_gather_opt: 0,
+    m5_raw_or: 0,
+    m5_waterfall_v2: false,
+    m5_coil_all: 0,
+    m5_remat_cheap: false,
+    m5_material_ballot: false,
+    m5_raw_coalesce_v2: false,
+    m5_wrlf_opt: 0,
+    m5_norm_class_opt: false,
+    m5_opt_gvn: false,
+    m5_flush_prod: false,
+    m5_fc_chain: false,
+    m5_tgsm_dup_fix: false,
     quad_swap: false,
     bvh_miss: false,
     bvh_branch: 0,
@@ -743,5 +817,124 @@ fn many_lanes_in_random_order_leave_the_maximum() {
                 lanes_n = lanes.len()
             );
         }
+    }
+}
+
+/// A pixel program with an unconditional `s_branch` loop latch (`LaneExit::Jump`
+/// -> `abort_block`) and two MRT exports (`SV_Target0` `float4` + `SV_Target1` `uint`),
+/// the shape of a pixel shader for tiled lighting.
+fn looped_two_mrt_pixel(with_guest_kill: bool, with_depth_export: bool) -> Vec<u32> {
+    let mut w = vec![
+        0xBE8C_0380, // s_mov_b32 s12, 0
+        // loop header:
+        0x810C_810C, // s_add_i32 s12, s12, 1
+        0xBF06_840C, // s_cmp_eq_u32 s12, 4
+        0xBF85_0001, // s_cbranch_scc1 +1 (to post-loop exports)
+        0xBF82_FFFC, // s_branch -4 (unconditional back-edge -> abort_block)
+    ];
+    w.extend((0..4).map(|k| v_mov(k, 128 + u32::from(k))));
+    if with_guest_kill {
+        w.push(0x7C22_0080); // v_cmpx_lt_f32 exec, 0, v0
+    }
+    if with_depth_export {
+        w.extend([0xF800_0081, 0x0000_0000]); // exp mrtz v0, off, off, off
+    }
+    w.extend([
+        0xF800_000F,
+        0x0302_0100, // exp mrt0, v0, v1, v2, v3
+        0xF800_1811,
+        0x0000_0000, // exp mrt1, v0, off, off, off done vm
+        S_ENDPGM,
+    ]);
+    w
+}
+
+#[test]
+fn abort_no_discard_elides_synthetic_watchdog_discard_only_when_no_guest_kill_or_depth() {
+    let mut mrt1 = element("SV_Target", 16, 5, Some(1), 1);
+    mrt1.index = 1;
+    let two_mrts = vec![target(), mrt1];
+
+    // Direct eligibility predicate checks across DB_SHADER_CONTROL & signatures.
+    assert!(lower::abort_no_discard_eligible(0x10, &[], &[]));
+    assert!(lower::abort_no_discard_eligible(0x50, &[], &two_mrts));
+    for bit in [0u32, 1, 2, 8] {
+        assert!(!lower::abort_no_discard_eligible(0x10 | (1 << bit), &[], &two_mrts));
+    }
+    assert!(!lower::abort_no_discard_eligible(
+        0x10,
+        &[element("WINMAC_CLIP", 0, 9, Some(0), 1)],
+        &two_mrts
+    ));
+    for (name, kind) in [
+        ("SV_Coverage", 14),
+        ("SV_Depth", 17),
+        ("SV_DepthLessEqual", 18),
+        ("SV_DepthGreaterEqual", 19),
+        ("SV_StencilRef", 20),
+    ] {
+        let outs = [target(), element(name, kind, 9, None, 1)];
+        assert!(!lower::abort_no_discard_eligible(0x10, &[], &outs), "{name}");
+    }
+
+    let off = Mac::default();
+    let on = Mac {
+        m5_abort_no_discard: true,
+        ..off
+    };
+
+    // 1. Non-discarding looped 2-MRT PS (tiled lighting shape: float4 + uint):
+    //    default OFF emits 1 synthetic `dx.op.discard`; ON emits 0 `dx.op.discard`
+    //    and writes zeroed `storeOutput.f32` (4) + `storeOutput.i32` (1) in `abort_block`.
+    let clean_loop = pixel(&looped_two_mrt_pixel(false, false), 0x10, POSITION);
+    let base_out = lowered(&clean_loop, two_mrts.clone(), off);
+    let opt_out = lowered(&clean_loop, two_mrts.clone(), on);
+    assert_eq!(base_out.discard_calls, 1);
+    assert_eq!(base_out.store_output_calls, [4, 1]);
+    assert_eq!(opt_out.discard_calls, 0);
+    assert_eq!(opt_out.store_output_calls, [8, 2]);
+    assert_ne!(base_out.dxil, opt_out.dxil);
+
+    // 2. Zero-MRT looped PS (tiled weathering shape): 0 `dx.op.discard`, 0 `storeOutput`.
+    let weather_words = [
+        0xBE8C_0380, // s_mov_b32 s12, 0
+        0x810C_810C, // s_add_i32 s12, s12, 1
+        0xBF06_840C, // s_cmp_eq_u32 s12, 4
+        0xBF85_0001, // s_cbranch_scc1 +1
+        0xBF82_FFFC, // s_branch -4
+        0xF800_1890,
+        0x0000_0000, // exp null done vm (no v_cmpx -> no kill)
+        S_ENDPGM,
+    ];
+    let weather_ps = pixel(&weather_words, 0x10, POSITION);
+    let weather_base = lowered(&weather_ps, vec![], off);
+    let weather_opt = lowered(&weather_ps, vec![], on);
+    assert_eq!(weather_base.discard_calls, 1);
+    assert_eq!(weather_opt.discard_calls, 0);
+    assert_eq!(weather_opt.store_output_calls, [0, 0]);
+
+    // 3. Guest kill (`v_cmpx` narrowing EXEC before done export): must preserve `dx.op.discard` in `abort_block`.
+    let killed_loop = pixel(&looped_two_mrt_pixel(true, false), 0x50, POSITION);
+    let killed_base = lowered(&killed_loop, two_mrts.clone(), off);
+    let killed_opt = lowered(&killed_loop, two_mrts.clone(), on);
+    assert_eq!(killed_base.discard_calls, 2);
+    assert_eq!(killed_opt.discard_calls, 2);
+    assert_eq!(killed_opt.store_output_calls, killed_base.store_output_calls);
+
+    // 4. `SV_Depth` output present: must preserve `dx.op.discard` in `abort_block`.
+    let mut depth_outs = two_mrts;
+    depth_outs.push(element("SV_Depth", 17, 9, None, 1));
+    let depth_loop = pixel(&looped_two_mrt_pixel(false, true), 0x51, POSITION);
+    let depth_base = lowered(&depth_loop, depth_outs.clone(), off);
+    let depth_opt = lowered(&depth_loop, depth_outs, on);
+    assert_eq!(depth_base.discard_calls, 1);
+    assert_eq!(depth_opt.discard_calls, 1);
+
+    #[cfg(windows)]
+    if let Ok(mut v) =
+        super::validator::Validator::load(super::validator::Validator::default_path().as_deref())
+    {
+        v.validate(&mut opt_out.dxil.clone()).unwrap();
+        v.validate(&mut weather_opt.dxil.clone()).unwrap();
     }
 }

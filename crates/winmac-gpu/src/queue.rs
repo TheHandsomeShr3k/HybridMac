@@ -761,11 +761,26 @@ fn log_planes(frame: u64, planes: u32, found: &[Vec<This>], shown: usize) {
 /// (counted from 0) when that plane was found, else the plane whose first
 /// resource has the most pixels (on Series S plane 0 is a 1920x1080
 /// overlay and plane 1 the 3840x2160 picture). Ties keep the earlier plane.
+/// The plane override from `WINMAC_PRESENT_PLANE`, or Plane 0 when Series X
+/// enables the 2-plane 4K UI overlay (`WINMAC_HUD_1080P=1`), so Plane 0 (the
+/// sub-4K world) is shown rather than the larger 4K UI overlay Plane 1.
+#[cfg(any(windows, test))]
+fn wanted_plane(value: Option<&str>, hud_1080p: bool, console: crate::console::Console) -> Option<usize> {
+    if let Some(v) = value {
+        return v.parse().ok();
+    }
+    (hud_1080p && console == crate::console::Console::SeriesX).then_some(0)
+}
+
 #[cfg(windows)]
 fn shown_plane(found: &[Vec<This>]) -> usize {
     static PLANE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     let want = *PLANE.get_or_init(|| {
-        std::env::var("WINMAC_PRESENT_PLANE").ok().and_then(|v| v.parse().ok())
+        wanted_plane(
+            std::env::var("WINMAC_PRESENT_PLANE").ok().as_deref(),
+            std::env::var("WINMAC_HUD_1080P").as_deref() == Ok("1"),
+            crate::console::current(),
+        )
     });
     let areas: Vec<u64> = found
         .iter()
@@ -848,6 +863,10 @@ extern "system" fn present(
     );
     #[cfg(windows)]
     account_frame(frame);
+    #[cfg(windows)]
+    if frame % 300 == 0 {
+        crate::pipeline::dxil_pack::report(frame);
+    }
     #[cfg(windows)]
     crate::shadow::trim_pool();
     #[cfg(feature = "diagnostics")]
@@ -1181,8 +1200,8 @@ const fn queue_table(newer: bool) -> [*const (); 48] {
     f
 }
 
-static FUNCTIONS: Table<48> = Table(queue_table(false));
-static NEWER_FUNCTIONS: Table<48> = Table(queue_table(true));
+pub(crate) static FUNCTIONS: Table<48> = Table(queue_table(false));
+pub(crate) static NEWER_FUNCTIONS: Table<48> = Table(queue_table(true));
 
 #[cfg(test)]
 mod tests {
@@ -1206,6 +1225,20 @@ mod tests {
         assert_eq!(pick_plane(None, &[0, 0]), 0);
         assert_eq!(pick_plane(None, &[100, 100]), 0);
         assert_eq!(pick_plane(None, &[]), 0);
+    }
+
+    #[test]
+    fn series_x_hud_1080p_defaults_to_plane_0_unless_overridden() {
+        use crate::console::Console;
+        let two_planes = [1920 * 1080, 3840 * 2160];
+        assert_eq!(wanted_plane(None, false, Console::SeriesX), None);
+        assert_eq!(wanted_plane(None, true, Console::SeriesS), None);
+        assert_eq!(wanted_plane(None, true, Console::SeriesX), Some(0));
+        assert_eq!(pick_plane(wanted_plane(None, true, Console::SeriesX), &two_planes), 0);
+        assert_eq!(pick_plane(wanted_plane(None, true, Console::SeriesX), &[3840 * 2160]), 0);
+        // Explicit WINMAC_PRESENT_PLANE still overrides.
+        assert_eq!(wanted_plane(Some("1"), true, Console::SeriesX), Some(1));
+        assert_eq!(pick_plane(wanted_plane(Some("1"), true, Console::SeriesX), &two_planes), 1);
     }
 
     /// Two planes 64 bytes apart (as a longer plane description would

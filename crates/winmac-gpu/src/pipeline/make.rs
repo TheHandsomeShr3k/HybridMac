@@ -300,7 +300,7 @@ pub(crate) fn waiting() -> u64 {
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     // Listed for an early start in later runs from its first use, made or
     // not: one a run never got made is the one it should start early.
-    if !p.used.swap(true, Ordering::Relaxed) {
+    if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
         super::library::note_used(&p.key);
         #[cfg(feature = "diagnostics")]
         log("used", &p.key, String::new);
@@ -650,6 +650,8 @@ mod tests {
                 translated: OnceLock::new(),
                 spilled: OnceLock::new(),
                 options: None,
+                early_compute_no_auto: false,
+                mid_compute_no_auto: 0,
             })
         };
         let mut state = GraphicsState::default();
@@ -676,6 +678,10 @@ mod tests {
             translated: OnceLock::new(),
             spilled: OnceLock::new(),
             options: None,
+            #[cfg(windows)]
+            early_compute_no_auto: false,
+            #[cfg(windows)]
+            mid_compute_no_auto: 0,
         });
         let cold = Arc::new(Pending::new(vec![shader.clone()], None, &hashes));
         let warm = Arc::new(Pending::new(vec![shader.clone()], None, &hashes));

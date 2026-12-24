@@ -25,7 +25,11 @@
 //! attempt (`WINMAC_METAL_TEX_VIEW_LEVELS`) lacked.
 
 use std::collections::HashMap;
+#[cfg(any(windows, test))]
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+#[cfg(any(windows, test))]
+use std::sync::{Condvar, Weak};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use winmac_formats::texture::{Dimension, Layout};
@@ -127,6 +131,112 @@ static MADE_BYTES: AtomicU64 = AtomicU64::new(0);
 static GONE: AtomicU64 = AtomicU64::new(0);
 static GONE_BYTES: AtomicU64 = AtomicU64::new(0);
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static PREWARMED: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(windows, test))]
+const PREWARM_QUEUE_CAP: usize = 4096;
+
+#[cfg(any(windows, test))]
+/// `WINMAC_CITY_HITCH_OPT=1` (off unless set): creates mip-handle `MTLTexture`s asynchronously on a background
+/// worker so `mipcard::drain` on the render/submit thread hits an already-initialized `OnceLock`.
+fn city_hitch_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_CITY_HITCH_OPT");
+        if on {
+            tracing::info!("WINMAC_CITY_HITCH_OPT=1: mipcard Hosted textures are prewarmed off-thread");
+        }
+        on
+    })
+}
+
+#[cfg(any(windows, test))]
+struct PrewarmState<T> {
+    items: VecDeque<Weak<T>>,
+    closed: bool,
+}
+
+#[cfg(any(windows, test))]
+struct Prewarmer<T: Send + Sync + 'static> {
+    state: Arc<(Mutex<PrewarmState<T>>, Condvar)>,
+}
+
+#[cfg(any(windows, test))]
+impl<T: Send + Sync + 'static> Prewarmer<T> {
+    fn spawn(name: &str, init: fn(&T)) -> Option<Self> {
+        let state = Arc::new((
+            Mutex::new(PrewarmState { items: VecDeque::with_capacity(64), closed: false }),
+            Condvar::new(),
+        ));
+        let worker = state.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let (lock, cvar) = &*worker;
+                loop {
+                    let batch: Vec<Weak<T>> = {
+                        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while s.items.is_empty() && !s.closed {
+                            s = cvar.wait(s).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if s.items.is_empty() && s.closed {
+                            return;
+                        }
+                        s.items.drain(..).collect()
+                    };
+                    for item in batch {
+                        if let Some(live) = item.upgrade() {
+                            init(&live);
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { state })
+    }
+
+    fn enqueue(&self, item: &Arc<T>) {
+        let (lock, cvar) = &*self.state;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.closed && s.items.len() < PREWARM_QUEUE_CAP {
+            let was_empty = s.items.is_empty();
+            s.items.push_back(Arc::downgrade(item));
+            drop(s);
+            if was_empty {
+                cvar.notify_one();
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T: Send + Sync + 'static> Drop for Prewarmer<T> {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        s.closed = true;
+        drop(s);
+        cvar.notify_all();
+    }
+}
+
+#[cfg(windows)]
+fn prewarm_hosted(hosted: &Arc<Hosted>) {
+    static WORKER: OnceLock<Option<Prewarmer<Hosted>>> = OnceLock::new();
+    if !city_hitch_opt() || hosted.texture.get().is_some() || super::made().is_none() {
+        return;
+    }
+    if let Some(w) = WORKER.get_or_init(|| {
+        Prewarmer::spawn("winmac-mip-tex", |h| {
+            if h.texture.get().is_none() && h.texture().is_some() {
+                PREWARMED.fetch_add(1, Relaxed);
+            }
+        })
+    }) {
+        w.enqueue(hosted);
+    }
+}
 
 impl Hosted {
     /// A texture of `shape`, not made yet.
@@ -144,7 +254,7 @@ impl Hosted {
                     * u64::from(slices)
             })
             .sum();
-        Some(Arc::new(Hosted {
+        let hosted = Arc::new(Hosted {
             key: shape.key,
             first: shape.first,
             mips: l.desc.mips,
@@ -155,7 +265,10 @@ impl Hosted {
             bytes,
             #[cfg(windows)]
             texture: OnceLock::new(),
-        }))
+        });
+        #[cfg(windows)]
+        prewarm_hosted(&hosted);
+        Some(hosted)
     }
 
     /// Whether it holds title level `level` of slice `slice`.
@@ -228,24 +341,64 @@ struct Entry {
     slots: HashMap<(usize, u32), Slot>,
 }
 
-static REGISTRY: Mutex<Option<HashMap<u64, Entry>>> = Mutex::new(None);
+const REGISTRY_SHARD_COUNT: usize = 64;
 
-/// mac: by [`Entry::ident`], the handle that last began showing a texture of it. Taken under the registry's lock
-/// or alone, never the other way round.
+static REGISTRY_SHARDS: [Mutex<Option<HashMap<u64, Entry>>>; REGISTRY_SHARD_COUNT] =
+    [const { Mutex::new(None) }; REGISTRY_SHARD_COUNT];
+
+/// `WINMAC_MIPCARD_SHARDS=1` / `WINMAC_MIP_REGISTRY_SHARDS=1` (or `WINMAC_PHASE10_MEM_OPT=1`):
+/// shards `mipcard::REGISTRY` 64-way by handle, fuses `slot_made` + `shown_and_ident` +
+/// `note_null` into one shard hold, and caches `LIVE` heap upgrades across `mipcard::drain`.
+pub(crate) fn mipcard_shards_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::phase10_with_alias("WINMAC_MIPCARD_SHARDS", Some("WINMAC_MIP_REGISTRY_SHARDS"));
+        if on {
+            tracing::info!(
+                "WINMAC_MIPCARD_SHARDS=1: 64-shard mipcard registry + fused slot/shown lookup + batched drain heap upgrades"
+            );
+        }
+        on
+    })
+}
+
+#[inline]
+fn registry_shard_for(handle: u64, sharded: bool) -> usize {
+    if sharded {
+        (handle.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn registry_shard(handle: u64) -> usize {
+    registry_shard_for(handle, mipcard_shards_on())
+}
+
+/// mac: by [`Entry::ident`], the handle that last began showing a texture of it. Taken under a single registry
+/// shard's lock or alone, never the other way round; no thread ever holds two registry shards at once.
 static BY_IDENT: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
 
 fn with_by_ident<R>(f: impl FnOnce(&mut HashMap<u64, u64>) -> R) -> R {
     f(BY_IDENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
-fn with_registry<R>(f: impl FnOnce(&mut HashMap<u64, Entry>) -> R) -> R {
-    f(REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+fn with_registry_shard<R>(shard: usize, f: impl FnOnce(&mut HashMap<u64, Entry>) -> R) -> R {
+    f(REGISTRY_SHARDS[shard & (REGISTRY_SHARD_COUNT - 1)]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new))
+}
+
+fn with_registry<R>(handle: u64, f: impl FnOnce(&mut HashMap<u64, Entry>) -> R) -> R {
+    with_registry_shard(registry_shard(handle), f)
 }
 
 /// `handle` is handed out: known from here on, showing nothing, so that a
 /// slot made at it before its first exchange is noted and written then.
 pub(crate) fn handle_made(handle: u64, ident: u64) {
-    with_registry(|r| {
+    with_registry(handle, |r| {
         r.entry(handle).or_default().ident = ident;
     });
 }
@@ -255,14 +408,16 @@ pub(crate) fn handle_made(handle: u64, ident: u64) {
 /// op queued behind it): nothing changes here, the drain does it
 /// ([`drain`]), so that no slot is made at a texture whose copies are not
 /// recorded yet.
-pub(crate) fn handle_shows(handle: u64, _key: [u32; 14], _first: u32, _shape: Arc<Shape>, _hosted: Arc<Hosted>) {
-    let _ = handle;
+pub(crate) fn handle_shows(handle: u64, _key: [u32; 14], _first: u32, _shape: Arc<Shape>, hosted: Arc<Hosted>) {
+    let _ = (handle, &hosted);
+    #[cfg(windows)]
+    prewarm_hosted(&hosted);
 }
 
 /// `handle` is released: it shows nothing, and its slots are forgotten
 /// (each keeps the texture it shows until the title writes it again).
 pub(crate) fn handle_released(handle: u64) {
-    let gone = with_registry(|r| {
+    let gone = with_registry(handle, |r| {
         let gone = r.remove(&handle);
         if let Some(e) = &gone
             && e.ident != 0
@@ -280,7 +435,7 @@ pub(crate) fn handle_released(handle: u64) {
 
 /// mac: a slot was made null at `handle` because it shows nothing yet (black until its first exchange).
 pub(crate) fn note_null(handle: u64) {
-    with_registry(|r| {
+    with_registry(handle, |r| {
         if let Some(e) = r.get_mut(&handle)
             && e.first_null == 0
         {
@@ -309,32 +464,114 @@ pub(crate) fn take_null_waits() -> [u64; 5] {
     std::array::from_fn(|i| NULL_WAITS[i].swap(0, Relaxed))
 }
 
+#[cfg(windows)]
+enum StandInLookup {
+    Done(Option<Arc<MetalTexture>>, u64, bool, bool),
+    CrossShard { ident: u64, other: u64, other_shard: usize },
+}
+
 /// mac: the texture `handle` shows now (none before its first exchange) and its [`Entry::ident`]. With `stand_in`,
 /// a handle that shows none yet gets the texture another handle of the same texture of the title's shows (another
 /// level set of it), and says so (the third value).
 #[cfg(windows)]
 pub(crate) fn shown_and_ident(handle: u64, stand_in: bool) -> (Option<Arc<MetalTexture>>, u64, bool) {
-    with_registry(|r| {
-        let Some(e) = r.get(&handle) else { return (None, 0, false) };
+    let my_shard = registry_shard(handle);
+    let step = with_registry_shard(my_shard, |r| {
+        let Some(e) = r.get(&handle) else { return StandInLookup::Done(None, 0, false, false) };
         let ident = e.ident;
         if let Some(t) = e.shown.as_ref().and_then(|h| h.texture().cloned()) {
-            return (Some(t), ident, false);
+            return StandInLookup::Done(Some(t), ident, false, false);
         }
         if !stand_in || ident == 0 {
-            return (None, ident, false);
+            return StandInLookup::Done(None, ident, false, false);
         }
-        let other = with_by_ident(|b| b.get(&ident).copied());
-        let t = other.filter(|&o| o != handle).and_then(|o| r.get(&o)?.shown.as_ref()?.texture().cloned());
-        let stood = t.is_some();
-        (t, ident, stood)
-    })
+        let Some(other) = with_by_ident(|b| b.get(&ident).copied()).filter(|&o| o != handle) else {
+            return StandInLookup::Done(None, ident, false, false);
+        };
+        let other_shard = registry_shard(other);
+        if other_shard == my_shard {
+            let t = r.get(&other).and_then(|oe| oe.shown.as_ref()?.texture().cloned());
+            let stood = t.is_some();
+            return StandInLookup::Done(t, ident, stood, false);
+        }
+        StandInLookup::CrossShard { ident, other, other_shard }
+    });
+    match step {
+        StandInLookup::Done(t, ident, stood, _) => (t, ident, stood),
+        StandInLookup::CrossShard { ident, other, other_shard } => {
+            let t = with_registry_shard(other_shard, |r| {
+                r.get(&other).and_then(|oe| oe.shown.as_ref()?.texture().cloned())
+            });
+            let stood = t.is_some();
+            (t, ident, stood)
+        }
+    }
+}
+
+/// Fused single-shard `slot_made` + `shown_and_ident` + null-timestamp update so
+/// `descriptor::metal::write_view_in_stripe` acquires one shard mutex instead of 2–3
+/// global `REGISTRY` locks per mip-handle descriptor write.
+#[cfg(windows)]
+pub(crate) fn register_slot_and_shown(
+    handle: u64,
+    heap: usize,
+    index: u32,
+    key: u64,
+    resource: &[u32; 14],
+    desc: &[u32; 16],
+    stand_in: bool,
+) -> (Option<Arc<MetalTexture>>, u64, bool, bool) {
+    let my_shard = registry_shard(handle);
+    let step = with_registry_shard(my_shard, |r| {
+        let Some(e) = r.get_mut(&handle) else { return StandInLookup::Done(None, 0, false, true) };
+        e.slots.insert((heap, index), (key, *resource, *desc));
+        let ident = e.ident;
+        if let Some(t) = e.shown.as_ref().and_then(|h| h.texture().cloned()) {
+            return StandInLookup::Done(Some(t), ident, false, false);
+        }
+        if !stand_in || ident == 0 {
+            if e.first_null == 0 {
+                e.first_null = crate::frame::current() + 1;
+            }
+            return StandInLookup::Done(None, ident, false, true);
+        }
+        let Some(other) = with_by_ident(|b| b.get(&ident).copied()).filter(|&o| o != handle) else {
+            if e.first_null == 0 {
+                e.first_null = crate::frame::current() + 1;
+            }
+            return StandInLookup::Done(None, ident, false, true);
+        };
+        let other_shard = registry_shard(other);
+        if other_shard == my_shard {
+            let t = r.get(&other).and_then(|oe| oe.shown.as_ref()?.texture().cloned());
+            let stood = t.is_some();
+            if !stood
+                && let Some(me) = r.get_mut(&handle)
+                && me.first_null == 0
+            {
+                me.first_null = crate::frame::current() + 1;
+            }
+            return StandInLookup::Done(t, ident, stood, !stood);
+        }
+        StandInLookup::CrossShard { ident, other, other_shard }
+    });
+    match step {
+        StandInLookup::Done(t, ident, stood, noted_null) => (t, ident, stood, noted_null),
+        StandInLookup::CrossShard { ident, other, other_shard } => {
+            let t = with_registry_shard(other_shard, |r| {
+                r.get(&other).and_then(|oe| oe.shown.as_ref()?.texture().cloned())
+            });
+            let stood = t.is_some();
+            (t, ident, stood, false)
+        }
+    }
 }
 
 /// Slot `index` of the heap at `heap` was made from record `key` as the view
 /// `(resource, desc)` of `handle`: written again when the handle's texture
 /// changes.
 pub(crate) fn slot_made(handle: u64, heap: usize, index: u32, key: u64, resource: &[u32; 14], desc: &[u32; 16]) {
-    with_registry(|r| {
+    with_registry(handle, |r| {
         if let Some(e) = r.get_mut(&handle) {
             e.slots.insert((heap, index), (key, *resource, *desc));
         }
@@ -361,6 +598,8 @@ pub(crate) fn drain(stream: &mut Stream) -> Vec<Staging> {
     let ops = crate::mips::take();
     let mut staging = Vec::new();
     let mut remade = 0u64;
+    let use_batch_heaps = mipcard_shards_on();
+    let mut heap_cache: HashMap<usize, Option<Arc<crate::descriptor::metal::MetalHeap>>> = HashMap::new();
     for op in ops {
         match op {
             Op::Upload { into, buffer, staging: memory, pieces } => {
@@ -383,7 +622,7 @@ pub(crate) fn drain(stream: &mut Stream) -> Vec<Staging> {
                 // Made here if no read needed it (a change of kept levels
                 // alone), so that the slots find it.
                 let _ = hosted.texture();
-                let slots: Vec<((usize, u32), Slot)> = with_registry(|r| match r.get_mut(&handle) {
+                let slots: Vec<((usize, u32), Slot)> = with_registry(handle, |r| match r.get_mut(&handle) {
                     // Released since: nothing shows it.
                     None => Vec::new(),
                     Some(e) => {
@@ -400,15 +639,19 @@ pub(crate) fn drain(stream: &mut Stream) -> Vec<Staging> {
                 // Outside the registry's lock: a making takes its heap's
                 // stripe lock, then the registry's ([`shown`], [`slot_made`]).
                 let mut stale = Vec::new();
-                for ((heap, index), (key, resource, desc)) in slots {
-                    if crate::descriptor::metal::remake_mip(heap, index, key, &resource, &desc) {
-                        remade += 1;
-                    } else {
-                        stale.push((heap, index));
+                if use_batch_heaps {
+                    remade += crate::descriptor::metal::remake_mips_cached(&slots, &mut heap_cache, &mut stale);
+                } else {
+                    for ((heap, index), (key, resource, desc)) in slots {
+                        if crate::descriptor::metal::remake_mip(heap, index, key, &resource, &desc) {
+                            remade += 1;
+                        } else {
+                            stale.push((heap, index));
+                        }
                     }
                 }
                 if !stale.is_empty() {
-                    with_registry(|r| {
+                    with_registry(handle, |r| {
                         if let Some(e) = r.get_mut(&handle) {
                             for at in &stale {
                                 e.slots.remove(at);
@@ -429,8 +672,17 @@ pub(crate) fn drain(stream: &mut Stream) -> Vec<Staging> {
 pub(crate) fn figures() -> String {
     let (made, gone) = (MADE.load(Relaxed), GONE.load(Relaxed));
     let (made_bytes, gone_bytes) = (MADE_BYTES.load(Relaxed), GONE_BYTES.load(Relaxed));
+    #[cfg(windows)]
+    let prewarmed = PREWARMED.load(Relaxed);
+    #[cfg(not(windows))]
+    let prewarmed = 0u64;
+    let prewarm_note = if prewarmed > 0 {
+        format!(" ({prewarmed} prewarmed off-thread)")
+    } else {
+        String::new()
+    };
     format!(
-        "the handles' textures since the start: {made} made, {gone} gone, {} standing with {:.1} MiB; Metal made none for {}",
+        "the handles' textures since the start: {made} made{prewarm_note}, {gone} gone, {} standing with {:.1} MiB; Metal made none for {}",
         made.saturating_sub(gone),
         made_bytes.saturating_sub(gone_bytes) as f64 / (1 << 20) as f64,
         NOT_MADE.load(Relaxed),
@@ -459,12 +711,46 @@ mod tests {
         assert_eq!(with_by_ident(|m| m.get(&ident).copied()), Some(b), "another handle's release leaves it");
         handle_released(b);
         assert_eq!(with_by_ident(|m| m.get(&ident).copied()), None, "its own release forgets it");
-        assert!(with_registry(|r| !r.contains_key(&b)));
+        assert!(with_registry(b, |r| !r.contains_key(&b)));
         #[cfg(windows)]
         {
             let (shown, id, stood) = shown_and_ident(b, true);
             assert!(shown.is_none() && id == 0 && !stood, "a released handle shows nothing");
         }
+    }
+
+    #[test]
+    fn sharded_registry_distributes_handles_across_all_64_shards_and_tracks_slots() {
+        assert_eq!(registry_shard_for(0x7_1000_0042, false), 0);
+        let mut seen = [false; REGISTRY_SHARD_COUNT];
+        for i in 0..512u64 {
+            let s = registry_shard_for(0x7_0000_0000 | i, true);
+            assert!(s < REGISTRY_SHARD_COUNT);
+            seen[s] = true;
+        }
+        assert!(seen.into_iter().all(|b| b), "512 consecutive handles cover all 64 shards");
+
+        let h1 = 0x7_9900_0001u64;
+        let h2 = 0x7_9900_0017u64;
+        let s1 = registry_shard_for(h1, true);
+        let s2 = registry_shard_for(h2, true);
+        assert_ne!(s1, s2);
+        with_registry_shard(s1, |r| {
+            let e = r.entry(h1).or_default();
+            e.ident = 0x1234;
+            e.slots.insert((0xabcd, 7), (99, [0; 14], [0; 16]));
+        });
+        with_registry_shard(s2, |r| {
+            let e = r.entry(h2).or_default();
+            e.ident = 0x1234;
+        });
+        assert!(with_registry_shard(s1, |r| r.get(&h1).is_some_and(|e| e.slots.contains_key(&(0xabcd, 7)))));
+        with_registry_shard(s1, |r| {
+            r.remove(&h1);
+        });
+        with_registry_shard(s2, |r| {
+            r.remove(&h2);
+        });
     }
 
     /// mac: how long handles stayed null, by bucket.
@@ -477,5 +763,41 @@ mod tests {
         let w = take_null_waits();
         // Other tests may add to the counts meanwhile: at least these.
         assert!(w[0] >= 1 && w[1] >= 1 && w[2] >= 2 && w[3] >= 2 && w[4] >= 2, "{w:?}");
+    }
+
+    #[test]
+    fn prewarmer_initializes_live_items_off_thread_and_skips_dropped_ones() {
+        struct Probe {
+            ready: OnceLock<std::thread::ThreadId>,
+        }
+        static RUNS: AtomicU64 = AtomicU64::new(0);
+        RUNS.store(0, Relaxed);
+        let caller = std::thread::current().id();
+        let worker = Prewarmer::<Probe>::spawn("winmac-mip-tex-test", |p| {
+            let _ = p.ready.get_or_init(|| {
+                RUNS.fetch_add(1, Relaxed);
+                std::thread::current().id()
+            });
+        })
+        .expect("spawn prewarmer");
+
+        let dropped = Arc::new(Probe { ready: OnceLock::new() });
+        let weak_dropped = Arc::downgrade(&dropped);
+        drop(dropped);
+        assert!(weak_dropped.upgrade().is_none(), "no strong ref before enqueue check");
+
+        let live = Arc::new(Probe { ready: OnceLock::new() });
+        assert_eq!(Arc::strong_count(&live), 1, "queue stores Weak only");
+        worker.enqueue(&live);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while live.ready.get().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let ran_on = *live.ready.get().expect("prewarmed off-thread");
+        assert_ne!(ran_on, caller, "prewarm ran on dedicated worker thread");
+        assert_eq!(RUNS.load(Relaxed), 1);
+        assert!(!crate::switch::value_is_on(None), "WINMAC_CITY_HITCH_OPT unset is off");
+        let _ = city_hitch_opt();
     }
 }

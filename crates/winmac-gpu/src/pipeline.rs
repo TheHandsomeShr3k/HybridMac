@@ -80,6 +80,14 @@ pub(crate) struct Shader {
     /// builder's own forms under `WINMAC_BVH_BUILDER=1` ([`builder`]).
     #[cfg(windows)]
     options: Option<winmac_shader::emit::Options>,
+    /// True for the compute programs `WINMAC_M4_EARLY_COMPUTE_OPT` applies to
+    /// (`crate::title_programs::Lists::early`).
+    #[cfg(windows)]
+    pub(crate) early_compute_no_auto: bool,
+    /// The tier (`0`: none) of a compute program `WINMAC_M4_MID_COMPUTE_OPT` or
+    /// `WINMAC_M4_IND_COMPUTE_OPT` applies to (`crate::title_programs::Lists::tiers`).
+    #[cfg(windows)]
+    pub(crate) mid_compute_no_auto: u8,
 }
 
 impl std::fmt::Debug for Shader {
@@ -193,6 +201,10 @@ impl Shader {
     }
 
     fn with_hash(stage: &'static str, bytes: &[u8], digest: blake3::Hash) -> Shader {
+        #[cfg(windows)]
+        let compute_name = (stage == "compute")
+            .then(|| crate::ray_skip::program_name(bytes))
+            .flatten();
         Shader {
             stage,
             hash: digest.to_hex()[..16].to_owned(),
@@ -207,6 +219,14 @@ impl Shader {
             translated: OnceLock::new(),
             #[cfg(windows)]
             options: None,
+            #[cfg(windows)]
+            early_compute_no_auto: compute_name
+                .as_deref()
+                .is_some_and(|name| crate::title_programs::lists().is_early(name)),
+            #[cfg(windows)]
+            mid_compute_no_auto: compute_name
+                .as_deref()
+                .map_or(0, |name| crate::title_programs::lists().tier(name)),
         }
     }
 
@@ -228,10 +248,15 @@ impl Shader {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(crate) mod dxil_pack;
+
 /// A translated shader and the console resources its code reads.
 #[cfg(windows)]
 pub(crate) struct Translated {
+    /// Binding metadata. Obtain bytecode from dxil(), including on repeated PSO builds.
     pub(crate) host: winmac_shader::emit::HostShader,
+    pub(crate) packed: Option<dxil_pack::Slot>,
     pub(crate) used: Vec<winmac_shader::UsedResource>,
     /// Whether its console code reads or writes a buffer with a format
     /// (`buffer_*_format_*`, `tbuffer_*`): the native copy would need the
@@ -240,7 +265,155 @@ pub(crate) struct Translated {
 }
 
 #[cfg(windows)]
+impl Translated {
+    fn backed(mut self) -> Self {
+        if crate::metal::on() {
+            self.packed = dxil_pack::take(&mut self.host.dxil);
+        }
+        self
+    }
+
+    fn dxil(&self) -> &[u8] {
+        self.packed.as_ref().map_or_else(|| self.host.dxil.as_slice(), |p| p.bytes)
+    }
+
+    // Only the replacement path needs a complete, mutable-copy-compatible HostShader.
+    fn complete(&self) -> std::borrow::Cow<'_, winmac_shader::emit::HostShader> {
+        if let Some(slot) = &self.packed {
+            let mut host = self.host.clone();
+            host.dxil = slot.bytes.to_vec();
+            std::borrow::Cow::Owned(host)
+        } else {
+            std::borrow::Cow::Borrowed(&self.host)
+        }
+    }
+}
+
+#[cfg(windows)]
 impl Shader {
+    /// One source of truth for stage, replacement and backend specific options.
+    fn active_translation_options(&self, container: &[u8]) -> Option<winmac_shader::emit::Options> {
+        self.options.or_else(|| {
+            if !crate::metal::on()
+                || !crate::mac_switches::m5_stage(self.stage)
+                || crate::shader_replace::names(&self.hash)
+            {
+                return None;
+            }
+            let base = ray_clean_options(self.stage, container)
+                .unwrap_or_else(crate::shader_cache::runtime_options);
+            m5_exact_options(base).map(|mut opts| {
+                opts.m5_uint_all = crate::mac_switches::m5_uint_all();
+                let mut opts = m5_uint_options(
+                    opts,
+                    self.stage,
+                    crate::mac_switches::m5_unsigned() || opts.m5_uint_all,
+                );
+                opts.m5_float_opt = crate::mac_switches::m5_float_opt();
+                opts.m5_wide_window = crate::mac_switches::m5_wide_window();
+                opts.m5_remat_ro = crate::mac_switches::m5_remat_ro();
+                opts.m5_narrow16 = crate::mac_switches::m5_narrow16();
+                opts.m5_med3 = crate::mac_switches::m5_med3();
+                opts.m5_float_clean = crate::mac_switches::m5_float_clean();
+                opts.m5_skin_unorm8 = crate::mac_switches::m5_skin_unorm8();
+                opts.m5_light_descalar = {
+                    let ld = crate::mac_switches::m5_light_descalar();
+                    if self.stage == "compute" || (self.stage == "pixel" && ld >= 3) {
+                        ld
+                    } else {
+                        0
+                    }
+                };
+                opts.m5_tgsm_spill = if self.stage == "compute" {
+                    crate::mac_switches::m5_tgsm_spill()
+                } else {
+                    0
+                };
+                opts.m5_tgsm_color = if self.stage == "compute" {
+                    crate::mac_switches::m5_tgsm_color()
+                } else {
+                    0
+                };
+                opts.m5_tgsm_dup_fix = if self.stage == "compute" {
+                    crate::mac_switches::m5_tgsm_dup_fix()
+                } else {
+                    false
+                };
+                opts.m5_addr_wide_v2 = crate::mac_switches::m5_addr_wide_v2();
+                opts.m5_lds_opt = crate::mac_switches::m5_lds_opt();
+                opts.m5_lockstep_pp = if self.stage == "compute" {
+                    crate::mac_switches::m5_lockstep_pp()
+                } else {
+                    false
+                };
+                let lbf_mode = if self.stage == "compute" {
+                    crate::mac_switches::m5_lockstep_bar_fuse_mode()
+                } else {
+                    0
+                };
+                opts.m5_lockstep_bar_fuse = lbf_mode == 1;
+                opts.m5_lockstep_bar_fuse_v2 = lbf_mode >= 2
+                    && crate::ray_skip::program_name(container).is_some_and(|name| {
+                        crate::title_programs::lists().fuses_barriers(lbf_mode, &name)
+                    });
+                opts.m5_material_ballot = if self.stage == "compute" {
+                    crate::mac_switches::m5_material_ballot()
+                } else {
+                    false
+                };
+                opts.m5_raw_coalesce_v2 = crate::mac_switches::m5_raw_coalesce_v2();
+                opts.m5_wrlf_opt = crate::mac_switches::m5_wrlf_opt();
+                opts.m5_norm_class_opt = crate::mac_switches::m5_norm_class_opt();
+                opts.m5_opt_gvn = crate::mac_switches::m5_opt_gvn();
+                opts.m5_flush_prod = crate::mac_switches::m5_flush_prod();
+                opts.m5_fc_chain = self.stage == "compute"
+                    && crate::mac_switches::m5_fc_chain()
+                    && crate::title_programs::lists().chains_flushes(&self.hash);
+                opts.m5_abort_no_discard = if self.stage == "pixel" {
+                    crate::mac_switches::m5_abort_no_discard()
+                } else {
+                    false
+                };
+                opts.m5_lockstep_lds = if self.stage == "compute" {
+                    crate::mac_switches::m5_lockstep_lds()
+                } else {
+                    false
+                };
+                opts.m5_coil_low = if self.stage == "compute" {
+                    crate::mac_switches::m5_coil_low()
+                } else {
+                    false
+                };
+                opts.m5_stride_licm = crate::mac_switches::m5_stride_licm();
+                opts.m5_ps_waterfall = if self.stage == "pixel" {
+                    crate::mac_switches::m5_ps_waterfall()
+                } else {
+                    false
+                };
+                opts.m5_waterfall_v2 = crate::mac_switches::m5_waterfall_v2();
+                let coil_all = crate::mac_switches::m5_coil_all();
+                opts.m5_coil_all = if self.stage == "pixel" || self.stage == "mesh" {
+                    if coil_all == 4 { 2 } else { coil_all }
+                } else if coil_all >= 3 && self.stage == "compute" {
+                    coil_all
+                } else {
+                    0
+                };
+                opts.m5_remat_cheap = crate::mac_switches::m5_remat_cheap();
+                opts.m5_lazy_mat_sink = crate::mac_switches::m5_lazy_mat_sink();
+                opts.m5_lazy_mat_sink_v2 = crate::mac_switches::m5_lazy_mat_sink_v2();
+                opts.m5_gather_opt = crate::mac_switches::m5_gather_opt();
+                let raw_or = crate::mac_switches::m5_raw_or();
+                opts.m5_raw_or = if raw_or >= 2 || self.stage == "compute" {
+                    raw_or
+                } else {
+                    0
+                };
+                opts
+            })
+        })
+    }
+
     /// The translation, made on first use (or taken from the cache); a
     /// shader that does not translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
@@ -256,17 +429,28 @@ impl Shader {
                     }
                     let _ = winmac_shader::emit::code_table_loads();
                     let _ = winmac_shader::emit::halves_order_sites();
-                    let done = translate(self.stage, &container, self.options);
+                    let options = self.active_translation_options(&container);
+                    let done = translate(self.stage, &container, options);
                     note_code_table_loads(&self.hash, &done);
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
                     // bytes are still there for the next try.
-                    let keep = link_mesh_outputs() && done.0.as_ref().is_ok_and(|t| {
-                        self.stage == "pixel"
-                            || (self.stage == "mesh"
-                                && winmac_shader::emit::mesh_outputs(&t.host.dxil)
-                                    .is_some_and(|o| o.bytes() > link_mesh_over()))
-                    });
+                    let keep = (crate::mac_switches::rect_direct_vs()
+                        && self.stage == "vertex"
+                        && done.0.is_ok())
+                        || (link_mesh_outputs()
+                            && done.0.as_ref().is_ok_and(|t| {
+                                self.stage == "pixel"
+                                    || (self.stage == "mesh"
+                                        && winmac_shader::emit::mesh_outputs(t.dxil())
+                                            .is_some_and(|o| {
+                                                keep_mesh_container_for_link(
+                                                    &o,
+                                                    link_mesh_over(),
+                                                    mesh_prune_opt(),
+                                                )
+                                            }))
+                            }));
                     if !keep {
                         *container = Vec::new();
                     }
@@ -290,7 +474,7 @@ impl Shader {
                         // D3DMetal makes such a pipeline and marks it a no-op:
                         // its draws are dropped without an error.
                         use winmac_shader::emit::{METAL_MESH_OUTPUT_BYTES, mesh_outputs};
-                        if let Some(o) = mesh_outputs(&t.host.dxil)
+                        if let Some(o) = mesh_outputs(t.dxil())
                             .filter(|o| o.bytes() > METAL_MESH_OUTPUT_BYTES)
                             .filter(|_| crate::shader_cache::under_wine())
                         {
@@ -377,18 +561,23 @@ fn thread_cpu() -> (u64, u64) {
     let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
     let [created, exited, kernel, user] = &mut t;
     // SAFETY: four times of our own thread into our own variables.
-    unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) };
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) };
+    if ok == 0 {
+        return (0, 0);
+    }
     let v = |f: &FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
     (v(user), v(kernel))
 }
 
 /// This thread's processor time since `then` ([`thread_cpu`]): user and
 /// kernel milliseconds. Against the wall time, it tells work from waiting
-/// (for a processor, a lock, the disk).
+/// (for a processor, a lock, the disk). Note: under Wine this has been observed
+/// to reflect process-wide totals on macOS; check return values and use
+/// saturating differences so counters never underflow.
 #[cfg(windows)]
 fn thread_cpu_since(then: (u64, u64)) -> (u64, u64) {
     let now = thread_cpu();
-    ((now.0 - then.0) / 10_000, (now.1 - then.1) / 10_000)
+    (now.0.saturating_sub(then.0) / 10_000, now.1.saturating_sub(then.1) / 10_000)
 }
 
 /// Only the BVH probe variants and the primary gather. In particular the
@@ -424,6 +613,126 @@ fn ray_clean_options(stage: &str, container: &[u8]) -> Option<winmac_shader::emi
     Some(options)
 }
 
+/// The fast path is local to ordinary compute and pixel pipelines. Preserve any
+/// partial cleanup mask selected for a targeted comparison.
+#[cfg(any(windows, test))]
+fn m5_exact_options(
+    mut base: winmac_shader::emit::Options,
+) -> Option<winmac_shader::emit::Options> {
+    use winmac_shader::emit::clean;
+    if base.f16_host || base.thread_counts || !matches!(base.shader_clean, 0 | clean::ALL) {
+        return None;
+    }
+    base.m5_exact = true;
+    base.fast_math = true;
+    base.fast_flush = true;
+    base.shader_clean = clean::M5_EXACT;
+    Some(base)
+}
+
+#[cfg(any(windows, test))]
+fn m5_uint_options(
+    mut opts: winmac_shader::emit::Options,
+    stage: &str,
+    enabled: bool,
+) -> winmac_shader::emit::Options {
+    use winmac_shader::emit::clean;
+    let stage_ok = stage == "compute"
+        || (opts.m5_uint_all && matches!(stage, "pixel" | "mesh" | "vertex"));
+    if enabled && stage_ok && opts.m5_exact && opts.shader_clean == clean::M5_EXACT
+        && opts.f16_rne && opts.norm_split && opts.fast_math && opts.fast_flush
+        && !opts.f16_host && !opts.thread_counts
+    {
+        opts.shader_clean = clean::M5_UINT;
+    }
+    opts
+}
+
+#[test]
+fn m5_uint_only_after_the_complete_compute_opt_in() {
+    use winmac_shader::emit::{Options, clean};
+    let good = m5_exact_options(Options { norm_split: true, f16_rne: true, ..Options::default() }).unwrap();
+    assert_eq!(m5_uint_options(good, "compute", true).shader_clean, clean::M5_UINT);
+    assert_eq!(m5_uint_options(good, "compute", false).shader_clean, clean::M5_EXACT);
+    for stage in ["pixel", "mesh", "vertex", ""] {
+        assert_eq!(m5_uint_options(good, stage, true).shader_clean, clean::M5_EXACT);
+    }
+    for off in [
+        Options { shader_clean: clean::ALL, ..good },
+        Options { m5_exact: false, ..good },
+        Options { norm_split: false, ..good },
+        Options { f16_rne: false, ..good },
+        Options { fast_math: false, ..good },
+        Options { fast_flush: false, ..good },
+        Options { f16_host: true, ..good },
+        Options { thread_counts: true, ..good },
+    ] {
+        assert_eq!(m5_uint_options(off, "compute", true).shader_clean, off.shader_clean);
+    }
+}
+
+#[test]
+fn m5_keeps_special_and_manually_configured_pipelines_unchanged() {
+    use winmac_shader::emit::{Options, clean};
+    let off = Options::default();
+    for stage in ["vertex", "mesh", "geometry", ""] {
+        assert!(!crate::mac_switches::m5_stage(stage));
+    }
+    assert!(!off.m5_exact);
+    for other in [
+        Options {
+            f16_host: true,
+            ..off
+        },
+        Options {
+            thread_counts: true,
+            ..off
+        },
+        Options {
+            shader_clean: clean::DEAD,
+            ..off
+        },
+    ] {
+        assert!(m5_exact_options(other).is_none());
+    }
+    let active = m5_exact_options(Options {
+        f16_rne: true,
+        norm_split: true,
+        ..off
+    })
+    .unwrap();
+    assert!(active.m5_exact && active.fast_math && active.fast_flush);
+    assert!(active.norm_split && active.f16_rne);
+    assert_eq!(active.shader_clean, clean::M5_EXACT);
+}
+
+/// Cache the first supported program, in the same order as emit::prepare_for.
+/// The bools are the translation result and the shader-cache hit, respectively.
+/// This pass does not create Metal render or compute pipeline states.
+#[cfg(windows)]
+pub fn warm_metal_shader(container: &[u8]) -> (bool, bool, &'static str) {
+    use winmac_shader::{Container, FourCC, HwStage};
+    let stage = (|| {
+        let c = Container::parse(container).ok()?;
+        let part = c.part(FourCC::DXIL).or(c.part(FourCC::ACCC))?;
+        winmac_shader::native_programs(part.data).ok()?.into_iter().find_map(|p| match p.stage {
+            HwStage::Vs => Some("vertex"),
+            HwStage::Ms => Some("mesh"),
+            HwStage::Cs => Some("compute"),
+            HwStage::Ps => Some("pixel"),
+            _ => None,
+        })
+    })();
+    let Some(stage) = stage else {
+        let (result, hit) = crate::shader_cache::host_shader(container);
+        return (result.is_ok(), hit, "other");
+    };
+    let shader = Shader::new(stage, container);
+    let options = shader.active_translation_options(container);
+    let (result, hit) = translate(stage, container, options);
+    (result.is_ok(), hit, stage)
+}
+
 /// The translation, and whether it came from the cache.
 #[cfg(windows)]
 fn translate(
@@ -431,10 +740,13 @@ fn translate(
     container: &[u8],
     options: Option<winmac_shader::emit::Options>,
 ) -> (Result<Translated, String>, bool) {
-    let (host, cached) = match options.or_else(|| ray_clean_options(stage, container)) {
+    let options = options.or_else(|| ray_clean_options(stage, container));
+    let done = match options {
         Some(options) => crate::shader_cache::host_shader_with(container, options),
         None => crate::shader_cache::host_shader(container),
     };
+    // mac (`WINMAC_HAIR_ATOMIC64`): one that comes out with locks and needs none, without them.
+    let (host, cached) = crate::hair_atomic::translation(container, options, done);
     (host.and_then(|host| with_resources(container, host)), cached)
 }
 
@@ -469,7 +781,7 @@ fn with_resources(
         );
     }
     let used = program.map(|p| p.used).unwrap_or_default();
-    Ok(Translated { host, used, format })
+    Ok(Translated { host, packed: None, used, format }.backed())
 }
 
 /// mac (`WINMAC_SHADER_REPLACE`): the shader `s` with its
@@ -490,8 +802,8 @@ pub(crate) fn replaced(s: &Arc<Shader>) -> Option<Arc<Shader>> {
         .get_or_insert_with(HashMap::new)
         .entry(key)
         .or_insert_with(|| {
-            let (host, _) = crate::shader_replace::apply(&s.hash, s.stage, &translated.host)?;
-            Some(s.with_translation(Translated { host, used: translated.used.clone(), format: translated.format }))
+            let (host, _) = crate::shader_replace::apply(&s.hash, s.stage, &translated.complete())?;
+            Some(s.with_translation(Translated { host, packed: None, used: translated.used.clone(), format: translated.format }))
         })
         .clone()
 }
@@ -568,6 +880,89 @@ pub(crate) fn link_mesh_over() -> u32 {
     })
 }
 
+#[cfg(any(windows, test))]
+fn mesh_prune_opt_from(value: Option<&str>) -> u8 {
+    match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "depth" | "nops") => 1,
+        Some("2" | "gbuf" | "all") => 2,
+        Some("3" | "shrink") => 3,
+        Some("4" | "shrink12") => 4,
+        _ => 0,
+    }
+}
+
+/// Opt-in Apple10 `metal::mesh` parameter-buffer dead-output pruning (`WINMAC_MESH_PRUNE_OPT`,
+/// off by default = `0` for byte-identical baseline):
+/// - `1` (`1`/`on`/`true`/`depth`/`nops`): prune depth-only (`PS == None`) Mesh PSOs whose
+///   standalone output footprint exceeds `SV_Position`-only (`vertex_bytes > 16 || primitive_bytes > 0`)
+///   via `translate_linked(ms, None)` (`45` unique shaders = `63.35%` of Shadow Atlas / Prepass
+///   meshlets shrunk from `4..6 KiB` to `2 KiB` + dead UV/attribute buffer-load DCE);
+/// - `2` (`2`/`gbuf`/`all`): Mode 1 plus linking/pruning+packing unlinked color `MS+PS` pairs
+///   with standalone `vertex_bytes >= 144` (`>= 18 KiB` `metal::mesh` G-Buffer/Ped/Puddle pairs);
+/// - `3` (`3`/`shrink`): Mode 2 plus linking `< 144 B/vtx` color `MS+PS` pairs whose exact
+///   `OSG1`/`ISG1` `plan_merge` footprint shrinks by `>= 16 B/vtx` (`>= 2,048 B/meshlet` @ 128 vtx —
+///   captures `166` pairs / `94.5%` of Mode-2-skipped draws, `9/12` top Decals + CascadeShadows `-50%`);
+/// - `4` (`4`/`shrink12`): Mode 2 plus linking `< 144 B/vtx` color `MS+PS` pairs shrinking by
+///   `>= 12 B/vtx` (`>= 1,536 B/meshlet` — captures `272` pairs / `99.1%` of skipped draws, adding
+///   skinned alpha-tested CascadeShadows).
+#[cfg(windows)]
+pub(crate) fn mesh_prune_opt() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = mesh_prune_opt_from(std::env::var("WINMAC_MESH_PRUNE_OPT").ok().as_deref());
+        if mode != 0 {
+            tracing::info!(
+                mode,
+                "WINMAC_MESH_PRUNE_OPT: Apple10 mesh parameter-buffer dead-output pruning enabled"
+            );
+        }
+        mode
+    })
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn keep_mesh_container_for_link(
+    o: &winmac_shader::emit::MeshOutputs,
+    over_bytes: u32,
+    prune_mode: u8,
+) -> bool {
+    o.bytes() > over_bytes
+        || (prune_mode >= 1 && (o.vertex_bytes > 16 || o.primitive_bytes > 0))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn should_link_mesh_pair(
+    o: &winmac_shader::emit::MeshOutputs,
+    has_ps: bool,
+    over_bytes: u32,
+    prune_mode: u8,
+    link_vertex_savings: impl FnOnce() -> u32,
+) -> bool {
+    if o.bytes() > over_bytes
+        || (prune_mode >= 1 && !has_ps && (o.vertex_bytes > 16 || o.primitive_bytes > 0))
+        || (prune_mode >= 2 && has_ps && o.vertex_bytes >= 144)
+    {
+        return true;
+    }
+    if prune_mode >= 3 && has_ps && o.vertex_bytes > 16 {
+        let min_savings = if prune_mode >= 4 { 12 } else { 16 };
+        return link_vertex_savings() >= min_savings;
+    }
+    false
+}
+
+#[cfg(windows)]
+pub(crate) fn mesh_pair_vertex_savings(ms: &Shader, ps: Option<&Shader>) -> u32 {
+    let (Some(ms_t), Some(ps_t)) = (ms.translated(), ps.and_then(Shader::translated)) else {
+        return 0;
+    };
+    winmac_shader::emit::mesh_link_vertex_savings(
+        ms_t.dxil(),
+        ps_t.dxil(),
+        merge_mesh_rows(),
+    )
+}
+
 /// Whether a mesh pipeline whose outputs are still over Metal's 32 KiB after
 /// linking is refused rather than made. On by default under Wine: on
 /// D3DMetal (3.0 and 4.0 beta 3) such a pipeline hangs the queue for good,
@@ -605,9 +1000,345 @@ impl Shader {
             spilled: OnceLock::new(),
             translated: cell,
             options: self.options,
+            early_compute_no_auto: self.early_compute_no_auto,
+            mid_compute_no_auto: self.mid_compute_no_auto,
         })
     }
 }
+
+/// Resolves per-stage M5 options for `translate_linked` (`WINMAC_M5_LINKED=1`).
+/// When `linked_m5` is false, preserves the exact baseline (`base` unchanged).
+/// When true, applies each stage's M5 opt-in independently while respecting
+/// shader replacements and explicit per-shader options.
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn linked_stage_options(
+    base: winmac_shader::emit::Options,
+    stage: &str,
+    linked_m5: bool,
+    stage_m5: bool,
+    replaced: bool,
+    m5_uint_all: bool,
+    m5_unsigned: bool,
+    m5_float_opt: u8,
+    m5_wide_window: u8,
+    m5_remat_ro: u8,
+    m5_narrow16: u8,
+    m5_med3: bool,
+    m5_float_clean: u8,
+    m5_light_descalar: u8,
+    m5_addr_wide_v2: bool,
+    m5_lds_opt: bool,
+    m5_stride_licm: bool,
+    m5_ps_waterfall: bool,
+    m5_lazy_mat_sink: bool,
+    m5_gather_opt: u8,
+) -> winmac_shader::emit::Options {
+    if !linked_m5 || !stage_m5 || replaced {
+        return base;
+    }
+    m5_exact_options(base).map_or(base, |mut opts| {
+        opts.m5_uint_all = m5_uint_all;
+        let mut opts = m5_uint_options(opts, stage, m5_unsigned || opts.m5_uint_all);
+        opts.m5_float_opt = m5_float_opt;
+        opts.m5_wide_window = m5_wide_window;
+        opts.m5_remat_ro = m5_remat_ro;
+        opts.m5_narrow16 = m5_narrow16;
+        opts.m5_med3 = m5_med3;
+        opts.m5_float_clean = m5_float_clean;
+        opts.m5_light_descalar = if stage == "pixel" && m5_light_descalar >= 3 {
+            m5_light_descalar
+        } else {
+            0
+        };
+        opts.m5_addr_wide_v2 = m5_addr_wide_v2;
+        opts.m5_lds_opt = m5_lds_opt;
+        opts.m5_stride_licm = m5_stride_licm;
+        opts.m5_ps_waterfall = stage == "pixel" && m5_ps_waterfall;
+        opts.m5_lazy_mat_sink = m5_lazy_mat_sink;
+        opts.m5_gather_opt = m5_gather_opt;
+        opts
+    })
+}
+
+#[cfg(test)]
+mod linked_m5_options_tests {
+    use super::*;
+
+    #[test]
+    fn linked_stage_options_preserves_baseline_when_off_and_applies_stage_knobs_when_on() {
+        use winmac_shader::emit::{Options, clean};
+        let base = Options { norm_split: true, f16_rne: true, ..Options::default() };
+        let off = linked_stage_options(
+            base, "pixel", false, true, false, true, true, 4, 8, 4, 4, true, 4, 3, true, true, true, true, true, 2,
+        );
+        assert_eq!(off.shader_clean, 0);
+        assert!(!off.m5_exact && !off.m5_ps_waterfall && !off.m5_lazy_mat_sink && off.m5_gather_opt == 0 && off.m5_light_descalar == 0);
+
+        let ps_on = linked_stage_options(
+            base, "pixel", true, true, false, true, true, 4, 8, 4, 4, true, 4, 3, true, true, true, true, true, 2,
+        );
+        assert!(ps_on.m5_exact && ps_on.fast_math && ps_on.fast_flush);
+        assert_eq!(ps_on.shader_clean, clean::M5_UINT);
+        assert!(ps_on.m5_uint_all && ps_on.m5_stride_licm && ps_on.m5_ps_waterfall && ps_on.m5_lazy_mat_sink);
+        assert_eq!(ps_on.m5_gather_opt, 2);
+        assert_eq!(ps_on.m5_light_descalar, 3);
+        assert_eq!(ps_on.m5_float_clean, 4);
+
+        let ps_exact_only = linked_stage_options(
+            base, "pixel", true, true, false, false, true, 4, 8, 4, 4, true, 4, 3, true, true, true, true, true, 1,
+        );
+        assert_eq!(ps_exact_only.shader_clean, clean::M5_EXACT);
+
+        let ms_on = linked_stage_options(
+            base, "mesh", true, true, false, true, true, 4, 8, 4, 4, true, 4, 3, true, true, true, true, true, 2,
+        );
+        assert!(ms_on.m5_exact && ms_on.m5_stride_licm && ms_on.m5_addr_wide_v2 && ms_on.m5_lds_opt && ms_on.m5_lazy_mat_sink);
+        assert_eq!(ms_on.m5_gather_opt, 2);
+        assert_eq!(ms_on.shader_clean, clean::M5_UINT);
+        assert!(!ms_on.m5_ps_waterfall, "ps_waterfall must stay off for mesh stage");
+        assert_eq!(ms_on.m5_light_descalar, 0, "light_descalar must stay off for mesh stage");
+
+        let repl = linked_stage_options(
+            base, "pixel", true, true, true, true, true, 4, 8, 4, 4, true, 4, 3, true, true, true, true, true, 2,
+        );
+        assert!(!repl.m5_exact && repl.shader_clean == 0);
+    }
+}
+
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn apply_linked_m5_post_opts(
+    mut mo: winmac_shader::emit::Options,
+    mut po: winmac_shader::emit::Options,
+    linked_m5: bool,
+    skin_unorm8: bool,
+    lazy_mat_sink_v2: bool,
+    raw_or: u8,
+    waterfall_v2: bool,
+    coil_all: u8,
+    remat_cheap: bool,
+) -> (winmac_shader::emit::Options, winmac_shader::emit::Options) {
+    if linked_m5 {
+        if skin_unorm8 {
+            if mo.m5_exact {
+                mo.m5_skin_unorm8 = true;
+            }
+            if po.m5_exact {
+                po.m5_skin_unorm8 = true;
+            }
+        }
+        if lazy_mat_sink_v2 {
+            if mo.m5_exact {
+                mo.m5_lazy_mat_sink_v2 = true;
+            }
+            if po.m5_exact {
+                po.m5_lazy_mat_sink_v2 = true;
+            }
+        }
+        if raw_or >= 2 {
+            if mo.m5_exact {
+                mo.m5_raw_or = raw_or;
+            }
+            if po.m5_exact {
+                po.m5_raw_or = raw_or;
+            }
+        }
+        if waterfall_v2 {
+            if mo.m5_exact {
+                mo.m5_waterfall_v2 = true;
+            }
+            if po.m5_exact {
+                po.m5_waterfall_v2 = true;
+            }
+        }
+        if coil_all != 0 {
+            // `coil_all == 4` (`lowcs`) clamps PS/MS to proven mode `2` (zero cache churn on MS/PS).
+            let ps_ms_coil = if coil_all == 4 { 2 } else { coil_all };
+            if mo.m5_exact {
+                mo.m5_coil_all = ps_ms_coil;
+            }
+            if po.m5_exact {
+                po.m5_coil_all = ps_ms_coil;
+            }
+        }
+        if remat_cheap {
+            if mo.m5_exact {
+                mo.m5_remat_cheap = true;
+            }
+            if po.m5_exact {
+                po.m5_remat_cheap = true;
+            }
+        }
+    }
+    (mo, po)
+}
+
+#[cfg(test)]
+mod linked_m5_lazy_mat_sink_v2_tests {
+    use super::apply_linked_m5_post_opts;
+    use winmac_shader::emit::Options;
+
+    #[test]
+    fn propagates_lazy_mat_sink_v2_only_when_linked_m5_and_m5_exact() {
+        let exact = Options { m5_exact: true, ..Options::default() };
+        let plain = Options::default();
+
+        let (mo, po) = apply_linked_m5_post_opts(exact, plain, true, true, true, 2, true, 2, true);
+        assert!(
+            mo.m5_skin_unorm8
+                && mo.m5_lazy_mat_sink_v2
+                && mo.m5_raw_or == 2
+                && mo.m5_waterfall_v2
+                && mo.m5_coil_all == 2
+                && mo.m5_remat_cheap
+        );
+        assert!(
+            !po.m5_skin_unorm8
+                && !po.m5_lazy_mat_sink_v2
+                && po.m5_raw_or == 0
+                && !po.m5_waterfall_v2
+                && po.m5_coil_all == 0
+                && !po.m5_remat_cheap
+        );
+
+        let (mo_c, po_c) =
+            apply_linked_m5_post_opts(exact, exact, true, false, false, 1, false, 0, false);
+        assert_eq!(mo_c.m5_raw_or, 0, "m5_raw_or=1 is compute-only and must not enter linked MS/PS cache key");
+        assert_eq!(po_c.m5_raw_or, 0);
+        assert!(!mo_c.m5_waterfall_v2 && !po_c.m5_waterfall_v2);
+        assert_eq!(mo_c.m5_coil_all, 0);
+        assert_eq!(po_c.m5_coil_all, 0);
+        assert!(!mo_c.m5_remat_cheap && !po_c.m5_remat_cheap);
+
+        let (mo_off, po_off) =
+            apply_linked_m5_post_opts(exact, exact, false, true, true, 2, true, 1, true);
+        assert!(!mo_off.m5_lazy_mat_sink_v2 && !po_off.m5_lazy_mat_sink_v2);
+        assert!(!mo_off.m5_waterfall_v2 && !po_off.m5_waterfall_v2);
+        assert_eq!(mo_off.m5_raw_or, 0);
+        assert_eq!(po_off.m5_raw_or, 0);
+        assert_eq!(mo_off.m5_coil_all, 0);
+        assert_eq!(po_off.m5_coil_all, 0);
+        assert!(!mo_off.m5_remat_cheap && !po_off.m5_remat_cheap);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn apply_linked_m5_w7_opts(
+    mut mo: winmac_shader::emit::Options,
+    mut po: winmac_shader::emit::Options,
+    linked_m5: bool,
+    raw_coalesce_v2: bool,
+    wrlf_opt: u8,
+) -> (winmac_shader::emit::Options, winmac_shader::emit::Options) {
+    if linked_m5 {
+        if raw_coalesce_v2 {
+            if mo.m5_exact {
+                mo.m5_raw_coalesce_v2 = true;
+            }
+            if po.m5_exact {
+                po.m5_raw_coalesce_v2 = true;
+            }
+        }
+        if wrlf_opt != 0 {
+            if mo.m5_exact {
+                mo.m5_wrlf_opt = wrlf_opt;
+            }
+            if po.m5_exact {
+                po.m5_wrlf_opt = wrlf_opt;
+            }
+        }
+    }
+    (mo, po)
+}
+
+#[cfg(any(windows, test))]
+fn apply_linked_m5_norm_class_opt(
+    mut mo: winmac_shader::emit::Options,
+    mut po: winmac_shader::emit::Options,
+    linked_m5: bool,
+    norm_class_opt: bool,
+) -> (winmac_shader::emit::Options, winmac_shader::emit::Options) {
+    if linked_m5 && norm_class_opt {
+        if mo.m5_exact {
+            mo.m5_norm_class_opt = true;
+        }
+        if po.m5_exact {
+            po.m5_norm_class_opt = true;
+        }
+    }
+    (mo, po)
+}
+
+#[cfg(any(windows, test))]
+fn apply_linked_m5_v13_opts(
+    mut mo: winmac_shader::emit::Options,
+    mut po: winmac_shader::emit::Options,
+    linked_m5: bool,
+    opt_gvn: bool,
+    flush_prod: bool,
+) -> (winmac_shader::emit::Options, winmac_shader::emit::Options) {
+    if linked_m5 {
+        if opt_gvn {
+            if mo.m5_exact {
+                mo.m5_opt_gvn = true;
+            }
+            if po.m5_exact {
+                po.m5_opt_gvn = true;
+            }
+        }
+        if flush_prod {
+            if mo.m5_exact {
+                mo.m5_flush_prod = true;
+            }
+            if po.m5_exact {
+                po.m5_flush_prod = true;
+            }
+        }
+    }
+    (mo, po)
+}
+
+#[cfg(test)]
+mod linked_m5_w7_opts_tests {
+    use super::apply_linked_m5_w7_opts;
+    use winmac_shader::emit::Options;
+
+    #[test]
+    fn propagates_w7_opts_only_when_linked_m5_and_m5_exact() {
+        let exact = Options { m5_exact: true, ..Options::default() };
+        let plain = Options::default();
+        let (mo, po) = apply_linked_m5_w7_opts(exact, plain, true, true, 2);
+        assert!(mo.m5_raw_coalesce_v2 && mo.m5_wrlf_opt == 2);
+        assert!(!po.m5_raw_coalesce_v2 && po.m5_wrlf_opt == 0);
+
+        let (mo_off, po_off) = apply_linked_m5_w7_opts(exact, exact, false, true, 2);
+        assert!(!mo_off.m5_raw_coalesce_v2 && mo_off.m5_wrlf_opt == 0);
+        assert!(!po_off.m5_raw_coalesce_v2 && po_off.m5_wrlf_opt == 0);
+
+        // Wave 8 `coil_all=4` clamps linked MS/PS cleanly to `2` (zero MS/PS cache churn!).
+        let (mo4, po4) = super::apply_linked_m5_post_opts(exact, exact, true, false, false, 0, false, 4, false);
+        assert_eq!(mo4.m5_coil_all, 2);
+        assert_eq!(po4.m5_coil_all, 2);
+
+        let (mo_nc, po_nc) = super::apply_linked_m5_norm_class_opt(exact, plain, true, true);
+        assert!(mo_nc.m5_norm_class_opt && !po_nc.m5_norm_class_opt);
+
+        let (mo_nc_off, po_nc_off) = super::apply_linked_m5_norm_class_opt(exact, exact, false, true);
+        assert!(!mo_nc_off.m5_norm_class_opt && !po_nc_off.m5_norm_class_opt);
+        let (mo_v13, po_v13) = super::apply_linked_m5_v13_opts(exact, plain, true, true, true);
+        assert!(mo_v13.m5_opt_gvn && mo_v13.m5_flush_prod);
+        assert!(!po_v13.m5_opt_gvn && !po_v13.m5_flush_prod);
+        let (mo_v13_off, po_v13_off) =
+            super::apply_linked_m5_v13_opts(exact, exact, false, true, true);
+        assert!(!mo_v13_off.m5_opt_gvn && !mo_v13_off.m5_flush_prod);
+        assert!(!po_v13_off.m5_opt_gvn && !po_v13_off.m5_flush_prod);
+    }
+}
+
+/// Telemetry counter for `WINMAC_M5_LINKED=1` linked `MS+PS` pairs translated with M5 options.
+#[cfg(windows)]
+static LINKED_M5_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Re-translates a mesh shader together with its paired pixel shader (if any)
 /// so arbitrary mesh outputs unread by the pixel shader are pruned under
@@ -629,18 +1360,116 @@ pub(crate) fn translate_linked(
             .as_ref()
             .map(|pair| (pair.mesh.clone(), pair.pixel.clone()));
     }
-    let options = crate::shader_cache::runtime_options();
-    let (translated, from_cache) = crate::shader_cache::host_linked(
+    let base = crate::shader_cache::runtime_options();
+    let linked_m5 = crate::metal::on() && crate::mac_switches::m5_linked();
+    let resolve_stage = |shader: &Shader| -> winmac_shader::emit::Options {
+        if !linked_m5 {
+            return base;
+        }
+        shader.options.unwrap_or_else(|| {
+            linked_stage_options(
+                base,
+                shader.stage,
+                linked_m5,
+                crate::mac_switches::m5_stage(shader.stage),
+                crate::shader_replace::names(&shader.hash),
+                crate::mac_switches::m5_uint_all(),
+                crate::mac_switches::m5_unsigned(),
+                crate::mac_switches::m5_float_opt(),
+                crate::mac_switches::m5_wide_window(),
+                crate::mac_switches::m5_remat_ro(),
+                crate::mac_switches::m5_narrow16(),
+                crate::mac_switches::m5_med3(),
+                crate::mac_switches::m5_float_clean(),
+                crate::mac_switches::m5_light_descalar(),
+                crate::mac_switches::m5_addr_wide_v2(),
+                crate::mac_switches::m5_lds_opt(),
+                crate::mac_switches::m5_stride_licm(),
+                crate::mac_switches::m5_ps_waterfall(),
+                crate::mac_switches::m5_lazy_mat_sink(),
+                crate::mac_switches::m5_gather_opt(),
+            )
+        })
+    };
+    let mesh_options = resolve_stage(ms);
+    let pixel_options = match ps {
+        Some(p) => resolve_stage(p),
+        None => mesh_options,
+    };
+    let (mesh_options, pixel_options) = apply_linked_m5_post_opts(
+        mesh_options,
+        pixel_options,
+        linked_m5,
+        crate::mac_switches::m5_skin_unorm8(),
+        crate::mac_switches::m5_lazy_mat_sink_v2(),
+        crate::mac_switches::m5_raw_or(),
+        crate::mac_switches::m5_waterfall_v2(),
+        crate::mac_switches::m5_coil_all(),
+        crate::mac_switches::m5_remat_cheap(),
+    );
+    let (mesh_options, pixel_options) = apply_linked_m5_w7_opts(
+        mesh_options,
+        pixel_options,
+        linked_m5,
+        crate::mac_switches::m5_raw_coalesce_v2(),
+        crate::mac_switches::m5_wrlf_opt(),
+    );
+    let (mesh_options, pixel_options) = apply_linked_m5_norm_class_opt(
+        mesh_options,
+        pixel_options,
+        linked_m5,
+        crate::mac_switches::m5_norm_class_opt(),
+    );
+    let (mesh_options, pixel_options) = apply_linked_m5_v13_opts(
+        mesh_options,
+        pixel_options,
+        linked_m5,
+        crate::mac_switches::m5_opt_gvn(),
+        crate::mac_switches::m5_flush_prod(),
+    );
+    // mac (`WINMAC_HAIR_ATOMIC64`): a pixel program that needs no locks alone needs none beside its mesh program.
+    let own_atomics = crate::hair_atomic::on()
+        && ps.is_some_and(|p| p.translated().is_some() && crate::hair_atomic::is_own(&p.full_hash));
+    let pixel_options = if own_atomics { crate::hair_atomic::own_options(pixel_options) } else { pixel_options };
+    let (translated, from_cache) = crate::shader_cache::host_linked_with(
         &ms.full_hash,
         ps.map(|p| &p.full_hash),
-        options,
+        mesh_options,
+        if ps.is_some() && pixel_options.m5_exact && crate::mac_switches::m5_abort_no_discard() {
+            winmac_shader::emit::Options {
+                m5_abort_no_discard: true,
+                ..pixel_options
+            }
+        } else {
+            pixel_options
+        },
         merge_mesh_rows(),
         || {
-            let mesh_bytes = ms.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let pixel_bytes = ps.map(|p| p.container.lock().unwrap_or_else(|e| e.into_inner()).clone());
-            (mesh_bytes, pixel_bytes)
+            let load_stage = |s: &Shader| {
+                let bytes = s.container.lock().unwrap_or_else(|e| e.into_inner());
+                if !bytes.is_empty() {
+                    bytes.clone()
+                } else if let (Some(full), Some(dir)) = (s.spilled.get(), SPILL_DIR.get()) {
+                    crate::read_file(&spill_path(dir, full)).unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            };
+            (load_stage(ms), ps.map(load_stage))
         },
     );
+    if linked_m5 && translated.is_ok() && (mesh_options.m5_exact || pixel_options.m5_exact) {
+        let n = LINKED_M5_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n == 1 || n == 64 || n == 128 || n == 240 || n % 256 == 0 {
+            tracing::info!(
+                linked_m5_pairs = n,
+                mesh_m5 = mesh_options.m5_exact,
+                pixel_m5 = pixel_options.m5_exact,
+                from_cache,
+                "WINMAC_M5_LINKED: linked mesh/pixel pairs translated with M5 compiler stack"
+            );
+        }
+    }
     let result = match translated {
         Ok((ms_host, ps_host)) => {
             let outputs = winmac_shader::emit::mesh_outputs(&ms_host.dxil);
@@ -652,15 +1481,18 @@ pub(crate) fn translate_linked(
             let ms_format = ms.translated()?.format;
             let mesh = ms.with_translation(Translated {
                 host: ms_host,
+                packed: None,
                 used: ms_used,
                 format: ms_format,
-            });
+            }.backed());
             let pixel = match (ps, ps_host) {
-                (Some(p), Some(host)) => Some(p.with_translation(Translated {
-                    host,
+                (Some(p), Some(mut host)) => Some(p.with_translation(Translated {
+                    // The locks' buffer stays among the root arguments (`crate::hair_atomic`).
+                    host: { host.view_marks |= own_atomics; host },
+                    packed: None,
                     used: p.translated()?.used.clone(),
                     format: p.translated()?.format,
-                })),
+                }.backed())),
                 _ => None,
             };
             tracing::info!(
@@ -700,6 +1532,167 @@ pub(crate) fn translate_linked(
         .get_or_insert_with(HashMap::new)
         .insert(key, result);
     out
+}
+
+/// Telemetry counters `[direct_vs_translated, direct_pipelines_made, direct_vs_skipped]`
+/// for `WINMAC_RECT_DIRECT_VS=1`.
+#[cfg(windows)]
+static RECT_DIRECT_STATS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+#[cfg(windows)]
+fn note_rect_direct_skip(vs_hash: &str, reason: &'static str) {
+    let n = RECT_DIRECT_STATS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 16 || n % 64 == 0 {
+        tracing::info!(
+            vs = %vs_hash,
+            reason,
+            direct_vs_skipped = n,
+            "WINMAC_RECT_DIRECT_VS: skipped direct rectangle VS, falling back to geometry shader"
+        );
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn note_rect_direct_pipeline() {
+    let n = RECT_DIRECT_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n == 64 || n == 244 || n % 256 == 0 {
+        tracing::info!(
+            direct_pipelines = n,
+            direct_vs_translated = RECT_DIRECT_STATS[0].load(std::sync::atomic::Ordering::Relaxed),
+            direct_vs_skipped = RECT_DIRECT_STATS[2].load(std::sync::atomic::Ordering::Relaxed),
+            "WINMAC_RECT_DIRECT_VS: direct 1-stage VS+PS rectangle pipelines active"
+        );
+    }
+}
+
+/// Re-translates a no-VB `RECTANGLE_LIST` vertex shader (`WINMAC_RECT_DIRECT_VS=1`, R14)
+/// into a direct 6-vertex-per-rect `MTLPrimitiveTypeTriangle` vertex shader, bypassing
+/// 2-stage MSC `Object+Mesh` geometry-shader emulation.
+/// Cached by `(vs.full_hash, flat_mask)` so the few vertex shaders of tiled lighting translate
+/// only once each across all their pipelines. Returns `None` if ineligible (falls
+/// back cleanly to `rectangle_gs_strip` / `rectangle_gs`).
+#[cfg(windows)]
+pub(crate) fn translate_rect_direct_vs(
+    vs: &Shader,
+    ps_dxil: Option<&[u8]>,
+) -> Option<Arc<Shader>> {
+    static DIRECT_VS: Mutex<Option<HashMap<([u8; 32], u128), Option<Arc<Shader>>>>> =
+        Mutex::new(None);
+    let Some(flat_mask) = winmac_shader::emit::rect_direct_flat_mask(ps_dxil) else {
+        note_rect_direct_skip(&vs.hash, "ps_flat_mask");
+        return None;
+    };
+    let key = (vs.full_hash, flat_mask);
+    if let Some(hit) = DIRECT_VS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+    {
+        return hit.clone();
+    }
+    let console_vs = {
+        let bytes = vs.container.lock().unwrap_or_else(|e| e.into_inner());
+        if !bytes.is_empty() {
+            bytes.clone()
+        } else if let (Some(full), Some(dir)) = (vs.spilled.get(), SPILL_DIR.get()) {
+            crate::read_file(&spill_path(dir, full)).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    };
+    if console_vs.is_empty() {
+        note_rect_direct_skip(&vs.hash, "empty_console_vs");
+        return None;
+    }
+    let opts = vs.options.unwrap_or_else(|| {
+        let base = ray_clean_options("vertex", &console_vs)
+            .unwrap_or_else(crate::shader_cache::runtime_options);
+        if crate::metal::on()
+            && crate::mac_switches::m5_stage("vertex")
+            && !crate::shader_replace::names(&vs.hash)
+        {
+            m5_exact_options(base).map_or(base, |mut o| {
+                o.m5_uint_all = crate::mac_switches::m5_uint_all();
+                let mut o = m5_uint_options(
+                    o,
+                    "vertex",
+                    crate::mac_switches::m5_unsigned() || o.m5_uint_all,
+                );
+                o.m5_float_opt = crate::mac_switches::m5_float_opt();
+                o.m5_wide_window = crate::mac_switches::m5_wide_window();
+                o.m5_remat_ro = crate::mac_switches::m5_remat_ro();
+                o.m5_narrow16 = crate::mac_switches::m5_narrow16();
+                o.m5_med3 = crate::mac_switches::m5_med3();
+                o.m5_float_clean = crate::mac_switches::m5_float_clean();
+                o.m5_skin_unorm8 = crate::mac_switches::m5_skin_unorm8();
+                o.m5_addr_wide_v2 = crate::mac_switches::m5_addr_wide_v2();
+                o.m5_lds_opt = crate::mac_switches::m5_lds_opt();
+                o.m5_stride_licm = crate::mac_switches::m5_stride_licm();
+                o.m5_lazy_mat_sink = crate::mac_switches::m5_lazy_mat_sink();
+                o.m5_lazy_mat_sink_v2 = crate::mac_switches::m5_lazy_mat_sink_v2();
+                o.m5_gather_opt = crate::mac_switches::m5_gather_opt();
+                let raw_or = crate::mac_switches::m5_raw_or();
+                if raw_or >= 2 {
+                    o.m5_raw_or = raw_or;
+                }
+                o.m5_waterfall_v2 = crate::mac_switches::m5_waterfall_v2();
+                o.m5_remat_cheap = crate::mac_switches::m5_remat_cheap();
+                o.m5_raw_coalesce_v2 = crate::mac_switches::m5_raw_coalesce_v2();
+                o.m5_wrlf_opt = crate::mac_switches::m5_wrlf_opt();
+                o.m5_norm_class_opt = crate::mac_switches::m5_norm_class_opt();
+                o.m5_opt_gvn = crate::mac_switches::m5_opt_gvn();
+                o.m5_flush_prod = crate::mac_switches::m5_flush_prod();
+                o
+            })
+        } else {
+            base
+        }
+    });
+    let result = match winmac_shader::emit::translate_rect_direct_vs_with_reason(
+        &console_vs,
+        ps_dxil,
+        opts,
+    ) {
+        Ok(Ok(host)) => {
+            let orig = vs.translated()?;
+            let direct = vs.with_translation(Translated {
+                host,
+                packed: None,
+                used: orig.used.clone(),
+                format: orig.format,
+            });
+            let n = RECT_DIRECT_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 8 || n % 32 == 0 {
+                tracing::info!(
+                    vs = %vs.hash,
+                    flat_mask = format_args!("{flat_mask:#x}"),
+                    direct_vs_translated = n,
+                    "WINMAC_RECT_DIRECT_VS: translated direct 1-stage rectangle VS"
+                );
+            }
+            Some(direct)
+        }
+        Ok(Err(why)) => {
+            note_rect_direct_skip(&vs.hash, why);
+            None
+        }
+        Err(e) => {
+            tracing::warn!(
+                vs = %vs.hash,
+                error = %e,
+                "WINMAC_RECT_DIRECT_VS: direct rectangle VS translation failed, falling back to geometry shader"
+            );
+            None
+        }
+    };
+    DIRECT_VS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key, result.clone());
+    result
 }
 
 #[repr(C)]
@@ -754,7 +1747,9 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if p.bound.load(std::sync::atomic::Ordering::Relaxed)
+        || p.bound.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
         return;
     }
     let frame = crate::frame::current();
@@ -1363,7 +2358,7 @@ extern "system" fn release(this: This) -> u32 {
 }
 
 /// IUnknown 3, object 4, device child 1, pipeline 3.
-static FUNCTIONS: Table<24> = {
+pub(crate) static FUNCTIONS: Table<24> = {
     let mut f = object::d3d12_object(object::missing_table::<PIPELINE, 24>());
     f[0] = query as *const ();
     f[2] = release as *const ();
@@ -1377,6 +2372,8 @@ mod builder;
 pub(crate) mod host;
 #[cfg(any(windows, test))]
 pub(crate) mod layout;
+#[cfg(windows)]
+pub(crate) mod plan;
 #[cfg(windows)]
 pub(crate) mod metal;
 #[cfg(windows)]
@@ -1416,6 +2413,9 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 #[cfg(windows)]
 pub fn save_pipeline_cache() {
     library::save(true);
+    // The Metal bridge's binary archive writer: this session's late PSOs go to a sidecar file here, since the
+    // process is terminated next (no exit handlers run).
+    crate::metal::bridge::flush_archive_at_exit();
 }
 
 /// The pre-build: a title pipeline made ahead of a run into the pipeline
@@ -1471,6 +2471,26 @@ impl Prebuild {
         format!("{:?}\t{state}", self.shaders)
     }
 
+    /// Native, on-demand cache population. Never submits draw work. The eager
+    /// releases are valid here because the state is not referenced by any list.
+    pub fn make_metal_archive_entry(&self) -> Result<(), String> {
+        if !crate::metal::on() {
+            return Err("native Metal unavailable".to_owned());
+        }
+        let device = crate::metal::metal().ok_or_else(|| "no device".to_owned())?;
+        let mut state = metal::MetalPipeline::new(&self.shaders, self.graphics.as_deref())
+            .ok_or_else(|| "Metal state refused".to_owned())?;
+        let valid = state.handle != 0;
+        // The regular drop implementation retires handles after later game
+        // frames. Translation has no game frames and never requests overlays.
+        for handle in [&mut state.handle, &mut state.depth] {
+            if *handle != 0 {
+                device.release(std::mem::take(handle));
+            }
+        }
+        if valid { Ok(()) } else { Err("empty state".to_owned()) }
+    }
+
     /// Makes the host pipeline, or finds it in the library; why not if it
     /// gets none.
     pub fn make(&self) -> Result<(), String> {
@@ -1498,6 +2518,13 @@ impl Prebuild {
             }),
         }
     }
+}
+
+/// Finishes `WINMAC_WARM_METAL`: `(ok, written, pending)` of the bridge's archive. No writes to the D3D
+/// pipeline library.
+#[cfg(windows)]
+pub fn finish_metal_archive() -> Option<(u64, u64, u64)> {
+    crate::metal::bridge::finish_archive()
 }
 
 /// Host pipelines made, and loaded from the library, since the start.
@@ -1821,6 +2848,126 @@ mod tests {
         put(&mut stream, 0x1e0, 10 | 2 << 32);
         // SAFETY: as above.
         assert_ne!(unsafe { Prebuild::graphics(&stream) }.key(), title.host.key);
+    }
+}
+
+#[cfg(test)]
+mod mesh_prune_opt_tests {
+    use super::{keep_mesh_container_for_link, mesh_prune_opt_from, should_link_mesh_pair};
+    use winmac_shader::emit::MeshOutputs;
+
+    #[test]
+    fn parses_mesh_prune_opt_modes_with_safe_off_default() {
+        assert_eq!(mesh_prune_opt_from(None), 0);
+        assert_eq!(mesh_prune_opt_from(Some("")), 0);
+        assert_eq!(mesh_prune_opt_from(Some("0")), 0);
+        assert_eq!(mesh_prune_opt_from(Some("off")), 0);
+        assert_eq!(mesh_prune_opt_from(Some("1")), 1);
+        assert_eq!(mesh_prune_opt_from(Some(" ON ")), 1);
+        assert_eq!(mesh_prune_opt_from(Some("depth")), 1);
+        assert_eq!(mesh_prune_opt_from(Some("nops")), 1);
+        assert_eq!(mesh_prune_opt_from(Some("2")), 2);
+        assert_eq!(mesh_prune_opt_from(Some(" GBUF ")), 2);
+        assert_eq!(mesh_prune_opt_from(Some("all")), 2);
+        assert_eq!(mesh_prune_opt_from(Some("3")), 3);
+        assert_eq!(mesh_prune_opt_from(Some(" SHRINK ")), 3);
+        assert_eq!(mesh_prune_opt_from(Some("4")), 4);
+        assert_eq!(mesh_prune_opt_from(Some("shrink12")), 4);
+        assert_eq!(mesh_prune_opt_from(Some("5")), 0);
+        assert_eq!(mesh_prune_opt_from(Some("bogus")), 0);
+    }
+
+    #[test]
+    fn selects_depth_only_and_heavy_gbuffer_mesh_pairs_by_mode() {
+        let over = 24_576;
+        let pos_only = MeshOutputs {
+            vertices: 128,
+            primitives: 128,
+            vertex_components: 4,
+            primitive_components: 0,
+            vertex_bytes: 16,
+            primitive_bytes: 0,
+        };
+        let shadow_tex32 = MeshOutputs {
+            vertices: 128,
+            primitives: 128,
+            vertex_components: 6,
+            primitive_components: 0,
+            vertex_bytes: 32,
+            primitive_bytes: 0,
+        };
+        let decal_108 = MeshOutputs {
+            vertices: 128,
+            primitives: 128,
+            vertex_components: 26,
+            primitive_components: 0,
+            vertex_bytes: 108,
+            primitive_bytes: 0,
+        };
+        let gbuf_160 = MeshOutputs {
+            vertices: 128,
+            primitives: 128,
+            vertex_components: 36,
+            primitive_components: 0,
+            vertex_bytes: 160,
+            primitive_bytes: 0,
+        };
+        let over_24k = MeshOutputs {
+            vertices: 128,
+            primitives: 128,
+            vertex_components: 52,
+            primitive_components: 0,
+            vertex_bytes: 216,
+            primitive_bytes: 0,
+        };
+        let never_called = || -> u32 { panic!("link_vertex_savings must not be evaluated") };
+
+        // Mode 0 (default OFF): strictly o.bytes() > 24576 only, never evaluates savings.
+        for has_ps in [false, true] {
+            assert!(!should_link_mesh_pair(&pos_only, has_ps, over, 0, never_called));
+            assert!(!should_link_mesh_pair(&shadow_tex32, has_ps, over, 0, never_called));
+            assert!(!should_link_mesh_pair(&decal_108, has_ps, over, 0, never_called));
+            assert!(!should_link_mesh_pair(&gbuf_160, has_ps, over, 0, never_called));
+            assert!(should_link_mesh_pair(&over_24k, has_ps, over, 0, never_called));
+        }
+        assert!(!keep_mesh_container_for_link(&pos_only, over, 0));
+        assert!(!keep_mesh_container_for_link(&shadow_tex32, over, 0));
+        assert!(keep_mesh_container_for_link(&over_24k, over, 0));
+
+        // Mode 1: prunes non-PositionOnly depth-only (-PS) mesh shaders only.
+        assert!(!should_link_mesh_pair(&pos_only, false, over, 1, never_called));
+        assert!(should_link_mesh_pair(&shadow_tex32, false, over, 1, never_called));
+        assert!(!should_link_mesh_pair(&shadow_tex32, true, over, 1, never_called));
+        assert!(!should_link_mesh_pair(&gbuf_160, true, over, 1, never_called));
+        assert!(should_link_mesh_pair(&over_24k, true, over, 1, never_called));
+        assert!(!keep_mesh_container_for_link(&pos_only, over, 1));
+        assert!(keep_mesh_container_for_link(&shadow_tex32, over, 1));
+
+        // Mode 2: Mode 1 + color MS+PS pairs with vertex_bytes >= 144 (never evaluates savings).
+        assert!(!should_link_mesh_pair(&pos_only, false, over, 2, never_called));
+        assert!(should_link_mesh_pair(&shadow_tex32, false, over, 2, never_called));
+        assert!(!should_link_mesh_pair(&shadow_tex32, true, over, 2, never_called));
+        assert!(!should_link_mesh_pair(&decal_108, true, over, 2, never_called));
+        assert!(should_link_mesh_pair(&gbuf_160, true, over, 2, never_called));
+        assert!(should_link_mesh_pair(&over_24k, true, over, 2, never_called));
+
+        // Mode 3: Mode 2 + <144 B/vtx color MS+PS pairs with exact savings >= 16 B/vtx.
+        assert!(!should_link_mesh_pair(&pos_only, true, over, 3, never_called));
+        assert!(should_link_mesh_pair(&shadow_tex32, false, over, 3, never_called));
+        assert!(should_link_mesh_pair(&gbuf_160, true, over, 3, never_called));
+        assert!(should_link_mesh_pair(&over_24k, true, over, 3, never_called));
+        assert!(!should_link_mesh_pair(&decal_108, true, over, 3, || 0));
+        assert!(!should_link_mesh_pair(&decal_108, true, over, 3, || 12));
+        assert!(should_link_mesh_pair(&decal_108, true, over, 3, || 16));
+        assert!(should_link_mesh_pair(&shadow_tex32, true, over, 3, || 16));
+        assert!(keep_mesh_container_for_link(&decal_108, over, 3));
+
+        // Mode 4: Mode 2 + <144 B/vtx color MS+PS pairs with exact savings >= 12 B/vtx.
+        assert!(!should_link_mesh_pair(&pos_only, true, over, 4, never_called));
+        assert!(!should_link_mesh_pair(&decal_108, true, over, 4, || 8));
+        assert!(should_link_mesh_pair(&decal_108, true, over, 4, || 12));
+        assert!(should_link_mesh_pair(&decal_108, true, over, 4, || 16));
+        assert!(keep_mesh_container_for_link(&decal_108, over, 4));
     }
 }
 

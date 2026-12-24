@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Die Updates mit oertlichen Test-Repos, ohne Netz und ohne echten Bau: neu, nichts Neues, kein Netz, kein Zugang, eigene
+Aenderung, abgebrochener Bau, Fassung ohne Schutz, neuer Shader-Schluessel, Rueckweg, das Original daneben, Zusammenfuehren zur Probe.
+   /usr/bin/python3 -I -B test_update.py [Klasse]"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HIER = Path(__file__).resolve().parent
+sys.path[:0] = [str(HIER), str(HIER.parent), str(HIER.parents[1]/'update')]
+import update                                              # noqa: E402
+from bausteine import bruecke_bauen                        # noqa: E402
+from kern import lauf, original                            # noqa: E402
+from kern.orte import SCHUTZ, Orte                         # noqa: E402
+
+# Spielt tools/einrichten/einrichten.py mit denselben Befehlen und Antworten. "baustoff" im Repo sagt, was beim Bau passiert.
+EINRICHTEN = r'''
+import json, os, shutil, subprocess, sys
+from pathlib import Path
+hier = Path(__file__).resolve().parents[2]
+heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+art, _, schluessel = (hier/'baustoff').read_text().strip().partition(' ')
+pfade = json.loads((heim/'pfade.json').read_text())
+if sys.argv[1] == 'umschalten':
+    pfade['fassung'] = sys.argv[2]
+    (heim/'pfade.json').write_text(json.dumps(pfade))
+    print(json.dumps(dict(v=1, art='done', text='switched', shaders_again=False)))
+    sys.exit()
+print(json.dumps(dict(v=1, art='progress', text='Building', fertig=1, gesamt=2)), flush=True)
+if art == 'frage':
+    print(json.dumps(dict(v=1, art='question', id='crates', text='May Cargo load 22 MB from crates.io?')), flush=True)
+    if sys.stdin.readline().strip() != 'yes':
+        print(json.dumps(dict(v=1, art='you', text='Nothing was downloaded. This step needs your yes.')))
+        sys.exit(4)
+if art == 'kaputt':
+    print(json.dumps(dict(v=1, art='error', text='The build failed: cargo.')))
+    sys.exit(1)
+commit = subprocess.run(['/usr/bin/git', 'rev-parse', 'HEAD'], cwd=hier, capture_output=True, text=True).stdout.strip()[:12]
+f = heim/'fassungen'/commit
+(f/'bruecke-arm/aarch64-unix').mkdir(parents=True)
+(f/'winmac.exe').write_text('exe')
+shutil.copy(heim/('ohne.so' if art == 'schutzlos' else 'mit.so'), f/'bruecke-arm/aarch64-unix/winmac_metal.so')
+nr = len(list((heim/'fassungen').iterdir()))
+(f/'fassung.json').write_text(json.dumps(dict(commit=commit, gebaut='2026-12-24T10:0%d' % nr, shader_schluessel=schluessel)))
+print(json.dumps(dict(v=1, art='done', id=commit, text='built')))
+'''
+
+
+def git(ort, *worte):
+    return sp.run(['/usr/bin/git', '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false',
+                   '-C', str(ort), *worte], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Basis(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        w = self.w = Path(d.name).resolve()
+        for name in ('fern', 'heim'):
+            (w/name).mkdir()
+        git(w/'fern', 'init', '-q')
+        self.schreiben(w/'fern', {'baustoff': 'gut key1', 'tools/einrichten/einrichten.py': EINRICHTEN}, 'Erster Stand')
+        git(w, 'clone', '-q', str(w/'fern'), str(w/'repo'))
+        self.repo = w/'repo'
+        bruecke_bauen(w/'heim/mit.so', 'arm64')
+        bruecke_bauen(w/'heim/ohne.so', 'arm64', SCHUTZ[:1])
+        (w/'heim/pfade.json').write_text('{"v": 1}')
+        self.orte = Orte.lesen(w/'heim/pfade.json')
+        self.sagt = []
+        # Nur hier duerfen es oertliche Ordner statt github.com sein
+        for name, wert in (('EIGENE_ADRESSE', re.compile('.*')), ('NUR', ('-c', 'protocol.file.allow=always')),
+                           ('BASIS', dict(update.BASIS, upstream=str(w/'original'))), ('melden', lambda art, text, **m: self.sagt.append(dict(m, art=art, text=text)))):
+            alt = getattr(update, name)
+            setattr(update, name, wert)
+            self.addCleanup(setattr, update, name, alt)
+
+    @staticmethod
+    def schreiben(ort, dateien, betreff):
+        for name, text in dateien.items():
+            (ort/name).parent.mkdir(parents=True, exist_ok=True)
+            (ort/name).write_text(text)
+        git(ort, 'add', '-A')
+        git(ort, 'commit', '-q', '-m', betreff)
+
+    def fassung(self):
+        return json.loads((self.w/'heim/pfade.json').read_text()).get('fassung', '')
+
+
+class Eigenes(Basis):
+    def test_nichts_neues_und_dann_neu(self):
+        self.assertEqual(update.nachsehen(self.repo)['state'], 'current')
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Zweiter Stand')
+        self.schreiben(self.w/'fern', {'a': '2'}, 'Boese \x1b[31mFarbe\x07')
+        z = update.nachsehen(self.repo)
+        self.assertEqual((z['state'], z['count']), ('new', 2))
+        self.assertEqual(z['subjects'][1], 'Zweiter Stand')
+        self.assertNotRegex(z['subjects'][0], r'[\x00-\x1f]')
+        self.assertFalse((self.repo/'a').exists())          # nachsehen veraendert nichts
+
+    def test_eigene_aenderung_wird_nicht_ueberschrieben(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        (self.repo/'baustoff').write_text('von Hand')
+        self.assertEqual(update.nachsehen(self.repo)['state'], 'local')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 1)
+        self.assertEqual((self.repo/'baustoff').read_text(), 'von Hand')
+        self.assertFalse((self.w/'heim/fassungen').exists())
+
+    def test_einbauen_und_zurueck(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        erste = self.fassung()
+        self.assertEqual(git(self.repo, 'rev-parse', '--short=12', 'HEAD'), erste)      # der Quelltext ist mitgezogen
+        self.assertEqual(self.sagt[-1]['art'], 'done')
+        self.schreiben(self.w/'fern', {'a': '2'}, 'Neu 2')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        zweite = self.fassung()
+        self.assertNotEqual(erste, zweite)
+        self.assertEqual(update.stand(self.orte, self.repo)['previous'], erste)
+        self.assertEqual(update.zurueck(self.orte, self.repo), 0)
+        self.assertEqual(self.fassung(), erste)
+        self.assertEqual(list((self.w/'heim/updates').glob('*')), [])       # der Bauordner ist wieder weg
+        self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
+
+    def test_abgebrochener_bau_laesst_alles_beim_alten(self):
+        kopf = git(self.repo, 'rev-parse', 'HEAD')
+        self.schreiben(self.w/'fern', {'baustoff': 'kaputt'}, 'Kaputt')
+        with self.assertRaisesRegex(ValueError, 'The build failed'):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), self.fassung()), (kopf, ''))
+        self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
+
+    def test_bruecke_ohne_schutz_wird_nie_benutzt(self):
+        kopf = git(self.repo, 'rev-parse', 'HEAD')
+        self.schreiben(self.w/'fern', {'baustoff': 'schutzlos key1'}, 'Ohne Schutz')
+        with self.assertRaisesRegex(ValueError, 'no hang protection'):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), self.fassung()), (kopf, ''))
+
+    def test_herunterladen_nur_mit_ja(self):
+        self.schreiben(self.w/'fern', {'baustoff': 'frage key1'}, 'Braucht neue Pakete')
+        fragen, alt = [], update.fragen
+        self.addCleanup(setattr, update, 'fragen', alt)
+        update.fragen = lambda kennung, text: fragen.append((kennung, text))      # None: niemand sagt ja
+        with self.assertRaisesRegex(ValueError, 'Nothing was downloaded'):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual((fragen, self.fassung()), ([('crates', 'May Cargo load 22 MB from crates.io?')], ''))
+        update.fragen = lambda kennung, text: True
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertTrue(self.fassung())
+
+    def test_frage_ohne_antwort_heisst_nein(self):
+        for eingabe, ja in (('yes\n', True), ('no\n', False), ('', False)):
+            alt, sys.stdin, update.ALS_JSON = sys.stdin, io.StringIO(eingabe), True
+            try:
+                self.assertEqual(update.fragen('x', 'Laden?'), ja)
+            finally:
+                sys.stdin, update.ALS_JSON = alt, False
+        self.assertFalse(update.fragen('x', 'Laden?'))      # im Terminal ohne jemanden davor
+
+    def test_neuer_shader_schluessel_fragt_vorher(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
+        update.einbauen(self.orte, repo=self.repo)
+        erste = self.fassung()
+        self.schreiben(self.w/'fern', {'baustoff': 'gut key2'}, 'Uebersetzer geaendert')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 4)
+        self.assertEqual(self.sagt[-1]['art'], 'confirm')
+        self.assertIn('have to be prepared again', self.sagt[-1]['text'])
+        self.assertNotIn('minutes', self.sagt[-1]['text'])      # ohne eigene Messung keine Zahl
+        self.assertEqual(self.fassung(), erste)
+        self.assertEqual(update.umschalten(self.orte, self.sagt[-1]['id'], ja=True, repo=self.repo), 0)
+        self.assertNotEqual(self.fassung(), erste)
+
+    def test_nie_neben_dem_spiel(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        with lauf.allein(self.orte), self.assertRaisesRegex(RuntimeError, 'running already'):
+            update.einbauen(self.orte, repo=self.repo)
+
+    def test_kein_netz_und_kein_zugang(self):
+        for text, art in (("fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com", 'offline'),
+                          ("fatal: unable to access 'https://github.com/x/y/': Failed to connect to github.com port 443", 'offline'),
+                          ('ssh: connect to host github.com port 22: Operation timed out', 'offline'),
+                          ('remote: Repository not found.\nfatal: repository not found', 'no-access'),
+                          ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", 'no-access'),
+                          ('git@github.com: Permission denied (publickey).', 'no-access')):
+            self.assertEqual(update.grund(text)[0], art, text)
+        git(self.repo, 'remote', 'set-url', 'origin', str(self.w/'gibtsnicht'))
+        with self.assertRaises(update.Kein) as err:
+            update.nachsehen(self.repo)
+        self.assertEqual(err.exception.art, 'no-access')
+
+    def test_anmeldung_von_gh(self):
+        echt, rufe = update.git, []
+
+        def erst_kein_zugang(*worte, **mehr):
+            if 'fetch' in worte:
+                rufe.append(worte)
+                if len(rufe) == 1:
+                    raise update.Kein('no-access', 'x')
+                worte = worte[worte.index('fetch'):]
+            return echt(*worte, **mehr)
+        helfer = 'credential.https://github.com.helper='
+        with mock.patch.multiple(update, git=erst_kein_zugang, GH='/x/gh'):
+            self.assertEqual(update.nachsehen(self.repo)['state'], 'current')
+        self.assertEqual([r[:4] for r in rufe[1:]], [('-c', helfer, '-c', helfer+'!/x/gh auth git-credential')])
+        del rufe[:]
+        with mock.patch.multiple(update, git=erst_kein_zugang, GH=''), self.assertRaises(update.Kein):
+            update.nachsehen(self.repo)         # ohne gh bleibt es beim klaren Satz
+        self.assertEqual(len(rufe), 1)
+
+    def test_nur_github(self):
+        muster = re.compile(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)')
+        quelle = (HIER.parents[1]/'update/update.py').read_text(encoding='utf-8')
+        self.assertIn('protocol.allow=never', quelle)
+        self.assertEqual(json.loads((HIER.parents[1]/'update/base.json').read_text())['upstream'], 'https://github.com/sahib453/WinMac')
+        update.EIGENE_ADRESSE = re.compile(re.search(r"EIGENE_ADRESSE = re\.compile\(r'(.+)'\)", quelle)[1])
+        for gut in ('https://github.com/a/b', 'https://github.com/a/b.git', 'git@github.com:a/b.git'):
+            self.assertTrue(update.EIGENE_ADRESSE.fullmatch(gut) and muster.match(gut))
+        for falsch in ('https://github.com.evil.org/a/b', 'https://example.org/a/b', 'http://github.com/a/b', '/tmp/x', 'ext::sh -c x'):
+            self.assertIsNone(update.EIGENE_ADRESSE.fullmatch(falsch), falsch)
+
+
+class Fremdes(Basis):
+    """Das Original als oertliches Repo mit zwei Marken."""
+
+    def setUp(self):
+        super().setUp()
+        o_ = self.original = self.w/'original'
+        o_.mkdir()
+        git(o_, 'init', '-q')
+        self.schreiben(o_, {'crates/winmac-shader/src/lib.rs': 'eins\n', 'apps/main.rs': 'a\n\n\n\nb\n', 'shaders/replace/geheim.hlsl': 'x',
+                            'apps/winmac/src/mips.rs': 'nachgeschrieben\n', 'tools/macos/repro-native.sh': '#!/bin/bash\n', 'setup.sh': '#!/bin/zsh\nprint -P "%F{cyan}==>%f building"\n[[ -f kaputt ]] && exit 1\nexit 0\n'},
+                       'v0.1.1')
+        git(o_, 'tag', 'v0.1.1')
+        self.schreiben(o_, {'crates/winmac-shader/src/lib.rs': 'zwei\n', 'apps/main.rs': 'a2\n\n\n\nb\n', 'shaders/replace/geheim.hlsl': 'y',
+                            'apps/winmac/src/mips.rs': 'neu nachgeschrieben\n'}, 'Besserer Uebersetzer')
+        git(o_, 'tag', '-a', 'v0.1.2', '-m', 'v0.1.2')
+        self.schreiben(o_, {'apps/main.rs': 'halbfertig\n'}, 'Versuch')
+        git(o_, 'tag', 'v0.2.0-rc1')
+
+    def test_was_ist_neu(self):
+        z = update.original_stand(self.orte)
+        self.assertEqual((z['newest'], z['base'], z['subjects'], z['installed']), ('v0.1.2', 'v0.1.1', ['Besserer Uebersetzer'], ''))
+        self.assertIn('Based on v0.1.1 with our own changes', z['text'])
+        self.assertEqual(z['commit'], git(self.original, 'rev-parse', 'v0.1.2^{commit}'))
+
+    def test_daneben_installieren(self):
+        self.assertEqual(update.original_einrichten(self.orte), 0, self.sagt)
+        z = original.stand(self.orte)
+        self.assertEqual((z['tag'], z['fertig'], z['commit']), ('v0.1.2', True, git(self.original, 'rev-parse', 'v0.1.2^{commit}')))
+        self.assertIn('building', [x['text'] for x in self.sagt])
+        self.assertEqual(self.fassung(), '')                    # unsere Fassung ist unberuehrt
+        self.assertIn('incomplete', original.fehlt(self.orte))   # ohne Wine und Bruecke wird es nie als startbar angeboten
+
+    def test_setup_scheitert(self):
+        self.schreiben(self.original, {'setup.sh': '#!/bin/zsh\nprint -P "%F{red}error:%f Homebrew is missing."\nexit 1\n'}, 'x')
+        git(self.original, 'tag', 'v0.1.3')
+        with self.assertRaisesRegex(ValueError, 'Homebrew is missing'):
+            update.original_einrichten(self.orte)
+        self.assertFalse(original.stand(self.orte)['fertig'])
+        self.assertIn('not finished', original.fehlt(self.orte))
+
+    def test_zusammenfuehren_zur_probe(self):
+        """Unser Repo beginnt mit dem Original ohne dessen Ersatz-Shader und ohne die Dateien, die das Einrichten holt. Die Probe
+        aendert hier nichts und holt nichts davon herein."""
+        liste = self.w/'original.json'
+        liste.write_text(json.dumps([dict(path='apps/winmac/src/mips.rs', sha256=hashlib.sha256(b'nachgeschrieben\n').hexdigest())]))
+        self.addCleanup(setattr, update, 'VOM_ORIGINAL', update.VOM_ORIGINAL)
+        update.VOM_ORIGINAL = liste
+        unser = self.w/'unser'
+        git(self.w, 'clone', '-q', str(self.original), str(unser))
+        git(unser, 'checkout', '-q', '--orphan', 'neu', 'v0.1.1')
+        git(unser, 'rm', '-rqf', '--cached', 'shaders/replace', 'apps/winmac/src/mips.rs')
+        git(unser, 'commit', '-q', '-m', 'Grundlage')
+        git(unser, 'clean', '-fdq')
+        self.schreiben(unser, {'apps/main.rs': 'a\n\n\n\nb von uns\n'}, 'Unser Umbau')
+        vorher = git(unser, 'rev-parse', 'HEAD'), git(unser, 'for-each-ref')
+        self.assertEqual(update.upstream_pruefen(self.orte, repo=unser), 0, self.sagt)
+        z = self.sagt[-1]
+        self.assertEqual((z['conflicts'], z['key_files'], z['fetched_changed']), ([], ['crates/winmac-shader/src/lib.rs'], ['apps/winmac/src/mips.rs']))
+        self.assertIn('Setup keeps getting the old one: apps/winmac/src/mips.rs', z['text'])
+        drin = git(self.w/'heim/updates/upstream-check.git', 'ls-tree', '-r', '--name-only', 'refs/heads/upstream-v0.1.2')
+        self.assertNotIn('shaders/', drin)
+        self.assertNotIn('mips.rs', drin)
+        self.schreiben(unser, {'apps/main.rs': 'von uns\n\n\n\nb\n'}, 'Gleiche Stelle')
+        self.assertEqual(update.upstream_pruefen(self.orte, repo=unser), 1)
+        self.assertEqual(self.sagt[-1]['conflicts'], ['apps/main.rs'])
+        self.assertEqual(git(unser, 'status', '--porcelain'), '')
+        self.assertEqual(vorher[1].replace(vorher[0], git(unser, 'rev-parse', 'HEAD')), git(unser, 'for-each-ref'))
+
+
+class Aufruf(unittest.TestCase):
+    def test_status_ohne_netz(self):
+        with tempfile.TemporaryDirectory() as d:
+            aus = io.StringIO()
+            with contextlib.redirect_stdout(aus):
+                self.assertEqual(update.main(['--json', '--pfade', d+'/pfade.json', 'status']), 0)
+        z = json.loads(aus.getvalue())
+        self.assertEqual((z['art'], z['base'], z['original']['ready']), ('status', 'v0.1.1', False))
+        self.assertNotIn(os.path.expanduser('~'), aus.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

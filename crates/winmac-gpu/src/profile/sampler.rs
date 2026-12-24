@@ -27,7 +27,6 @@ use windows_sys::Wdk::System::Threading::{
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext, ReadProcessMemory,
-    RtlLookupFunctionEntry,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
@@ -47,7 +46,7 @@ use super::report::EXPOSURE_US;
 use super::report::{
     self, Header, Kind, Mark, Module, Modules, SKIPPED, Sample, ThreadView, Totals,
 };
-use super::walk::{self, Copied, SLACK};
+use super::walk::{self, Copied, SLACK, entry_at};
 use super::{
     Config, EXCEPTIONS, MAX_DEPTH, ON, PLACES, QUIET_ROUNDS, ROUND, STARTS, Started, marked, place,
 };
@@ -298,15 +297,26 @@ pub(super) fn start(config: Config, title: Vec<(String, u64, u64)>) -> Result<()
     // tracking marks its own faults, ahead of it).
     unsafe {
         atexit(at_exit);
+        #[cfg(not(target_arch = "arm64ec"))]
         windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
             1,
             Some(on_exception),
         );
+        #[cfg(target_arch = "arm64ec")]
+        {
+            use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
+            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            unsafe extern "system" {
+                fn winmac_x64_handler_sampler(info: *mut EXCEPTION_POINTERS) -> i32;
+            }
+            AddVectoredExceptionHandler(1, Some(winmac_x64_handler_sampler));
+        }
     }
     Ok(())
 }
 
 /// Marks every exception dispatched to the vectored handlers that reaches it.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_on_exception"))]
 unsafe extern "system" fn on_exception(
     _: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
 ) -> i32 {
@@ -758,8 +768,8 @@ impl Sampler {
             return start;
         }
         let mut image = 0;
-        // SAFETY: a lookup; no thread of ours is stopped now.
-        let entry = unsafe { RtlLookupFunctionEntry(rip, &mut image, null_mut()) };
+        // No thread of ours is stopped now.
+        let entry = entry_at(rip, &mut image);
         let start = if entry.is_null() {
             0
         } else {
@@ -1197,11 +1207,50 @@ fn stubs(calls: &[(&str, &[&str])]) -> Vec<(u64, u64)> {
             // SAFETY: a loaded module and a terminated name.
             if let Some(f) = unsafe { GetProcAddress(module, c.as_ptr()) } {
                 let at = f as usize as u64;
+                #[cfg(target_arch = "arm64ec")]
+                let at = native(module as u64, at).map_or(at, kernel_call);
                 list.push((at, at + STUB));
             }
         }
     }
     list
+}
+
+/// ARM64EC: the export is an x86-64 stub for the title's code, while the call waits in the module's ARM64 code.
+#[cfg(target_arch = "arm64ec")]
+fn native(base: u64, export: u64) -> Option<u64> {
+    redirections(base)?.into_iter().find(|&(stub, _)| base + u64::from(stub) == export).map(|(_, code)| base + u64::from(code))
+}
+
+/// ARM64EC: where the ARM64 function at `f` enters the kernel: at `f` itself, or in the stub it calls (Wine wraps `NtReadFile`).
+#[cfg(target_arch = "arm64ec")]
+fn kernel_call(f: u64) -> u64 {
+    let code = |at: u64, n: usize| -> Option<Vec<u32>> {
+        Some(read(at, 4 * n)?.chunks_exact(4).map(|i| u32::from_le_bytes(i.try_into().expect("4 bytes"))).collect())
+    };
+    // mov x8, #number; mov x9, x30
+    let stub = |at: u64| code(at, 2).is_some_and(|c| c[0] & 0xffe0_001f == 0xd280_0008 && c[1] == 0xaa1e_03e9);
+    if stub(f) {
+        return f;
+    }
+    let mut targets = (f..).step_by(4).zip(code(f, 96).unwrap_or_default()).filter_map(|(at, i)| {
+        // b, bl
+        (i & 0x7c00_0000 == 0x1400_0000).then(|| at.wrapping_add_signed(i64::from((i << 6) as i32 >> 4)))
+    });
+    targets.find(|&at| stub(at)).unwrap_or(f)
+}
+
+/// ARM64EC: the ARM64 code behind each x86-64 stub the image at `base` exports (their offsets in it), as its redirection table
+/// has them (`IMAGE_ARM64EC_METADATA`, which the load configuration points to).
+#[cfg(target_arch = "arm64ec")]
+fn redirections(base: u64) -> Option<Vec<(u32, u32)>> {
+    let word = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().expect("4 bytes"));
+    let at = |rva: u64| read(base + rva, 4).map(|b| u64::from(word(&b)));
+    let config = at(at(0x3c)? + 24 + 112 + 8 * 10)?;
+    let metadata = u64::from_le_bytes(read(base + config + 0xc8, 8)?.try_into().ok()?).checked_sub(base)?;
+    let (table, count) = (at(metadata + 0x10)?, at(metadata + 0x34)?);
+    let entries = read(base + table, 8 * count as usize)?;
+    Some(entries.chunks_exact(8).map(|e| (word(e), word(&e[4..]))).collect())
 }
 
 fn thread_name(handle: HANDLE) -> String {
@@ -1295,6 +1344,13 @@ fn exports(base: u64, size: u64) -> Vec<(u32, String)> {
                 .position(|&c| c == 0)
                 .map_or(dir.len(), |e| name + e);
             out.push((at, String::from_utf8_lossy(&dir[name..end]).into_owned()));
+        }
+        // The title's stub and the ARM64 code behind it go by one name.
+        #[cfg(target_arch = "arm64ec")]
+        {
+            let behind: HashMap<u32, u32> = redirections(base).unwrap_or_default().into_iter().collect();
+            let code: Vec<_> = out.iter().filter_map(|(at, name)| Some((*behind.get(at)?, name.clone()))).collect();
+            out.extend(code);
         }
         // One name an address: `Nt` rather than its `Zw` twin, else the shortest.
         out.sort_unstable_by(|a, b| {
@@ -1414,8 +1470,7 @@ mod tests {
     /// The image range of the function at `f`, by its unwind data.
     fn range_of(f: usize) -> (u64, u64) {
         let mut image = 0;
-        // SAFETY: a lookup of our own code.
-        let entry = unsafe { RtlLookupFunctionEntry(f as u64, &mut image, null_mut()) };
+        let entry = entry_at(f as u64, &mut image);
         assert!(!entry.is_null());
         // SAFETY: the table entry just found.
         let (begin, end) = unsafe { ((*entry).BeginAddress, (*entry).EndAddress) };
@@ -1442,8 +1497,13 @@ mod tests {
         while !stop.load(Relaxed) {
             let mut left = 200_000u64;
             // SAFETY: counts a register down; touches nothing else.
+            #[cfg(target_arch = "x86_64")]
             unsafe {
                 std::arch::asm!("2:", "dec {0}", "jnz 2b", inout(reg) left, options(nomem, nostack))
+            };
+            #[cfg(target_arch = "arm64ec")]
+            unsafe {
+                std::arch::asm!("2:", "subs {0}, {0}, #1", "b.ne 2b", inout(reg) left, options(nomem, nostack))
             };
             n = n.wrapping_add(1 + left);
         }
@@ -2129,10 +2189,17 @@ mod tests {
     fn trap_spot(how: u32) {
         // SAFETY: the handler steps over the trap.
         unsafe {
+            #[cfg(target_arch = "x86_64")]
             if how == 0 {
                 std::arch::asm!("int3");
             } else {
                 std::arch::asm!("ud2");
+            }
+            #[cfg(target_arch = "arm64ec")]
+            if how == 0 {
+                std::arch::asm!("brk #0xf000");
+            } else {
+                std::arch::asm!("udf #0");
             }
         }
     }
@@ -2202,8 +2269,13 @@ mod tests {
                 while !stop.load(Relaxed) {
                     let mut left = loops.max(1);
                     // SAFETY: counts a register down; touches nothing else.
+                    #[cfg(target_arch = "x86_64")]
                     unsafe {
                         std::arch::asm!("2:", "dec {0}", "jnz 2b", inout(reg) left, options(nomem, nostack))
+                    };
+                    #[cfg(target_arch = "arm64ec")]
+                    unsafe {
+                        std::arch::asm!("2:", "subs {0}, {0}, #1", "b.ne 2b", inout(reg) left, options(nomem, nostack))
                     };
                     std::hint::black_box(left);
                     // SAFETY: our pages and traps, handled above.

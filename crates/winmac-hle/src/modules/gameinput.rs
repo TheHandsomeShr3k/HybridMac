@@ -32,6 +32,12 @@ pub(crate) mod controls;
 #[cfg(any(windows, test))]
 #[path = "gameinput_menu.rs"]
 mod menu;
+// macOS port: native DualSense via GameController + CoreHaptics (`WINMAC_DUALSENSE=1`).
+#[path = "gameinput_dualsense.rs"]
+mod dualsense;
+// macOS port: which way host pads take, native or XInput (`WINMAC_CONTROLLER`).
+#[path = "gameinput_controller.rs"]
+mod controller;
 
 /// A `WINMAC_KEYS` key: a letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`,
 /// `Up`, `Down`, `Left`, `Right` (the stand-in pad's table maps them to
@@ -340,6 +346,12 @@ trait Source: Send {
     }
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    /// Four-motor GameInput rumble (`low`, `high`, `left_trigger`, `right_trigger` in `0..=1`).
+    /// Defaults to two-motor XInput conversion so existing sources and test fakes stay unchanged.
+    fn rumble4(&mut self, slot: usize, low: f32, high: f32, _left_trigger: f32, _right_trigger: f32) {
+        let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+        self.rumble(slot, speed(low), speed(high));
+    }
 }
 
 /// The stand-in pad from `keys`: the PC layout's table with `pc`, the old one without.
@@ -467,7 +479,7 @@ fn kind(index: usize) -> u32 {
 }
 
 impl Device {
-    fn new(index: usize, one_pad: bool) -> Device {
+    fn new(index: usize, one_pad: bool, trigger_rumble: bool) -> Device {
         let mut id = [0; 32];
         id[..6].copy_from_slice(b"winmac");
         id[31] = index as u8 + 1;
@@ -476,10 +488,10 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
+            // Low + high frequency (0x3), plus L2/R2 impulse triggers (0xF) when native DualSense is enabled.
             // macOS port: the one pad's too (`WINMAC_ONE_PAD`).
             rumble_motors: if index < PADS || one_pad && index == FALLBACK {
-                0x3
+                if trigger_rumble { 0xF } else { 0x3 }
             } else {
                 0
             },
@@ -612,6 +624,8 @@ struct State {
     /// Smoothed keyboard steering axis (`left_x`) and previous poll timestamp (`WINMAC_STEER_RAMP`).
     steer_x: f32,
     last_steer_us: u64,
+    /// Per-device post-F10 menu release guard.
+    menu_release: dualsense::MenuRelease,
 }
 
 pub struct Hub {
@@ -642,12 +656,20 @@ fn now() -> u64 {
 
 impl Hub {
     fn new(source: Box<dyn Source>, one_pad: bool) -> &'static Hub {
+        Self::new_with_triggers(source, one_pad, false)
+    }
+
+    fn new_with_triggers(
+        source: Box<dyn Source>,
+        one_pad: bool,
+        trigger_rumble: bool,
+    ) -> &'static Hub {
         let hub = Box::into_raw(Box::new(Hub {
             object: Object {
                 vtable: &INPUT,
                 hub: std::ptr::null(),
             },
-            devices: std::array::from_fn(|index| Device::new(index, one_pad)),
+            devices: std::array::from_fn(|index| Device::new(index, one_pad, trigger_rumble)),
             source: Mutex::new(source),
             one_pad,
             state: Mutex::new(State {
@@ -659,6 +681,7 @@ impl Hub {
                 mac: mac::Mac::default(),
                 steer_x: 0.0,
                 last_steer_us: 0,
+                menu_release: dualsense::MenuRelease::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -674,7 +697,7 @@ impl Hub {
 
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
-        let hub = Hub::new(source, mac::one_pad_from_env());
+        let hub = Hub::new_with_triggers(source, mac::one_pad_from_env(), dualsense::enabled());
         hub.state().mac = mac::Mac::from_env();
         hub.poll();
         std::thread::spawn(move || {
@@ -714,12 +737,14 @@ impl Hub {
         };
         // The settings menu's share: while it takes the input
         // The title gets pads at rest and no keys.
-        let (pads, keys, taken) = menu_input(pads, keys);
+        let (mut pads, mut keys, taken) = menu_input(pads, keys);
         let scripted: &[KeyState] = if taken { &[] } else { &scripted };
-        let mouse = if taken { PadState::default() } else { mouse };
-        let events = self
-            .state()
-            .poll(&self.devices, self.one_pad, pads, keys, &script_keys, mouse, scripted);
+        let mut mouse = if taken { PadState::default() } else { mouse };
+        let events = {
+            let mut state = self.state();
+            state.menu_release.filter(taken, &mut pads, &mut keys, &mut mouse);
+            state.poll(&self.devices, self.one_pad, pads, keys, &script_keys, mouse, scripted)
+        };
         self.deliver(events);
     }
 
@@ -1364,13 +1389,12 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !one_pad {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
-    let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The host pads the one pad takes in (asking the host again here would
     // move the pad watchdog's and watch's counts).
     let hosts = if one_pad {
@@ -1381,10 +1405,10 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     let mut source = lock(&device.hub().source);
     if one_pad {
         for slot in (0..PADS).filter(|&slot| hosts[slot]) {
-            source.rumble(slot, speed(low), speed(high));
+            source.rumble4(slot, low, high, left_trigger, right_trigger);
         }
     } else {
-        source.rumble(device.index, speed(low), speed(high));
+        source.rumble4(device.index, low, high, left_trigger, right_trigger);
     }
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
@@ -1536,7 +1560,7 @@ mod host {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
     };
     use windows_sys::Win32::UI::Input::XboxController::{
         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
@@ -1550,6 +1574,8 @@ mod host {
         GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetCursorPos,
     };
 
+    use super::controller::{Choice, Way, choice};
+    use super::dualsense::Route;
     use super::*;
 
     /// Asking XInput about an empty slot is slow; look again this often.
@@ -1822,8 +1848,52 @@ mod host {
         rearm: super::mac::PadRearm,
         /// Virtual-gamepad right stick and triggers from host mouse.
         mouse: MousePad,
+        /// Native macOS DualSense slot-0 router (`WINMAC_DUALSENSE=1`).
+        pub(super) native: super::dualsense::NativePad,
         /// The scripted keys in the last `keys`.
         script: Vec<u8>,
+        /// macOS port: `WINMAC_CONTROLLER=auto`: the way awake, and Wine's pads.
+        auto: super::controller::Auto,
+        pads: super::controller::Pads,
+        /// macOS port: `WINMAC_CONTROLLER`: which polls read the keyboard.
+        key_gate: super::controller::KeyGate,
+    }
+
+    /// macOS port: `WINMAC_HOST_PADS=0` leaves every XInput slot empty, so
+    /// only the keyboard's stand-in pad exists (bench runs: a controller
+    /// waking over Bluetooth took over from the scripted keys and paused
+    /// The title, queue89 29 Nov).
+    fn host_pads() -> bool {
+        static HOST_PADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HOST_PADS.get_or_init(|| std::env::var("WINMAC_HOST_PADS").as_deref() != Ok("0"))
+    }
+
+    /// The tick of the host's last keyboard or mouse input (Wine keeps it; reports of pads do not count).
+    pub(super) fn last_input() -> Option<u32> {
+        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: a structure with its size set.
+        (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+    }
+
+    impl Host {
+        /// `WINMAC_CONTROLLER=auto`, once a poll: the way that is awake.
+        fn choose(&mut self, native: bool) {
+            let now = now();
+            let (listed, changes) = if self.auto.wants_list(native) { self.pads.poll(now) } else { self.pads.last() };
+            let was = self.auto.way();
+            let order = self.auto.step(native, listed, changes, now);
+            if self.auto.way() == Way::XInput && was != Way::XInput {
+                self.empty_until = [None; PADS];
+            }
+            if let Some(order) = order {
+                self.rearm.order(order, now);
+            }
+        }
+
+        /// Whether XInput may be called at all.
+        fn xinput(&self) -> bool {
+            super::controller::xinput_on(choice(), self.auto.way(), host_pads())
+        }
     }
 
     fn key_state(vk: u8) -> KeyState {
@@ -1839,13 +1909,27 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            // macOS port: `WINMAC_HOST_PADS=0` leaves every XInput slot empty, so
-            // only the keyboard's stand-in pad exists (bench runs: a controller
-            // waking over Bluetooth took over from the scripted keys and paused
-            // The title, queue89 29 Nov).
-            static HOST_PADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if !*HOST_PADS.get_or_init(|| std::env::var("WINMAC_HOST_PADS").as_deref() != Ok("0")) {
-                return self.rearm.pad(slot, Some(None), now());
+            if !host_pads() {
+                // macOS port: with a controller chosen, no XInput watchdog either.
+                return if choice() == Choice::Unset { self.rearm.pad(slot, Some(None), now()) } else { None };
+            }
+            // macOS port: native DualSense owns slot 0 (emptying 1..PADS to prevent
+            // Wine XInput double-input) and restores Wine fallback on disconnect.
+            let route = self.native.poll_slot(slot);
+            if choice() == Choice::Auto && slot == 0 {
+                self.choose(matches!(route, Route::Native(_)));
+            }
+            match route {
+                Route::Native(pad) => {
+                    self.empty_until[slot] = None;
+                    return Some(pad);
+                }
+                Route::Empty => return None,
+                Route::Wine => {}
+            }
+            // macOS port: `WINMAC_CONTROLLER`: XInput is not this one's way, or not awake.
+            if !self.xinput() {
+                return None;
             }
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 self.watch.pad(slot, None, now());
@@ -1858,7 +1942,13 @@ mod host {
             }
             let mut state = XINPUT_STATE::default();
             // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
+            let status = unsafe { XInputGetState(slot as u32, &mut state) };
+            // Main XInput's initial HID enumeration has now completed (Wine's
+            // setupapi `devinst_table` is initialized); unblock the pad-rearm
+            // helper thread to load the second XInput module without racing.
+            self.rearm.note_main_ready();
+            if status != 0 {
+                let _ = self.auto.awake(slot, None, None);
                 self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
                 self.watch.pad(slot, None, now());
                 return self.rearm.pad(slot, Some(None), now());
@@ -1867,7 +1957,9 @@ mod host {
             let pad = convert(&state.Gamepad);
             let packet = state.dwPacketNumber;
             self.watch.pad(slot, Some((pad, packet)), now());
-            self.rearm.pad(slot, Some(Some((pad, packet))), now())
+            let shown = self.rearm.pad(slot, Some(Some((pad, packet))), now());
+            // macOS port: after a rest XInput still has the state from before it.
+            self.auto.awake(slot, Some((pad, packet)), shown)
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
@@ -1882,7 +1974,13 @@ mod host {
             // keys pressed at the Mac while a scripted run had the focus walked
             // the man and swung the camera, 7 Dec). As `WINMAC_HOST_PADS=0`.
             static HOST_KEYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if focused && *HOST_KEYS.get_or_init(|| std::env::var("WINMAC_HOST_KEYS").as_deref() != Ok("0")) {
+            let read = focused && *HOST_KEYS.get_or_init(|| std::env::var("WINMAC_HOST_KEYS").as_deref() != Ok("0"));
+            // macOS port: with `WINMAC_CONTROLLER` an idle keyboard costs next to nothing.
+            let gated = choice() != Choice::Unset;
+            if gated && !focused {
+                self.key_gate.unfocused();
+            }
+            if read && (!gated || self.key_gate.reads(last_input(), now())) {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
                 held = (0x08..=0xFE_u8)
@@ -1890,6 +1988,7 @@ mod host {
                     // SAFETY: plain queries.
                     .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                     .collect();
+                self.key_gate.found(!held.is_empty());
             }
             self.refocus.filter(focused, &mut held);
             down.extend(held);
@@ -1917,8 +2016,32 @@ mod host {
             self.mouse.poll()
         }
 
+        fn rumble4(
+            &mut self,
+            slot: usize,
+            low: f32,
+            high: f32,
+            left_trigger: f32,
+            right_trigger: f32,
+        ) {
+            let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+            if super::mac::rumble_dropped() {
+                self.watch.rumble(slot, speed(low), speed(high), now());
+                return;
+            }
+            if self.native.rumble4(slot, low, high, left_trigger, right_trigger) {
+                self.watch.rumble(slot, speed(low), speed(high), now());
+                return;
+            }
+            self.rumble(slot, speed(low), speed(high));
+        }
+
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
             self.watch.rumble(slot, low, high, now());
+            // macOS port: nor where XInput is not to be called (`WINMAC_CONTROLLER`): this call too starts its thread.
+            if !self.xinput() {
+                return;
+            }
             // macOS port: `WINMAC_PAD_RUMBLE=0` drops it; not while
             // `WINMAC_PAD_REARM` re-arms XInput.
             if super::mac::rumble_dropped() || !self.rearm.rumble(slot, low, high, now()) {
@@ -2017,7 +2140,7 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    pub(super) fn focused() -> bool {
         focused_window().is_some()
     }
 
@@ -2846,5 +2969,24 @@ mod tests {
         assert_eq!(scripted.right_trigger, 1.0);
         // Without the PC layout every key is on the old table.
         assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], 3, false).buttons, VIEW);
+    }
+
+    #[test]
+    fn trigger_rumble_advertises_four_motors_and_forwards_all_channels() {
+        struct FourMotorSource(Arc<Mutex<Vec<(usize, [f32; 4])>>>);
+        impl Source for FourMotorSource {
+            fn pad(&mut self, _: usize) -> Option<PadState> { None }
+            fn keys(&mut self) -> Vec<KeyState> { Vec::new() }
+            fn rumble(&mut self, _: usize, _: u16, _: u16) {}
+            fn rumble4(&mut self, slot: usize, low: f32, high: f32, lt: f32, rt: f32) {
+                self.0.lock().unwrap().push((slot, [low, high, lt, rt]));
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let hub = Hub::new_with_triggers(Box::new(FourMotorSource(Arc::clone(&log))), false, true);
+        assert_eq!(hub.devices[0].info.rumble_motors, 0xF);
+        assert_eq!(hub.devices[FALLBACK].info.rumble_motors, 0);
+        set_rumble(&hub.devices[0], &[0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(*log.lock().unwrap(), vec![(0, [0.25, 0.5, 0.75, 1.0])]);
     }
 }

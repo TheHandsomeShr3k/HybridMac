@@ -76,6 +76,18 @@ pub(super) struct Known {
     pub from_int: Set<V>,
     /// Values that are no denormal ([`Mac::fast_flush`]; the module notes).
     pub flushed: Set<V>,
+    /// Values whose sign bit is guaranteed 0 (never `-0.0` or negative),
+    /// tracked under [`Mac::m5_float_basic`].
+    pub nonneg: Set<V>,
+    /// Integer bitcast representations (`as_int`) of values known flushed
+    /// (`Mac::m5_flush_prod_on`).
+    pub int_flushed: Set<V>,
+    /// Integer bitcast representations (`as_int`) of values known non-negative
+    /// (`Mac::m5_flush_prod_on`).
+    pub int_nonneg: Set<V>,
+    /// Integer bitcast representations (`as_int`) of values converted from
+    /// integers (`Mac::m5_flush_prod_on`).
+    pub int_from_int: Set<V>,
 }
 
 impl Lower<'_> {
@@ -97,6 +109,87 @@ impl Lower<'_> {
         if self.x.mac.fast_flush {
             self.known.flushed.insert(f);
         }
+    }
+
+    /// Notes that `f` has sign bit 0 (never `-0.0` or negative).
+    pub(super) fn note_nonneg(&mut self, f: V) {
+        if self.x.mac.m5_float_basic() {
+            self.known.nonneg.insert(f);
+        }
+    }
+
+    /// Whether `f` is known not to be a 32-bit denormal (either flushed,
+    /// from integer, or a non-denormal constant).
+    pub(super) fn is_known_flushed(&self, f: V) -> bool {
+        self.known.flushed.contains(&f)
+            || self.known.from_int.contains(&f)
+            || self
+                .known
+                .consts
+                .get(&f)
+                .is_some_and(|&k| k & EXP != 0 || k & 0x7FFF_FFFF == 0)
+    }
+
+    /// Whether `f` is known to have sign bit 0 (never `-0.0` or negative).
+    pub(super) fn is_known_nonneg(&self, f: V) -> bool {
+        self.known.nonneg.contains(&f) || self.known.consts.get(&f).is_some_and(|&k| k >> 31 == 0)
+    }
+
+    /// Whether integer bit-pattern `x` is known not to represent a binary32
+    /// denormal (`Mac::m5_flush_prod_on`).
+    pub(super) fn is_int_known_flushed(&self, x: V) -> bool {
+        self.known.int_flushed.contains(&x)
+            || self.known.int_from_int.contains(&x)
+            || self.s.m.int_value(x).is_some_and(|k| {
+                let u = k as u32;
+                u & EXP != 0 || u & 0x7FFF_FFFF == 0
+            })
+    }
+
+    /// Whether integer bit-pattern `x` is known to have sign bit 0
+    /// (`Mac::m5_flush_prod_on`).
+    pub(super) fn is_int_known_nonneg(&self, x: V) -> bool {
+        self.known.int_nonneg.contains(&x)
+            || self.s.m.int_value(x).is_some_and(|k| (k as u32) >> 31 == 0)
+    }
+
+    /// Propagates float flushed/nonneg/from_int facts onto `x = bitcast(f -> i32)`
+    /// (`Mac::m5_flush_prod_on`).
+    pub(super) fn note_int_from_float(&mut self, f: V, x: V) {
+        if !self.x.mac.m5_flush_prod_on() {
+            return;
+        }
+        if self.is_known_flushed(f) {
+            self.known.int_flushed.insert(x);
+        }
+        if self.is_known_nonneg(f) {
+            self.known.int_nonneg.insert(x);
+        }
+        if self.known.from_int.contains(&f) {
+            self.known.int_from_int.insert(x);
+        }
+    }
+
+    /// Restores float flushed/nonneg/from_int facts onto `f = bitcast(x -> f32)`
+    /// (`Mac::m5_flush_prod_on`).
+    pub(super) fn note_float_from_int(&mut self, x: V, f: V) {
+        if !self.x.mac.m5_flush_prod_on() {
+            return;
+        }
+        if self.known.int_from_int.contains(&x) {
+            self.note_from_int(f);
+        }
+        if self.known.int_flushed.contains(&x) {
+            self.note_flushed(f);
+        }
+        if self.known.int_nonneg.contains(&x) {
+            self.note_nonneg(f);
+        }
+    }
+
+    /// Whether `v` is a known float constant whose exponent bits are nonzero.
+    pub(super) fn known_nonzero_const(&self, v: V) -> bool {
+        self.known.consts.get(&v).is_some_and(|&k| k & EXP != 0)
     }
 
     /// [`Lower::ftz`] of a value known: itself, or a constant's flush as a
@@ -175,6 +268,42 @@ impl Lower<'_> {
         // The operands keep their order (a NaN's payload is the host's choice).
         for constant_second in [true, false] {
             let (constant, other) = if constant_second { (b, a) } else { (a, b) };
+            if self.x.mac.m5_float_basic()
+                && let Some(k) = self.known.consts.get(&constant).copied()
+                && k & EXP == 0
+            {
+                // max(x, +0.0/+denorm) = select(x >= +2^-126, x, +0.0) (ordered: false on NaN).
+                if max && k >> 31 == 0 {
+                    let c = self.cur;
+                    let normal = self.s.m.f32(f32::MIN_POSITIVE.to_bits());
+                    let pos = self.s.m.cmp(c, pred::OGE, other, normal);
+                    let zero = self.s.m.f32(0);
+                    let r = self.s.m.select(c, pos, other, zero);
+                    self.note_nonneg(r);
+                    return Some(r);
+                }
+                // min(x, -0.0/-denorm) = select(x <= -2^-126, x, -0.0) (ordered: false on NaN).
+                if !max && k >> 31 == 1 {
+                    let c = self.cur;
+                    let neg_normal = self.s.m.f32(0x8080_0000);
+                    let neg = self.s.m.cmp(c, pred::OLE, other, neg_normal);
+                    let nzero = self.s.m.f32(0x8000_0000);
+                    return Some(self.s.m.select(c, neg, other, nzero));
+                }
+            }
+        }
+        if self.x.mac.m5_float_basic()
+            && self.is_known_flushed(a)
+            && self.is_known_flushed(b)
+            && self.is_known_nonneg(a)
+            && self.is_known_nonneg(b)
+        {
+            let r = self.binary(op, a, b);
+            self.note_nonneg(r);
+            return Some(r);
+        }
+        for constant_second in [true, false] {
+            let (constant, other) = if constant_second { (b, a) } else { (a, b) };
             let Some(k) = self.known_bits(constant).filter(|k| k & EXP != 0) else {
                 continue;
             };
@@ -183,6 +312,117 @@ impl Lower<'_> {
             return Some(self.binary(op, x, y));
         }
         None
+    }
+
+    /// Bit-exact M5 lowering of `v_med3_f32(a, b, third)` (`Mac::m5_med3`):
+    /// 1. Where two operands are non-NaN constants `lo <= hi` (with `-0 < +0`),
+    ///    lowers directly to a 2-3 op clamp (skipping `ftz` when bounds exclude
+    ///    denormals, or folding to `lo` when `lo == hi`).
+    /// 2. Otherwise uses 5 plain IEEE `FMin`/`FMax` calls plus a single final
+    ///    zero-sign fixup (sign-majority when `!nan`, any `-0.0` when `nan`),
+    ///    replacing 5 calls to `max_min_flushed`.
+    pub(super) fn med3_m5(&mut self, a: V, b: V, third: V) -> V {
+        let c = self.cur;
+        let is_non_nan_const = |l: &Self, v: V| -> Option<u32> {
+            let k = *l.known.consts.get(&v)?;
+            ((k & 0x7FFF_FFFF) <= EXP).then_some(k)
+        };
+        let flush_const = |k: u32| if k & EXP == 0 { k & 0x8000_0000 } else { k };
+        let ordered_le = |u: u32, v: u32| {
+            let (fu, fv) = (f32::from_bits(u), f32::from_bits(v));
+            if fu != fv {
+                fu < fv
+            } else if (u & 0x7FFF_FFFF) == 0 && (v & 0x7FFF_FFFF) == 0 {
+                (u >> 31) >= (v >> 31)
+            } else {
+                true
+            }
+        };
+
+        // Check all 3 choices for which operand is dynamic `x` and which two are non-NaN constants.
+        let triples = [(a, b, third), (b, a, third), (third, a, b)];
+        for (x, c1, c2) in triples {
+            if let (Some(k1), Some(k2)) = (is_non_nan_const(self, c1), is_non_nan_const(self, c2)) {
+                let (f1, f2) = (flush_const(k1), flush_const(k2));
+                let (lo_b, hi_b) = if ordered_le(f1, f2) { (f1, f2) } else { (f2, f1) };
+                if lo_b == hi_b {
+                    return self.s.m.f32(lo_b);
+                }
+                let lo_pos_norm = (lo_b >> 31) == 0 && (lo_b & EXP) != 0;
+                let lo_neg_norm = (lo_b >> 31) == 1 && (lo_b & EXP) != 0;
+                let hi_pos_norm = (hi_b >> 31) == 0 && (hi_b & EXP) != 0;
+                let hi_neg_norm = (hi_b >> 31) == 1 && (hi_b & EXP) != 0;
+                // Positive or negative interval excluding zero: no `ftz(x)` needed!
+                if lo_pos_norm || hi_neg_norm {
+                    let lo_v = self.s.m.f32(lo_b);
+                    let hi_v = self.s.m.f32(hi_b);
+                    let m = self.binary(35, lo_v, x);
+                    return self.binary(36, m, hi_v);
+                }
+                // Straddles zero with normal bounds (e.g. [-65504.0, +65504.0]):
+                if lo_neg_norm && hi_pos_norm {
+                    let xf = self.ftz(x);
+                    let lo_v = self.s.m.f32(lo_b);
+                    let hi_v = self.s.m.f32(hi_b);
+                    let m = self.binary(35, lo_v, xf);
+                    return self.binary(36, m, hi_v);
+                }
+                // [+0.0, hi] with positive normal/Inf `hi`: 3 ops, handles NaN & -0 & denormals!
+                if lo_b == 0 && hi_pos_norm {
+                    let min_n = self.s.m.f32(f32::MIN_POSITIVE.to_bits());
+                    let pos = self.s.m.cmp(c, pred::OGE, x, min_n);
+                    let zero = self.s.m.f32(0);
+                    let t = self.s.m.select(c, pos, x, zero);
+                    let hi_v = self.s.m.f32(hi_b);
+                    return self.binary(36, t, hi_v);
+                }
+                // [lo, -0.0] with negative normal/Inf `lo`: 3 ops!
+                if lo_neg_norm && hi_b == 0x8000_0000 {
+                    let lo_v = self.s.m.f32(lo_b);
+                    let t = self.binary(35, lo_v, x);
+                    let neg_min_n = self.s.m.f32(0x8080_0000);
+                    let neg = self.s.m.cmp(c, pred::OLE, t, neg_min_n);
+                    let nzero = self.s.m.f32(0x8000_0000);
+                    return self.s.m.select(c, neg, t, nzero);
+                }
+                break;
+            }
+        }
+
+        // General 3-operand M5 median: 5 plain FMin/FMax + single zero-sign fixup.
+        let (a, b, third) = (self.ftz(a), self.ftz(b), self.ftz(third));
+        let lo = self.binary(36, a, b);
+        let hi = self.binary(35, a, b);
+        let t = self.binary(36, hi, third);
+        let med = self.binary(35, lo, t);
+        let least = self.binary(36, lo, third);
+        let ab = self.s.m.cmp(c, pred::UNO, a, b);
+        let nan3 = self.s.m.cmp(c, pred::UNO, third, third);
+        let nan = self.s.m.bin(c, Bin::Or, ab, nan3);
+        let r = self.s.m.select(c, nan, least, med);
+        let ir = self.as_int(r);
+        let abs_mask = self.s.m.i32(0x7FFF_FFFF);
+        let sign_mask = self.s.m.i32(0x8000_0000);
+        let izero = self.s.m.i32(0);
+        let r_mag = self.s.m.bin(c, Bin::And, ir, abs_mask);
+        let r_zero = self.s.m.cmp(c, pred::EQ, r_mag, izero);
+        let (ia, ib, ic) = (self.as_int(a), self.as_int(b), self.as_int(third));
+        // Non-NaN zero median: sign bit is MAJ(sign(a), sign(b), sign(c)).
+        let ab_and = self.s.m.bin(c, Bin::And, ia, ib);
+        let ab_or = self.s.m.bin(c, Bin::Or, ia, ib);
+        let c_and = self.s.m.bin(c, Bin::And, ic, ab_or);
+        let maj = self.s.m.bin(c, Bin::Or, ab_and, c_and);
+        let maj_sign = self.s.m.bin(c, Bin::And, maj, sign_mask);
+        // NaN zero least: -0.0 iff any operand is exact -0.0 (0x8000_0000).
+        let za = self.s.m.cmp(c, pred::EQ, ia, sign_mask);
+        let zb = self.s.m.cmp(c, pred::EQ, ib, sign_mask);
+        let zc = self.s.m.cmp(c, pred::EQ, ic, sign_mask);
+        let zab = self.s.m.bin(c, Bin::Or, za, zb);
+        let any_nz = self.s.m.bin(c, Bin::Or, zab, zc);
+        let nan_sign = self.s.m.select(c, any_nz, sign_mask, izero);
+        let fixed_zero = self.s.m.select(c, nan, nan_sign, maj_sign);
+        let fixed_i = self.s.m.select(c, r_zero, fixed_zero, ir);
+        self.as_float(fixed_i)
     }
 
     /// [`Lower::legacy_mul`] where an operand decides it (the module notes);

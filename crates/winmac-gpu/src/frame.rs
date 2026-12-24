@@ -133,6 +133,17 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// the frame thread, run perf3). A wait that
 /// comes within `limit` takes the tick here, under the clock's lock, so two
 /// threads waiting for one kind never take the same tick.
+fn reanchor_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_FRAME_REANCHOR");
+        if on {
+            tracing::info!("WINMAC_FRAME_REANCHOR=1: late frame ticks re-anchor clock to avoid catch-up ping-pong");
+        }
+        on
+    })
+}
+
 fn next_tick(kind: u32, limit: Duration) -> (u64, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
@@ -142,10 +153,18 @@ fn next_tick(kind: u32, limit: Duration) -> (u64, Duration) {
     });
     let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval.as_nanos().max(1);
-    let tick = (c.first + (elapsed / interval) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
+    let last_t = last(kind).load(Ordering::Relaxed);
+    let tick = (c.first + (elapsed / interval) as u64).max(last_t + 1);
     let at = u128::from(tick - c.first) * interval;
     let wait = Duration::from_nanos(at.saturating_sub(elapsed) as u64);
     if wait <= limit {
+        // O3: When an ORIGIN frame arrives after its deadline (wait == 0 and elapsed > at + 4 ms),
+        // re-anchor the clock to `now` so the following frame spaces evenly instead of snapping early
+        // into a bimodal 16-19 ms catch-up ping-pong.
+        if kind == ORIGIN && wait.is_zero() && reanchor_on() && elapsed > at + 4_000_000 {
+            c.start = Instant::now();
+            c.first = tick;
+        }
         last(kind).fetch_max(tick, Ordering::Relaxed);
     }
     (tick, wait)

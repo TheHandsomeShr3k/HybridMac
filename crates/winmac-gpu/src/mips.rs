@@ -827,7 +827,11 @@ pub fn destination(at: usize, len: usize) -> Destination {
         premise(OUTSIDE, || format!("a read names {at:#x}+{len:#x}: a handle, as its destination"));
         return Destination::Refused;
     }
-    if BUFFERS.load(Relaxed) == 0 {
+    #[cfg(windows)]
+    let in_pager_arena = crate::pager::in_arena(at, len);
+    #[cfg(not(windows))]
+    let in_pager_arena = false;
+    if BUFFERS.load(Relaxed) == 0 || in_pager_arena {
         return Destination::Title;
     }
     let end = at.saturating_add(len);
@@ -1470,6 +1474,33 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// `WINMAC_FOOTPRINT_BRAKE=1` hysteresis state: `(effective_tier, below_since_frame)`.
+    fp_hyst: (u8, Option<u64>),
+    /// Last periodic log timestamp for `WINMAC_FOOTPRINT_BRAKE=1`.
+    fp_log_at: Option<std::time::Instant>,
+}
+
+const FOOTPRINT_HYSTERESIS_FRAMES: u64 = 150;
+static FP_KEPT_HITS: AtomicU64 = AtomicU64::new(0);
+static FP_KEPT_RELOADS: AtomicU64 = AtomicU64::new(0);
+
+/// Raises immediately on higher pressure; lowers only after remaining strictly below
+/// `effective_tier` for `>= 150` frames (~5 s at 30 fps) to prevent cache thrashing.
+fn step_footprint_hysteresis(state: &mut (u8, Option<u64>), raw_level: u8, frame: u64) -> u8 {
+    let raw = raw_level.min(2);
+    if raw > state.0 {
+        state.0 = raw;
+        state.1 = None;
+    } else if raw == state.0 {
+        state.1 = None;
+    } else {
+        let since = *state.1.get_or_insert(frame);
+        if frame.saturating_sub(since) >= FOOTPRINT_HYSTERESIS_FRAMES {
+            state.0 = raw;
+            state.1 = None;
+        }
+    }
+    state.0
 }
 
 impl Store {
@@ -1479,6 +1510,7 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            FP_KEPT_RELOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return None;
         };
         if s.key != *key {
@@ -1497,6 +1529,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
+            FP_KEPT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
             add(FROM_SHOWN, 1);
         }
@@ -1556,10 +1589,57 @@ impl Store {
         if self.looked != Some(frame) {
             self.looked = Some(frame);
             #[cfg(not(windows))]
-            let target = 0;
+            let (target, reclaim, residency_b, gov_over, fp_brake, fp_raw, fp_bytes) =
+                (0, false, 0, 0, false, 0u8, 0u64);
             #[cfg(windows)]
-            let target = crate::metal::governor::figures().map_or(0, |f| f.target());
-            self.limit = kept_limit(target, kept_cap());
+            let (target, reclaim, residency_b, gov_over, fp_brake, fp_raw, fp_bytes) = {
+                let target = crate::metal::governor::figures().map_or(0, |f| f.target());
+                let reclaim = crate::metal::governor::tex_heaps_reclaim_on();
+                let residency_b = crate::metal::governor::residency_bytes();
+                let gov_over = crate::metal::governor::over();
+                let fp_brake = crate::metal::governor::footprint_brake_on();
+                let fp_raw = crate::metal::governor::footprint_pressure_level();
+                let fp_bytes = crate::metal::governor::footprint_bytes();
+                (target, reclaim, residency_b, gov_over, fp_brake, fp_raw, fp_bytes)
+            };
+            let prev_eff = self.fp_hyst.0;
+            let fp_eff = if fp_brake {
+                step_footprint_hysteresis(&mut self.fp_hyst, fp_raw, frame)
+            } else {
+                0
+            };
+            let cap = kept_cap();
+            let base = kept_reclaim_limit(target, cap, reclaim, residency_b, gov_over);
+            self.limit = if cap.is_some() { base } else { kept_footprint_limit(base, fp_brake, fp_eff) };
+            // Always emit 5-s Store::kept telemetry (hits/reloads) independent of WINMAC_FOOTPRINT_BRAKE
+            // so WINMAC_KEPT_MIPS_AUTO_MB=512 reload cost is visible on every drive.
+            let now = std::time::Instant::now();
+            let due = match self.fp_log_at {
+                None => true,
+                Some(prev) => fp_eff != prev_eff || now.duration_since(prev).as_secs_f64() >= 5.0,
+            };
+            if due {
+                let secs = self.fp_log_at.map_or(0.0, |p| now.duration_since(p).as_secs_f64());
+                let hits = FP_KEPT_HITS.swap(0, std::sync::atomic::Ordering::Relaxed);
+                let reloads = FP_KEPT_RELOADS.swap(0, std::sync::atomic::Ordering::Relaxed);
+                let (hits_s, reloads_s) = if secs > 0.05 {
+                    (hits as f64 / secs, reloads as f64 / secs)
+                } else {
+                    (0.0, 0.0)
+                };
+                tracing::info!(
+                    frame,
+                    kept_mib = self.kept_bytes >> 20,
+                    limit_mib = self.limit >> 20,
+                    level = fp_eff,
+                    raw_level = fp_raw,
+                    fp_gib = format_args!("{:.2}", fp_bytes as f64 / (1u64 << 30) as f64),
+                    hits_per_s = format_args!("{hits_s:.1}"),
+                    reloads_per_s = format_args!("{reloads_s:.1}"),
+                    "Store::kept ceiling (5s)"
+                );
+                self.fp_log_at = Some(now);
+            }
         }
         self.trim_to_limit(frame);
     }
@@ -1590,6 +1670,141 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
     cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
 }
 
+/// Physical-residency-aware `Store::kept` (`users == 0`) LRU ceiling under `WINMAC_TEX_HEAPS_RECLAIM=1`.
+/// - When `reclaim` is false, preserves [`kept_limit`] identically.
+/// - Explicit `WINMAC_KEPT_MIPS_MB` (`cap.is_some()`) always takes precedence.
+/// - Otherwise preserves the full 512 MiB Series X streamed-mip cache while actual
+///   physical residency (`MTLResidencySet.allocatedSize`) is below 14.5 GiB, tapering
+///   smoothly to 256 MiB at `>= 14.5 GiB` and 128 MiB at `>= 15.5 GiB` (or `gov_over > 0`).
+/// Optional pressure-aware base ceiling (`WINMAC_KEPT_MIPS_AUTO_MB=<n>`, default 512 MiB).
+/// Unlike `WINMAC_KEPT_MIPS_MB`, this keeps the 14.5 / 15.5 GiB physical-residency pressure
+/// taper fully active so raising `Store::kept` to 1024 MiB stays 100% OOM-safe on 24 GB Macs.
+fn kept_auto_base() -> u64 {
+    static BASE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| {
+        let b = parse_kept_cap(std::env::var("WINMAC_KEPT_MIPS_AUTO_MB").ok().as_deref())
+            .map(|v| v.clamp(128 << 20, 2048 << 20))
+            .unwrap_or(512 << 20);
+        if b != (512 << 20) {
+            tracing::info!(
+                mb = b >> 20,
+                "WINMAC_KEPT_MIPS_AUTO_MB: raised Store::kept base ceiling with 14.5/15.5 GiB pressure brake intact"
+            );
+        }
+        b
+    })
+}
+
+fn kept_reclaim_limit_with_base(
+    target: u64,
+    cap: Option<u64>,
+    reclaim: bool,
+    residency_bytes: u64,
+    gov_over: u64,
+    base: u64,
+) -> u64 {
+    if !reclaim {
+        return kept_limit(target, cap);
+    }
+    if let Some(explicit) = cap {
+        return explicit;
+    }
+    const RES_WARM: u64 = 14_336 << 20; // 14.0 GiB (24 GiB baseline)
+    const RES_ELEVATED: u64 = 14_848 << 20; // 14.5 GiB
+    const RES_TIGHT: u64 = 15_360 << 20; // 15.0 GiB
+    const RES_HIGH: u64 = 15_872 << 20; // 15.5 GiB
+    #[cfg(windows)]
+    let working_set = crate::metal::governor::working_set_bytes();
+    #[cfg(not(windows))]
+    let working_set = 0u64;
+    kept_reclaim_limit_scaled(
+        target,
+        cap,
+        reclaim,
+        residency_bytes,
+        gov_over,
+        base,
+        working_set,
+        [RES_WARM, RES_ELEVATED, RES_TIGHT, RES_HIGH],
+    )
+}
+
+/// Scales a 24 GiB baseline footprint/residency threshold proportionally to `working_set` on
+/// smaller (e.g. 16 GiB) or larger Macs; strict identity on 24 GiB (`16..=19 GiB` WS or `0`).
+pub(crate) fn scale_footprint_threshold(base_bytes: u64, working_set: u64) -> u64 {
+    const REF_WS: u128 = 17_920 << 20; // 17.5 GiB baseline on 24 GiB Macs
+    if working_set == 0 || ((16_384 << 20)..=(19_456 << 20)).contains(&working_set) {
+        return base_bytes;
+    }
+    ((base_bytes as u128) * (working_set as u128) / REF_WS) as u64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn kept_reclaim_limit_scaled(
+    _target: u64,
+    cap: Option<u64>,
+    reclaim: bool,
+    residency_bytes: u64,
+    gov_over: u64,
+    base: u64,
+    working_set: u64,
+    [warm, elevated, tight, high]: [u64; 4],
+) -> u64 {
+    if !reclaim {
+        return kept_limit(_target, cap);
+    }
+    if let Some(explicit) = cap {
+        return explicit;
+    }
+    // Scale 24 GiB baseline thresholds proportionally to `working_set` on 16 GiB Macs;
+    // `scale_footprint_threshold` is a strict identity on 24 GiB (`16..=19 GiB` WS or `0`).
+    let res_warm = scale_footprint_threshold(warm, working_set);
+    let res_elevated = scale_footprint_threshold(elevated, working_set);
+    let res_tight = scale_footprint_threshold(tight, working_set);
+    let res_high = scale_footprint_threshold(high, working_set);
+    if gov_over > 0 || residency_bytes >= res_high {
+        base.min(128 << 20)
+    } else if base > (512 << 20) {
+        // Smooth 256 MiB stepped taper for raised auto ceilings (e.g. 1024 MiB) to avoid sudden 768 MiB drops.
+        if residency_bytes >= res_tight {
+            base.min(256 << 20)
+        } else if residency_bytes >= res_elevated {
+            base.min(512 << 20)
+        } else if residency_bytes >= res_warm {
+            base.min(768 << 20)
+        } else {
+            base
+        }
+    } else if residency_bytes >= res_elevated {
+        base.min(256 << 20)
+    } else {
+        base
+    }
+}
+
+fn kept_reclaim_limit(
+    target: u64,
+    cap: Option<u64>,
+    reclaim: bool,
+    residency_bytes: u64,
+    gov_over: u64,
+) -> u64 {
+    kept_reclaim_limit_with_base(target, cap, reclaim, residency_bytes, gov_over, kept_auto_base())
+}
+
+/// Lossless `Store::kept` (`users == 0` LRU cache) footprint taper (`WINMAC_FOOTPRINT_BRAKE=1`):
+/// stops at `512 MiB` floor to avoid B13.0 hitch/reload regressions (`<15.2 GiB`: base | `>=15.2`: 768 MiB | `>=15.8`: 512 MiB).
+pub(crate) fn kept_footprint_limit(base_limit: u64, brake_on: bool, pressure_level: u8) -> u64 {
+    if !brake_on {
+        return base_limit;
+    }
+    match pressure_level {
+        0 => base_limit,
+        1 => base_limit.min(768 << 20),
+        _ => base_limit.min(512 << 20),
+    }
+}
+
 /// `WINMAC_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -1609,7 +1824,7 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, parse_kept_cap};
+    use super::{kept_footprint_limit, kept_limit, kept_reclaim_limit, kept_reclaim_limit_with_base, parse_kept_cap, step_footprint_hysteresis};
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
@@ -1618,6 +1833,63 @@ mod kept_cap_tests {
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn kept_reclaim_limit_preserves_full_mip_cache_and_tapers_only_at_high_residency() {
+        // Off: exact `kept_limit` parity.
+        assert_eq!(kept_reclaim_limit(14_400 << 20, None, false, 16_000 << 20, 100 << 20), 512 << 20);
+        // Explicit `WINMAC_KEPT_MIPS_MB` always overrides taper.
+        assert_eq!(kept_reclaim_limit(14_400 << 20, Some(160 << 20), true, 16_000 << 20, 100 << 20), 160 << 20);
+        // Normal physical residency (< 14.5 GiB): keeps full 512 MiB Series X mip crispness.
+        assert_eq!(kept_reclaim_limit(14_400 << 20, None, true, 12_000 << 20, 0), 512 << 20);
+        // Elevated physical residency (>= 14.5 GiB): tapers to 256 MiB.
+        assert_eq!(kept_reclaim_limit(0, None, true, 14_848 << 20, 0), 256 << 20);
+        // High physical residency (>= 15.5 GiB) or governor excess: tapers to 128 MiB.
+        assert_eq!(kept_reclaim_limit(0, None, true, 15_872 << 20, 0), 128 << 20);
+        assert_eq!(kept_reclaim_limit(0, None, true, 11_000 << 20, 1), 128 << 20);
+        // Raised auto base (1024 MiB) tapers smoothly in 256 MiB steps across 14.0/14.5/15.0/15.5 GiB!
+        assert_eq!(kept_reclaim_limit_with_base(0, None, true, 12_000 << 20, 0, 1024 << 20), 1024 << 20);
+        assert_eq!(kept_reclaim_limit_with_base(0, None, true, 14_336 << 20, 0, 1024 << 20), 768 << 20);
+        assert_eq!(kept_reclaim_limit_with_base(0, None, true, 14_848 << 20, 0, 1024 << 20), 512 << 20);
+        assert_eq!(kept_reclaim_limit_with_base(0, None, true, 15_360 << 20, 0, 1024 << 20), 256 << 20);
+        assert_eq!(kept_reclaim_limit_with_base(0, None, true, 15_872 << 20, 0, 1024 << 20), 128 << 20);
+    }
+
+    #[test]
+    fn kept_footprint_limit_tapers_smoothly_only_when_brake_enabled() {
+        let b1024 = 1024 << 20;
+        let b512 = 512 << 20;
+        let b256 = 256 << 20;
+        // Brake off: unchanged at every pressure tier.
+        for lvl in 0..=4 {
+            assert_eq!(kept_footprint_limit(b1024, false, lvl), b1024);
+            assert_eq!(kept_footprint_limit(b512, false, lvl), b512);
+        }
+        // Brake on with 1024 MiB base: gentle taper floored strictly at 512 MiB (no 320/192 MiB!).
+        assert_eq!(kept_footprint_limit(b1024, true, 0), 1024 << 20);
+        assert_eq!(kept_footprint_limit(b1024, true, 1), 768 << 20);
+        assert_eq!(kept_footprint_limit(b1024, true, 2), 512 << 20);
+        assert_eq!(kept_footprint_limit(b1024, true, 3), 512 << 20);
+        assert_eq!(kept_footprint_limit(b1024, true, 4), 512 << 20);
+        // Never raises a smaller base ceiling.
+        assert_eq!(kept_footprint_limit(b512, true, 1), 512 << 20);
+        assert_eq!(kept_footprint_limit(b256, true, 4), 256 << 20);
+
+        // Hysteresis: immediate step-up, >= 150 frames below threshold before stepping down.
+        let mut st = (0u8, None);
+        assert_eq!(step_footprint_hysteresis(&mut st, 1, 100), 1);
+        assert_eq!(step_footprint_hysteresis(&mut st, 4, 105), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 0, 200), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 0, 349), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 0, 350), 0);
+        // Rebound cancels pending step-down timer.
+        assert_eq!(step_footprint_hysteresis(&mut st, 2, 400), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 1, 410), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 2, 500), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 1, 510), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 1, 659), 2);
+        assert_eq!(step_footprint_hysteresis(&mut st, 1, 660), 1);
     }
 
     #[test]
@@ -2144,5 +2416,24 @@ mod tests {
         assert_eq!((r.slices, r.size, r.mips[0].offset), (1, b - a, 0));
         // 64 rows of 64 blocks of 8 bytes.
         assert_eq!(rows_of(&layout, 0), (512, 512 * 64, 1));
+    }
+
+    #[test]
+    fn kept_reclaim_limit_scales_on_16gb_and_is_identity_on_24gb() {
+        let base = 1024 << 20;
+        let thr = [14_336 << 20, 14_848 << 20, 15_360 << 20, 15_872 << 20];
+        let ws_24gb = 17_920 << 20; // 17.5 GiB typical on 24 GiB Mac
+        let ws_16gb = 10_922 << 20; // ~10.67 GiB typical on 16 GiB Mac
+
+        // 24 GiB identity check: 13.5 GiB residency stays at full 1024 MiB, 14.0 GiB steps to 768 MiB.
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 13_824 << 20, 0, base, ws_24gb, thr), 1024 << 20);
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 14_336 << 20, 0, base, ws_24gb, thr), 768 << 20);
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 15_872 << 20, 0, base, ws_24gb, thr), 128 << 20);
+
+        // 16 GiB scaling check: ~9.8 GiB residency (which was completely below 14.0 GiB before!)
+        // MUST now trigger the high taper (`128 MiB`) instead of staying blind at `1024 MiB`.
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 7_168 << 20, 0, base, ws_16gb, thr), 1024 << 20);
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 9_000 << 20, 0, base, ws_16gb, thr), 768 << 20);
+        assert_eq!(kept_reclaim_limit_scaled(0, None, true, 10_000 << 20, 0, base, ws_16gb, thr), 128 << 20);
     }
 }

@@ -267,7 +267,8 @@ mod imp {
             static MIBS: OnceLock<Option<Mibs>> = OnceLock::new();
             let mibs = MIBS
                 .get_or_init(|| {
-                    if !crate::watch::rosetta() {
+                    // In an ARM64 Wine `syscall` never reaches macOS (`crate::watch::crossarch`).
+                    if !crate::watch::rosetta() || crate::watch::crossarch() {
                         return None;
                     }
                     let mibs = Mibs {
@@ -462,7 +463,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn macos_memory_reads_under_rosetta() {
-        if !crate::watch::rosetta() {
+        if !crate::watch::rosetta() || crate::watch::crossarch() {
             assert!(host::memory().is_none());
             return;
         }

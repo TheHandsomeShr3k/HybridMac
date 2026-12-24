@@ -12,7 +12,6 @@
 // culled, bit 1: hit with back faces culled; then what the title's code indexes its own records by: the hit's
 // geometry index, primitive index and instance index, and from a query that does not force opaque, the candidates
 // it was handed (each committed) in bits 0 to 7 and whether it ended with a hit in bit 8.
-#include "../../../../shaders/replace/view_heap_layout.hlsli"
 
 cbuffer UserData : register(b0, space0) { uint4 ud[2]; };
 

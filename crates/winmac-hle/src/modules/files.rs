@@ -655,16 +655,23 @@ pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_ch
     }
 }
 
+/// The host's `_open` and `_wopen`: the mode is a variable argument. In an ARM64EC program a call has to say so: the callee
+/// saves its registers below what x4 holds then, and nothing sets x4 for an ordinary call.
+#[cfg(not(target_arch = "arm64ec"))]
+type Open<T> = extern "C" fn(*const T, i32, i32) -> i32;
+#[cfg(target_arch = "arm64ec")]
+type Open<T> = extern "C" fn(*const T, i32, ...) -> i32;
+
 /// `_open(path, flags[, mode])` is variadic; on x64 the optional integer
 /// travels in the same register either way, so it is passed on as is.
 pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
     match narrow(path) {
-        Some(p) => host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
+        Some(p) => host!("ucrtbase.dll", "_wopen": Open<u16>)(
             p.as_ptr(),
             flags,
             mode,
         ),
-        None => host!("ucrtbase.dll", "_open": extern "C" fn(*const c_char, i32, i32) -> i32)(
+        None => host!("ucrtbase.dll", "_open": Open<c_char>)(
             path, flags, mode,
         ),
     }
@@ -673,7 +680,7 @@ pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
 /// See [`_open`]; used by libHttpClient.
 pub extern "C" fn _wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
     let p = wide(path);
-    host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
+    host!("ucrtbase.dll", "_wopen": Open<u16>)(
         p.ptr(),
         flags,
         mode,

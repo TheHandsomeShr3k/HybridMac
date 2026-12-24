@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
+//   Click REPO PFADE.JSON GAME.exe WRONG.exe
+import SwiftUI
+
+extension GuidePage.Kind {
+    var texts: [AttributedString] {
+        switch self {
+        case .heading(let text), .text(let text): [text]
+        case .points(let entries), .steps(let entries): entries
+        case .table(let rows): rows.flatMap { $0 }
+        case .command(let text): [AttributedString(text)]
+        }
+    }
+}
+
+@main
+struct Click {
+    @MainActor static func main() async throws {
+        let words = CommandLine.arguments, game = URL(filePath: words[3]), wrong = URL(filePath: words[4])
+        let starter = Starter(core: Core(repo: URL(filePath: words[1]), paths: words[2]))
+
+        func check(_ what: String, _ good: Bool) {
+            print(good ? "ok     " : "WRONG  ", what)
+            guard !good else { return }
+            print("        work \(starter.work), notice \(starter.notice?.text ?? "-"), last \(starter.messages.last?.text ?? "-"), start \(starter.status?.start.reason ?? "-")")
+            exit(1)
+        }
+        func wait(_ what: String, seconds: Double = 25, until done: () -> Bool) async {
+            let end = Date.now + seconds
+            while !done(), .now < end { try? await Task.sleep(for: .milliseconds(20)) }
+            check(what, done())
+        }
+        func script(_ text: String) throws { try text.write(to: game.deletingLastPathComponent().appending(path: "drehbuch"), atomically: true, encoding: .utf8) }
+
+        // The guide: every text it can open is shown completely, and every link in it leads somewhere
+        for name in ["GUIDE.md", "README.md", "tools/einrichten/README.md", "tools/starter/README.md", "tools/shader-werkstatt/README.md", "tools/update/README.md", "docs/asset-policy.md"] {
+            let file = URL(filePath: words[1]).appending(path: name)
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            let page = try GuidePage(file: file), texts = page.parts.flatMap(\.blocks).flatMap(\.kind.texts)
+            let left = texts.map { String($0.characters) }.filter { $0.isEmpty == false && ["**", "](", "| ", "```"].contains(where: $0.contains) }
+            let lost = texts.flatMap { $0.runs.compactMap(\.link) }.filter { $0.isFileURL && !FileManager.default.fileExists(atPath: $0.path) }
+            check("\(name) is shown as it is meant \(left.first ?? "") \(lost.first?.path ?? "")", page.parts.count > 1 && !texts.isEmpty && left.isEmpty && lost.isEmpty)
+        }
+        let small = GuidePage("# T\n\nOne\ntwo **three**\n\n## A\n1. a\n   b\n2. c\n\n- d\n\n| x | y \\| z |\n|---|---|\n| 1 | |\n\n```sh\nls\n```", beside: game)
+        check("headings, lists, tables and commands are told apart", small.title == "T" && small.parts.map(\.title) == ["", "A"]
+            && small.parts[1].blocks.map { $0.kind.texts.map { String($0.characters) } } == [["a b", "c"], ["d"], ["x", "y | z", "1", ""], ["ls"]]
+            && String(small.parts[0].blocks[0].kind.texts[0].characters) == "One two three")
+
+        // Settings
+        await starter.load()
+        check("a new user sees the steps that are left", StepsCard.needed(starter.status!, nil))
+        check("the window has everything it shows", starter.status != nil && starter.notice == nil)
+        check("a new user gets the recommended profile", starter.status?.profile == starter.status?.recommended)
+        starter.choose(game: wrong)
+        await wait("a wrong file is refused with a reason") { !(starter.notice?.text ?? "").isEmpty }
+        starter.notice = nil
+        check("without a game there is no start", starter.status?.start.ok == false)
+        starter.choose(game: game)
+        await wait("the right file is taken") { starter.status?.game.ok == true && starter.status?.start.ok == true }
+        starter.set("traffic", to: .number(0.8))
+        check("a slider moves at once", starter.status?.option("traffic").map { starter.value($0) } == .number(0.8))
+        await wait("a change makes the profile Custom") { starter.status?.choice["traffic"] == .number(0.8) && starter.status?.profile == "custom" }
+        starter.use(profile: "standard")
+        await wait("a profile brings its settings back") { starter.status?.profile == "standard" && starter.status?.choice["traffic"] == .number(0.5) }
+        starter.set("log", to: .name("on"))
+        await wait("the log is on") { starter.status?.choice["log"] == .name("on") }
+
+        // The game
+        try script("gut")
+        starter.play()
+        await wait("the game runs") { if case .playing = starter.work { true } else { false } }
+        await wait("the game ends") { !starter.busy }
+        check("a clean end only shows the log", starter.notice == nil && starter.openLog != nil)
+        let noted = await starter.note("It ran fine.", on: starter.openLog!)
+        check("a note goes into the log", noted?.note == "It ran fine." && noted?.summary.contains("It ran fine.") == true)
+        starter.openLog = nil
+
+        try script("laeuft")
+        starter.play()
+        await wait("the game runs again") { if case .playing = starter.work { true } else { false } }
+        starter.stop()
+        check("the button is off while the game closes", starter.stopping)
+        await wait("Quit game closes it") { !starter.busy }
+        check("quitting is not an error", starter.notice == nil)
+        starter.openLog = nil
+
+        starter.set("log", to: .name("off"))
+        await wait("the log is off") { starter.status?.choice["log"] == .name("off") }
+        try script("absturz")
+        starter.play()
+        await wait("a crash is said") { !starter.busy && starter.notice != nil }
+        check("its log can still be saved", starter.notice?.unsaved != nil)
+        starter.saveLog(of: starter.notice!.unsaved!)
+        await wait("and is saved") { starter.openLog != nil }
+        await wait("three logs are listed") { starter.status?.logs.list.count == 3 }
+        (starter.openLog, starter.notice) = (nil, nil)
+
+        // Updates, with a question on the way
+        starter.checkForUpdates()
+        await wait("an update is found") { starter.update?.state == "new" && starter.update?.subjects?.count == 2 }
+        for yes in [false, true] {
+            starter.install()
+            await wait("a download asks first") { starter.question != nil }
+            starter.answer(yes)
+            await wait(yes ? "yes goes on" : "no loads nothing") { !starter.busy && (yes ? starter.switchTo != nil : starter.notice != nil) }
+            starter.notice = nil
+        }
+        starter.use(version: starter.switchTo!.version!, agreed: true)
+        starter.switchTo = nil
+        await wait("the new version is used") { !starter.busy && starter.update?.text == "switched" }
+        starter.installOriginal()
+        await wait("the original is being built") { starter.work == .original && starter.progress?.fertig == 1 }
+        starter.stop()
+        await wait("Stop ends it") { !starter.busy }
+
+        // A hang: nothing starts any more
+        try script("bremse")
+        starter.play()
+        await wait("a hang is said") { !starter.busy && starter.notice?.title == "Please restart your Mac" }
+        check("the start stays locked", starter.status?.blocked.isEmpty == false)
+        starter.deleteLogs()
+        await wait("the logs are deleted") { starter.status?.logs.list.isEmpty == true }
+        print("everything works")
+    }
+}

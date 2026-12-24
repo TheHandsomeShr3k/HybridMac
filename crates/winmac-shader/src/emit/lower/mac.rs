@@ -199,6 +199,95 @@ pub(crate) struct Mac {
     /// where the host rounds to nearest even and keeps f16 denormals, but
     /// for a fused multiply-add whose f32 sum lands on an f16 midpoint.
     pub f16_host: bool,
+    /// Exact split-reciprocal normalized loads (`emit::Options::norm_split`).
+    pub norm_split: bool,
+    /// Exact f16 rounding by addition (`emit::Options::f16_rne`).
+    pub f16_rne: bool,
+    /// Exact arithmetic paths tested on the M5 Pro. Requires
+    /// flushing f32 comparison inputs and zero metadata for null buffers.
+    /// Off unless selected by the Metal backend, before caching.
+    pub m5_exact: bool,
+    /// Bit-exact M5 float-lowering simplifications (`WINMAC_M5_FLOAT_OPT`):
+    /// 0 off, 1 all, 2 no-fmin (rules 1A+2+3+4, recommended), 3 fmin-only (rule 1B).
+    /// Active only when `m5_exact` is also true.
+    pub m5_float_opt: u8,
+    /// Opt-in M5 wide raw-buffer load coalescing max gap in dwords
+    /// (`WINMAC_M5_WIDE_WINDOW`): 0 off, 2..=32 active (8 default when enabled).
+    pub m5_wide_window: u8,
+    /// Opt-in M5 read-only raw-buffer load rematerialisation
+    /// (`WINMAC_M5_REMAT_RO`): 0 off, 1 auto (handle_count < 120 && has_loops), 2 all.
+    pub m5_remat_ro: u8,
+    /// Opt-in M5 `narrow16` native FP16 / non-NaN cleanup (`WINMAC_M5_NARROW16`):
+    /// 0 off, 1 strictly non-NaN proven sites only, 2 safe spill-gated all-`narrow16`,
+    /// 3 force all. Active only when `m5_exact` is also true.
+    pub m5_narrow16: u8,
+    /// Bit-exact M5 `v_med3_f32` lowering (`WINMAC_M5_MED3=1`). Requires `m5_exact`.
+    pub m5_med3: bool,
+    /// Bit-exact global `ftz` + `max_min_sz` (1), `legacy_mul` (2), sign-bit/skin/wave (3),
+    /// `rsqrt`/SOZ (4), and bounded-int dyadic-grid + FMA SOZ (5) elimination
+    /// (`WINMAC_M5_FLOAT_CLEAN=1..5`). Active only when `m5_exact` is also true.
+    pub m5_float_clean: u8,
+    /// Strictly 0-ULP bit-exact structural `u8`/`u16` skinning-weight reciprocal and flag
+    /// simplification (`WINMAC_M5_SKIN_UNORM8=1`). Active only when `m5_exact` is also true.
+    pub m5_skin_unorm8: bool,
+    /// Bit-exact wave-scalarized bitmask light-loop de-scalarisation
+    /// (`WINMAC_M5_LIGHT_DESCALAR=1|2`: 1 pure only, 2 pure + textured).
+    pub m5_light_descalar: u8,
+    /// Opt-in zero-barrier per-lane `addrspace(3)` TGSM spill staging cap `K`
+    /// (`WINMAC_M5_TGSM_SPILL`, 0 off, 1..=96 slots).
+    pub m5_tgsm_spill: u8,
+    /// Opt-in CFG-interference TGSM slot coloring (`WINMAC_M5_TGSM_COLOR`, 0|1|2).
+    pub m5_tgsm_color: u8,
+    /// Opt-in M5 wide raw-buffer load coalescing v2 (`WINMAC_M5_ADDR_WIDE_V2`).
+    pub m5_addr_wide_v2: bool,
+    /// Opt-in provable LDS bounds-check elision + diamond unshattering (`WINMAC_M5_LDS_OPT`).
+    pub m5_lds_opt: bool,
+    /// Opt-in Wave64 static per-site ping-pong double-buffering (`WINMAC_M5_LOCKSTEP_PP`).
+    pub m5_lockstep_pp: bool,
+    /// Opt-in Wave 7 `W7-1` Wave64 `@exchange`/`@lockstep` barrier fusion, ballot+exchange CSE,
+    /// and CFG-proven WAR barrier elision (`WINMAC_M5_LOCKSTEP_BAR_FUSE=1`).
+    pub m5_lockstep_bar_fuse: bool,
+    /// Opt-in Wave 8 `W7-1 v2` RO-read-tolerant barrier batching (`WINMAC_M5_LOCKSTEP_BAR_FUSE=2|3`).
+    pub m5_lockstep_bar_fuse_v2: bool,
+    /// Opt-in elimination of synthetic `16,384`-iteration loop-watchdog `dx.op.discard(true)`
+    /// in Pixel Shaders that emit no guest discard (`WINMAC_M5_ABORT_NO_DISCARD`).
+    pub m5_abort_no_discard: bool,
+    /// Opt-in lowered compute `legacy_coil` threshold (`WINMAC_M5_COIL_LOW`).
+    pub m5_coil_low: bool,
+    /// Opt-in `VIEW_STRIDES` entry-block LICM + same-condition typed-buffer diamond coalescing.
+    pub m5_stride_licm: bool,
+    /// Opt-in 1D/2D Pixel Shader descriptor waterfall elimination.
+    pub m5_ps_waterfall: bool,
+    /// Opt-in high-pressure lazy material-table RO data-load sinking (`WINMAC_M5_LAZY_MAT_SINK`).
+    pub m5_lazy_mat_sink: bool,
+    /// Opt-in generalized non-loop + wide-layer (`W <= 32`) + in-place LUT lazy material sinking (`WINMAC_M5_LAZY_MAT_SINK_V2`).
+    pub m5_lazy_mat_sink_v2: bool,
+    /// Opt-in positive-channel boolean/diamond-phi collapse + cross-block RO float4 coalescing (`WINMAC_M5_GATHER_OPT`).
+    pub m5_gather_opt: u8,
+    /// Opt-in terminal known-zero-bits `Add -> Or` byte-offset canonicalization (`WINMAC_M5_RAW_OR=1|2`).
+    pub m5_raw_or: u8,
+    /// Opt-in cross-stage Form-A/B waterfall dissolution + `u32_bounds` `EQ/NE` & seed-identity mux pruning (`WINMAC_M5_WATERFALL_V2=1`).
+    pub m5_waterfall_v2: bool,
+    /// Opt-in Wave 6 `V10-2` strictly same-block local `legacy_coil` across PS/MS (`WINMAC_M5_COIL_ALL=1|2`).
+    pub m5_coil_all: u8,
+    /// Opt-in Wave 6 `V10-3` strictly-free Peak-BB cheap-op rematerialisation (`WINMAC_M5_REMAT_CHEAP=1`).
+    pub m5_remat_cheap: bool,
+    /// Opt-in Wave 6 `W6-2C` proof-carrying Wave64 `@lockstep` material-ladder collapse (`WINMAC_M5_MATERIAL_BALLOT=1`).
+    pub m5_material_ballot: bool,
+    /// Opt-in Wave 7 `W7-2` generalized contiguous RO `rawBufferLoad` coalescing (`WINMAC_M5_RAW_COALESCE_V2=1`).
+    pub m5_raw_coalesce_v2: bool,
+    /// Opt-in Wave 7 `W7-3` `waveReadLaneFirst` & 32-thread single-wave optimization (`WINMAC_M5_WRLF_OPT=1`).
+    pub m5_wrlf_opt: u8,
+    /// Opt-in 0-ULP `UNORM2/8/10`, `SNORM16`, and FP32 class `516|504` lowering (`WINMAC_M5_NORM_CLASS_OPT=1`).
+    pub m5_norm_class_opt: bool,
+    /// Opt-in 0-ULP split-domain `LOADS` invalidation and read-only cross-BB SRV GVN (`WINMAC_M5_OPT_GVN=1`).
+    pub m5_opt_gvn: bool,
+    /// Opt-in narrow 0-ULP sign-preserving intermediate `ftz` elision (`WINMAC_M5_FC_CHAIN=0|1`).
+    pub m5_fc_chain: bool,
+    /// Opt-in pre-coloring bidirectional bitcast deduplication in `tgsm_spill` (`WINMAC_M5_TGSM_DUP_FIX=0|1`).
+    pub m5_tgsm_dup_fix: bool,
+    /// Opt-in 0-ULP flushed/nonneg producer propagation and dead `trig_turns` zero-select removal (`WINMAC_M5_FLUSH_PROD=1`).
+    pub m5_flush_prod: bool,
     /// Quad permutations that are a swap, a broadcast or the identity as
     /// one quad operation or none ([`super::quad_swap`],
     /// `emit::Options::quad_swap`). Exact.
@@ -295,6 +384,23 @@ thread_local! {
 /// uses, whatever [`Mac::uav_level0`] says (for `translate --list`, which
 /// names the title's programs that have one).
 impl Mac {
+    /// Rules 1A, 2, 3, 4 (nonzero-const legacy_mul, 2-op max/min with ±0,
+    /// flushed/nonneg max_min, 4-op write_f omod).
+    pub(super) fn m5_float_basic(&self) -> bool {
+        self.m5_exact && matches!(self.m5_float_opt, 1 | 2 | 4)
+    }
+
+    /// Rule 1B (FMin(|a|, |b|) < 2^-126 for dynamic legacy_mul pairs).
+    pub(super) fn m5_float_fmin(&self) -> bool {
+        self.m5_exact && matches!(self.m5_float_opt, 1 | 3)
+    }
+
+    /// Opt-in 0-ULP flushed/nonneg producer propagation and dead `trig_turns`
+    /// zero-select removal (`WINMAC_M5_FLUSH_PROD=1`). Requires `m5_exact`.
+    pub(super) fn m5_flush_prod_on(&self) -> bool {
+        self.m5_exact && self.m5_flush_prod
+    }
+
     /// With [`Mac::descriptor_as_data`]: whether root parameter `param` is a
     /// root descriptor, whose address a scalar load reads as the resource's
     /// own memory (the module notes, "Descriptor dwords read as data"); the
@@ -384,6 +490,24 @@ pub(crate) fn early_depth(db_shader_control: u32, input_addr: u32, outputs: &[Si
         && input_addr & COVERAGE_INPUT == 0
         // SV_Coverage, SV_Depth and its two bounded forms, SV_StencilRef.
         && !outputs.iter().any(|o| matches!(o.kind, 14 | 17..=20))
+}
+
+/// Whether a pixel program with zero guest discards can safely replace the
+/// synthetic `LOOP_LIMIT` watchdog `dx.op.discard(true)` with zeroed
+/// `SV_Target` `storeOutput`s + `Ret` so Metal AIR compiles with
+/// `discards = false` (restoring Apple TBDR Early-Z / HSR fast-paths).
+pub(crate) fn abort_no_discard_eligible(
+    db_shader_control: u32,
+    inputs: &[SigElement],
+    outputs: &[SigElement],
+) -> bool {
+    db_shader_control & (Z_EXPORT | STENCIL_EXPORTS | MASK_EXPORT) == 0
+        && !inputs
+            .iter()
+            .any(|e| e.kind == 0 && e.name == super::mesh::CLIP_NAME)
+        && outputs
+            .iter()
+            .all(|o| o.kind == 16 && matches!(o.comp, 4 | 5 | 9))
 }
 
 impl Lower<'_> {

@@ -56,6 +56,7 @@ fn fullscreen_vertex_shader() -> Arc<Shader> {
 fn host_shader(stage: &'static str, hw_stage: winmac_shader::HwStage, bytes: &[u8]) -> Arc<Shader> {
     let shader = shader(stage, bytes);
     shader.translated.get_or_init(|| Some(Translated {
+        packed: None,
         host: winmac_shader::emit::HostShader {
             stage: hw_stage,
             dxil: bytes.to_vec(),

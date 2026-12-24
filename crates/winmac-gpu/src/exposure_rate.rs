@@ -24,6 +24,12 @@
 //! number of seconds instead (`0.5`): that step every frame, for replays
 //! and tests (clamped likewise). Unset, empty, `0` or `off`: off, and
 //! nothing here runs.
+//!
+//! On the Metal path a present goes through two functions that both noted
+//! it ([`presented`] in `queue`, [`presented_on_metal`] in `metal::queue`),
+//! some microseconds apart, so that the step was always the least one,
+//! 1/60 s: at 30 frames a second the eye adapted at half its speed.
+//! `WINMAC_EXPOSURE_ONCE=1` (off by default) leaves the second note out.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -105,10 +111,24 @@ pub(crate) fn presented() {
     if rule() != Rule::Clock {
         return;
     }
-    let now = start().elapsed().as_nanos() as u64 + 1;
-    let last = LAST.swap(now, Ordering::Relaxed);
-    if let Some(step) = step_between((last != 0).then_some(last), now) {
-        STEP.store(step.to_bits(), Ordering::Relaxed);
+    note(&LAST, &STEP, start().elapsed().as_nanos() as u64 + 1);
+}
+
+/// The frame [`presented`] has noted comes to the Metal queue: noted again,
+/// as it always was, but for `WINMAC_EXPOSURE_ONCE=1`.
+pub(crate) fn presented_on_metal() {
+    static ONCE: OnceLock<bool> = OnceLock::new();
+    if !*ONCE.get_or_init(|| crate::switch::on("WINMAC_EXPOSURE_ONCE")) {
+        presented();
+    }
+}
+
+/// Notes a present at `now` (never 0) in `last`, and the step to it from
+/// the one before in `step`.
+fn note(last: &AtomicU64, step: &AtomicU32, now: u64) {
+    let before = last.swap(now, Ordering::Relaxed);
+    if let Some(s) = step_between((before != 0).then_some(before), now) {
+        step.store(s.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -168,6 +188,24 @@ mod tests {
         // Another program (the reset snaps and has no step), or none given.
         assert_eq!(step_byte_in(Rule::Clock, "fedcba9876543210", exposure), None);
         assert_eq!(step_byte_in(Rule::Clock, "0123456789abcdef", None), None);
+    }
+
+    /// Frames 33 ms apart, each noted a second time 40 us later: the step is
+    /// 1/60 s always; noted once, it is the frame's time.
+    #[test]
+    fn a_frame_noted_twice_gives_the_least_step() {
+        let run = |twice: bool| {
+            let (last, step) = (AtomicU64::new(0), AtomicU32::new(TITLE_STEP.to_bits()));
+            for frame in 1..=5u64 {
+                note(&last, &step, frame * 33_000_000);
+                if twice {
+                    note(&last, &step, frame * 33_000_000 + 40_000);
+                }
+            }
+            f32::from_bits(step.load(Ordering::Relaxed))
+        };
+        assert_eq!(run(true), 1.0 / 60.0);
+        assert_eq!(run(false), 0.033);
     }
 
     #[test]

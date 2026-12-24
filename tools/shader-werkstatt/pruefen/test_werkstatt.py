@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Pruefungen fuer die Shader-Werkstatt, ohne Spiel, ohne Wine und ohne Grafikkarte: der ganze Ablauf an einem nachgebauten Wine.
+
+  /usr/bin/python3 -I -B tools/shader-werkstatt/pruefen/test_werkstatt.py"""
+import json
+import os
+import re
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+WERK = HIER.parent
+REPO = HIER.parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(WERK))
+sys.path.insert(0, str(WERK/'optimierer'))
+import kern                                                          # noqa: E402
+import werkstatt                                                     # noqa: E402
+
+
+class Ablauf(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        o = self.o = Path(t.name).resolve()
+        self.g = kern.geraet()
+        for d in ('wine/bin', 'fassung/bruecke/x86_64-unix', 'fassung/bruecke/x86_64-windows', 'spiel', 'zustand'):
+            (o/d).mkdir(parents=True)
+        (o/'wine/bin/wine').write_bytes((HIER/'schein_wine.py').read_bytes())
+        (o/'wine/bin/wineserver').write_text('#!/bin/sh\nexit 0\n')
+        for n in ('wine', 'wineserver'):
+            (o/'wine/bin'/n).chmod(0o755)
+        self.schein(langsam=0)
+        (o/'fassung/winmac.exe').write_bytes(b'MZ WINMAC_WARM_METAL WINMAC_WARM_SHADERS')
+        (o/'fassung/bruecke/x86_64-unix/winmac_metal.so').write_bytes(b'WINMAC_METAL_IR_ONLY')
+        (o/'fassung/bruecke/x86_64-windows/winmac_metal.dll').write_bytes(b'MZ')
+        self.bau('k1')
+        (o/'spiel/shaders.rpf').write_bytes(b'paket')
+        (o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', WINMAC_DXIL_PACK='/x', WINMAC_LOG='/y')))
+        (o/'zustand/pfade.json').write_text(json.dumps(dict(v=1, spiel=str(o/'spiel'), spiel_exe='x.exe', klassisch=dict(
+            wine=str(o/'wine'), exe=str(o/'fassung/winmac.exe'), bruecke=str(o/'fassung/bruecke')))))
+        self.env = dict(os.environ, WINMAC_HYBRID_PFADE=str(o/'zustand/pfade.json'), WINMAC_WERKSTATT_SCHALTER=str(o/'schalter.json'))
+        self.speicher = o/'zustand/speicher'/re.sub(r'[^A-Za-z0-9_.-]', '-', self.g['architektur'])
+        self.bewiesen()
+
+    def schein(self, **neu):
+        self.s = dict(getattr(self, 's', dict(rechnen=30, zeichnen=60, ohne=4, programme=700, familie=self.g['familie'], geht_nicht=[], absturz=[])), **neu)
+        (self.o/'wine/bin/schein.json').write_text(json.dumps(self.s))
+
+    def bau(self, schluessel, commit='c1'):
+        (self.o/'fassung/fassung.json').write_text(json.dumps(dict(shader_schluessel=schluessel, commit=commit)))
+
+    def bewiesen(self):
+        """Die Rechenproben brauchen die Grafikkarte; hier gelten sie als bestanden."""
+        gilt = werkstatt.kurz(self.speicher.name, self.g.get('build'), werkstatt.datei_kennung(WERK/'beweis/beweis.m'), werkstatt.datei_kennung(WERK/'beweis/soll.json'))
+        kern.schreib_json(self.speicher/'beweis.json', dict(gilt=gilt, ergebnis=dict(zeros=True, short=True, reciprocal=True)))
+
+    def ruf(self, *worte):
+        r = sp.run([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), *worte, '--json'], env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.stderr, '')
+        return r.returncode, [json.loads(z) for z in r.stdout.splitlines()]
+
+    def aufrufe(self, ort='werkstatt'):
+        p = self.speicher/ort/'aufrufe.txt'
+        t = p.read_text().splitlines() if p.is_file() else []
+        p.unlink(missing_ok=True)
+        return t
+
+    def stand(self):
+        return self.ruf('status')[1][0]
+
+    def test_alles_und_danach_nichts_mehr(self):
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['laeuft']), (False, 0, False))
+        code, z = self.ruf('all')
+        self.assertEqual((code, z[-1]['art']), (0, 'done'), z[-3:])
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 90, 90))
+        self.assertEqual([x['id'] for x in s['schritte']], ['collect', 'translate', 'convert', 'improve', 'warm', 'check', 'publish'])
+        self.assertTrue(all(x['sekunden'] is not None and x['ende'] for x in s['schritte']))
+        w = self.speicher/'Warmcache'
+        self.assertEqual(len(list(w.glob('shaders/*/*.dxil'))), 700)
+        self.assertEqual(len(list(w.glob('metal-cache-v1-f*/ir/*.ir'))), 90)
+        self.assertEqual(len({k for p in w.glob('metal-cache-v1-f*/*.metallib') for k in p.read_text().split()}), 90)
+        self.assertEqual(len((w/'pipelines/early-pipelines.txt').read_text().split()), 30)      # vor der ersten Fahrt: alle Rechenprogramme
+        self.assertEqual(json.loads((self.o/'zustand/pfade.json').read_text())['klassisch']['warmcache'], str(w))
+        self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
+        self.assertEqual(json.loads((self.speicher/'werkstatt/stand.json').read_text())['dateien'], 30+2*60)      # die Programme, die in Pipelines vorkommen
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual(self.aufrufe(), [])
+
+    def test_anhalten_und_weitermachen(self):
+        self.schein(langsam=0.02)
+        for n in range(4):                                           # mehrmals mitten in der Arbeit anhalten
+            p = sp.Popen([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), 'all', '--json'], env=self.env, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+            ziel, bisher = time.monotonic()+2.5, self.speicher/'werkstatt/aufrufe.txt'
+            while p.poll() is None and (time.monotonic() < ziel or not (bisher.is_file() and 'shaders' in bisher.read_text())):      # erst muss das Paket gelesen sein
+                time.sleep(0.05)
+            if p.poll() is None:
+                p.send_signal(signal.SIGINT if n % 2 else signal.SIGTERM)
+            aus, fehler = p.communicate(timeout=30)
+            self.assertIn(p.returncode, (0, 3), aus[-400:]+fehler)
+            self.assertEqual(fehler, '')
+            if p.returncode == 3:
+                self.assertEqual(json.loads(aus.splitlines()[-1])['art'], 'paused')
+                self.assertFalse((self.speicher/'Warmcache').exists())   # nie etwas Halbes
+        self.schein(langsam=0)
+        self.assertEqual(self.ruf('all')[0], 0)
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig']), (True, 90))
+        t = self.aufrufe()
+        self.assertEqual((t.count('index'), t[-1]), (1, 'warm 90'))      # gelesen wurde das Paket nur einmal
+
+    def test_nach_einem_macos_update_nur_pipelines(self):
+        self.ruf('all')
+        self.aufrufe()
+        p = self.speicher/'werkstatt/stand.json'
+        s = json.loads(p.read_text())
+        s['archiv'] = 'altes macOS'
+        for n in ('warm', 'check', 'publish'):
+            s['schritte'][n]['kennung'] = 'altes macOS'
+        p.write_text(json.dumps(s))
+        p = self.speicher/'Warmcache/WERKSTATT.json'
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), kennung='alt', build='alt')))
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['text']), (False, 'macOS was updated. The pipelines have to be prepared again.'))
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual(self.aufrufe(), ['warm 90', 'warm 90'])
+
+    def test_vorwaermen_baut_nur_die_pipelines_neu(self):
+        self.ruf('all')
+        self.aufrufe()
+        alt = {p.name for p in (self.speicher/'Warmcache').glob('metal-cache-v1-f*/*.metallib')}
+        self.assertEqual(self.ruf('warm')[0], 0)
+        self.assertEqual(self.aufrufe(), ['warm 90', 'warm 90'])
+        self.assertFalse(alt & {p.name for p in (self.speicher/'Warmcache').glob('metal-cache-v1-f*/*.metallib')})
+
+    def test_gelerntes_bleibt(self):
+        """Was fruehere Fahrten dazugelernt haben, kommt in den naechsten fertigen Speicher"""
+        self.ruf('all')
+        q = self.o/('zustand/Gelernt.noindex/classic-f%d' % self.g['familie'])
+        ir = 'metal-cache-v1-f%d/ir/%064d.ir' % (self.g['familie'], 7)
+        for n, inhalt in ((ir, 'neu'), ('shaders/0123456789abcdef/%016x.dxil' % 9999, 'neu'), ('early-pipelines.txt', 'a'*32+'\n'), ('fremd.txt', 'x')):
+            (q/n).parent.mkdir(parents=True, exist_ok=True)
+            (q/n).write_text(inhalt)
+        self.assertEqual(self.ruf('warm')[0], 0)
+        w = self.speicher/'Warmcache'
+        self.assertEqual((w/ir).read_text(), 'neu')
+        self.assertEqual((w/'pipelines/early-pipelines.txt').read_text().split()[0], 'a'*32)
+        self.assertEqual(len((w/'pipelines/early-pipelines.txt').read_text().split()), 31)      # die alte Liste geht nicht verloren
+        self.assertFalse((w/'fremd.txt').exists())
+
+    def test_neues_programm_ohne_neuen_uebersetzer(self):
+        """Ein Update, das am Uebersetzer nichts aendert, laesst alles gelten"""
+        self.ruf('all')
+        self.aufrufe()
+        (self.o/'fassung/winmac.exe').write_bytes(b'MZ neu WINMAC_WARM_METAL WINMAC_WARM_SHADERS')
+        self.assertTrue(self.stand()['bereit'])
+        self.bau('k2')                                               # neuer Uebersetzer: noch einmal, aber das Fertige wird wiederverwendet
+        self.assertFalse(self.stand()['bereit'])
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual(self.aufrufe()[0], 'index')
+
+    def test_neue_fassung_liest_nur_die_liste_neu(self):
+        """Jede Fassung koennte die Pipelines des Pakets anders beschreiben. Gebaut wird aber nur, was in ihrer Liste neu ist."""
+        self.ruf('all')
+        self.aufrufe()
+        self.bau('k1', 'c2')
+        self.assertTrue(self.stand()['bereit'])
+        self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256']))
+        self.bau('k1', 'c3')
+        self.schein(zeichnen=65)
+        self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256', 'convert 5', 'warm 5', 'warm 95']))
+        self.schein(zeichnen=50)                                     # weniger: Uebriges stoert nicht und zaehlt nicht mit
+        self.bau('k1', 'c4')
+        self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256', 'warm 80']))
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 80, 80))
+
+    def test_private_dateien_zaehlen_nach_inhalt(self):
+        a, b = self.o/'a/titel.toml', self.o/'b/titel.toml'
+        for p, inhalt, bereit in ((a, 'x = 1', None), (b, 'x = 1', True), (b, 'x = 2', False)):
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(inhalt)
+            (self.o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', WINMAC_TITLE_PROFILE='Z:'+str(p).replace('/', '\\'))))
+            if bereit is None:
+                self.assertEqual(self.ruf('all')[0], 0)
+            else:
+                self.assertEqual(self.stand()['bereit'], bereit, inhalt)
+
+    def test_was_nicht_geht_haelt_nichts_auf(self):
+        import hashlib
+        self.schein(geht_nicht=[hashlib.md5(b'c3').hexdigest(), hashlib.md5(b'g7').hexdigest()])
+        self.assertEqual(self.ruf('all')[0], 0)
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 88, 88))
+
+    def test_eine_boese_pipeline_haelt_nichts_auf(self):
+        """Bricht das Programm an einer Pipeline ab, wird genau sie gefunden und ausgelassen"""
+        import hashlib
+        self.schein(absturz=[hashlib.md5(b'g7').hexdigest()])
+        code, z = self.ruf('all')
+        self.assertEqual((code, z[-1]['art']), (0, 'done'), z[-3:])
+        self.assertEqual(sum('makes the program stop' in x['text'] for x in z), 1)
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 89, 89))
+
+    def test_alles_bricht_ab(self):
+        """Liegt es nicht an einer einzelnen Pipeline, endet die Werkstatt mit einer klaren Meldung statt endlos zu teilen"""
+        import hashlib
+        self.schein(absturz=[hashlib.md5(('%s%d' % (a, n)).encode()).hexdigest() for a, m in (('c', 30), ('g', 60)) for n in range(m)])
+        code, z = self.ruf('all')
+        self.assertEqual((code, z[-1]['art']), (1, 'error'))
+        self.assertIn('did not finish (code 9)', z[-1]['text'])
+        self.assertFalse((self.speicher/'Warmcache').exists())
+
+    def test_wer_zu_lange_schweigt_wird_beendet(self):
+        with unittest.mock.patch.dict(os.environ, self.env):
+            w = kern.Werkstatt()
+            self.schein(langsam=30)
+            (self.o/'liste').write_text(self.eins()+'\n')
+            t = time.monotonic()
+            r, _ = w.wine('stille', ['translate', '--cache', kern.fensterpfad(w.paket())],
+                          dict(WINMAC_WARM_METAL='part', WINMAC_WARM_METAL_LIST=kern.fensterpfad(self.o/'liste')), stille=1)
+        self.assertEqual(r, 124)
+        self.assertLess(time.monotonic()-t, 20)
+
+    @staticmethod
+    def eins():
+        import hashlib
+        return hashlib.md5(b'c0').hexdigest()
+
+    def test_probe_veroeffentlicht_nichts(self):
+        code, z = self.ruf('trial', '--count', '40')
+        self.assertEqual((code, z[-1]['art']), (0, 'done'), z[-2:])
+        self.assertFalse((self.speicher/'Warmcache').exists())
+        self.assertFalse((self.speicher/'probe').exists())
+        self.assertFalse(self.stand()['bereit'])
+
+    def test_nur_echte_arbeit_zaehlt_als_messung(self):
+        """Weder die kleine Probe noch ein Durchgang, der alles schon vorfindet, sagt, wie lange dieser Mac fuer alles braucht"""
+        tempo = lambda: json.loads((self.speicher/'tempo.json').read_text())
+        self.schein(programme=20000, rechnen=3000, zeichnen=9000)
+        code, z = self.ruf('trial', '--count', '60')
+        self.assertEqual(code, 0, z[-2:])
+        self.assertIn('The whole game has 12,000 pipelines', z[-1]['text'])
+        self.assertFalse((self.speicher/'tempo.json').exists())
+        self.assertNotIn('rest_s', self.stand())
+        self.schein(programme=700, rechnen=30, zeichnen=60)
+        self.assertEqual(self.ruf('all')[0], 0)
+        t, s = tempo(), {x['id']: x['sekunden'] for x in self.stand()['schritte']}
+        self.assertEqual(set(t), {'translate', 'convert', 'improve', 'warm', 'check'})
+        self.assertTrue(all(x['je_stueck'] >= 0 and x['anlauf'] >= 0 for x in t.values()))
+        self.bau('k2')                                               # neuer Uebersetzer, gleiche Dateien: nachsehen geht schnell und sagt nichts
+        self.assertGreater(self.stand()['rest_s'], 0)
+        self.assertEqual(self.ruf('all')[0], 0)
+        n, z = tempo(), {x['id']: x['sekunden'] for x in self.stand()['schritte']}
+        for was in ('translate', 'convert', 'improve', 'warm'):
+            self.assertEqual((n[was], z[was]), (t[was], s[was]), was)
+
+    def test_aufraeumen_und_danach_wieder_verbessern(self):
+        self.assertEqual(self.ruf('tidy')[0], 1)                     # noch nicht fertig: nichts loeschen
+        self.ruf('all')
+        self.assertEqual(self.ruf('tidy')[0], 0)
+        self.assertFalse((self.speicher/'werkstatt/original').exists())
+        self.assertTrue(self.stand()['bereit'])
+        self.aufrufe()
+        k = json.loads((self.speicher/'beweis.json').read_text())
+        k['ergebnis']['short'] = False                                # andere Optimierer: die Originale werden wieder gebraucht
+        (self.speicher/'beweis.json').write_text(json.dumps(k))
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual(self.aufrufe()[0], 'convert 90')
+        self.assertEqual(len(list((self.speicher/'werkstatt/original').glob('*.ir'))), 90)
+
+    def test_nie_zweimal_und_nie_neben_dem_spiel(self):
+        for sperre, text in ((self.speicher/'werkstatt/sperre', 'already running'), (self.o/'zustand/starter.lock', 'game is running')):
+            sperre.parent.mkdir(parents=True, exist_ok=True)
+            h = sp.Popen([sys.executable, '-I', '-c', 'import fcntl,sys\nf=open(sys.argv[1],"a+")\nfcntl.flock(f,fcntl.LOCK_EX)\nprint(1,flush=True)\nsys.stdin.read()', str(sperre)], stdin=sp.PIPE, stdout=sp.PIPE)
+            try:
+                h.stdout.readline()
+                code, z = self.ruf('all')
+                self.assertEqual((code, z[-1]['art']), (1, 'error'))
+                self.assertIn(text, z[-1]['text'])
+            finally:
+                h.communicate()
+
+    def test_ohne_schreibrecht_ein_klarer_satz(self):
+        (self.speicher/'werkstatt').mkdir(parents=True, exist_ok=True)
+        (self.speicher/'werkstatt').chmod(0o500)
+        try:
+            code, z = self.ruf('all')
+        finally:
+            (self.speicher/'werkstatt').chmod(0o700)
+        self.assertEqual((code, z[-1]['art']), (1, 'error'), z[-1:])
+        self.assertIn('Permission denied', z[-1]['text'])
+
+    def test_ohne_spiel_ein_klarer_satz(self):
+        (self.o/'spiel/shaders.rpf').unlink()
+        code, z = self.ruf('all')
+        self.assertEqual((code, z[-1]['art']), (1, 'error'))
+        self.assertIn('Choose the game', z[-1]['text'])
+        self.assertIn('Choose the game', self.stand()['text'])
+
+
+class Einzelnes(unittest.TestCase):
+    def test_nie_in_ein_repo(self):
+        with self.assertRaises(kern.Abbruch):
+            kern.ausserhalb(REPO/'speicher')
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t)/'.git').mkdir()
+            with self.assertRaises(kern.Abbruch):
+                kern.ausserhalb(Path(t)/'a/b')
+
+    def test_unbewiesene_schritte_fallen_weg(self):
+        import kette
+        rezepte = json.loads((WERK/'rezepte.json').read_text())
+        for name in ('full', 'careful'):
+            for art, r in rezepte[name].items():
+                alles = kette.rezept_fuer(r, ('zeros', 'short', 'reciprocal'))
+                self.assertEqual(alles, r, (name, art))
+                ohne = kette.rezept_fuer(r, ()) or ''
+                self.assertFalse(set(re.split(r'[,+]', ohne)) & set(kette.BEWEIS), (name, art))
+
+    def test_nur_fahrtschalter_fallen_weg(self):
+        for n in ('WINMAC_LOG', 'WINMAC_OFFSCREEN', 'WINMAC_METAL_CACHE', 'WINMAC_SHADER_HINWEIS', 'WINMAC_M4_NOTBREMSE', 'WINMAC_FSR4_ROOT', 'WINMAC_DXIL_PACK'):
+            self.assertTrue(kern.NUR_FAHRT.fullmatch(n), n)
+        for n in ('WINMAC_SHADER_OPT', 'WINMAC_SHADER_REPLACE', 'WINMAC_SHADER_REPLACE_DIR', 'WINMAC_HALVES_WALK', 'WINMAC_TITLE_PROFILE', 'WINMAC_GPU'):
+            self.assertFalse(kern.NUR_FAHRT.fullmatch(n), n)
+
+    def test_keine_shader_und_keine_privaten_orte(self):
+        """In diesem Ordner liegen nur Programme und Text: kein Bitcode, keine Listen mit Kennungen, keine Pfade eines Macs"""
+        for p in WERK.rglob('*'):
+            if p.is_dir() or '__pycache__' in p.parts:
+                continue
+            self.assertIn(p.suffix, ('.py', '.m', '.json', '.md'), p)
+            t = p.read_text(encoding='utf-8')
+            self.assertIsNone(re.search(r'/Us'+r'ers/\w', t), p)
+            lang = [x for x in re.findall(r'(?<![0-9a-zA-Z])[0-9a-f]{16}(?![0-9a-zA-Z])', t) if not re.fullmatch(r'0*|f*|0123456789abcdef', x)]
+            self.assertEqual([x for x in lang if re.search('[a-f]', x) and re.search('[0-9]', x)], [], p)
+
+
+if __name__ == '__main__':
+    unittest.main()

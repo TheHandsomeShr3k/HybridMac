@@ -84,10 +84,13 @@ fn store_shader() -> Arc<Shader> {
         spilled: OnceLock::new(),
         translated: OnceLock::from(Some(Translated {
             host,
+            packed: None,
             used: native.used,
             format: false,
         })),
         options: None,
+        early_compute_no_auto: false,
+        mid_compute_no_auto: 0,
     })
 }
 

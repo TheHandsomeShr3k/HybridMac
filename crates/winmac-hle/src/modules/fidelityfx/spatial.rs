@@ -40,7 +40,9 @@ pub(super) fn status() -> String {
         return "Not in use this run: the title's own FidelityFX upscales.".to_owned();
     }
     match mode() {
-        UpscaleMode::Temporal => "MetalFX temporal upscales.",
+        UpscaleMode::Temporal if matches!(std::env::var("WINMAC_FSR4").as_deref(), Ok("1" | "412")) =>
+            "FSR 4 Lite requested with MetalFX Temporal fallback.",
+        UpscaleMode::Temporal => "MetalFX Temporal selected for FidelityFX requests.",
         UpscaleMode::Spatial => "MetalFX spatial upscales.",
         UpscaleMode::Bilinear => "A bilinear stretch upscales.",
     }
@@ -49,6 +51,10 @@ pub(super) fn status() -> String {
 
 fn selected_for(gpu: Option<&str>, metalfx: Option<&str>) -> bool {
     gpu == Some("metal") && matches!(metalfx.map(str::trim), Some("temporal" | "spatial" | "bilinear" | "1"))
+}
+
+pub(super) fn temporal_selected() -> bool {
+    selected() && mode() == UpscaleMode::Temporal
 }
 
 pub(super) fn selected() -> bool {
@@ -125,7 +131,7 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
             flags = format_args!("{:#x}", config.flags),
             max_render = ?config.max_render,
             max_output = ?config.max_output,
-            "MetalFX upscaler context created"
+            "Metal upscaler context created"
         );
         *context = Box::into_raw(Box::new(Spatial {
             flags: config.flags,
@@ -299,7 +305,7 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
             once!(warn, ?input, ?output, "MetalFX upscaling rejected the resources");
             return PARAMETER;
         }
-        once!(info, ?m, ?input, ?output, "MetalFX upscaling recorded");
+        once!(info, ?m, ?input, ?output, "Metal upscaling recorded");
     }
     OK
 }

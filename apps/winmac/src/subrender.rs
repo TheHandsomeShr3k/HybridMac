@@ -113,24 +113,45 @@ impl Live {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
+#[repr(align(128))]
+struct TrackCells([std::sync::atomic::AtomicU64; 6]);
+
+const TRACK_SHARDS: usize = 64;
+static TRACK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TRACK: [std::sync::RwLock<Option<std::collections::HashMap<usize, &'static TrackCells>>>; TRACK_SHARDS] =
+    [const { std::sync::RwLock::new(None) }; TRACK_SHARDS];
+
+#[inline]
+fn track_shard(entry: usize) -> usize {
+    // Mix aligned pointer bits so adjacent record allocations spread across all 64 shards.
+    (entry.wrapping_mul(0x9e37_79b9_7f4a_7c15_usize) >> 58) & (TRACK_SHARDS - 1)
+}
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_track_cell"))]
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
     let at = ((slot - BUILT) * 2 + kind).min(5);
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
+    let shard = &TRACK[track_shard(entry)];
+    if let Some(cells) = shard.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
+        return &cells.0[at];
     }
-    let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
-    &cells[at]
+    let mut map = shard.write().unwrap_or_else(|e| e.into_inner());
+    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| {
+        TRACK_COUNT.fetch_add(1, Ordering::Relaxed);
+        Box::leak(Box::new(TrackCells([const { std::sync::atomic::AtomicU64::new(0) }; 6])))
+    });
+    &cells.0[at]
 }
 
 /// After the title cleared a record it just allocated (`entry`).
 fn track_made(entry: usize, _: usize) {
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        for cell in cells.iter() {
+    if TRACK_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let shard = &TRACK[track_shard(entry)];
+    if let Some(cells) = shard.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
+        for cell in cells.0.iter() {
             cell.store(0, Ordering::Relaxed);
         }
     }
@@ -151,6 +172,7 @@ static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, 
 /// (they have one descriptor), and a use begins and ends within one call
 /// on one thread: an added thread's is a copy of the first thread's, taken
 /// again at every use so that it follows the title's making the views anew.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_shadow_view"))]
 extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     let key = (row, scaled >> 4, index);
     let known = SHADOW_VIEWS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&key).copied());
@@ -182,6 +204,8 @@ unsafe extern "C" {
 // the slot and the kind on the stack, returns the cell in rax and keeps
 // every other register and the flags; the two that clear keep the flags
 // themselves, the others stand before a `test` or a `cmp`.
+// ARM64EC: the same text, assembled as an x86-64 object (tools/macos/arm64ec/stubs.py).
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     "
     .globl winmac_track_cell
@@ -876,9 +900,100 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     Ok(s.replay.len())
 }
 
+#[cfg(all(test, windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+#[path = "../../../crates/winmac-loader/tests/bath/mod.rs"]
+mod bath;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mac: the routines that stand in the title's code for single instructions of it. In an ARM64EC build they are x86-64 code that
+    /// calls ARM64 code: whatever runs there, every register stays as it was but the one the instruction writes, and so do the flags
+    /// where the title goes on to read them.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    #[test]
+    fn the_routines_in_the_titles_code_change_nothing_else() {
+        use super::bath::{FLAGS, RAX, RBX, RCX, RDI, RDX, Regs};
+        const NONE: usize = usize::MAX;
+        // Calls `routine` with the registers `set` and everything else from `seed`, and gives registers `out` and `also` as they are
+        // afterwards; nothing else has changed, and with `flags` those have not either.
+        let call = |routine: unsafe extern "C" fn(), seed: u64, set: [(usize, u64); 3], [out, also]: [usize; 2], flags: bool| -> [u64; 2] {
+            let mut before = Regs::filled(seed);
+            for (r, value) in set {
+                before.gpr[r] = value;
+            }
+            let mut after = before;
+            // SAFETY: a routine of ours with what it is documented to take.
+            unsafe { after.run(routine as *const () as usize) };
+            assert!(!flags || (before.flags ^ after.flags) & FLAGS == 0, "{:x} {:x}", before.flags, after.flags);
+            after.flags = before.flags;
+            let gives = [out, also].map(|r| if r == NONE { 0 } else { after.gpr[r] });
+            for r in [out, also] {
+                if r != NONE {
+                    before.gpr[r] = after.gpr[r];
+                }
+            }
+            assert!(before == after, "{before:x?} {after:x?}");
+            gives
+        };
+        std::thread::scope(|s| {
+            for t in 0..4u64 {
+                s.spawn(move || {
+                    // A state record: five pointers of the first kind, five of the second; the added slots' are elsewhere.
+                    let mut record = [0u64; 16];
+                    let entry = (&raw mut record) as u64;
+                    let read = |at: usize| unsafe { ((entry as usize + at * 8) as *const u64).read_volatile() };
+                    for round in 0..200u64 {
+                        let seed = t << 32 | round;
+                        let value = |slot: usize, kind: u64| seed << 8 | (slot as u64) << 1 | kind | 1 << 60;
+                        for slot in 0..BUILT + 3 {
+                            let k = slot as u64;
+                            call(winmac_track_store_first, seed, [(RDI, k), (13, entry), (12, value(slot, 0))], [NONE; 2], false);
+                            call(winmac_track_store_second, seed, [(12, k), (14, entry), (RBX, value(slot, 1))], [NONE; 2], false);
+                        }
+                        for slot in 0..BUILT {
+                            assert_eq!((read(slot), read(BUILT + slot)), (value(slot, 0), value(slot, 1)));
+                        }
+                        assert!((2 * BUILT..16).all(|at| read(at) == 0));
+                        for slot in 0..BUILT + 3 {
+                            let k = slot as u64;
+                            let first = || call(winmac_track_load_first, !seed, [(RDI, k), (13, entry), (RAX, 1)], [12, NONE], false)[0];
+                            let second = || call(winmac_track_load_second, !seed, [(12, k), (14, entry), (RAX, 1)], [RBX, NONE], false)[0];
+                            assert_eq!((first(), second()), (value(slot, 0), value(slot, 1)));
+                            call(winmac_track_clear_second, seed, [(RDI, k), (13, entry), (RAX, 2)], [NONE; 2], true);
+                            assert_eq!((first(), second()), (value(slot, 0), 0));
+                            call(winmac_track_clear_first, seed, [(12, k), (14, entry), (RAX, 2)], [NONE; 2], true);
+                            assert_eq!((first(), second()), (0, 0));
+                        }
+                    }
+                    // The shadow maps' views: a pointer for each of the title's threads, 16 bytes apart, to its views of four targets.
+                    let views: [[View; 4]; 5] = std::array::from_fn(|i| std::array::from_fn(|k| View([(16 * i + k) as u8 + 1; 32])));
+                    let targets = views.each_ref().map(|v| v.each_ref().map(|view| (&raw const *view) as u64));
+                    let row = targets.each_ref().map(|v| [v.as_ptr() as u64, 0]);
+                    let at = row.as_ptr() as u64;
+                    for round in 0..200u64 {
+                        for (routine, out) in [(winmac_shadow_view_r12 as unsafe extern "C" fn(), 12), (winmac_shadow_view_r15, 15)] {
+                            for index in 0..4usize {
+                                for thread in 0..5usize {
+                                    let set = [(RAX, 16 * thread as u64), (RDX, at), (RCX, index as u64)];
+                                    assert_eq!(call(routine, round, set, [out, RAX], true), [targets[thread][index], row[thread][0]]);
+                                }
+                                let own = [5, 6, 9].map(|thread: u64| {
+                                    let [view, rax] = call(routine, round, [(RAX, 16 * thread), (RDX, at), (RCX, index as u64)], [out, RAX], true);
+                                    assert_eq!(view, rax);
+                                    // SAFETY: an added thread's view, which stays.
+                                    assert_eq!(unsafe { *(view as *const [u8; 32]) }, [index as u8 + 1; 32]);
+                                    view
+                                });
+                                assert!(own[0] != own[1] && own[1] != own[2] && own[0] != own[2]);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn the_built_in_table_fits() {

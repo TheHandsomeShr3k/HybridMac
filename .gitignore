@@ -45,8 +45,10 @@
 
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
-# The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/winmac-formats/src/bcpack-tables.bin
+# Files of the original WinMac that every build needs and that are never committed: Setup gets them (docs/asset-policy.md).
+/apps/winmac/src/mips.rs
+/apps/winmac/src/pager.rs
+/crates/winmac-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -83,3 +85,6 @@ HANDOFF.md
 # Game logs and memory records from the Mac tools (bench-native.sh, memwatch.sh): they come from the game.
 /bench-logs/
 /WinMac.app/
+
+# Results of tools/bauen.sh and the window of the starter
+/aus/

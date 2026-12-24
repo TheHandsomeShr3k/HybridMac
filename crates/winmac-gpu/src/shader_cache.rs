@@ -423,6 +423,350 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // Keep existing keys untouched when both experimental lowerings are off.
+    let key = if options.norm_split || options.f16_rne {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"norm split / f16 rne v1");
+        h.update(&[options.norm_split as u8, options.f16_rne as u8]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_exact {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 exact shader arithmetic v3");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_float_opt != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 float opt v2");
+        h.update(&[options.m5_float_opt]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_wide_window != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 wide window v1");
+        h.update(&[options.m5_wide_window]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_remat_ro != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 remat ro v1");
+        h.update(&[options.m5_remat_ro]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_narrow16 != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 narrow16 v1");
+        h.update(&[options.m5_narrow16]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_med3 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 med3 opt v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = match options.m5_float_clean {
+        0 => key,
+        1 => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"M5 float clean v1");
+            *h.finalize().as_bytes()
+        }
+        mode @ 7.. => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"M5 float clean v3 daz-oge");
+            h.update(&[mode]);
+            *h.finalize().as_bytes()
+        }
+        mode => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"M5 float clean v2");
+            h.update(&[mode]);
+            *h.finalize().as_bytes()
+        }
+    };
+    let key = if options.m5_skin_unorm8 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 skin unorm8 v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = match options.m5_light_descalar {
+        0 => key,
+        1 => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"M5 light descalar v1");
+            *h.finalize().as_bytes()
+        }
+        mode => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"M5 light descalar v2");
+            h.update(&[mode]);
+            *h.finalize().as_bytes()
+        }
+    };
+    let key = if options.m5_tgsm_spill != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 tgsm spill v1");
+        h.update(&[options.m5_tgsm_spill]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_tgsm_color != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 tgsm color v1");
+        h.update(&[options.m5_tgsm_color]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_addr_wide_v2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 addr wide v2");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lds_opt {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lds opt v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lockstep_pp {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lockstep pp v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lockstep_bar_fuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lockstep bar fuse v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lockstep_bar_fuse_v2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lockstep bar fuse v2");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_abort_no_discard {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 abort no discard v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lockstep_lds {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lockstep lds v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_coil_low {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 coil low v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_uint_all {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 uint all v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_stride_licm {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 stride licm v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_ps_waterfall {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 ps waterfall v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lazy_mat_sink {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lazy mat sink v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_lazy_mat_sink_v2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 lazy mat sink v2");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_gather_opt != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 gather opt v1");
+        h.update(&[options.m5_gather_opt]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_raw_or != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 raw or v1");
+        h.update(&[options.m5_raw_or]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_waterfall_v2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 waterfall v2");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_coil_all != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 coil all v1");
+        h.update(&[options.m5_coil_all]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_remat_cheap {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 remat cheap v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_material_ballot {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 material ballot v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_raw_coalesce_v2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 raw coalesce v2");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_wrlf_opt == 1 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 wrlf opt v1");
+        *h.finalize().as_bytes()
+    } else if options.m5_wrlf_opt >= 2 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 wrlf opt v2");
+        h.update(&[options.m5_wrlf_opt]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_norm_class_opt {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 norm class 0ulp v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_opt_gvn {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 opt gvn v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_flush_prod {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 flush prod v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_fc_chain {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 fc chain v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    let key = if options.m5_tgsm_dup_fix {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"M5 tgsm dup fix v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And typed accesses adding their view's gap (`WINMAC_METAL_TYPED_FOLD=1`);
     // off, nothing.
     let key = if options.typed_gap {
@@ -508,6 +852,17 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
         let mut h = blake3::Hasher::new();
         h.update(&key);
         h.update(b"halves whole wave no lds");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And one-wave lockstep read-only scalar load exemption (`WINMAC_LOCKSTEP_RO`);
+    // off, it adds nothing.
+    let key = if options.halves_lockstep_ro != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"halves lockstep ro v2");
+        h.update(&[options.halves_lockstep_ro]);
         *h.finalize().as_bytes()
     } else {
         key
@@ -704,6 +1059,46 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         halves_across: crate::mac_switches::across(),
         wide_loads: crate::mac_switches::wide_loads(),
         f16_host: crate::mac_switches::f16_host(),
+        norm_split: crate::mac_switches::norm_split(),
+        f16_rne: crate::mac_switches::f16_rne(),
+        // Per program in pipeline::Shader::translated.
+        m5_exact: false,
+        m5_float_opt: 0,
+        m5_wide_window: 0,
+        m5_remat_ro: 0,
+        m5_narrow16: 0,
+        m5_med3: false,
+        m5_float_clean: 0,
+        m5_skin_unorm8: false,
+        m5_light_descalar: 0,
+        m5_tgsm_spill: 0,
+        m5_tgsm_color: 0,
+        m5_addr_wide_v2: false,
+        m5_lds_opt: false,
+        m5_lockstep_pp: false,
+        m5_lockstep_bar_fuse: false,
+        m5_lockstep_bar_fuse_v2: false,
+        m5_abort_no_discard: false,
+        m5_lockstep_lds: false,
+        m5_coil_low: false,
+        m5_uint_all: false,
+        m5_stride_licm: false,
+        m5_ps_waterfall: false,
+        m5_lazy_mat_sink: false,
+        m5_lazy_mat_sink_v2: false,
+        m5_gather_opt: 0,
+        m5_raw_or: 0,
+        m5_waterfall_v2: false,
+        m5_coil_all: 0,
+        m5_remat_cheap: false,
+        m5_material_ballot: false,
+        m5_raw_coalesce_v2: false,
+        m5_wrlf_opt: 0,
+        m5_norm_class_opt: false,
+        m5_opt_gvn: false,
+        m5_flush_prod: false,
+        m5_fc_chain: false,
+        m5_tgsm_dup_fix: false,
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -713,6 +1108,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         halves_whole_wave: crate::mac_switches::whole_wave(),
         // Per program (`host_shader_with`, `WINMAC_HALVES_WHOLE_WAVE_LDS`).
         halves_whole_wave_no_lds: false,
+        halves_lockstep_ro: crate::mac_switches::lockstep_ro(),
         code_table_loads: crate::mac_switches::code_table_loads(),
         cross_page_reads: crate::mac_switches::cross_page_reads(),
         // Per program (`host_shader_with`, `WINMAC_EXPOSURE_REALTIME`).
@@ -807,6 +1203,7 @@ pub(crate) fn host_shader_with(
 /// cached on disk by `(translation_build, mesh_hash, pixel_hash, merge_rows)`.
 /// `load` runs only on cache misses so warm hits avoid cloning raw containers.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(crate) fn host_linked(
     mesh_hash: &[u8; 32],
     pixel_hash: Option<&[u8; 32]>,
@@ -814,14 +1211,43 @@ pub(crate) fn host_linked(
     merge_rows: u8,
     load: impl Fn() -> (Vec<u8>, Option<Vec<u8>>) + Send + Sync,
 ) -> (Result<(HostShader, Option<HostShader>), String>, bool) {
-    let input = linked_key(translation_build(options), mesh_hash, pixel_hash, merge_rows);
+    host_linked_with(mesh_hash, pixel_hash, options, options, merge_rows, load)
+}
+
+/// [`host_linked`] with independent per-stage [`winmac_shader::emit::Options`]
+/// for the mesh and paired pixel shaders (`WINMAC_M5_LINKED=1`). Uses the exact
+/// legacy [`linked_key`] layout when both stages share the same
+/// `translation_build` (zero cache invalidation when off), and appends the
+/// pixel build hash whenever the two stages differ.
+#[cfg(windows)]
+pub(crate) fn host_linked_with(
+    mesh_hash: &[u8; 32],
+    pixel_hash: Option<&[u8; 32]>,
+    mesh_options: winmac_shader::emit::Options,
+    pixel_options: winmac_shader::emit::Options,
+    merge_rows: u8,
+    load: impl Fn() -> (Vec<u8>, Option<Vec<u8>>) + Send + Sync,
+) -> (Result<(HostShader, Option<HostShader>), String>, bool) {
+    let input = linked_key_with(
+        translation_build(mesh_options),
+        translation_build(pixel_options),
+        mesh_hash,
+        pixel_hash,
+        merge_rows,
+    );
     let translate = move || {
         let (mesh, pixel) = load();
-        winmac_shader::emit::translate_linked(&mesh, pixel.as_deref(), options, merge_rows)
-            .map_err(|e| e.to_string())
+        winmac_shader::emit::translate_linked_with(
+            &mesh,
+            pixel.as_deref(),
+            mesh_options,
+            pixel_options,
+            merge_rows,
+        )
+        .map_err(|e| e.to_string())
     };
     match CACHE.get() {
-        Some(cache) => cached_linked(cache, &input, translate),
+        Some(cache) => cached_linked(cache, &input, mesh_hash, pixel_hash, translate),
         None => (translate(), false),
     }
 }
@@ -840,6 +1266,43 @@ fn linked_key(
     input.extend_from_slice(pixel_hash.unwrap_or(&[0; 32]));
     input.push(merge_rows);
     input
+}
+
+#[cfg(any(windows, test))]
+fn linked_key_with(
+    mesh_build: &[u8; 32],
+    pixel_build: &[u8; 32],
+    mesh_hash: &[u8; 32],
+    pixel_hash: Option<&[u8; 32]>,
+    merge_rows: u8,
+) -> Vec<u8> {
+    let mut input = linked_key(mesh_build, mesh_hash, pixel_hash, merge_rows);
+    if mesh_build != pixel_build {
+        input.extend_from_slice(pixel_build);
+    }
+    input
+}
+
+#[cfg(test)]
+mod linked_key_with_tests {
+    use super::*;
+
+    #[test]
+    fn linked_key_with_matches_legacy_when_builds_equal_and_separates_when_split() {
+        let ms_b = [0x11u8; 32];
+        let ps_b = [0x22u8; 32];
+        let mh = [0xAAu8; 32];
+        let ph = [0xBBu8; 32];
+        assert_eq!(
+            linked_key_with(&ms_b, &ms_b, &mh, Some(&ph), 8),
+            linked_key(&ms_b, &mh, Some(&ph), 8),
+            "equal builds must preserve exact legacy linked_key bytes"
+        );
+        let split = linked_key_with(&ms_b, &ps_b, &mh, Some(&ph), 8);
+        assert_ne!(split, linked_key(&ms_b, &mh, Some(&ph), 8));
+        assert_ne!(split, linked_key_with(&ps_b, &ms_b, &mh, Some(&ph), 8));
+        assert_eq!(split.len(), linked_key(&ms_b, &mh, Some(&ph), 8).len() + 32);
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -869,9 +1332,60 @@ impl<F: Fn() -> Result<(HostShader, Option<HostShader>), String> + Send + Sync> 
 }
 
 #[cfg(any(windows, test))]
+fn log_shader_cache_map_once(
+    kind: &'static str,
+    guest_hash: &str,
+    pixel_guest: Option<&str>,
+    stage: &str,
+    path: &std::path::Path,
+    from_cache: bool,
+    dxil_len: usize,
+    dxil_b3: &str,
+    extra_dxil_len: usize,
+    extra_dxil_b3: &str,
+) {
+    if !crate::mac_switches::shader_cache_map_log() {
+        return;
+    }
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let path_str = path.display().to_string();
+    let key = format!("{kind}|{guest_hash}|{}|{path_str}", pixel_guest.unwrap_or(""));
+    let is_new = seen.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    if is_new {
+        tracing::info!(
+            target: "winmac_gpu::metal",
+            kind,
+            guest_hash,
+            pixel_guest = pixel_guest.unwrap_or(""),
+            stage,
+            cache_path = %path_str,
+            from_cache,
+            dxil_len,
+            dxil_b3,
+            extra_dxil_len,
+            extra_dxil_b3,
+            "WINMAC_SHADER_CACHE_MAP_LOG: guest->cache mapping"
+        );
+    }
+}
+
+#[cfg(any(windows, test))]
+fn hex16_of(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(16);
+    for &b in &bytes[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+#[cfg(any(windows, test))]
 fn cached_linked(
     cache: &Cache,
     input: &[u8],
+    mesh_hash: &[u8; 32],
+    pixel_hash: Option<&[u8; 32]>,
     translate: impl Fn() -> Result<(HostShader, Option<HostShader>), String> + Send + Sync,
 ) -> (Result<(HostShader, Option<HostShader>), String>, bool) {
     let converter = TranslateLinked {
@@ -880,15 +1394,42 @@ fn cached_linked(
         made: Mutex::new(None),
     };
     let take_made = || converter.made.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let log_pair = |path: &std::path::Path, pair: &Result<(HostShader, Option<HostShader>), String>, hit: bool| {
+        if crate::mac_switches::shader_cache_map_log()
+            && let Ok((ms, ps)) = pair
+        {
+            let mh = hex16_of(mesh_hash);
+            let ph = pixel_hash.map(hex16_of);
+            let ms_b3 = blake3::hash(&ms.dxil).to_hex()[..16].to_owned();
+            let (ps_len, ps_b3) = match ps {
+                Some(p) => (p.dxil.len(), blake3::hash(&p.dxil).to_hex()[..16].to_owned()),
+                None => (0, String::new()),
+            };
+            log_shader_cache_map_once(
+                "VSL1",
+                &mh,
+                ph.as_deref(),
+                if ps.is_some() { "mesh+pixel" } else { "mesh" },
+                path,
+                hit,
+                ms.dxil.len(),
+                &ms_b3,
+                ps_len,
+                &ps_b3,
+            );
+        }
+    };
     for _ in 0..2 {
         let Ok(path) = cache.get_or_convert(&converter, input) else { break };
         if let Some(pair) = take_made() {
             MISSES.fetch_add(1, Ordering::Relaxed);
+            log_pair(&path, &pair, false);
             return (pair, false);
         }
         if let Some(pair) = crate::read_file(&path).ok().and_then(|b| decode_linked(&b)) {
             let hit = !converter.ran.load(Ordering::Relaxed);
             (if hit { &HITS } else { &MISSES }).fetch_add(1, Ordering::Relaxed);
+            log_pair(&path, &pair, hit);
             return (pair, hit);
         }
         let _ = std::fs::remove_file(&path);
@@ -981,6 +1522,15 @@ fn cached(
         if let Some(shader) = made() {
             MISSES.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(path = %path.display(), "shader translated and cached");
+            #[cfg(any(windows, test))]
+            if crate::mac_switches::shader_cache_map_log()
+                && let Ok(ref s) = shader
+            {
+                let gh = blake3::hash(container).to_hex()[..16].to_owned();
+                let db3 = blake3::hash(&s.dxil).to_hex()[..16].to_owned();
+                let stg = format!("{:?}", s.stage);
+                log_shader_cache_map_once("VSH2", &gh, None, &stg, &path, false, s.dxil.len(), &db3, 0, "");
+            }
             return (shader, false);
         }
         if let Some(shader) = crate::read_file(&path).ok().and_then(|b| decode(&b)) {
@@ -992,6 +1542,15 @@ fn cached(
             };
             counter.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(path = %path.display(), "shader {what}");
+            #[cfg(any(windows, test))]
+            if crate::mac_switches::shader_cache_map_log()
+                && let Ok(ref s) = shader
+            {
+                let gh = blake3::hash(container).to_hex()[..16].to_owned();
+                let db3 = blake3::hash(&s.dxil).to_hex()[..16].to_owned();
+                let stg = format!("{:?}", s.stage);
+                log_shader_cache_map_once("VSH2", &gh, None, &stg, &path, hit, s.dxil.len(), &db3, 0, "");
+            }
             return (shader, hit);
         }
         tracing::debug!(path = %path.display(), "unreadable shader cache entry; translating again");
@@ -1371,6 +1930,247 @@ mod tests {
         assert_eq!(translation_build(on), translation_build(winmac_shader::emit::Options { halves_whole_wave_no_lds: false, ..on }));
     }
 
+    /// `WINMAC_LOCKSTEP_RO` changes one-wave lockstep translations, so the
+    /// cache keys on its mode; off, nothing changes.
+    #[test]
+    fn the_cache_keys_on_halves_lockstep_ro() {
+        let on = winmac_shader::emit::Options { halves_whole_wave: true, ..Default::default() };
+        let m1 = winmac_shader::emit::Options { halves_lockstep_ro: 1, ..on };
+        let m2 = winmac_shader::emit::Options { halves_lockstep_ro: 2, ..on };
+        let m3 = winmac_shader::emit::Options { halves_lockstep_ro: 3, ..on };
+        let m4 = winmac_shader::emit::Options { halves_lockstep_ro: 4, ..on };
+        assert_ne!(translation_build(on), translation_build(m1));
+        assert_ne!(translation_build(m1), translation_build(m2));
+        assert_ne!(translation_build(m2), translation_build(m3));
+        assert_ne!(translation_build(m3), translation_build(m4));
+        assert_eq!(translation_build(on), translation_build(winmac_shader::emit::Options { halves_lockstep_ro: 0, ..on }));
+    }
+
+    /// `WINMAC_M5_FLOAT_OPT`, `WINMAC_M5_WIDE_WINDOW`, and `WINMAC_M5_REMAT_RO`
+    /// each carry independent shader-cache keys; all 0 matches baseline.
+    #[test]
+    fn the_cache_keys_on_m5_compiler_v2_options() {
+        use winmac_shader::emit::Options;
+        let base = Options { m5_exact: true, ..Options::default() };
+        let f1 = Options { m5_float_opt: 1, ..base };
+        let f2 = Options { m5_float_opt: 2, ..base };
+        let f3 = Options { m5_float_opt: 3, ..base };
+        let f4 = Options { m5_float_opt: 4, ..base };
+        let w8 = Options { m5_wide_window: 8, ..base };
+        let w16 = Options { m5_wide_window: 16, ..base };
+        let r1 = Options { m5_remat_ro: 1, ..base };
+        let r2 = Options { m5_remat_ro: 2, ..base };
+        let r3 = Options { m5_remat_ro: 3, ..base };
+        let r4 = Options { m5_remat_ro: 4, ..base };
+        let n1 = Options { m5_narrow16: 1, ..base };
+        let n2 = Options { m5_narrow16: 2, ..base };
+        let n3 = Options { m5_narrow16: 3, ..base };
+        let n4 = Options { m5_narrow16: 4, ..base };
+        let n5 = Options { m5_narrow16: 5, ..base };
+        let med3 = Options { m5_med3: true, ..base };
+        let fclean1 = Options { m5_float_clean: 1, ..base };
+        let fclean2 = Options { m5_float_clean: 2, ..base };
+        let fclean3 = Options { m5_float_clean: 3, ..base };
+        let fclean4 = Options { m5_float_clean: 4, ..base };
+        let fclean5 = Options { m5_float_clean: 5, ..base };
+        let fclean6 = Options { m5_float_clean: 6, ..base };
+        let fclean7 = Options { m5_float_clean: 7, ..base };
+        let skin_unorm8 = Options { m5_skin_unorm8: true, ..base };
+        let ldesc1 = Options { m5_light_descalar: 1, ..base };
+        let ldesc2 = Options { m5_light_descalar: 2, ..base };
+        let tgsm48 = Options { m5_tgsm_spill: 48, ..base };
+        let tgsm80 = Options { m5_tgsm_spill: 80, ..base };
+        let tcolor1 = Options { m5_tgsm_color: 1, ..base };
+        let tcolor2 = Options { m5_tgsm_color: 2, ..base };
+        let tcolor3 = Options { m5_tgsm_color: 3, ..base };
+        let tcolor4 = Options { m5_tgsm_color: 4, ..base };
+        let wide_v2 = Options { m5_addr_wide_v2: true, ..base };
+        let lds_opt = Options { m5_lds_opt: true, ..base };
+        let lockstep_pp = Options { m5_lockstep_pp: true, ..base };
+        let lockstep_bar_fuse = Options { m5_lockstep_bar_fuse: true, ..base };
+        let lockstep_bar_fuse_v2 = Options { m5_lockstep_bar_fuse_v2: true, ..base };
+        let abort_no_discard = Options { m5_abort_no_discard: true, ..base };
+        let lockstep_lds = Options { m5_lockstep_lds: true, ..base };
+        let coil_low = Options { m5_coil_low: true, ..base };
+        let uint_all = Options { m5_uint_all: true, ..base };
+        let stride_licm = Options { m5_stride_licm: true, ..base };
+        let ps_waterfall = Options { m5_ps_waterfall: true, ..base };
+        let lazy_mat_sink = Options { m5_lazy_mat_sink: true, ..base };
+        let gather_opt1 = Options { m5_gather_opt: 1, ..base };
+        let gather_opt2 = Options { m5_gather_opt: 2, ..base };
+        let gather_opt3 = Options { m5_gather_opt: 3, ..base };
+        let gather_opt4 = Options { m5_gather_opt: 4, ..base };
+        let gather_opt5 = Options { m5_gather_opt: 5, ..base };
+        let gather_opt6 = Options { m5_gather_opt: 6, ..base };
+        let raw_or1 = Options { m5_raw_or: 1, ..base };
+        let raw_or2 = Options { m5_raw_or: 2, ..base };
+        let waterfall_v2 = Options { m5_waterfall_v2: true, ..base };
+        let fclean8 = Options { m5_float_clean: 8, ..base };
+        let tcolor5 = Options { m5_tgsm_color: 5, ..base };
+        let coil_all1 = Options { m5_coil_all: 1, ..base };
+        let coil_all2 = Options { m5_coil_all: 2, ..base };
+        let remat_cheap = Options { m5_remat_cheap: true, ..base };
+        let material_ballot = Options { m5_material_ballot: true, ..base };
+        let raw_coalesce_v2 = Options { m5_raw_coalesce_v2: true, ..base };
+        let wrlf_opt = Options { m5_wrlf_opt: 1, ..base };
+        let wrlf_opt2 = Options { m5_wrlf_opt: 2, ..base };
+        let norm_class_opt = Options { m5_norm_class_opt: true, ..base };
+        let opt_gvn = Options { m5_opt_gvn: true, ..base };
+        let flush_prod = Options { m5_flush_prod: true, ..base };
+        let combo = Options {
+            m5_float_opt: 4,
+            m5_wide_window: 8,
+            m5_remat_ro: 4,
+            m5_narrow16: 4,
+            m5_med3: true,
+            m5_float_clean: 8,
+            m5_skin_unorm8: true,
+            m5_light_descalar: 2,
+            m5_tgsm_spill: 80,
+            m5_tgsm_color: 5,
+            m5_addr_wide_v2: true,
+            m5_lds_opt: true,
+            m5_lockstep_pp: true,
+            m5_lockstep_bar_fuse: true,
+            m5_abort_no_discard: true,
+            m5_lockstep_lds: true,
+            m5_coil_low: true,
+            m5_uint_all: true,
+            m5_stride_licm: true,
+            m5_ps_waterfall: true,
+            m5_lazy_mat_sink: true,
+            m5_gather_opt: 5,
+            m5_raw_or: 2,
+            m5_waterfall_v2: true,
+            m5_coil_all: 2,
+            m5_remat_cheap: true,
+            m5_material_ballot: true,
+            m5_raw_coalesce_v2: true,
+            m5_wrlf_opt: 1,
+            m5_norm_class_opt: true,
+            m5_opt_gvn: true,
+            m5_flush_prod: true,
+            ..base
+        };
+        let keys = [
+            translation_build(base),
+            translation_build(f1),
+            translation_build(f2),
+            translation_build(f3),
+            translation_build(f4),
+            translation_build(w8),
+            translation_build(w16),
+            translation_build(r1),
+            translation_build(r2),
+            translation_build(r3),
+            translation_build(r4),
+            translation_build(n1),
+            translation_build(n2),
+            translation_build(n3),
+            translation_build(n4),
+            translation_build(n5),
+            translation_build(med3),
+            translation_build(fclean1),
+            translation_build(fclean2),
+            translation_build(fclean3),
+            translation_build(fclean4),
+            translation_build(fclean5),
+            translation_build(fclean6),
+            translation_build(fclean7),
+            translation_build(skin_unorm8),
+            translation_build(ldesc1),
+            translation_build(ldesc2),
+            translation_build(tgsm48),
+            translation_build(tgsm80),
+            translation_build(tcolor1),
+            translation_build(tcolor2),
+            translation_build(tcolor3),
+            translation_build(tcolor4),
+            translation_build(wide_v2),
+            translation_build(lds_opt),
+            translation_build(lockstep_pp),
+            translation_build(lockstep_bar_fuse),
+            translation_build(lockstep_bar_fuse_v2),
+            translation_build(abort_no_discard),
+            translation_build(lockstep_lds),
+            translation_build(coil_low),
+            translation_build(uint_all),
+            translation_build(stride_licm),
+            translation_build(ps_waterfall),
+            translation_build(lazy_mat_sink),
+            translation_build(gather_opt1),
+            translation_build(gather_opt2),
+            translation_build(gather_opt3),
+            translation_build(gather_opt4),
+            translation_build(gather_opt5),
+            translation_build(gather_opt6),
+            translation_build(raw_or1),
+            translation_build(raw_or2),
+            translation_build(waterfall_v2),
+            translation_build(fclean8),
+            translation_build(Options { m5_float_clean: 9, ..base }),
+            translation_build(tcolor5),
+            translation_build(Options { m5_tgsm_color: 6, ..base }),
+            translation_build(Options { m5_tgsm_color: 7, ..base }),
+            translation_build(coil_all1),
+            translation_build(coil_all2),
+            translation_build(Options { m5_coil_all: 3, ..base }),
+            translation_build(Options { m5_coil_all: 4, ..base }),
+            translation_build(remat_cheap),
+            translation_build(material_ballot),
+            translation_build(raw_coalesce_v2),
+            translation_build(wrlf_opt),
+            translation_build(wrlf_opt2),
+            translation_build(norm_class_opt),
+            translation_build(opt_gvn),
+            translation_build(flush_prod),
+            translation_build(combo),
+        ];
+        let unique: std::collections::HashSet<_> = keys.into_iter().collect();
+        assert_eq!(unique.len(), keys.len());
+        assert_eq!(
+            translation_build(base),
+            translation_build(Options {
+                m5_float_opt: 0,
+                m5_wide_window: 0,
+                m5_remat_ro: 0,
+                m5_narrow16: 0,
+                m5_med3: false,
+                m5_float_clean: 0,
+                m5_skin_unorm8: false,
+                m5_light_descalar: 0,
+                m5_tgsm_spill: 0,
+                m5_tgsm_color: 0,
+                m5_addr_wide_v2: false,
+                m5_lds_opt: false,
+                m5_lockstep_pp: false,
+                m5_lockstep_bar_fuse: false,
+                m5_lockstep_bar_fuse_v2: false,
+                m5_abort_no_discard: false,
+                m5_lockstep_lds: false,
+                m5_coil_low: false,
+                m5_uint_all: false,
+                m5_stride_licm: false,
+                m5_ps_waterfall: false,
+                m5_lazy_mat_sink: false,
+                m5_gather_opt: 0,
+                m5_raw_or: 0,
+                m5_waterfall_v2: false,
+                m5_coil_all: 0,
+                m5_remat_cheap: false,
+                m5_material_ballot: false,
+                m5_raw_coalesce_v2: false,
+                m5_wrlf_opt: 0,
+                m5_norm_class_opt: false,
+                m5_opt_gvn: false,
+                m5_flush_prod: false,
+                m5_fc_chain: false,
+                m5_tgsm_dup_fix: false,
+                ..base
+            })
+        );
+    }
+
     /// The form for dispatches counted in threads (`Options::thread_counts`)
     /// is another translation, so the cache keys on it; off, nothing changes.
     #[test]
@@ -1379,6 +2179,171 @@ mod tests {
         let on = winmac_shader::emit::Options { thread_counts: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { thread_counts: false, ..off }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_lazy_mat_sink_v2() {
+        let off = winmac_shader::emit::Options::default();
+        let v1 = winmac_shader::emit::Options { m5_lazy_mat_sink: true, ..off };
+        let v2 = winmac_shader::emit::Options { m5_lazy_mat_sink_v2: true, ..off };
+        assert_ne!(translation_build(off), translation_build(v2));
+        assert_ne!(translation_build(v1), translation_build(v2));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options { m5_lazy_mat_sink_v2: false, ..off })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_waterfall_v2() {
+        let off = winmac_shader::emit::Options::default();
+        let ps_v1 = winmac_shader::emit::Options { m5_ps_waterfall: true, ..off };
+        let v2 = winmac_shader::emit::Options { m5_waterfall_v2: true, ..off };
+        assert_ne!(translation_build(off), translation_build(v2));
+        assert_ne!(translation_build(ps_v1), translation_build(v2));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options { m5_waterfall_v2: false, ..off })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_v10_options() {
+        let off = winmac_shader::emit::Options::default();
+        let c1 = winmac_shader::emit::Options { m5_coil_all: 1, ..off };
+        let c2 = winmac_shader::emit::Options { m5_coil_all: 2, ..off };
+        let c3 = winmac_shader::emit::Options { m5_coil_all: 3, ..off };
+        let tc6 = winmac_shader::emit::Options { m5_tgsm_color: 6, ..off };
+        let rc = winmac_shader::emit::Options { m5_remat_cheap: true, ..off };
+        assert_ne!(translation_build(off), translation_build(c1));
+        assert_ne!(translation_build(c1), translation_build(c2));
+        assert_ne!(translation_build(c2), translation_build(c3));
+        assert_ne!(translation_build(off), translation_build(tc6));
+        assert_ne!(translation_build(off), translation_build(rc));
+        assert_ne!(translation_build(c2), translation_build(rc));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_coil_all: 0,
+                m5_remat_cheap: false,
+                ..off
+            })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_material_ballot_and_narrow16_v5() {
+        let off = winmac_shader::emit::Options::default();
+        let mb = winmac_shader::emit::Options { m5_material_ballot: true, ..off };
+        let n4 = winmac_shader::emit::Options { m5_narrow16: 4, ..off };
+        let n5 = winmac_shader::emit::Options { m5_narrow16: 5, ..off };
+        assert_ne!(translation_build(off), translation_build(mb));
+        assert_ne!(translation_build(n4), translation_build(n5));
+        assert_ne!(translation_build(off), translation_build(n5));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_material_ballot: false,
+                m5_narrow16: 0,
+                ..off
+            })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_raw_coalesce_v2_and_wrlf_opt() {
+        let off = winmac_shader::emit::Options::default();
+        let rc2 = winmac_shader::emit::Options { m5_raw_coalesce_v2: true, ..off };
+        let wrlf1 = winmac_shader::emit::Options { m5_wrlf_opt: 1, ..off };
+        let wrlf2 = winmac_shader::emit::Options { m5_wrlf_opt: 2, ..off };
+        let both = winmac_shader::emit::Options {
+            m5_raw_coalesce_v2: true,
+            m5_wrlf_opt: 1,
+            ..off
+        };
+        assert_ne!(translation_build(off), translation_build(rc2));
+        assert_ne!(translation_build(off), translation_build(wrlf1));
+        assert_ne!(translation_build(wrlf1), translation_build(wrlf2));
+        assert_ne!(translation_build(rc2), translation_build(wrlf1));
+        assert_ne!(translation_build(rc2), translation_build(both));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_raw_coalesce_v2: false,
+                m5_wrlf_opt: 0,
+                ..off
+            })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_norm_class_opt() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { m5_norm_class_opt: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_norm_class_opt: false,
+                ..off
+            })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_opt_gvn_and_flush_prod() {
+        let off = winmac_shader::emit::Options::default();
+        let gvn = winmac_shader::emit::Options { m5_opt_gvn: true, ..off };
+        let fp = winmac_shader::emit::Options { m5_flush_prod: true, ..off };
+        let both = winmac_shader::emit::Options {
+            m5_opt_gvn: true,
+            m5_flush_prod: true,
+            ..off
+        };
+        assert_ne!(translation_build(off), translation_build(gvn));
+        let fc_chain = winmac_shader::emit::Options { m5_fc_chain: true, ..off };
+        let dup_fix = winmac_shader::emit::Options { m5_tgsm_dup_fix: true, ..off };
+        assert_ne!(translation_build(off), translation_build(fc_chain));
+        assert_ne!(translation_build(off), translation_build(dup_fix));
+        assert_ne!(translation_build(fc_chain), translation_build(dup_fix));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_fc_chain: false,
+                m5_tgsm_dup_fix: false,
+                ..off
+            })
+        );
+        assert_ne!(translation_build(off), translation_build(fp));
+        assert_ne!(translation_build(gvn), translation_build(fp));
+        assert_ne!(translation_build(both), translation_build(gvn));
+        assert_ne!(translation_build(both), translation_build(fp));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_opt_gvn: false,
+                m5_flush_prod: false,
+                ..off
+            })
+        );
+    }
+
+    #[test]
+    fn the_cache_keys_on_m5_lockstep_bar_fuse() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { m5_lockstep_bar_fuse: true, ..off };
+        let v2 = winmac_shader::emit::Options { m5_lockstep_bar_fuse_v2: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_ne!(translation_build(off), translation_build(v2));
+        assert_ne!(translation_build(on), translation_build(v2));
+        assert_eq!(
+            translation_build(off),
+            translation_build(winmac_shader::emit::Options {
+                m5_lockstep_bar_fuse: false,
+                m5_lockstep_bar_fuse_v2: false,
+                ..off
+            })
+        );
     }
 
     /// Buffer loads of the code's table (`Options::code_table_loads`) change
@@ -1435,6 +2400,43 @@ mod tests {
         let wide = winmac_shader::emit::Options { wide_loads: true, ..off };
         assert_ne!(translation_build(wide), translation_build(winmac_shader::emit::Options { f16_host: true, ..wide }));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { f16_host: false, ..off }));
+    }
+
+    #[test]
+    fn exact_conversion_variants_use_distinct_keys() {
+        use winmac_shader::emit::Options;
+        let mut keys = std::collections::HashSet::new();
+        for wide_loads in [false, true] {
+            for norm_split in [false, true] {
+                for f16_rne in [false, true] {
+                    let opts = Options { wide_loads, norm_split, f16_rne, ..Options::default() };
+                    assert!(keys.insert(translation_build(opts)));
+                    assert!(keys.insert(translation_build(Options {
+                        m5_exact: true,
+                        ..opts
+                    })));
+                }
+            }
+        }
+        assert!(keys.insert(translation_build(Options { f16_host: true, ..Options::default() })));
+    }
+
+    #[test]
+    fn m5_uint_does_not_reuse_the_split_conversion_cache() {
+        use winmac_shader::emit::{Options, clean};
+        let off = Options {
+            m5_exact: true,
+            fast_math: true,
+            fast_flush: true,
+            norm_split: true,
+            f16_rne: true,
+            shader_clean: clean::M5_EXACT,
+            ..Options::default()
+        };
+        let on = Options { shader_clean: clean::M5_UINT, ..off };
+        let previous = translation_build(off);
+        assert_ne!(previous, translation_build(on));
+        assert_eq!(previous, translation_build(off));
     }
 
     /// Typed accesses adding their view's gap (`Options::typed_gap`) change
@@ -1735,8 +2737,8 @@ mod tests {
             Ok((ms.clone(), Some(ps.clone())))
         };
         let key_a = linked_key(&[7; 32], &[1; 32], Some(&[2; 32]), 0);
-        assert_eq!(cached_linked(&cache, &key_a, translate).1, false);
-        assert_eq!(cached_linked(&cache, &key_a, translate).1, true);
+        assert_eq!(cached_linked(&cache, &key_a, &[1; 32], Some(&[2; 32]), translate).1, false);
+        assert_eq!(cached_linked(&cache, &key_a, &[1; 32], Some(&[2; 32]), translate).1, true);
         assert_eq!(runs.load(Ordering::Relaxed), 1);
         assert_ne!(key_a, linked_key(&[7; 32], &[1; 32], Some(&[2; 32]), 1));
         assert_ne!(key_a, linked_key(&[7; 32], &[1; 32], None, 0));

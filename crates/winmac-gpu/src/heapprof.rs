@@ -310,6 +310,54 @@ fn image() -> (usize, usize) {
     (0, 0)
 }
 
+/// The number `text` (the allocator's counts, as JSON) has under `name`; 0 without one.
+#[cfg(any(test, all(windows, feature = "mimalloc")))]
+fn counted(text: &str, name: &str) -> i64 {
+    let key = format!("\"{name}\":");
+    let Some(at) = text.find(&key) else { return 0 };
+    let rest = text[at + key.len()..].trim_start();
+    let end = rest.find(|c: char| !c.is_ascii_digit() && c != '-').unwrap_or(rest.len());
+    rest[..end].parse().unwrap_or(0)
+}
+
+/// What the allocator under the profile gave back to the system since the last line, by its own counts. Memory given
+/// back a moment after its use comes again as fresh pages, with a page fault for every 4 KiB; how long it keeps what is
+/// free first, `MIMALLOC_PURGE_DELAY` says (milliseconds; 1000 unless set).
+#[cfg(all(windows, feature = "mimalloc"))]
+fn given_back(seconds: f64) {
+    unsafe extern "C" {
+        fn mi_stats_get_json(size: usize, buffer: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
+        fn mi_free(block: *mut std::ffi::c_void);
+    }
+    static LAST: [AtomicI64; 3] = [const { AtomicI64::new(0) }; 3];
+    // SAFETY: given no buffer, the text is a block of the allocator's own that ends with a zero and is the caller's to
+    // free.
+    let text = unsafe {
+        let block = mi_stats_get_json(0, std::ptr::null_mut());
+        if block.is_null() {
+            return;
+        }
+        let text = std::ffi::CStr::from_ptr(block).to_string_lossy().into_owned();
+        mi_free(block.cast());
+        text
+    };
+    let since = |i: usize, name: &str| {
+        let now = counted(&text, name);
+        now - LAST[i].swap(now, Relaxed)
+    };
+    let (back, calls, taken) = (since(0, "purged"), since(1, "purge_calls"), since(2, "commit_calls"));
+    let mib = |b: i64| b as f64 / 1048576.0;
+    tracing::info!(
+        "heap profile: the allocator gave {:.1} MiB back to the system in {calls} calls since the last line ({:.1} MiB/s, \
+         at most {:.0} page faults a second when they are used again) and took memory in {taken} calls; {:.0} MiB \
+         committed now",
+        mib(back),
+        mib(back) / seconds,
+        back as f64 / 4096.0 / seconds,
+        mib(counted(&text, "commit_current")),
+    );
+}
+
 /// The profile's lines, every ten seconds (called at each present).
 pub(crate) fn tick() {
     if !ON.load(Relaxed) {
@@ -353,6 +401,8 @@ pub(crate) fn tick() {
         DROPPED[1].load(Relaxed),
     );
     last.bytes = bytes;
+    #[cfg(all(windows, feature = "mimalloc"))]
+    given_back(seconds);
     // (index, KiB alive, KiB more than at the last line)
     let mut sites: Vec<(usize, i64, i64)> = Vec::new();
     for (i, s) in SITE.iter().enumerate() {
@@ -389,5 +439,18 @@ pub(crate) fn tick() {
     sites.sort_by_key(|s| std::cmp::Reverse(s.2));
     for (rank, s) in sites.iter().take(8).filter(|s| s.2 > 0).enumerate() {
         say("grew", rank + 1, s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_allocators_counts_are_found_in_its_text() {
+        let text = "{\n  \"stat_version\": 5,\n  \"process\": {\n    \"commit_current\": 73400320,\n    \"commit_peak\": 1\n  },\n  \"purged\": 4096,\n  \"purge_calls\": 7,\n  \"less\": -3\n}";
+        assert_eq!(super::counted(text, "purged"), 4096);
+        assert_eq!(super::counted(text, "purge_calls"), 7);
+        assert_eq!(super::counted(text, "commit_current"), 73_400_320);
+        assert_eq!(super::counted(text, "less"), -3);
+        assert_eq!(super::counted(text, "not there"), 0);
     }
 }

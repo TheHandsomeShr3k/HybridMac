@@ -243,6 +243,10 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
     if reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH {
         return;
     }
+    if reason == DLL_THREAD_ATTACH {
+        // mac (`WINMAC_TLS_DIRECT`): before anything of the title's runs here.
+        crate::tls::thread_started();
+    }
     if EXITING.load(Ordering::SeqCst) {
         return; // our exit watchdog, or threads ending with the process
     }
@@ -304,7 +308,10 @@ impl OwnTls {
         // image's, and Windows set up its block on this thread before
         // calling TLS callbacks.
         let (block, len) = unsafe {
+            #[cfg(target_arch = "x86_64")]
             std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly));
+            #[cfg(target_arch = "arm64ec")]
+            std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly));
             let dir = &raw const _tls_used;
             let block = *array.add((*dir).index.read() as usize);
             (block, (*dir).end - (*dir).start + (*dir).zero_fill as usize)

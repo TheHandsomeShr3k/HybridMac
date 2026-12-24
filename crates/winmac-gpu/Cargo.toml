@@ -35,6 +35,13 @@ diagnostics = []
 replay-testing = []
 # mac: mimalloc in place of the system allocator (`heapprof::HeapProfile`).
 mimalloc = ["dep:mimalloc"]
+# The checks and the timing of `WINMAC_SLOT_DIRECT`, `WINMAC_KEY_FOLD` and `WINMAC_SHAPE_HINTS` (`examples/slotprobe.rs`).
+# Not in any build of the runtime.
+slotprobe = []
+
+[[example]]
+name = "slotprobe"
+required-features = ["slotprobe"]
 
 [lints]
 workspace = true

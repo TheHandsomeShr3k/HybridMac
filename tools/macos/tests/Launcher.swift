@@ -80,10 +80,20 @@ struct LauncherTests {
         precondition(restored.process(root: repo).environment?["WINMAC_GPU"] == "metal")
         precondition(restored.command.contains("WINMAC_GPU='metal'"))
         precondition(restored.environment["RAYS"] == "compute" && restored.keepLog)
-        // Exercise real shader discovery with the project sources and a stub game.
-        let pack = URL(fileURLWithPath: "shaders/replace", isDirectory: true)
-        try fm.createDirectory(at: repo.appendingPathComponent("shaders"), withIntermediateDirectories: true)
-        try fm.createSymbolicLink(at: repo.appendingPathComponent("shaders/replace"), withDestinationURL: pack)
+        // Exercise real shader discovery with a stub game. This fork ships no replacement shaders: files without a
+        // shader in them stand in for the 64 that trace and the eight helpers.
+        let pack = repo.appendingPathComponent("shaders/replace", isDirectory: true)
+        try fm.createDirectory(at: pack.appendingPathComponent("rt"), withIntermediateDirectories: true)
+        for i in 1...64 {
+            let name = String(repeating: "0", count: 14) + String(format: "%02x", i)
+            for kind in ["hlsl", "views"] {
+                try "stand-in".write(to: pack.appendingPathComponent("rt/\(name).compute.\(kind)"), atomically: false, encoding: .utf8)
+            }
+        }
+        for name in ["34fb51b8a0312e82", "2dc364df5d3278b8", "940c2635dc1312f4", "f0c91b4d2578f5bf", "0908c3a85098c08c",
+                     "a25ed0e3d4d521ba", "eae3498e6553afa8", "b1317a69b11072be"] {
+            try "stand-in".write(to: pack.appendingPathComponent("\(name).compute.hlsl"), atomically: false, encoding: .utf8)
+        }
         try """
         #!/bin/bash
         printf '%s\\n' "$RAYS" "$RAYS_PLUS" "$WINMAC_METAL_RT" "$WINMAC_RAY_SKIP" "$WINMAC_SHADER_REPLACE"
@@ -132,6 +142,38 @@ struct LauncherTests {
             let explicit = try run(settings.process(root: repo))
             precondition(explicit == override + "\n")
         }
+        try """
+        #!/bin/bash
+        printf '%s\\n' "$WINMAC_FIDELITYFX_METALFX" "$WINMAC_FSR4" "$WINMAC_SERIES_X_TEMPORAL" "$WINMAC_METALFX_FG" "$WINMAC_METALFX_FG_CLEAN"
+        """.write(to: stub, atomically: false, encoding: .utf8)
+        settings.values["WINMAC_CONSOLE"] = "series-x"
+        settings.values["WINMAC_OUTPUT"] = "1920x1080"
+        settings.values["WINMAC_METALFX_FG"] = "1"
+        settings.values["WINMAC_METALFX_FG_CLEAN"] = "1"
+        settings.values[upscaler.id] = "fsr4-lite"
+        settings.extra = ["WINMAC_FSR4": "0", "WINMAC_SERIES_X_TEMPORAL": "0"]
+        settings = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
+        precondition(settings.fixedLabel(for: renderQuality) == "1280 × 720")
+        precondition(settings.active.allSatisfy { !$0.id.hasPrefix("WINMAC_METALFX_FG") })
+        precondition(!settings.command.contains("fsr4-lite"))
+        let fsr = try run(settings.process(root: repo))
+        precondition(fsr == "temporal\n412\n1\n0\n0\n")
+        settings.values["WINMAC_OUTPUT"] = "2560x1440"
+        precondition(settings.environment["WINMAC_FSR4"] == "0")
+        precondition(settings.environment[renderQuality.id] == "60%")
+        settings.values["WINMAC_OUTPUT"] = "1920x1080"
+        settings.values["WINMAC_CONSOLE"] = nil
+        precondition(settings.environment["WINMAC_SERIES_X_TEMPORAL"] == "0")
+        precondition(settings.environment["WINMAC_FSR4"] == "0")
+        settings.values["WINMAC_CONSOLE"] = "series-x"
+        settings.extra = ["WINMAC_FSR4": "412"]
+        settings.values[upscaler.id] = "temporal"
+        precondition(settings.environment["WINMAC_FSR4"] == "0")
+        precondition(settings.environment["WINMAC_SERIES_X_TEMPORAL"] == "1")
+        settings.values[upscaler.id] = "spatial"
+        precondition(settings.environment["WINMAC_SERIES_X_TEMPORAL"] == "0")
+        precondition(settings.environment["WINMAC_FSR4"] == "0")
+        precondition(settings.environment[renderQuality.id] == "60%")
         print("Launcher tests passed with \(hashes.count) hardware replacements")
     }
 }

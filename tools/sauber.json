@@ -1,0 +1,245 @@
+{
+ "public": {
+  "4ae861d8ffd85deac174aede03c36b7703571ccb": "WinMac v0.1.1 as published at https://github.com/sahib453/WinMac (tag v0.1.1, d08a11c), without its replacement shaders and the three files Setup gets"
+ },
+ "files": {
+  "crates/winmac-hle/src/opus/LICENSE": "the licence of the sound decoder in this folder, it has to stay with it",
+  "crates/winmac-shader/same-key.txt": "which source of the translator gives the same shaders as an earlier one",
+  "tools/macos/fsr4/README.md": "from the public WinMac v0.1.4 and later, how to prepare an FSR 4 runtime of your own; no model in it",
+  "tools/macos/fsr4/BENCHMARK.md": "from the public WinMac v0.1.4 and later, times of the FSR 4 runtime",
+  "tools/macos/patches/winmac-hybrid.patch": "our changes to the source of Wine, as a patch (LGPL-2.1-or-later)",
+  "tools/sauber.json": "this list itself",
+  "GUIDE.md": "from an empty Mac to the running game, step by step",
+  "tools/einrichten/README.md": "how to set up a Mac",
+  "tools/einrichten/original.json": "which files of the published WinMac Setup gets on each Mac, with checksums and the reason",
+  "tools/einrichten/mips.patch": "the six lines this fork adds to one of these files, without any line of the file itself",
+  "tools/starter/README.md": "how to use the starter",
+  "tools/starter/profiles.json": "the profiles of the starter, our own settings",
+  "tools/starter/kern/grundschalter.json": "switches of WinMac and their values, as in our test drives; no paths, no list of programs",
+  "tools/shader-werkstatt/README.md": "what the shader workshop does and how to use it",
+  "tools/shader-werkstatt/beweis/soll.json": "which differences the arithmetic tests of the workshop may show; no program is named",
+  "tools/shader-werkstatt/rezepte.json": "which steps the shader workshop runs for which kind of program; no program is named",
+  "tools/update/base.json": "which published WinMac this fork is based on"
+ },
+ "big": {
+  "crates/winmac-shader/src/emit/lower.rs": "the heart of the shader translator, 6 KiB longer than the published one; splitting it would change the shader cache's key",
+  "tools/macos/metal-bridge.sh": "the bridge to Metal is one file, as in the published WinMac"
+ },
+ "tables": {
+  "crates/winmac-formats/src/xma/tables.rs": "the tables of the published file; one line of a test was added",
+  "crates/winmac-hle/src/opus/celt/modes.rs": "tables of the Opus standard (RFC 6716), from opus-pure",
+  "crates/winmac-hle/src/opus/celt/pvq.rs": "tables of the Opus standard (RFC 6716), from opus-pure",
+  "crates/winmac-hle/src/opus/celt/quant_bands.rs": "tables of the Opus standard (RFC 6716), from opus-pure",
+  "crates/winmac-hle/src/opus/silk/tables_nlsf.rs": "tables of the Opus standard (RFC 6716), from opus-pure",
+  "crates/winmac-loader/tests/bath/mod.rs": "machine code of a small test program that was written by hand, a remark at each step",
+  "crates/winmac-loader/tests/title_replay.rs": "machine code of small test functions that were written by hand, a remark at each step"
+ },
+ "shader_files": {
+  "crates/winmac-gpu/src/metal/replace-rt-test.hlsl": {
+   "sha256": "8127ba424f1c756081c584e8934970bfcbad29e7489684ffc651a1027c493376",
+   "why": "a made-up program for the tests of the replacement loader, in the published WinMac apart from its remarks"
+  },
+  "crates/winmac-gpu/src/metal/replace-test.hlsl": {
+   "sha256": "b6aed974521b62cfd0d8cb5605731e88360e2ae5b41861672d25647ddb118769",
+   "why": "a made-up program for the tests of the replacement loader, in the published WinMac apart from its remarks"
+  }
+ },
+ "shader_lines": {
+  "tools/macos/metal-bridge.sh": {
+   "sum": "4492d3784e50",
+   "why": "helper programs of the layer itself: the small notice, the overlay, clears, clamps, the present step, indices and positions for ray tracing"
+  },
+  "tools/macos/fsr4/build.sh": {
+   "sum": "819d30b82bea",
+   "why": "a colour copy of the layer around the FSR 4 runtime (winmac_color), from the public WinMac v0.1.4 and later"
+  },
+  "tools/metal/bridge/wire-overlay.h": {
+   "sum": "68c10470a7db",
+   "why": "drawing of thin wires, from the public WinMac v0.1.15"
+  },
+  "tools/shader-werkstatt/beweis/beweis.m": {
+   "sum": "05018724417b",
+   "why": "arithmetic tests of the shader workshop: they compare two ways to calculate a number"
+  },
+  "tools/einrichten/ersatz.py": {
+   "sum": "69d357d07289",
+   "why": "the pattern that finds a ray query in the source Setup gets from the original; no line of that source"
+  },
+  "tools/einrichten/pruefen/test_einrichten.py": {
+   "sum": "c36bfb9e071c",
+   "why": "made-up lines that test each rule of ersatz.py, none from the title or the original"
+  },
+  "crates/winmac-gpu/src/mac_switches.rs": {
+   "sum": "b107f61d9230",
+   "why": "a remark that names an input of a shader"
+  },
+  "crates/winmac-gpu/src/pipeline.rs": {
+   "sum": "7ac118a70a02",
+   "why": "a remark that names an output of a shader"
+  },
+  "crates/winmac-shader/src/emit/bitcode/opt/light_descalar.rs": {
+   "sum": "e51d0bd1d064",
+   "why": "a remark that names a kind of buffer"
+  },
+  "crates/winmac-shader/src/emit/bitcode/rect_direct.rs": {
+   "sum": "89d2cdb0b702",
+   "why": "remarks that name inputs and outputs of a shader"
+  },
+  "crates/winmac-shader/src/emit/lower.rs": {
+   "sum": "4f7065892fb4",
+   "why": "a remark that names outputs of a shader"
+  },
+  "crates/winmac-shader/src/emit/lower/mac.rs": {
+   "sum": "0c0a3cf81362",
+   "why": "a remark that names outputs of a shader"
+  },
+  "crates/winmac-shader/src/emit/mac_tests.rs": {
+   "sum": "4d20ccdc1921",
+   "why": "made-up tests that name outputs of a shader"
+  },
+  "crates/winmac-shader/src/emit/mod.rs": {
+   "sum": "fc4f8f4e7eb4",
+   "why": "made-up tests that name outputs of a shader"
+  },
+  "crates/winmac-shader/src/emit/rect.rs": {
+   "sum": "5c30242d1cf6",
+   "why": "remarks and made-up tests that name inputs and outputs of a shader"
+  }
+ },
+ "words": [
+  {
+   "rule": "program-id",
+   "words": ["5851f42d4c957f2d", "14057b7ef767814f"],
+   "why": "constants of the PCG random generator, in tests"
+  },
+  {
+   "rule": "program-id",
+   "words": ["bb67ae8584caa73b", "3c6ef372fe94f82b"],
+   "why": "start values of SHA-512, used to mix numbers"
+  },
+  {
+   "rule": "program-id",
+   "words": ["84222325cbf29ce4"],
+   "in": "crates/winmac-gpu/src/metal/rt.rs",
+   "why": "the start value of FNV-1a with its halves swapped"
+  },
+  {
+   "rule": "program-id",
+   "words": ["d6e8feb86659fd93"],
+   "in": "crates/winmac-hle/src/modules/apu/memo.rs",
+   "why": "a constant of a published function that mixes numbers"
+  },
+  {
+   "rule": "program-id",
+   "words": ["574154455236344b"],
+   "in": "crates/winmac-formats/src/texture.rs",
+   "why": "the letters WATER64K, a mark in a test"
+  },
+  {
+   "rule": "program-id",
+   "words": ["57696e4d61632132"],
+   "in": "crates/winmac-loader/src/raise_again.rs",
+   "why": "the letters WinMac!2, a mark of our own"
+  },
+  {
+   "rule": "program-id",
+   "words": ["315354503432434f"],
+   "in": "tools/macos/metal-bridge.sh",
+   "why": "the letters OC24PTS1, the head of a file with measured times"
+  },
+  {
+   "rule": "program-id",
+   "words": ["6c53d5fd6480440f"],
+   "in": "crates/winmac-hle/src/modules/gameinput_controller.rs",
+   "why": "half of an identifier from the public source of Wine"
+  },
+  {
+   "rule": "program-id",
+   "words": ["123456789abcdef1", "0badcafedeadbeef", "feedbeef12345671", "0badcafe13572467", "55aa123498763331", "0011223344556678", "8877665544332211", "2301ffeeddccbbaa", "5a5a00005a5a0008", "1111222233330000", "0000000123456789", "4000000100000077", "3f80000000000000"],
+   "why": "made-up numbers of the tests"
+  },
+  {
+   "rule": "program-id",
+   "words": ["3ec71de3a556c734", "3efa01a01a01a01a", "3f8002aa40000000", "3f81111111111111", "3fa5555555555555", "3fac6af84b912394", "3fcebfce50fac4f3", "3fe45f306dc9c883", "3fe62e42ff0c52d6", "3fee9f75e8ec5f74", "3feea09e667f3bcd", "3feea11473eb0187", "3feea47eb03a5585", "3feea589994cce13", "3feeab07dd485429", "3feeace5422aa0db", "3feeb42b569d4f82", "3feeb737b0cdc5e5", "3feebfdad5362a27", "3feec49182a3f090", "3feece086061892d", "3feed503b23e255d", "3feedea64c123422", "3feee89f995ad3ad", "3feef1a7373aa9cb", "3feeff76f2fb5e47", "3fef06fe0a31b715", "3fef199bdd85529c", "3fef1e9df51fdee1", "3fef3720dcef9069", "3fef387a6e756238", "3fef54873168b9aa", "3fef5818dcfba487", "3fef72b83c7d517b", "3fef7c97337b9b5f", "3fef9301d0125b51", "3fefa4afa2a490da", "3fefb5586cf9890f", "3fefd0765b6e4540", "3fefd9b0d3158574", "3ff0000000000000", "40471547652b82fe", "9e3779b97f4a7c15", "be927e4fb7789f5c", "bf2a01a01a01a01a", "bf56c16c16c16c17", "bfc5555555555555", "ce72b78f7385c902"],
+   "in": "crates/winmac-hle/src/modules/crt_direct.rs",
+   "why": "coefficients of exp2f, powf and log2f from musl (Arm, MIT)"
+  },
+  {
+   "rule": "program-id",
+   "words": ["3fac6af84c108140", "3fcebfce50f41236", "3fe62e42ff0c55ce", "3ff0000000000000", "3ff059b0d3158574", "3ff0b5586cf9890f", "3ff11301d0125b51", "3ff172b83c7d517b", "3ff1d4873168b9aa", "3ff2387a6e756238", "3ff29e9df51fdee1", "3ff306fe0a31b715", "3ff371a7373aa9cb", "3ff3dea64c123422", "3ff44e086061892d", "3ff4bfdad5362a27", "3ff5342b569d4f82", "3ff5ab07dd485429", "3ff6247eb03a5585", "3ff6a09e667f3bcd", "3ff71f75e8ec5f74", "3ff7a11473eb0187", "3ff82589994cce13", "3ff8ace5422aa0db", "3ff93737b0cdc5e5", "3ff9c49182a3f090", "3ffa5503b23e255d", "3ffae89f995ad3ad", "3ffb7f76f2fb5e47", "3ffc199bdd85529c", "3ffcb720dcef9069", "3ffd5818dcfba487", "3ffdfc97337b9b5f", "3ffea4afa2a490da", "3fff50765b6e4540"],
+   "in": "crates/winmac-hle/src/opus/celt/exp2.rs",
+   "why": "powers of two between 1 and 2, as bits"
+  },
+  {
+   "rule": "program-id",
+   "words": ["55936a7a7f8b9815", "84660653a6c6f924", "ea85cd23dd5a408d"],
+   "in": "crates/winmac-shader/same-key.txt",
+   "why": "checksums of our own source, the keys of the shader cache"
+  },
+  {
+   "rule": "program-name",
+   "words": ["#ab35294ae5ff", "#d557dead823a", "#e8b6a8939500", "#e77c81482720", "#a959f082a617", "#988653fcc4e7", "#3ed688dd02ee", "#a7430078048f", "#8856a121e1bd", "#55c1e28d5245", "#b37c7efb2b17", "#cc6983ab11f1", "#e1462a70dfe4", "#a5c9f07b54ab", "#76d472633c75", "#831ca5e12a6a", "#5f795fcaa6ed", "#b194e8d50c9d", "#d70a2bdfbfea", "#4e49fde234c1", "#2f9867de7b21", "#03f23e5a7885", "#87e3d15a36b5", "#3be94e7a24ee"],
+   "in": "crates/winmac-gpu/src/title_programs.rs",
+   "why": "made-up names of the tests"
+  },
+  {
+   "rule": "short-id",
+   "words": ["#277d76ccb25f", "#a91ccd884e73"],
+   "in": "NOTICE",
+   "why": "commits of the published original, whose changes we follow"
+  },
+  {
+   "rule": "short-id",
+   "words": ["#a91ccd884e73", "#277d76ccb25f"],
+   "in": "crates/winmac-gpu/src/",
+   "why": "commits of the original WinMac, named in remarks"
+  },
+  {
+   "rule": "short-id",
+   "words": ["#7a61f67b6428", "#c8374bfda195"],
+   "in": "tools/macos/fsr4/",
+   "why": "commits of public projects, named in a link and in a remark"
+  },
+  {
+   "rule": "short-id",
+   "words": ["#d407ad901895"],
+   "in": "tools/einrichten/README.md",
+   "why": "an example in the manual"
+  },
+  {
+   "rule": "short-id",
+   "words": ["#a4d3b0296822", "#c61b07519948", "#a8a426c834ef", "#26fd5f176257", "#b391ad5003ec", "#08f87d92c88d"],
+   "in": "tools/sauber.py",
+   "why": "the checksums of the words this very file looks for"
+  },
+  {
+   "rule": "gpu-code",
+   "words": ["tbuffer_load_format_x v0"],
+   "in": "crates/winmac-shader/src/emit/f16_host_tests.rs",
+   "why": "a remark at a made-up test says which instruction it is about"
+  },
+  {
+   "rule": "copyright",
+   "words": ["(c) 2017-2018 Arm Limited, MIT;", "(c) 1993 Sun Microsystems, free to use with this notice."],
+   "in": "crates/winmac-hle/src/modules/crt_direct.rs",
+   "why": "the notices that belong to these functions, also in NOTICE"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright (C) 2026 WinMac Hybrid contributors, for the changes", "Copyright (c) 2017-2018 Arm Limited, MIT licence (below).", "Copyright (C) 1993 by Sun Microsystems, Inc. All rights"],
+   "in": "NOTICE",
+   "why": "our own line, and the notices of the functions in crt_direct.rs"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright 2026 Stephen Berry", "Copyright 2026 restsend.com", "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,"],
+   "in": "crates/winmac-hle/src/opus/LICENSE",
+   "why": "the notices that belong to the Opus decoder, also in NOTICE"
+  },
+  {
+   "rule": "email",
+   "words": ["noreply@anthropic.com"],
+   "why": "nobody's address: it marks commits that were written with an assistant"
+  }
+ ]
+}

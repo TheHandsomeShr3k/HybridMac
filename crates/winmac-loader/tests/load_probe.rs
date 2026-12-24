@@ -22,6 +22,10 @@ fn workspace_root() -> PathBuf {
 /// A DLL every host has, to stand in for one a title ships. The Windows folder is not always
 /// `C:\Windows`.
 fn host_dll() -> PathBuf {
+    // An ARM64 Wine's own DLLs are ARM64X files, which no title ships: an x86-64 one is named here.
+    if let Some(named) = std::env::var_os("WINMAC_HLE_HOST_DLL") {
+        return PathBuf::from(named);
+    }
     PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\version.dll")
 }
 

@@ -83,7 +83,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// The pager's page and a small page's slot.
 pub const PAGE: usize = 64 << 10;
@@ -161,6 +161,36 @@ fn in_flight(at: usize, len: usize) -> bool {
     let end = at.saturating_add(len.max(1));
     READS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, n)| a < end && at < a.saturating_add(n.max(1)))
 }
+
+/// Single-lock exact bitmask of which 4 KiB slots in `mask` of the 64 KiB page
+/// at `page_base` currently overlap an in-flight storage read (`vodka #4232`).
+/// Takes at most ONE `READS` lock (never 17× per `unslot`) and short-circuits
+/// lock-free when `READS_NOW == 0`.
+fn in_flight_slots(page_base: usize, mask: u16) -> u16 {
+    if mask == 0 || READS_NOW.load(Relaxed) == 0 {
+        return 0;
+    }
+    add(IN_FLIGHT_ASKS, 1);
+    let page_end = page_base.saturating_add(PAGE);
+    let reads = READS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut busy = 0u16;
+    for &(a, n) in reads.iter() {
+        let r_end = a.saturating_add(n.max(1));
+        if a >= page_end || r_end <= page_base {
+            continue;
+        }
+        let lo = a.saturating_sub(page_base) / SLOT;
+        let hi = (r_end.min(page_end) - page_base).div_ceil(SLOT).min(16);
+        if lo < hi {
+            let bits = (((1u32 << (hi - lo)) - 1) as u16) << lo;
+            busy |= bits & mask;
+            if busy == mask {
+                break;
+            }
+        }
+    }
+    busy
+}
 /// The arena's start and length, from [`open`].
 static ARENA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 /// The length of the reservation [`open`] was given, which the title is told as its windows'
@@ -168,9 +198,14 @@ static ARENA: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether `[at, at + len)` lies in the arena (none before [`open`]).
+/// `Acquire` on `ARENA[1]` pairs with `Release` in [`open`] after `ARENA[0]` is stored.
 pub(crate) fn in_arena(at: usize, len: usize) -> bool {
-    let (base, size) = (ARENA[0].load(Relaxed), ARENA[1].load(Relaxed));
-    size != 0 && at >= base && at.checked_add(len).is_some_and(|end| end <= base + size)
+    let size = ARENA[1].load(std::sync::atomic::Ordering::Acquire);
+    if size == 0 {
+        return false;
+    }
+    let base = ARENA[0].load(Relaxed);
+    at >= base && at.checked_add(len).is_some_and(|end| end <= base + size)
 }
 
 /// The front end replaced the pager's entry points; `title` is where the
@@ -265,11 +300,17 @@ pub fn open(base: usize, len: usize, direct: bool, window_b: usize) {
     let pages = (len / PAGE) as u32;
     RESERVED.store(len, Relaxed);
     ARENA[0].store(base, Relaxed);
-    ARENA[1].store(pages as usize * PAGE, Relaxed);
-    *state() = Some(State::new(base, pages));
+    ARENA[1].store(pages as usize * PAGE, std::sync::atomic::Ordering::Release);
+    let mut st = State::new(base, pages);
+    st.auto_prewarm = true;
+    st.groups = gpu_groups();
+    *state() = Some(st);
     lower_budget();
     if let Err(e) = std::thread::Builder::new().name("winmac pager steps".into()).spawn(reaper) {
         tracing::error!(%e, "streamed memory: no thread to give the arena's empty steps back; they stay committed");
+    }
+    if prewarm_on() {
+        kick_prewarm();
     }
     tracing::info!(
         base = format_args!("{base:#x}"),
@@ -369,12 +410,21 @@ struct Block {
     committed: u32,
 }
 
-/// A small page: whether it holds GPU chunks, and which of its 16 slots are
-/// handed out.
+/// A small page: whether it holds GPU chunks, which of its 16 slots are
+/// handed out (`used`), and which freed slots still rest behind an in-flight
+/// storage read (`resting`, `vodka #4232`).
 #[derive(Clone, Copy, Debug)]
 struct Small {
     gpu: bool,
     used: u16,
+    resting: u16,
+}
+
+impl Small {
+    #[inline]
+    fn occupied(self) -> u16 {
+        self.used | self.resting
+    }
 }
 
 /// The longest run of free slots in a small page's bitmap: its start and
@@ -449,6 +499,179 @@ impl Buddy {
     }
 }
 
+/// Rounded reservation size under `WINMAC_PAGER_RUNS=1`: blocks `<= 32 MiB`
+/// take their exact 64 KiB page count; blocks `> 32 MiB` are rounded up to
+/// whole 32 MiB steps so no neighbor can share a step with a multi-step block.
+#[inline]
+fn runs_alloc_pages(pages: u32) -> u32 {
+    if pages > STEP_PAGES {
+        pages.next_multiple_of(STEP_PAGES)
+    } else {
+        pages
+    }
+}
+
+/// Coalescing 64 KiB-page free-list allocator (`WINMAC_PAGER_RUNS=1`, default OFF).
+///
+/// Tracks free contiguous runs `(start_page -> len_pages)` in ascending address
+/// order within one arena half. Blocks `<= STEP_PAGES` (32 MiB) never cross a
+/// `STEP_PAGES` edge; blocks `> STEP_PAGES` start on a `STEP_PAGES` edge and
+/// reserve whole 32 MiB steps so zero neighbors share any step with them.
+struct PageRuns {
+    free: BTreeMap<u32, u32>,
+}
+
+impl PageRuns {
+    fn new(pages: u32) -> Self {
+        let free = if pages > 0 { BTreeMap::from([(0, pages)]) } else { BTreeMap::new() };
+        Self { free }
+    }
+
+    /// Hands out the lowest-addressed free run for `pages` contiguous pages.
+    /// Requests `<= STEP_PAGES` stay strictly inside one 32 MiB step; requests
+    /// `> STEP_PAGES` are rounded up to whole steps and start on a step edge.
+    fn take(&mut self, pages: u32) -> Option<u32> {
+        if pages == 0 {
+            return None;
+        }
+        let need = runs_alloc_pages(pages);
+        let chosen = self.free.iter().find_map(|(&start, &len)| {
+            let rem = start % STEP_PAGES;
+            let fit_start = if need <= STEP_PAGES {
+                if rem == 0 || rem + need <= STEP_PAGES {
+                    start
+                } else {
+                    start.checked_add(STEP_PAGES - rem)?
+                }
+            } else if rem == 0 {
+                start
+            } else {
+                start.checked_add(STEP_PAGES - rem)?
+            };
+            let end = start.checked_add(len)?;
+            let fit_end = fit_start.checked_add(need)?;
+            (fit_end <= end).then_some((start, len, fit_start, fit_end))
+        })?;
+        let (start, len, fit_start, fit_end) = chosen;
+        self.cut(start, len, fit_start, fit_end);
+        Some(fit_start)
+    }
+
+    /// Takes `[from, to)` out of the free run of `len` pages at `start`.
+    fn cut(&mut self, start: u32, len: u32, from: u32, to: u32) {
+        let end = start + len;
+        self.free.remove(&start);
+        if from > start {
+            self.free.insert(start, from - start);
+        }
+        if to < end {
+            self.free.insert(to, end - to);
+        }
+    }
+
+    /// [`PageRuns::take`] by class (`WINMAC_PAGER_GPU_GROUPS`; `steps` are this half's): the lowest place in a step
+    /// whose first block since it stood empty was of the same class (at most `small` pages, or more), else the first
+    /// empty step, else where the plain search finds room. Only where a block goes is another; it is never moved.
+    fn take_grouped(&mut self, pages: u32, small: u32, steps: &[Step]) -> Option<u32> {
+        if pages == 0 || pages > STEP_PAGES {
+            return self.take(pages);
+        }
+        let (mut same, mut empty) = (None, None);
+        'runs: for (&start, &len) in &self.free {
+            if len < pages {
+                continue;
+            }
+            let end = start + len;
+            // Only the steps at a free run's two ends can hold blocks; the first of those between stands for them all.
+            let mut before = None;
+            for at in [start, start.next_multiple_of(STEP_PAGES), ((end - 1) / STEP_PAGES * STEP_PAGES).max(start)] {
+                if before == Some(at) || at > end - pages || at % STEP_PAGES + pages > STEP_PAGES {
+                    continue;
+                }
+                before = Some(at);
+                let Some(step) = steps.get((at / STEP_PAGES) as usize) else { continue };
+                if step.live == 0 {
+                    empty = empty.or(Some((start, len, at)));
+                } else if step.small == (pages <= small) {
+                    same = Some((start, len, at));
+                    break 'runs;
+                }
+            }
+        }
+        let Some((start, len, at)) = same.or(empty) else { return self.take(pages) };
+        self.cut(start, len, at, at + pages);
+        Some(at)
+    }
+
+    /// Returns `[start, start + runs_alloc_pages(pages))` and coalesces with adjacent free runs.
+    fn give(&mut self, mut start: u32, pages: u32) {
+        let mut len = runs_alloc_pages(pages);
+        if len == 0 {
+            return;
+        }
+        if let Some((&prev_start, &prev_len)) = self.free.range(..start).next_back()
+            && prev_start.saturating_add(prev_len) == start
+        {
+            self.free.remove(&prev_start);
+            start = prev_start;
+            len = len.saturating_add(prev_len);
+        }
+        let end = start.saturating_add(len);
+        if let Some(&next_len) = self.free.get(&end) {
+            self.free.remove(&end);
+            len = len.saturating_add(next_len);
+        }
+        self.free.insert(start, len);
+    }
+}
+
+#[cfg(test)]
+static TEST_PAGER_RUNS: AtomicU8 = AtomicU8::new(0);
+
+fn runs_on() -> bool {
+    #[cfg(test)]
+    match TEST_PAGER_RUNS.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_PAGER_RUNS");
+        if on {
+            tracing::info!(
+                "WINMAC_PAGER_RUNS=1: coalescing 64 KiB page-run allocator enabled (0 Buddy waste; blocks <= 32 MiB stay inside one step)"
+            );
+        }
+        on
+    })
+}
+
+/// `WINMAC_PAGER_GPU_GROUPS=1` (off unless set; needs `WINMAC_PAGER_RUNS=1`): in the GPU's half, blocks of at most 4
+/// pages (256 KiB) and larger ones fill steps of their own ([`PageRuns::take_grouped`]). Taken as they come, a small
+/// block that lives long keeps the whole 32 MiB step of a large one that has gone, wired as it is. A number from 2 to
+/// 256 is another line between the two, in pages. 0: off.
+fn gpu_groups() -> u32 {
+    static PAGES: OnceLock<u32> = OnceLock::new();
+    *PAGES.get_or_init(|| {
+        let asked = std::env::var("WINMAC_PAGER_GPU_GROUPS").ok().and_then(|v| v.trim().parse::<u32>().ok());
+        let pages = match asked {
+            Some(1) => 4,
+            Some(n @ 2..=256) => n,
+            _ => 0,
+        };
+        if pages != 0 {
+            tracing::info!(
+                "WINMAC_PAGER_GPU_GROUPS={}: the GPU half's blocks of at most {} KiB and its larger ones fill 32 MiB steps of their own{}",
+                asked.unwrap_or(0),
+                pages * 64,
+                if runs_on() { "" } else { " (without effect: WINMAC_PAGER_RUNS=1 is not set)" }
+            );
+        }
+        pages
+    })
+}
+
 /// The order of the block for `bytes`: the power of two of pages that holds
 /// them.
 fn order_for(bytes: u64) -> usize {
@@ -467,22 +690,90 @@ const STEP_PAGES: u32 = (STEP / PAGE) as u32;
 /// to the system ([`tick`]).
 const IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Spare 32 MiB steps kept pre-committed per arena half under `WINMAC_PAGER_PREWARM=1`
+/// (2 GPU-half `MetalPhysicalHeap` steps = 64 MiB wired + 2 CPU-half virtual-only steps).
+const PREWARM_SPARE_PER_HALF: usize = 2;
+
+#[cfg(test)]
+static TEST_PAGER_PREWARM: AtomicU8 = AtomicU8::new(0);
+
+fn prewarm_on() -> bool {
+    #[cfg(test)]
+    match TEST_PAGER_PREWARM.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_PAGER_PREWARM");
+        if on {
+            tracing::info!(
+                "WINMAC_PAGER_PREWARM=1: background worker keeps {PREWARM_SPARE_PER_HALF} spare 32 MiB steps warm per arena half off-lock"
+            );
+        }
+        on
+    })
+}
+
+/// Completion latch for an off-lock background step commit so foreground allocations touching
+/// other steps never block, while a rare frontier collision waits only on this leaf latch
+/// (`g_xmem_pager_lock` -> `STATE` -> `InflightCommit::done`, cycle-free).
+struct InflightCommit {
+    done: Mutex<Option<bool>>,
+    cv: Condvar,
+}
+
+impl InflightCommit {
+    fn new() -> Self {
+        Self { done: Mutex::new(None), cv: Condvar::new() }
+    }
+
+    fn finish(&self, ok: bool) {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(ok);
+        drop(g);
+        self.cv.notify_all();
+    }
+
+    fn wait(&self) -> bool {
+        let mut g = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        while g.is_none() {
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        g.unwrap_or(false)
+    }
+}
+
+static NEXT_ARENA_GEN: AtomicU64 = AtomicU64::new(1);
+
 /// mac: a step of the arena: its pages handed out (or resting), whether it
-/// is committed, and since when it has had none handed out.
-#[derive(Clone, Copy, Default)]
+/// is committed (or being pre-committed off-lock), and since when it has had none handed out.
+#[derive(Clone, Default)]
 struct Step {
     live: u32,
+    /// Whether the first block since it stood empty was a small one ([`gpu_groups`]); says nothing while none is live.
+    small: bool,
     committed: bool,
+    inflight: Option<Arc<InflightCommit>>,
     idle: Option<std::time::Instant>,
 }
 
 struct State {
+    arena_gen: u64,
+    auto_prewarm: bool,
     base: usize,
     pages: u32,
     /// mac: the first page of the GPU's half; the CPU's is `[0, half)`.
     half: u32,
     /// The halves' allocators (CPU, GPU), each over its own pages from 0.
     buddy: [Buddy; 2],
+    /// Coalescing 64 KiB page-run allocators (`WINMAC_PAGER_RUNS=1`).
+    page_runs: [PageRuns; 2],
+    runs_mode: bool,
+    /// The most pages of a small block of the GPU's half, whose steps large ones avoid; 0: no classes ([`gpu_groups`];
+    /// [`open`] sets it).
+    groups: u32,
     /// mac: the steps, by `page / STEP_PAGES`.
     steps: Vec<Step>,
     /// mac: how a step is committed and wrapped, and unwrapped and
@@ -499,6 +790,9 @@ struct State {
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle`]).
     resting: Vec<(u32, usize, u32)>,
+    /// Small pages that currently hold one or more `resting` 4 KiB slots
+    /// (`vodka #4232`): reclaimed in [`State::settle_small`].
+    resting_small: Vec<u32>,
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
@@ -507,13 +801,13 @@ struct State {
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
 fn settle_resting(
     resting: &mut Vec<(u32, usize, u32)>,
-    mut written: impl FnMut(u32, usize) -> bool,
+    mut written: impl FnMut(u32, u32) -> bool,
     mut release: impl FnMut(u32, usize, u32),
 ) {
     let mut i = 0;
     while i < resting.len() {
         let (page, order, committed) = resting[i];
-        if written(page, order) {
+        if written(page, committed) {
             i += 1;
         } else {
             // Resting ranges are independent; their order does not affect release.
@@ -534,10 +828,15 @@ impl State {
         // The halves meet on a step's edge.
         let half = (pages / 2) / STEP_PAGES * STEP_PAGES;
         State {
+            arena_gen: NEXT_ARENA_GEN.fetch_add(1, Relaxed),
+            auto_prewarm: false,
             base,
             pages,
             half,
             buddy: [Buddy::new(half), Buddy::new(pages - half)],
+            page_runs: [PageRuns::new(half), PageRuns::new(pages - half)],
+            runs_mode: runs_on(),
+            groups: 0,
             steps: vec![Step::default(); pages.div_ceil(STEP_PAGES) as usize],
             committer: commit_step,
             decommitter: decommit_step,
@@ -545,21 +844,45 @@ impl State {
             small: BTreeMap::new(),
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
             resting: Vec::new(),
+            resting_small: Vec::new(),
             counted: 0,
         }
     }
 
-    /// A block of 2^`order` pages of the half (the GPU's or the CPU's): the
-    /// lowest free one that fits.
-    fn take(&mut self, order: usize, gpu: bool) -> Option<u32> {
-        let at = self.buddy[usize::from(gpu)].take(order)?;
+    #[inline]
+    fn block_span(&self, b: Block) -> u32 {
+        if self.runs_mode {
+            runs_alloc_pages(b.committed)
+        } else {
+            1u32 << b.order
+        }
+    }
+
+    /// A block of `pages` (or 2^`order` under Buddy) pages of the half (the
+    /// GPU's or the CPU's): the lowest free one that fits.
+    fn take(&mut self, order: usize, pages: u32, gpu: bool) -> Option<u32> {
+        let idx = usize::from(gpu);
+        let at = if self.runs_mode && gpu && self.groups != 0 {
+            let first = self.half_step();
+            self.page_runs[idx].take_grouped(pages, self.groups, &self.steps[first..])?
+        } else if self.runs_mode {
+            self.page_runs[idx].take(pages)?
+        } else {
+            self.buddy[idx].take(order)?
+        };
         Some(if gpu { at + self.half } else { at })
     }
 
     /// The block at `page` goes back to its half's free ones.
-    fn free(&mut self, page: u32, order: usize) {
+    fn free(&mut self, page: u32, order: usize, pages: u32) {
         if page >= self.half {
-            self.buddy[1].give(page - self.half, order);
+            if self.runs_mode {
+                self.page_runs[1].give(page - self.half, pages);
+            } else {
+                self.buddy[1].give(page - self.half, order);
+            }
+        } else if self.runs_mode {
+            self.page_runs[0].give(page, pages);
         } else {
             self.buddy[0].give(page, order);
         }
@@ -576,46 +899,80 @@ impl State {
         (page < self.pages).then_some(page)
     }
 
-    /// Whether a storage read still writes the block of 2^`order` pages at
-    /// `page`. Asks the scheduler's destination index with the allocator's
-    /// lock held: counted, with its time.
-    fn written(&self, page: u32, order: usize) -> bool {
-        Self::written_at(self.base, page, order)
+    /// Whether a storage read still writes the block's exact `committed` pages
+    /// at `page` (never Buddy's rounded `PAGE << order`, which could overlap a
+    /// neighbor under `WINMAC_PAGER_RUNS=1`).
+    fn written(&self, page: u32, committed: u32) -> bool {
+        Self::written_at(self.base, page, committed)
     }
 
-    fn written_at(base: usize, page: u32, order: usize) -> bool {
+    fn written_at(base: usize, page: u32, committed: u32) -> bool {
         add(IN_FLIGHT_ASKS, 1);
-        in_flight(base + page as usize * PAGE, PAGE << order)
+        in_flight(base + page as usize * PAGE, committed as usize * PAGE)
     }
 
     /// A block nothing holds any more, its first `committed` pages
     /// committed, goes back to the free ones and its pages to the system,
     /// unless a storage read still writes it: then it rests as it is.
     fn give(&mut self, page: u32, order: usize, committed: u32) {
-        if self.written(page, order) {
+        if self.written(page, committed) {
             self.resting.push((page, order, committed));
             add(RESTED, 1);
         } else {
             self.decommit(page, committed);
-            self.free(page, order);
+            self.free(page, order, committed);
         }
     }
 
-    /// The resting blocks whose reads are done go back to the free ones.
+    /// Reclaims `resting` 4 KiB slots on shared small pages whose in-flight
+    /// storage reads have finished (`vodka #4232`).
+    fn settle_small(&mut self) {
+        if self.resting_small.is_empty() {
+            return;
+        }
+        let base = self.base;
+        let mut i = 0;
+        while i < self.resting_small.len() {
+            let page = self.resting_small[i];
+            let Some(mut s) = self.small.get(&page).copied() else {
+                self.resting_small.swap_remove(i);
+                continue;
+            };
+            if s.resting == 0 {
+                self.resting_small.swap_remove(i);
+                continue;
+            }
+            let still_busy = in_flight_slots(base + page as usize * PAGE, s.resting);
+            if still_busy != s.resting {
+                s.resting = still_busy;
+                self.set_small(page, s);
+            }
+            if s.resting == 0 {
+                self.resting_small.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// The resting blocks and small-page slots whose reads are done go back to the free ones.
     fn settle(&mut self) {
+        self.settle_small();
         if self.resting.is_empty() {
             return;
         }
         let base = self.base;
         let mut resting = std::mem::take(&mut self.resting);
         let mut done = Vec::new();
-        settle_resting(&mut resting, |page, order| Self::written_at(base, page, order), |page, order, committed| {
-            done.push((page, order, committed));
-        });
+        settle_resting(
+            &mut resting,
+            |page, committed| Self::written_at(base, page, committed),
+            |page, order, committed| done.push((page, order, committed)),
+        );
         self.resting = resting;
         for (page, order, committed) in done {
             self.decommit(page, committed);
-            self.free(page, order);
+            self.free(page, order, committed);
         }
     }
 
@@ -638,23 +995,57 @@ impl State {
     /// free ones, as handed out, their steps committed and wrapped that are
     /// not (mac: not the pages themselves); false if the host
     /// refused, and then nothing is counted.
+    fn half_step(&self) -> usize {
+        ((self.half / STEP_PAGES) as usize).min(self.steps.len())
+    }
+
+    fn warm_spares_in_half(&self, gpu: bool) -> usize {
+        let hs = self.half_step();
+        let range = if gpu { hs..self.steps.len() } else { 0..hs };
+        self.steps[range]
+            .iter()
+            .filter(|s| (s.committed && s.live == 0) || s.inflight.is_some())
+            .count()
+    }
+
+    fn needs_prewarm(&self) -> bool {
+        self.auto_prewarm
+            && prewarm_on()
+            && (self.warm_spares_in_half(true) < PREWARM_SPARE_PER_HALF
+                || self.warm_spares_in_half(false) < PREWARM_SPARE_PER_HALF)
+    }
+
     fn commit(&mut self, page: u32, pages: u32) -> bool {
         for (step, _) in Self::steps_of(page, pages) {
             if self.steps[step].committed {
                 continue;
             }
             let (at, len) = self.step_range(step);
-            if !(self.committer)(at, len, step as u32 * STEP_PAGES >= self.half) {
+            let gpu = step as u32 * STEP_PAGES >= self.half;
+            if let Some(latch) = self.steps[step].inflight.take()
+                && latch.wait()
+            {
+                self.steps[step].committed = true;
+                add(COMMITS, 1);
+                COMMITTED.fetch_add(len as u64, Relaxed);
+                PREWARMED_STEPS.fetch_add(1, Relaxed);
+                continue;
+            }
+            if !(self.committer)(at, len, gpu) {
                 return false;
             }
             self.steps[step].committed = true;
             add(COMMITS, 1);
             COMMITTED.fetch_add(len as u64, Relaxed);
         }
+        let small = pages <= self.groups;
         for (step, n) in Self::steps_of(page, pages) {
             let s = &mut self.steps[step];
             if s.live == 0 && s.idle.take().is_some() {
                 IDLE_STEPS.fetch_sub(1, Relaxed);
+            }
+            if s.live == 0 {
+                s.small = small;
             }
             s.live += n;
         }
@@ -689,24 +1080,65 @@ impl State {
     /// to the system: unwrapped, then decommitted (the allocator's lock
     /// held, so that no hand-out commits one meanwhile). How many went.
     fn reap(&mut self, before: std::time::Instant) -> usize {
+        let keep_spares = if self.auto_prewarm && prewarm_on() { PREWARM_SPARE_PER_HALF } else { 0 };
+        let hs = self.half_step();
+        let mut empty = [
+            self.steps[..hs].iter().filter(|s| s.committed && s.live == 0).count(),
+            self.steps[hs..].iter().filter(|s| s.committed && s.live == 0).count(),
+        ];
+        let has_expired = [
+            self.steps[..hs].iter().any(|s| s.committed && s.live == 0 && s.idle.is_some_and(|t| t <= before)),
+            self.steps[hs..].iter().any(|s| s.committed && s.live == 0 && s.idle.is_some_and(|t| t <= before)),
+        ];
         let mut gone = 0;
-        for step in 0..self.steps.len() {
-            let s = self.steps[step];
-            if !(s.committed && s.live == 0 && s.idle.is_some_and(|since| since <= before)) {
+        // Walk from highest step downward when retaining warm spares so the lowest-addressed
+        // empty steps (which `Buddy::take` hands out first) stay warm while higher excess steps
+        // (including unused speculative higher prewarms) reap first.
+        let total = self.steps.len();
+        for k in 0..total {
+            let step = if keep_spares > 0 { total - 1 - k } else { k };
+            let half_idx = usize::from(step >= hs);
+            if !has_expired[half_idx] {
+                continue;
+            }
+            let is_eligible = {
+                let s = &self.steps[step];
+                s.committed
+                    && s.inflight.is_none()
+                    && s.live == 0
+                    && (s.idle.is_some_and(|since| since <= before) || (keep_spares > 0 && s.idle.is_none()))
+            };
+            if !is_eligible {
+                continue;
+            }
+            if empty[half_idx] <= keep_spares {
+                if self.steps[step].idle.take().is_some() {
+                    IDLE_STEPS.fetch_sub(1, Relaxed);
+                }
                 continue;
             }
             let (at, len) = self.step_range(step);
             if !(self.decommitter)(at, len) {
                 // Refused (said): it stays committed and is not asked again.
-                self.steps[step].idle = None;
-                IDLE_STEPS.fetch_sub(1, Relaxed);
+                if self.steps[step].idle.take().is_some() {
+                    IDLE_STEPS.fetch_sub(1, Relaxed);
+                }
                 continue;
             }
+            let was_idle = self.steps[step].idle.is_some();
             self.steps[step] = Step::default();
-            IDLE_STEPS.fetch_sub(1, Relaxed);
+            empty[half_idx] = empty[half_idx].saturating_sub(1);
+            if was_idle {
+                IDLE_STEPS.fetch_sub(1, Relaxed);
+            }
             add(DECOMMITS, 1);
             COMMITTED.fetch_sub(len as u64, Relaxed);
             gone += 1;
+            // By class a peak leaves several steps empty at once: they go one by one, half a second apart ([`reaper`]),
+            // for a hand-out waits while they go.
+            if self.groups != 0 {
+                break;
+            }
         }
         gone
     }
@@ -715,14 +1147,14 @@ impl State {
     /// (a multiple of 64 KiB).
     fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
         let order = order_for(bytes);
+        let committed = (round64k(bytes) / PAGE as u64) as u32;
         self.settle();
-        let Some(page) = self.take(order, kind == Kind::Gpu) else {
+        let Some(page) = self.take(order, committed, kind == Kind::Gpu) else {
             refuse(REFUSED_ROOM, round64k(bytes));
             return None;
         };
-        let committed = (round64k(bytes) / PAGE as u64) as u32;
         if !self.commit(page, committed) {
-            self.free(page, order);
+            self.free(page, order, committed);
             refuse(REFUSED_ROOM, round64k(bytes));
             return None;
         }
@@ -739,12 +1171,13 @@ impl State {
             breach(format_args!("{what}: {address:#x}+{bytes:#x} is no block handed out; nothing is given back"));
             return None;
         };
-        if b.kind != kind || (PAGE << b.order) < round64k(bytes) as usize {
+        let span_bytes = self.block_span(b) as usize * PAGE;
+        if b.kind != kind || span_bytes < round64k(bytes) as usize {
             breach(format_args!(
                 "{what}: {address:#x}+{bytes:#x} does not match the block handed out there ({:?}, {:#x} bytes); \
                  nothing is given back",
                 b.kind,
-                PAGE << b.order
+                span_bytes
             ));
             return None;
         }
@@ -752,12 +1185,14 @@ impl State {
         self.give(page, b.order as usize, b.committed);
         self.counted = self.counted.saturating_sub(round64k(bytes));
         // The Metal ray-tracing structures named in the block end (`WINMAC_METAL_RT_FREE`).
-        crate::metal::rt::released(address, PAGE << b.order);
+        // Use exact `committed` length (never Buddy's rounded `PAGE << b.order`).
+        crate::metal::rt::released(address, b.committed as usize * PAGE);
         Some(b)
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
+        let occ = s.occupied();
+        let run = if occ == u16::MAX { 0 } else { longest_free(occ).1 } as usize;
         if run == 0 {
             return;
         }
@@ -781,12 +1216,18 @@ impl State {
     /// unless it stands at the budget.
     fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
         if n <= 15 {
-            let found = (n as usize..=16)
+            let mut found = (n as usize..=16)
                 .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
                 .min();
+            if found.is_none() && !self.resting_small.is_empty() {
+                self.settle_small();
+                found = (n as usize..=16)
+                    .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
+                    .min();
+            }
             if let Some(page) = found {
                 let mut s = self.small[&page];
-                let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                let slot = first_fit(s.occupied(), n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Some(self.address(page) + slot as usize * SLOT);
@@ -798,18 +1239,18 @@ impl State {
             return None;
         }
         self.settle();
-        let Some(page) = self.take(0, gpu) else {
+        let Some(page) = self.take(0, 1, gpu) else {
             refuse(REFUSED_ROOM, asked);
             return None;
         };
         if !self.commit(page, 1) {
-            self.free(page, 0);
+            self.free(page, 0, 1);
             refuse(REFUSED_ROOM, asked);
             return None;
         }
         t.set_used(t.used() + PAGE as u64);
         self.counted += PAGE as u64;
-        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
+        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16, resting: 0 });
         add(SMALL_PAGES, 1);
         Some(self.address(page))
     }
@@ -819,6 +1260,10 @@ impl State {
     /// becomes a small page first, all of its slots handed out; a small page
     /// emptied goes back, and takes 64 KiB from the title's count.
     fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str) {
+        self.unslot_with(t, address, n, what, true);
+    }
+
+    fn unslot_with(&mut self, t: &Locked, address: usize, n: u32, what: &str, published: bool) {
         let Some(page) = self.page_of(address) else {
             breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
             return;
@@ -832,11 +1277,11 @@ impl State {
         }
         if !self.small.contains_key(&page) {
             match self.blocks.get(&page) {
-                Some(b) if b.order == 0 => {
+                Some(b) if self.block_span(*b) == 1 => {
                     let gpu = b.kind == Kind::Gpu;
                     self.blocks.remove(&page);
                     // Its 64 KiB stay counted, as the small page's.
-                    self.set_small(page, Small { gpu, used: u16::MAX });
+                    self.set_small(page, Small { gpu, used: u16::MAX, resting: 0 });
                     add(MADE_SMALL, 1);
                 }
                 _ => {
@@ -861,8 +1306,24 @@ impl State {
         // The Metal ray-tracing structures named in the slots end (`WINMAC_METAL_RT_FREE`).
         crate::metal::rt::released(address, (n as usize) << 12);
         if s.used != 0 {
+            if published {
+                let busy = in_flight_slots(self.address(page), mask);
+                if busy != 0 {
+                    let was_resting = s.resting != 0;
+                    s.resting |= busy;
+                    if !was_resting {
+                        self.resting_small.push(page);
+                    }
+                    add(RESTED_SLOTS, u64::from(busy.count_ones()));
+                }
+            }
             self.set_small(page, s);
             return;
+        }
+        if s.resting != 0
+            && let Some(pos) = self.resting_small.iter().position(|&p| p == page)
+        {
+            self.resting_small.swap_remove(pos);
         }
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
@@ -948,7 +1409,7 @@ unsafe fn alloc_map_locked(map: *mut u8, t: Locked) -> bool {
             // SAFETY: as above.
             let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
             if s < BIG {
-                st.unslot(&t, at, slots_for(s), "a refused map's hand-out back");
+                st.unslot_with(&t, at, slots_for(s), "a refused map's hand-out back", false);
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
@@ -957,6 +1418,8 @@ unsafe fn alloc_map_locked(map: *mut u8, t: Locked) -> bool {
         add(REFUSED_MAPS, 1);
         return false;
     }
+    let kick = st.needs_prewarm();
+    drop(g);
     for i in 0..count {
         let s = size(i);
         let gpu = i >= virtuals;
@@ -971,6 +1434,10 @@ unsafe fn alloc_map_locked(map: *mut u8, t: Locked) -> bool {
     // SAFETY: as above; the title's map takes its first chunk's address as
     // its base (whatever +24 holds when the map is empty).
     unsafe { map.add(8).cast::<u64>().write_unaligned(map.add(24).cast::<u64>().read_unaligned()) };
+    drop(t);
+    if kick {
+        kick_prewarm();
+    }
     true
 }
 
@@ -1054,13 +1521,13 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) {
             breach(format_args!("a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"));
             return;
         };
-        if b.order != 0 || gone != 0 {
+        if st.block_span(b) != 1 || gone != 0 {
             // The title's trim writer trims chunks of at most 64 KiB, which
             // are one page.
             breach(format_args!(
                 "a trim of {at:#x}+{size:#x} to {kept} slots, a block of {} pages: not a shape the title makes; the \
                  chunk is kept whole",
-                1u32 << b.order
+                st.block_span(b)
             ));
             return;
         }
@@ -1124,7 +1591,8 @@ const IN_FLIGHT_ASKS: usize = 25;
 /// (a refused map's estimate; a refused chunk's blocks or slots).
 const REFUSED_BUDGET_BYTES: usize = 27;
 const REFUSED_ROOM_BYTES: usize = 28;
-const COUNTS: usize = 29;
+const RESTED_SLOTS: usize = 29;
+const COUNTS: usize = 30;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
@@ -1286,23 +1754,99 @@ pub(crate) fn line(frames: f64) {
     }
     // Not waited for: the thread that gives steps back holds the lock while it waits for the GPU.
     let Ok(g) = STATE.try_lock() else { return };
-    let (counted, resting, steps) = g.as_ref().map_or((0, 0, [0usize; 5]), |s| {
+    #[derive(Clone, Copy)]
+    struct HalfDiag {
+        committed_pages: u64,
+        waste_pages: u64,
+        small_pages: u64,
+        small_used_slots: u64,
+        small_free_slots: u64,
+        small_only_steps: usize,
+        lt25_steps: usize,
+        max_order: usize,
+        orders: [u32; MAX_ORDER + 1],
+    }
+    impl Default for HalfDiag {
+        fn default() -> Self {
+            Self {
+                committed_pages: 0,
+                waste_pages: 0,
+                small_pages: 0,
+                small_used_slots: 0,
+                small_free_slots: 0,
+                small_only_steps: 0,
+                lt25_steps: 0,
+                max_order: 0,
+                orders: [0; MAX_ORDER + 1],
+            }
+        }
+    }
+    let (counted, resting, steps, hd, alloc_name) = g.as_ref().map_or((0, 0, [0usize; 5], [HalfDiag::default(); 2], "buddy"), |s| {
         let mut steps = [0usize; 5];
+        let mut hd = [HalfDiag::default(); 2];
+        let mut step_has_block = vec![false; s.steps.len()];
+        let mut step_has_small = vec![false; s.steps.len()];
+        for (&page, b) in &s.blocks {
+            let h = usize::from(b.kind == Kind::Gpu);
+            let ord = (b.order as usize).min(MAX_ORDER);
+            let span = u64::from(s.block_span(*b));
+            hd[h].committed_pages += u64::from(b.committed);
+            hd[h].waste_pages += span.saturating_sub(u64::from(b.committed));
+            hd[h].orders[ord] += 1;
+            if ord > hd[h].max_order {
+                hd[h].max_order = ord;
+            }
+            if b.committed > 0 {
+                let first_s = (page / STEP_PAGES) as usize;
+                let last_s = ((page + b.committed - 1) / STEP_PAGES) as usize;
+                for flag in step_has_block.iter_mut().take((last_s + 1).min(s.steps.len())).skip(first_s) {
+                    *flag = true;
+                }
+            }
+        }
+        for (&page, sm) in &s.small {
+            let h = usize::from(sm.gpu);
+            let used = u64::from(sm.used.count_ones());
+            let occ = u64::from(sm.occupied().count_ones());
+            hd[h].small_pages += 1;
+            hd[h].small_used_slots += used;
+            hd[h].small_free_slots += 16 - occ;
+            let st_idx = (page / STEP_PAGES) as usize;
+            if let Some(flag) = step_has_small.get_mut(st_idx) {
+                *flag = true;
+            }
+        }
         for (i, step) in s.steps.iter().enumerate() {
             let gpu = usize::from(i as u32 * STEP_PAGES >= s.half);
             if step.committed {
                 steps[gpu] += 1;
                 if step.live == 0 {
                     steps[2 + gpu] += 1;
+                } else {
+                    if step_has_small[i] && !step_has_block[i] {
+                        hd[gpu].small_only_steps += 1;
+                    }
+                    if step.live * 4 < STEP_PAGES {
+                        hd[gpu].lt25_steps += 1;
+                    }
                 }
                 if gpu == 0 && !crate::metal::memory::step_waits(s.step_range(i).0) {
                     steps[4] += 1;
                 }
             }
         }
-        (s.counted, s.resting.len(), steps)
+        (s.counted, s.resting.len(), steps, hd, if s.runs_mode { "runs" } else { "buddy" })
     });
     drop(g);
+    let fmt_orders = |orders: &[u32; MAX_ORDER + 1]| -> String {
+        let parts: Vec<String> = orders
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c > 0)
+            .map(|(o, &c)| format!("o{o}:{c}"))
+            .collect();
+        if parts.is_empty() { "none".to_string() } else { parts.join(",") }
+    };
     let (used, budget) = title_use();
     tracing::info!(
         "streamed memory per frame (the layer's allocator, WINMAC_PAGER_ARENA): handed out {:.1} CPU blocks, {:.1} GPU \
@@ -1314,7 +1858,9 @@ pub(crate) fn line(frames: f64) {
          committed now: {} of the CPU's half ({} of them empty, {} resident because GPU work was handed them), {} of the \
          GPU's half ({} empty), {:.0} MB in all; \
          since the last line {} steps committed and {} given back, {:.1} ms in the system's and the bridge's calls; \
-         broken invariants since the start {}",
+         broken invariants since the start {}; \
+         {} CPU [comm={}p waste={}p small={}p ({}u/{}f slots) small_only={}s lt25={}s max_o={} {}] \
+         GPU [comm={}p waste={}p small={}p ({}u/{}f slots) small_only={}s lt25={}s max_o={} {}]",
         c[BLOCKS_CPU],
         c[BLOCKS_GPU],
         c[SLOTS_CPU],
@@ -1346,7 +1892,37 @@ pub(crate) fn line(frames: f64) {
         n[DECOMMITS],
         n[SYSTEM_NS] as f64 / 1e6,
         BREACHES.load(Relaxed),
+        alloc_name,
+        hd[0].committed_pages,
+        hd[0].waste_pages,
+        hd[0].small_pages,
+        hd[0].small_used_slots,
+        hd[0].small_free_slots,
+        hd[0].small_only_steps,
+        hd[0].lt25_steps,
+        hd[0].max_order,
+        fmt_orders(&hd[0].orders),
+        hd[1].committed_pages,
+        hd[1].waste_pages,
+        hd[1].small_pages,
+        hd[1].small_used_slots,
+        hd[1].small_free_slots,
+        hd[1].small_only_steps,
+        hd[1].lt25_steps,
+        hd[1].max_order,
+        fmt_orders(&hd[1].orders),
     );
+    if prewarm_on() {
+        let total = PREWARMED_STEPS.load(Relaxed);
+        let prev = PREWARMED_REPORTED.swap(total, Relaxed);
+        if total != prev {
+            tracing::info!(
+                "streamed memory prewarm (WINMAC_PAGER_PREWARM): +{} steps pre-committed off-lock ({} total)",
+                total.saturating_sub(prev),
+                total
+            );
+        }
+    }
 }
 
 /// mac: by step's edge, the hand-outs standing now whose committed pages
@@ -1414,14 +1990,14 @@ pub(crate) fn span_made(at: usize, len: usize, first: usize, run: usize) {
     let (held, gpu_half) = g.as_ref().map_or_else(|| (String::new(), false), |s| {
         let Some(page) = s.page_of(at) else { return ("no page".into(), false) };
         let held = if let Some(small) = s.small.get(&page) {
-            format!("a small page (GPU {}, slots {:#06x})", small.gpu, small.used)
+            format!("a small page (GPU {}, slots {:#06x}, resting {:#06x})", small.gpu, small.used, small.resting)
         } else {
             match s.blocks.range(..=page).next_back() {
-                Some((&p, b)) if page - p < 1 << b.order => format!(
+                Some((&p, b)) if page - p < s.block_span(*b) => format!(
                     "a block of {:?} at {:#x}, {} pages of which {} are its chunk's",
                     b.kind,
                     s.address(p),
-                    1u32 << b.order,
+                    s.block_span(*b),
                     b.committed
                 ),
                 _ => "nothing handed out (free, or resting)".into(),
@@ -1463,6 +2039,108 @@ fn reaper() {
         if gone != 0 {
             add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         }
+    }
+}
+
+static PREWARMED_STEPS: AtomicU64 = AtomicU64::new(0);
+static PREWARMED_REPORTED: AtomicU64 = AtomicU64::new(0);
+static PREWARM_WAKE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn ensure_prewarmer() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        if let Err(e) = std::thread::Builder::new()
+            .name("winmac pager prewarm".into())
+            .spawn(prewarmer)
+        {
+            tracing::error!(%e, "streamed memory: no thread to prewarm arena steps; synchronous commit fallback stays");
+        }
+    });
+}
+
+fn kick_prewarm() {
+    if !prewarm_on() {
+        return;
+    }
+    ensure_prewarmer();
+    let (lock, cv) = &PREWARM_WAKE;
+    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *seq = seq.wrapping_add(1);
+    drop(seq);
+    cv.notify_one();
+}
+
+/// Pre-commits at most one needed spare step completely outside `STATE` and `g_xmem_pager_lock`.
+fn prewarm_one_step() -> bool {
+    if !prewarm_on() {
+        return false;
+    }
+    let job = {
+        let mut g = state();
+        let Some(st) = g.as_mut() else { return false };
+        if !st.auto_prewarm {
+            return false;
+        }
+        let hs = st.half_step();
+        let mut picked: Option<(usize, bool)> = None;
+        for gpu in [true, false] {
+            if st.warm_spares_in_half(gpu) >= PREWARM_SPARE_PER_HALF {
+                continue;
+            }
+            let range = if gpu { hs..st.steps.len() } else { 0..hs };
+            if let Some(idx) = range.into_iter().find(|&i| !st.steps[i].committed && st.steps[i].inflight.is_none()) {
+                picked = Some((idx, gpu));
+                break;
+            }
+        }
+        let Some((idx, gpu)) = picked else { return false };
+        let latch = Arc::new(InflightCommit::new());
+        st.steps[idx].inflight = Some(latch.clone());
+        let (at, len) = st.step_range(idx);
+        (st.arena_gen, idx, at, len, gpu, st.committer, st.decommitter, latch)
+    };
+    let (job_gen, idx, at, len, gpu, committer, decommitter, latch) = job;
+    let ok = committer(at, len, gpu);
+    latch.finish(ok);
+    let mut orphan_decommit = false;
+    {
+        let mut g = state();
+        match g.as_mut() {
+            Some(st) if st.arena_gen == job_gen => {
+                if st.steps.get(idx).and_then(|s| s.inflight.as_ref()).is_some_and(|cur| Arc::ptr_eq(cur, &latch)) {
+                    st.steps[idx].inflight = None;
+                    if ok {
+                        st.steps[idx].committed = true;
+                        add(COMMITS, 1);
+                        COMMITTED.fetch_add(len as u64, Relaxed);
+                        PREWARMED_STEPS.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+            _ => {
+                orphan_decommit = ok;
+            }
+        }
+    }
+    if orphan_decommit {
+        let _ = decommitter(at, len);
+        return false;
+    }
+    ok
+}
+
+fn prewarmer() {
+    let (lock, cv) = &PREWARM_WAKE;
+    let mut seen = 0u64;
+    loop {
+        {
+            let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while *seq == seen {
+                seq = cv.wait(seq).unwrap_or_else(|e| e.into_inner());
+            }
+            seen = *seq;
+        }
+        while prewarm_one_step() {}
     }
 }
 
@@ -1900,5 +2578,531 @@ mod tests {
             r.note(t0 + REFUSALS_EVERY, Refused::default()),
             Some((refused(1, u64::MAX, 0, 0), Some(REFUSALS_EVERY)))
         );
+    }
+
+    #[test]
+    fn prewarmer_commits_spares_off_lock_retains_lowest_spares_and_hands_off_inflight_latch() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct ResetPrewarm;
+        impl Drop for ResetPrewarm {
+            fn drop(&mut self) {
+                TEST_PAGER_PREWARM.store(0, std::sync::atomic::Ordering::Release);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = ResetPrewarm;
+        TEST_PAGER_PREWARM.store(2, std::sync::atomic::Ordering::Release);
+
+        let (title, base) = arena(256 << 20);
+        let half = base + (512 << 20);
+        {
+            let mut g = state();
+            g.as_mut().unwrap().auto_prewarm = true;
+        }
+
+        // Prewarm fills 2 GPU-half steps + 2 CPU-half steps = 4 steps off-lock.
+        let mut prewarmed = 0;
+        while prewarm_one_step() {
+            prewarmed += 1;
+        }
+        assert_eq!(prewarmed, 4);
+        assert_eq!(STEPS_COMMITTED.load(Relaxed), 4);
+
+        // Foreground hand-out in CPU step 0 and GPU step 16 hits already-committed steps (0 new synchronous commits!).
+        let mut m1 = map(&[4 << 20], &[4 << 20]);
+        assert!(unsafe { alloc_map_locked(m1.as_mut_ptr(), Locked::of(title)) });
+        assert_eq!(destination(&m1, 0), base);
+        assert_eq!(destination(&m1, 1), half);
+        assert_eq!(STEPS_COMMITTED.load(Relaxed), 4, "zero synchronous commits on prewarmed steps");
+
+        // Allocate 2 more GPU steps and free everything so >= 3 GPU steps stand empty;
+        // reap() retains the LOWEST 2 GPU steps (16 and 17) warm and reaps excess higher steps!
+        let mut m2 = map(&[], &[32 << 20, 32 << 20]);
+        assert!(unsafe { alloc_map_locked(m2.as_mut_ptr(), Locked::of(title)) });
+        unsafe {
+            free_map_locked(m1.as_mut_ptr(), Locked::of(title));
+            free_map_locked(m2.as_mut_ptr(), Locked::of(title));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        while prewarm_one_step() {}
+        let future = Instant::now() + Duration::from_secs(60);
+        {
+            let mut g = state();
+            let st = g.as_mut().unwrap();
+            let hs = st.half_step();
+            let gpu_committed_before = st.steps[hs..].iter().filter(|s| s.committed).count();
+            assert!(gpu_committed_before >= 3);
+            let reaped = st.reap(future);
+            assert_eq!(reaped, gpu_committed_before - PREWARM_SPARE_PER_HALF);
+            assert!(st.steps[hs].committed && st.steps[hs + 1].committed, "lowest 2 GPU steps retained warm");
+            assert!(!st.steps[hs + 2].committed, "excess higher GPU step reaped");
+        }
+        assert_eq!(IDLE_STEPS.load(Relaxed), 0, "retained warm spares clear IDLE_STEPS so reaper sleeps lock-free");
+
+        // Frontier collision test: simulate an in-flight background commit on GPU step `hs + 2` and verify
+        // foreground `State::commit` waits safely on the leaf latch without double-committing.
+        let latch = Arc::new(InflightCommit::new());
+        let hs = {
+            let mut g = state();
+            let st = g.as_mut().unwrap();
+            let hs = st.half_step();
+            st.steps[hs + 2].inflight = Some(latch.clone());
+            hs
+        };
+        let signaler = latch.clone();
+        let bg = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            signaler.finish(true);
+        });
+        let before_commits = STEPS_COMMITTED.load(Relaxed);
+        {
+            let mut g = state();
+            let st = g.as_mut().unwrap();
+            assert!(st.commit((hs as u32 + 2) * STEP_PAGES, 1));
+            assert!(st.steps[hs + 2].committed);
+            assert!(st.steps[hs + 2].inflight.is_none());
+        }
+        bg.join().unwrap();
+        assert_eq!(STEPS_COMMITTED.load(Relaxed), before_commits, "foreground claimed latch without double-committing");
+        assert_eq!(BREACHES.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn page_runs_splits_coalesces_and_respects_step_boundaries() {
+        let total = 4 * STEP_PAGES;
+        let mut r = PageRuns::new(total);
+
+        // First 300 pages inside step 0 [0..300).
+        let a = r.take(300).expect("a");
+        assert_eq!(a, 0);
+        // Second 300 pages would cross step 0 edge (300+300 > 512), so it jumps to step 1 edge (512).
+        let b = r.take(300).expect("b");
+        assert_eq!(b, STEP_PAGES);
+        // Smaller 200-page block packs into remaining [300..500) inside step 0.
+        let c = r.take(200).expect("c");
+        assert_eq!(c, 300);
+        // Request larger than STEP_PAGES (600 pages) starts on a step edge and reserves whole steps (1024 pages).
+        let d = r.take(600).expect("d");
+        assert_eq!(d, 2 * STEP_PAGES);
+        assert_eq!(d % STEP_PAGES, 0);
+        // Remaining tail [812..1024) of step 1 stays usable for small/<=32 MiB blocks, never touched by `d`.
+        let e = r.take(100).expect("e");
+        assert_eq!(e, STEP_PAGES + 300);
+
+        // Out-of-order returns coalesce cleanly back to a single full interval.
+        r.give(b, 300);
+        r.give(a, 300);
+        r.give(d, 600);
+        r.give(e, 100);
+        r.give(c, 200);
+        assert_eq!(r.free, BTreeMap::from([(0, total)]));
+    }
+
+    #[test]
+    fn page_runs_fuzz_matches_bitmap_and_step_invariants() {
+        let total = 16 * STEP_PAGES;
+        let mut r = PageRuns::new(total);
+        let mut bitmap = vec![false; total as usize];
+        let mut live: Vec<(u32, u32)> = Vec::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2500 {
+            let do_alloc = live.is_empty() || (next() % 100 < 55 && live.len() < 120);
+            if do_alloc {
+                let kind = next() % 10;
+                let pages = match kind {
+                    0..=3 => 1,                                 // small pages (64 KiB)
+                    4..=7 => (next() % STEP_PAGES as u64) as u32 + 1, // <= 32 MiB
+                    _ => STEP_PAGES + (next() % (2 * STEP_PAGES) as u64) as u32 + 1, // > 32 MiB
+                };
+                let need = runs_alloc_pages(pages);
+                if let Some(start) = r.take(pages) {
+                    assert!(start + need <= total, "out of bounds start={start} need={need}");
+                    if pages <= STEP_PAGES {
+                        assert_eq!(
+                            start / STEP_PAGES,
+                            (start + need - 1) / STEP_PAGES,
+                            "block <= 32 MiB crossed step edge: start={start} need={need}"
+                        );
+                    } else {
+                        assert_eq!(start % STEP_PAGES, 0, "block > 32 MiB must start on step edge: start={start}");
+                        assert_eq!(need % STEP_PAGES, 0, "block > 32 MiB must reserve whole steps: need={need}");
+                    }
+                    for p in start..(start + need) {
+                        assert!(!bitmap[p as usize], "double allocation at page {p}");
+                        bitmap[p as usize] = true;
+                    }
+                    live.push((start, pages));
+                }
+            } else {
+                let idx = (next() as usize) % live.len();
+                let (start, pages) = live.swap_remove(idx);
+                let need = runs_alloc_pages(pages);
+                for p in start..(start + need) {
+                    assert!(bitmap[p as usize], "double free at page {p}");
+                    bitmap[p as usize] = false;
+                }
+                r.give(start, pages);
+            }
+        }
+        for (start, pages) in live.drain(..) {
+            let need = runs_alloc_pages(pages);
+            for p in start..(start + need) {
+                assert!(bitmap[p as usize]);
+                bitmap[p as usize] = false;
+            }
+            r.give(start, pages);
+        }
+        assert!(bitmap.iter().all(|&b| !b));
+        assert_eq!(r.free, BTreeMap::from([(0, total)]), "all pages must coalesce back to one free run");
+    }
+
+    /// `WINMAC_PAGER_GPU_GROUPS`: random blocks handed out by class lie where nothing else does, inside one step, and
+    /// come back to one free run; a small block goes into a step of large ones, or the other way, only when no step of
+    /// its own class has room and none is empty.
+    #[test]
+    fn runs_in_groups_lie_apart_and_come_back_whole() {
+        const STEPS: u32 = 24;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as u32 % n
+        };
+        // Each block: when it comes, its pages, when it goes. Small ones live long, large ones shortly, as a stream has them.
+        let blocks: Vec<(u32, u32, u32)> = (0..12_000)
+            .map(|t| {
+                let pages = match next(10) {
+                    0..=5 => 1 + next(4),
+                    6..=8 => 5 + next(60),
+                    _ => 64 + next(200),
+                };
+                (t, pages, t + 1 + if pages <= 4 { next(1600) } else { next(260) })
+            })
+            .collect();
+        let mut used = [0u64; 2];
+        for (kind, small) in [0u32, 4].into_iter().enumerate() {
+            let mut runs = PageRuns::new(STEPS * STEP_PAGES);
+            let mut steps = vec![Step::default(); STEPS as usize];
+            let mut taken = vec![false; (STEPS * STEP_PAGES) as usize];
+            let mut live: Vec<(u32, u32, u32)> = Vec::new();
+            let mut refused = 0;
+            for &(now, pages, gone) in &blocks {
+                live.retain(|&(at, n, until)| {
+                    if until > now {
+                        return true;
+                    }
+                    runs.give(at, n);
+                    steps[(at / STEP_PAGES) as usize].live -= n;
+                    taken[at as usize..(at + n) as usize].iter_mut().for_each(|p| assert!(std::mem::take(p)));
+                    false
+                });
+                // What the rule may choose from, asked of the pages themselves.
+                let fits = |step: u32| {
+                    let of = &taken[(step * STEP_PAGES) as usize..((step + 1) * STEP_PAGES) as usize];
+                    of.chunk_by(|a, b| a == b).any(|run| !run[0] && run.len() >= pages as usize)
+                };
+                let own = |s: u32| steps[s as usize].live != 0 && steps[s as usize].small == (pages <= small) && fits(s);
+                let best = (0..STEPS).find(|&s| own(s)).or_else(|| (0..STEPS).find(|&s| steps[s as usize].live == 0));
+                let at = if small == 0 { runs.take(pages) } else { runs.take_grouped(pages, small, &steps) };
+                let Some(at) = at else {
+                    assert!(!(0..STEPS).any(fits), "refused with room");
+                    refused += 1;
+                    continue;
+                };
+                let step = at / STEP_PAGES;
+                assert_eq!(step, (at + pages - 1) / STEP_PAGES, "across a step's edge");
+                taken[at as usize..(at + pages) as usize].iter_mut().for_each(|p| assert!(!std::mem::replace(p, true)));
+                if small != 0 && let Some(best) = best {
+                    assert_eq!(step, best, "{pages} pages");
+                }
+                let s = &mut steps[step as usize];
+                if s.live == 0 {
+                    s.small = pages <= small;
+                }
+                s.live += pages;
+                live.push((at, pages, gone));
+                used[kind] += steps.iter().filter(|s| s.live != 0).count() as u64;
+            }
+            assert!(refused < 100, "{refused} refused");
+            for (at, n, _) in live {
+                runs.give(at, n);
+            }
+            assert_eq!(runs.free, BTreeMap::from([(0, STEPS * STEP_PAGES)]), "all pages come back to one run");
+        }
+        let mean = used.map(|u| u as f64 / blocks.len() as f64);
+        println!("steps in use on the average: {:.2} as they come, {:.2} by class", mean[0], mean[1]);
+    }
+
+    /// What the classes are for: when the large blocks of a peak have gone, the small ones that stay hold one step and
+    /// not most steps of the peak; and the steps left empty go back one by one.
+    #[test]
+    fn runs_in_groups_let_a_peaks_steps_go() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct ResetRuns;
+        impl Drop for ResetRuns {
+            fn drop(&mut self) {
+                TEST_PAGER_RUNS.store(0, std::sync::atomic::Ordering::Release);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = ResetRuns;
+        TEST_PAGER_RUNS.store(2, std::sync::atomic::Ordering::Release);
+        for (groups, peak, after) in [(0u32, 14, 12), (4, 15, 1)] {
+            let _ = arena(256 << 20);
+            let mut g = state();
+            let st = g.as_mut().unwrap();
+            st.groups = groups;
+            let large = 100 * PAGE as u64;
+            let mut gone = Vec::new();
+            for _ in 0..70 {
+                st.block(2 * PAGE as u64, Kind::Gpu).unwrap();
+                gone.push(st.block(large, Kind::Gpu).unwrap());
+            }
+            let held = |st: &State| st.steps[st.half_step()..].iter().filter(|s| s.live != 0).count();
+            assert_eq!(held(st), peak, "groups {groups}");
+            for at in gone {
+                assert!(st.unblock(at, large, Kind::Gpu, "test").is_some());
+            }
+            assert_eq!(held(st), after, "groups {groups}");
+            // The steps left empty go back one by one with classes, all at once without.
+            let later = Instant::now() + Duration::from_secs(60);
+            let went: Vec<usize> = (0..20).map(|_| st.reap(later)).take_while(|&n| n != 0).collect();
+            assert_eq!(went, if groups == 0 { vec![peak - after] } else { vec![1; peak - after] }, "groups {groups}");
+            assert_eq!(st.steps[st.half_step()..].iter().filter(|s| s.committed).count(), after, "groups {groups}");
+            drop(g);
+        }
+        assert_eq!(BREACHES.load(Relaxed), 0);
+    }
+
+    /// The same through the allocator itself: the classes hold in the GPU's half only, a step that stood empty takes
+    /// the class of the next block, and without the switch a block goes where it always went.
+    #[test]
+    fn runs_in_groups_only_in_the_gpus_half() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct ResetRuns;
+        impl Drop for ResetRuns {
+            fn drop(&mut self) {
+                TEST_PAGER_RUNS.store(0, std::sync::atomic::Ordering::Release);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = ResetRuns;
+        TEST_PAGER_RUNS.store(2, std::sync::atomic::Ordering::Release);
+        for groups in [0u32, 4] {
+            let (_, base) = arena(256 << 20);
+            let mut g = state();
+            let st = g.as_mut().unwrap();
+            st.groups = groups;
+            let half = base + st.half as usize * PAGE;
+            let page = PAGE as u64;
+            let mut block = |pages: u64, kind: Kind| st.block(pages * page, kind).unwrap();
+            // The CPU's half: one after the other, with and without.
+            assert_eq!((block(1, Kind::Cpu), block(100, Kind::Cpu)), (base, base + PAGE));
+            let (small, large) = (block(1, Kind::Gpu), block(100, Kind::Gpu));
+            assert_eq!(small, half);
+            assert_eq!(large, if groups == 0 { half + PAGE } else { half + STEP });
+            let (small2, large2) = (block(4, Kind::Gpu), block(5, Kind::Gpu));
+            assert_eq!(small2, if groups == 0 { half + 101 * PAGE } else { half + PAGE });
+            assert_eq!(large2, if groups == 0 { half + 105 * PAGE } else { half + STEP + 100 * PAGE });
+            // A block of more than a step takes whole steps, after the ones in use.
+            let whole = block(600, Kind::Gpu);
+            assert_eq!(whole, half + if groups == 0 { STEP } else { 2 * STEP });
+            // The first step empties: the next block, a large one, may have it, or finds room with its like.
+            let _ = st.unblock(small, page, Kind::Gpu, "test");
+            let _ = st.unblock(small2, 4 * page, Kind::Gpu, "test");
+            let next = st.block(500 * page, Kind::Gpu).unwrap();
+            assert_eq!(next, if groups == 0 { half + 3 * STEP } else { half });
+            assert!(!st.steps[st.half_step()].small);
+            drop(g);
+            assert_eq!(BREACHES.load(Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn runs_allocator_zero_waste_and_neighbor_safe_unblock_and_written() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct ResetRuns;
+        impl Drop for ResetRuns {
+            fn drop(&mut self) {
+                TEST_PAGER_RUNS.store(0, std::sync::atomic::Ordering::Release);
+                READS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                READS_NOW.store(0, Relaxed);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = ResetRuns;
+        TEST_PAGER_RUNS.store(2, std::sync::atomic::Ordering::Release);
+
+        let (title, _base) = arena(256 << 20);
+        let a_bytes = (16 << 20) + (PAGE as u64); // 257 pages (Buddy would round to 512!)
+        let b_bytes = 4 << 20; // 64 pages
+        let mut ma = map(&[], &[a_bytes]);
+        let mut mb = map(&[], &[b_bytes]);
+        assert!(unsafe { alloc_map_locked(ma.as_mut_ptr(), Locked::of(title)) });
+        assert!(unsafe { alloc_map_locked(mb.as_mut_ptr(), Locked::of(title)) });
+        let addr_a = destination(&ma, 0);
+        let addr_b = destination(&mb, 0);
+
+        // Block B packs directly at `addr_a + 257 * PAGE` (zero Buddy waste!).
+        assert_eq!(addr_b, addr_a + 257 * PAGE);
+        {
+            let g = state();
+            let st = g.as_ref().unwrap();
+            assert!(st.runs_mode);
+            let mut waste = 0u64;
+            for b in st.blocks.values() {
+                waste += u64::from(st.block_span(*b)).saturating_sub(u64::from(b.committed));
+            }
+            assert_eq!(waste, 0, "WINMAC_PAGER_RUNS=1 must have 0 Buddy waste");
+        }
+
+        // An in-flight read covering ONLY Block B (inside Block A's former 2^order Buddy tail!)
+        // must NOT cause `written()` on Block A to return true.
+        read_enqueued(addr_b, b_bytes as usize);
+        {
+            let g = state();
+            let st = g.as_ref().unwrap();
+            let pa = st.page_of(addr_a).unwrap();
+            let pb = st.page_of(addr_b).unwrap();
+            assert!(!st.written(pa, st.blocks[&pa].committed), "neighbor B read must not pin A");
+            assert!(st.written(pb, st.blocks[&pb].committed), "B read must pin B");
+        }
+        // Freeing A must release A immediately without resting and leave B intact!
+        unsafe { free_map_locked(ma.as_mut_ptr(), Locked::of(title)) };
+        {
+            let g = state();
+            let st = g.as_ref().unwrap();
+            assert!(st.resting.is_empty(), "A must not rest for neighbor B's read");
+            let pb = st.page_of(addr_b).unwrap();
+            assert!(st.blocks.contains_key(&pb), "neighbor B must stay live");
+            assert_eq!(st.blocks[&pb].committed, 64);
+        }
+        read_finished(addr_b, b_bytes as usize);
+
+        // Now test resting & settling on B itself.
+        read_enqueued(addr_b, b_bytes as usize);
+        unsafe { free_map_locked(mb.as_mut_ptr(), Locked::of(title)) };
+        assert_eq!(state().as_ref().unwrap().resting.len(), 1);
+        read_finished(addr_b, b_bytes as usize);
+        state().as_mut().unwrap().settle();
+        assert!(state().as_ref().unwrap().resting.is_empty());
+        assert_eq!(BREACHES.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn runs_allocator_supports_small_pages_and_trim() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct ResetRuns;
+        impl Drop for ResetRuns {
+            fn drop(&mut self) {
+                TEST_PAGER_RUNS.store(0, std::sync::atomic::Ordering::Release);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = ResetRuns;
+        TEST_PAGER_RUNS.store(2, std::sync::atomic::Ordering::Release);
+
+        let (title, _base) = arena(256 << 20);
+        let t = Locked::of(title);
+        // Allocate small slots and a 1-page block, then trim the 1-page block into a small page.
+        let s1 = state().as_mut().unwrap().slots(&t, 4, true).expect("small slots");
+        let blk = state().as_mut().unwrap().block(PAGE as u64, Kind::Cpu).expect("1-page block");
+        trim(state().as_mut().unwrap(), &t, blk, PAGE as u64, 5);
+        let pg = state().as_ref().unwrap().page_of(blk).unwrap();
+        assert!(state().as_ref().unwrap().small.contains_key(&pg));
+        state().as_mut().unwrap().unslot(&t, s1, 4, "test");
+        state().as_mut().unwrap().unslot(&t, blk, 5, "test");
+        assert!(state().as_ref().unwrap().small.is_empty());
+        assert_eq!(BREACHES.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn vodka_4232_small_slots_rest_while_in_flight_under_runs_mode() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_PAGER_RUNS.store(0, std::sync::atomic::Ordering::Release);
+                READS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                READS_NOW.store(0, Relaxed);
+                *state() = None;
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let _reset = Reset;
+        TEST_PAGER_RUNS.store(2, std::sync::atomic::Ordering::Release);
+
+        let (title, _base) = arena(256 << 20);
+        let t = Locked::of(title);
+        // Allocate two adjacent 4-slot runs on the SAME 64 KiB small page.
+        let a = state().as_mut().unwrap().slots(&t, 4, true).expect("slot a");
+        let b = state().as_mut().unwrap().slots(&t, 4, true).expect("slot b");
+        assert_eq!(b, a + 4 * SLOT, "a and b share one small page");
+        let pg = state().as_ref().unwrap().page_of(a).unwrap();
+
+        // Mark slot 1..3 inside `a` as having an in-flight storage read.
+        read_enqueued(a + SLOT, 2 * SLOT);
+        // Free `a` while `b` is still live -> slots 1..3 MUST enter `resting` and NOT be reused!
+        state().as_mut().unwrap().unslot(&t, a, 4, "test");
+        {
+            let g = state();
+            let sm = g.as_ref().unwrap().small[&pg];
+            assert_eq!(sm.used, 0x00F0, "only b remains used");
+            assert_eq!(sm.resting, 0x0006, "only overlapping in-flight slots 1..3 rest");
+            assert_eq!(g.as_ref().unwrap().resting_small, vec![pg]);
+        }
+        // Requesting 4 slots must NOT collide with resting slots 1..3 (must land at slot 8..12!).
+        let c = state().as_mut().unwrap().slots(&t, 4, true).expect("slot c");
+        assert_eq!(c, a + 8 * SLOT, "must skip resting slots 1..3 and allocate at slot 8");
+
+        // Emptying all live slots (`b` + `c`) while slots 1..3 still rest must move the whole
+        // 64 KiB page to `resting` and keep its 32 MiB step's `live >= 1`!
+        state().as_mut().unwrap().unslot(&t, b, 4, "test");
+        state().as_mut().unwrap().unslot(&t, c, 4, "test");
+        {
+            let g = state();
+            let st = g.as_ref().unwrap();
+            assert!(!st.small.contains_key(&pg));
+            assert!(st.resting_small.is_empty());
+            assert_eq!(st.resting.len(), 1, "whole page rests behind in-flight read");
+            assert!(st.steps[(pg / STEP_PAGES) as usize].live >= 1, "step stays pinned while resting");
+        }
+
+        // Finish read and settle -> whole page returns cleanly and step live drops to 0.
+        read_finished(a + SLOT, 2 * SLOT);
+        state().as_mut().unwrap().settle();
+        {
+            let g = state();
+            let st = g.as_ref().unwrap();
+            assert!(st.resting.is_empty());
+            assert_eq!(st.steps[(pg / STEP_PAGES) as usize].live, 0);
+        }
+
+        // Also test slot-level settle on a STILL-SHARED small page.
+        let x = state().as_mut().unwrap().slots(&t, 4, false).expect("x");
+        let y = state().as_mut().unwrap().slots(&t, 12, false).expect("y");
+        let pg2 = state().as_ref().unwrap().page_of(x).unwrap();
+        read_enqueued(x, 4 * SLOT);
+        state().as_mut().unwrap().unslot(&t, x, 4, "test");
+        assert_eq!(state().as_ref().unwrap().small[&pg2].resting, 0x000F);
+        read_finished(x, 4 * SLOT);
+        // Next `slots(4)` automatically calls `settle_small()` and reuses `x` without opening a new page!
+        let z = state().as_mut().unwrap().slots(&t, 4, false).expect("z");
+        assert_eq!(z, x, "settled resting slots must become allocatable again on same page");
+        state().as_mut().unwrap().unslot(&t, z, 4, "test");
+        state().as_mut().unwrap().unslot(&t, y, 12, "test");
+        assert_eq!(BREACHES.load(Relaxed), 0);
     }
 }

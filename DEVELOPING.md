@@ -1,10 +1,11 @@
 # Developing
 
-How WinMac is worked on. Mac details are in [docs/macos.md](docs/macos.md); the design is in [docs/architecture.md](docs/architecture.md).
+How WinMac Hybrid is worked on, on the base of the original's rules. Mac details are in [docs/macos.md](docs/macos.md); the design is in [docs/architecture.md](docs/architecture.md).
 
 ## Rules the code follows
 
-- **Assets:** no game files and no Apple SDK files in the tree ([docs/asset-policy.md](docs/asset-policy.md)). `cargo xtask policy` checks it; `cargo xtask install-hooks` runs it before every commit.
+- **Assets:** no game files and no Apple SDK files in the tree ([docs/asset-policy.md](docs/asset-policy.md)). No shaders either, in any form. `tools/sauber.py` checks it; `git config core.hooksPath .githooks` (once per copy) makes every commit and every push run it. A push it refuses is never forced.
+- **The shader cache's key:** never change `Cargo.lock`, `rust-toolchain.toml` or anything in `crates/winmac-shader` without need, not even a comment. They are part of the key, and with a new key every Mac translates every shader again. If nothing but remarks or tests changed there, an entry in `crates/winmac-shader/same-key.txt` keeps the old key; that file says what proof an entry needs.
 - **One fix per commit.** Mac-only changes start with `mac:`.
 - **New behaviour goes behind a `WINMAC_*` switch.** The code's default is off; once a switch is measured with no cost it is turned on in `tools/macos/play-main-mac.sh`, where `<SWITCH>=0` still turns it off. Mac-only changes stay in their own files or functions where possible.
 - **Build from source only.** Never run prebuilt binaries from elsewhere.
@@ -13,11 +14,19 @@ How WinMac is worked on. Mac details are in [docs/macos.md](docs/macos.md); the 
 ## Build and test
 
 ```bash
-./setup.sh                    # first time: Wine, D3DMetal, WinMac
-cargo test --workspace        # native tests
-WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast   # GPU tests under Wine
-sh tools/macos/metal-bridge.sh target/metal <x86_64-w64-mingw32 compiler>                       # the Metal bridge
+./Start.command setup         # first time: tools, both kinds of Wine, everything below
+tools/bauen.sh check          # does it compile
+tools/bauen.sh test           # native tests
+tools/bauen.sh alles          # winmac.exe, both bridges (x86-64 for Classic, ARM64 for Hybrid) and the start helpers, into aus/
+WINE=<a Classic Wine>/bin/wine WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast   # GPU tests under Wine
 ```
+
+`tools/bauen.sh` never downloads anything unless `WINMAC_ONLINE=1` is set, and says what is missing.
+
+**Files taken from the published original at setup.** `apps/winmac/src/mips.rs`, `apps/winmac/src/pager.rs` and `crates/winmac-formats/src/bcpack-tables.bin` are not in this repository although every build needs them ([docs/asset-policy.md](docs/asset-policy.md) says why). Setup puts them there, Git ignores them, and `tools/bauen.sh` compares them with `tools/einrichten/original.json`. After a change to one of the two sources, make its patch anew against the published file, without lines around (`diff -U0`), and enter the new checksum (`sha256_danach`) in the list.
+
+**Moving to a newer version of the original.** `tools/einrichten/ersatz.py` names the tree of `shaders/replace` it accepts (`BAUM`) and how many
+programs are in it. Read what changed there, then set both to the new version in the same commit, otherwise Setup refuses the source.
 
 Rebuild the Metal bridge after any change to `tools/macos/metal-bridge.sh`, including a field added to an argument struct: a stale bridge reads the wrong fields and input or rendering breaks.
 
@@ -31,20 +40,3 @@ Rebuild the Metal bridge after any change to `tools/macos/metal-bridge.sh`, incl
 - **Do not build while the game boots**: background builds slow the start several times over.
 - **Use frame replay for GPU changes** ([docs/replay.md](docs/replay.md), `tools/macos/replay.sh`). Recordings contain game shaders: keep them local, never commit them.
 - **Look at the picture first, speed second.** A change that passes every test can still draw wrong pictures in the game.
-
-## Release the Mac launcher
-
-The release workflow runs for tags such as `v0.1.0`. Ordinary pushes to main run CI only.
-Set the workspace version in `Cargo.toml`, update `Cargo.lock` with `cargo check`, and commit the release changes.
-The launcher reads the workspace version at build time. Use the matching tag in the commands below.
-
-```bash
-tools/macos/package-release.sh v0.1.0
-git tag -a v0.1.0 -m "WinMac v0.1.0"
-git push origin main
-git push origin v0.1.0
-```
-
-The packaging script uses committed files from HEAD. It builds an ad-hoc signed app, tests the extracted ZIP,
-and writes the archive and SHA-256 checksum to `target/release-assets/`. GitHub Actions repeats the build after
-CI passes and publishes both assets with generated notes. The hosted build requires no game files or Apple credentials.

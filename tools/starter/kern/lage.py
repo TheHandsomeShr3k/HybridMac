@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Was dieser Mac kann: Geraet (tools/einrichten/geraet.py) und vorhandene Teile (orte.py). Daraus ergibt sich, welche
+Werte im Starter grau sind und warum."""
+import json
+import os
+import platform
+import re
+import subprocess as sp
+import sys
+from pathlib import Path
+
+from . import optionen as o, original
+from .profile import NEUESTE
+
+REPO = Path(__file__).resolve().parents[3]
+GERAET = REPO/'tools/einrichten/geraet.py'
+SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
+M5 = 1010      # Apple10. FSR 4 INT8 gibt es in der Bruecke erst ab hier (metal-bridge.sh, init_cache)
+M3 = 1009      # Apple9, Strahlen in Hardware
+RAM_X = 24     # GB, kleiner ist die Series X nie gelaufen
+FAMILIE = {1: 1007, 2: 1008, 3: 1009, 4: 1009, 5: 1010}     # nur Ersatz, wenn die Geraetepruefung fehlt
+# Option und Wert -> Kennung in der Geraetepruefung
+KENNUNG = {('version', 'hybrid'): 'hybrid', ('version', 'classic'): 'klassisch', ('fsr4', 'on'): 'fsr4',
+           ('fsr4', 'off'): 'metalfx', ('raytracing', 'on'): 'hw_raytracing', ('console', 'x'): 'series_x',
+           ('console', 's'): 'series_s', ('controller', 'dualsense'): 'dualsense',
+           ('display', 'gamemode'): 'vollbild_spielmodus', ('prewarmed', 'on'): 'vorwaermen'}
+
+
+def sysctl(name):
+    try:
+        return sp.run(['/usr/sbin/sysctl', '-n', name], env=SYSENV, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, sp.SubprocessError):
+        return ''
+
+
+def selbst_nachsehen():
+    """Das Noetigste ohne die Geraetepruefung: Name, Kerne, Speicher, macOS. Die GPU-Familie folgt aus dem Namen."""
+    chip = sysctl('machdep.cpu.brand_string')
+    m = re.match(r'Apple M(\d+)(?: (Pro|Max|Ultra))?', chip)
+    try:
+        t = sp.run(['/usr/sbin/ioreg', '-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], env=SYSENV, capture_output=True,
+                   text=True, timeout=5).stdout
+    except (OSError, sp.SubprocessError):
+        t = ''
+    kerne = re.search(r'"gpu-core-count" = (\d+)', t)
+    ram = sysctl('hw.memsize')
+    return dict(chip=chip, familie=FAMILIE.get(int(m[1])) if m else None, klasse=(m[2] or 'base').lower() if m else None,
+                gpu_kerne=int(kerne[1]) if kerne else None, ram_gib=round(int(ram)/2**30) if ram.isdigit() else None,
+                macos=platform.mac_ver()[0])
+
+
+def geraet_holen(ordner=None, frisch=False):
+    """{'geraet': {...}, 'optionen': {id: {...}}}. Das Ergebnis gilt bis zum naechsten macOS-Stand und wird gemerkt."""
+    merk = Path(ordner)/'geraet.json' if ordner else None
+    stand = [sysctl('kern.osversion'), sysctl('hw.model'), GERAET.stat().st_mtime if GERAET.is_file() else 0]
+    if merk and not frisch:
+        try:
+            alt = json.loads(merk.read_text(encoding='utf-8'))
+            if alt['stand'] == stand:
+                return alt
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    neu = dict(stand=stand, geraet=selbst_nachsehen(), optionen={}, quelle='starter')
+    if GERAET.is_file():
+        try:
+            r = sp.run([sys.executable, '-I', '-B', '-S', str(GERAET), '--json'], capture_output=True, text=True, timeout=60)
+            z = json.loads(r.stdout.strip().splitlines()[-1])
+            neu.update(geraet={**neu['geraet'], **{k: v for k, v in z['geraet'].items() if v is not None}},
+                       optionen={x['id']: x for x in z['optionen']}, quelle='geraet.py')
+        except (OSError, ValueError, KeyError, IndexError, TypeError, sp.SubprocessError):
+            pass
+    if merk and neu['quelle'] == 'geraet.py':
+        try:
+            merk.parent.mkdir(parents=True, exist_ok=True)
+            tmp = merk.with_name('geraet.json.%d' % os.getpid())
+            tmp.write_text(json.dumps(neu, ensure_ascii=False, indent=1), encoding='utf-8')
+            os.replace(tmp, merk)
+        except OSError:
+            pass
+    return neu
+
+
+class Lage:
+    def __init__(self, orte, geraet):
+        self.orte, self.geraet, self.pruefung = orte, geraet['geraet'], geraet['optionen']
+        self.chip = str(self.geraet.get('chip') or 'unknown chip')
+        self.familie = self.geraet.get('familie')
+        self.merker = {}
+
+    @classmethod
+    def lesen(cls, pfade=None, frisch=False):
+        from .orte import Orte
+        orte = Orte.lesen(pfade)
+        return cls(orte, geraet_holen(orte.ordner, frisch))
+
+    def einmal(self, name, tun):
+        if name not in self.merker:
+            self.merker[name] = tun()
+        return self.merker[name]
+
+    def _vom_chip(self, name, wert):
+        """Was der Chip nicht kann. Unabhaengig davon, ob schon eingerichtet ist."""
+        if self.familie and name == 'fsr4' and wert == 'on' and self.familie < M5:
+            return 'Needs an M5 chip.'
+        if self.familie and name == 'raytracing' and wert == 'on' and self.familie < M3:
+            return 'Needs an M3 chip or newer.'
+        if name == 'console' and wert == 'x' and (self.geraet.get('ram_gib') or RAM_X) < RAM_X:
+            return 'Needs %d GB of memory.' % RAM_X
+        x = self.pruefung.get(KENNUNG.get((name, wert)), {})
+        return (x.get('grund') or 'Does not work on this Mac.') if x.get('geht') == 'nein' else ''
+
+    def _von_den_teilen(self, name, wert, wahl):
+        """Was auf diesem Mac noch nicht da ist."""
+        teile = self.orte
+        if name == 'version':
+            return self.einmal('version '+wert, teile.fassung(wert).fehlt)
+        if (name, wert) == ('fsr4', 'on'):
+            # Welchen Skalierer das Spiel als Series X nimmt, aendert unser Programm nur mit den privaten Angaben zum Spiel.
+            if wahl['console'] == 'x' and not teile.titel_datei('titel.toml'):
+                return 'With Series X this needs the title notes from your private folder (nur-lokal). Without them the game uses its own upscaler.'
+            return self.einmal('fsr4', teile.fsr4_fehlt) or self.einmal('fsr4 '+wahl['version'], teile.fassung(wahl['version']).ohne_fsr4)
+        if (name, wert) == ('inner', '1472x828'):
+            return '' if teile.titel_datei('titel.toml') else 'Needs the title notes from your private folder (nur-lokal).'
+        if (name, wert) == ('raytracing', 'on'):
+            return self.einmal('ersatz', teile.ersatz_fehlt)
+        if (name, wert) == ('prewarmed', 'on'):
+            return self.einmal('warm '+wahl['version'], lambda: teile.fassung(wahl['version']).warm(self.familie))
+        if (name, wert) == ('display', 'gamemode'):
+            f = teile.fassung(wahl['version'])
+            return '' if f.wine and f.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
+        return ''
+
+    def sperre(self, name, wert, wahl):
+        if (name, wert) == ('version', 'original'):
+            return self.einmal('original', lambda: original.fehlt(self.orte))
+        if wahl.get('version') == 'original' and name != 'version':
+            return ''
+        return self._vom_chip(name, wert) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')
+
+    def start_fehlt(self, wahl):
+        """Warum der Knopf "Start game" grau ist, '' = es kann losgehen."""
+        if wahl['version'] == 'original':
+            return original.fehlt(self.orte)
+        if not self.orte.da:
+            return 'This Mac is not set up yet.'
+        return self.orte.fehlt() or ' '.join(o.fehler(wahl, self))
+
+    def zeile(self):
+        g = self.geraet
+        teile = [str(g.get('modell_kurz') or ''), self.chip.replace('Apple ', ''),
+                 '%s GPU cores' % g['gpu_kerne'] if g.get('gpu_kerne') else '',
+                 '%s GB' % g['ram_gib'] if g.get('ram_gib') else '', 'macOS %s' % g['macos'] if g.get('macos') else '']
+        return ' · '.join(t for t in teile if t)
+
+    def fehlliste(self, wahl=None):
+        """Was dieser Mac nicht kann oder was noch fehlt, unabhaengig von der Wahl: [(Name, Satz)]"""
+        grund = dict(o.STANDARD, **(wahl or {}))
+        paare = [(n, w) for n, w in KENNUNG if (n, w) != ('fsr4', 'off')]
+        aus = []
+        for n, w in paare:
+            probe = dict(grund, version=w if n == 'version' else grund['version'] if grund['version'] != 'original' else 'hybrid')
+            satz = self._vom_chip(n, w) or (self._von_den_teilen(n, w, probe) if self.orte.da else '')
+            if satz:
+                titel = o.NACH_ID[n].titel
+                name = {'on': titel}.get(w, o.zeigen(n, w)) if n != 'version' else 'Version '+o.zeigen(n, w)
+                aus.append((name, satz))
+        return aus
+
+    def ungeprueft(self):
+        """Alles Gepruefte lief auf einem M5 Pro. Auf jedem anderen Chip ist auch das nur ein Vorschlag."""
+        if self.familie and self.familie > NEUESTE:
+            return 'New chip, not tested.'
+        return '' if re.match(r'Apple M5 Pro\b', self.chip) else 'Everything here was only tested on an M5 Pro so far.'

@@ -420,6 +420,32 @@ pub(crate) const fn missing_table<const KIND: usize, const N: usize>() -> [*cons
     table
 }
 
+/// mac (`WINMAC_CALL_CENSUS`): every function table the title is handed, with the name its calls are counted under.
+#[cfg(windows)]
+pub(crate) fn tables() -> Vec<(&'static str, &'static [*const ()])> {
+    use crate::{descriptor, device, dxgi, fence, list, pipeline, query, queue, resource, root, signature};
+    vec![
+        ("device", &device::FUNCTIONS.0),
+        ("list", &list::METAL_LIST_FUNCTIONS.0),
+        ("list-newer", &list::METAL_NEWER_LIST_FUNCTIONS.0),
+        ("allocator", &list::ALLOCATOR_FUNCTIONS.0),
+        ("queue", &queue::FUNCTIONS.0),
+        ("queue-newer", &queue::NEWER_FUNCTIONS.0),
+        ("heap", &resource::HEAP_FUNCTIONS.0),
+        ("resource", &resource::RESOURCE_FUNCTIONS.0),
+        ("fence", &fence::FUNCTIONS.0),
+        ("descriptor-heap", &descriptor::FUNCTIONS.0),
+        ("query-heap", &query::FUNCTIONS.0),
+        ("root-signature", &root::FUNCTIONS.0),
+        ("command-signature", &signature::FUNCTIONS.0),
+        ("pipeline", &pipeline::FUNCTIONS.0),
+        ("dxgi-device", &dxgi::DEVICE_FUNCTIONS.0),
+        ("dxgi-adapter", &dxgi::ADAPTER_FUNCTIONS.0),
+        ("dxgi-factory", &dxgi::FACTORY_FUNCTIONS.0),
+        ("dxgi-output", &dxgi::OUTPUT_FUNCTIONS.0),
+    ]
+}
+
 /// An object of no kind with `release` in its release slot, one reference
 /// held (tests). Its table is never freed.
 #[cfg(test)]

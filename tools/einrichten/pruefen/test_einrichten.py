@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Pruefungen fuer das Einrichten und die Geraetepruefung. Baut, laedt und startet nichts; schreibt nur in einen eigenen Wegwerfordner.
+
+  /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py"""
+import contextlib
+import difflib
+import fcntl
+import gzip
+import io
+import json
+import os
+import re
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HIER = Path(__file__).resolve().parent
+REPO = HIER.parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HIER.parent))
+import einrichten as e                                               # noqa: E402
+import ersatz                                                        # noqa: E402
+import geraet                                                        # noqa: E402
+import wine_bau                                                      # noqa: E402
+
+
+class Geraete(unittest.TestCase):
+    """Was geht auf welchem Chip? (Chip, GB, macOS) -> Optionen, die NICHT gehen duerfen"""
+    NIE = {'native_msl'}                                             # nicht Teil dieses Repos
+    LISTE = {
+        'Apple M1,16,27.2.1': {'fsr4', 'hw_raytracing', 'series_x'},
+        'Apple M2 Max,32,27.2.1': {'fsr4', 'hw_raytracing'},
+        'Apple M3 Pro,18,27.2.1': {'fsr4', 'series_x'},
+        'Apple M4,16,27.2.1': {'fsr4', 'series_x'},
+        'Apple M4 Max,48,27.2.1': {'fsr4'},
+        'Apple M5,16,27.2.1': {'series_x'},
+        'Apple M5,24,27.2.1': set(),
+        'Apple M5 Pro,24,27.2.1': set(),
+        'Apple M5 Max,36,27.2.1': set(),
+        'Apple M5 Max,64,27.2.1': set(),
+        'Apple M6 Max,64,28.0': {'klassisch'},                       # Rosetta gibt es nur bis macOS 27
+        'Apple M5 Max,36,26.4': {'hybrid'},
+        'Apple M3 Max,36,15.5': {'hybrid', 'fsr4', 'metal4'},
+    }
+
+    def test_liste(self):
+        for mac, soll in self.LISTE.items():
+            o = {x['id']: x for x in geraet.optionen(geraet.angenommen(mac))}
+            self.assertEqual({k for k, x in o.items() if x['geht'] == 'nein'}, soll | self.NIE, mac)
+            for k, x in o.items():
+                self.assertTrue(x['grund'] or x['geht'] == 'ja', (mac, k))
+                self.assertTrue(x['beleg'], (mac, k))
+
+    def test_nur_ein_chip_ist_geprueft(self):
+        for mac in self.LISTE:
+            ja = [x['id'] for x in geraet.optionen(geraet.angenommen(mac)) if x['geht'] == 'ja']
+            self.assertEqual(bool(ja), mac.startswith('Apple M5 Pro'), mac)
+
+    def test_klasse_und_familie(self):
+        for mac, klasse, familie in (('Apple M1', 'base', 1007), ('Apple M2 Ultra', 'ultra', 1008), ('Apple M4 Pro', 'pro', 1009), ('Apple M5 Max', 'max', 1010), ('Apple M6', 'base', 1011), ('Apple M7 Max', 'max', 1012)):
+            g = geraet.angenommen(mac+',64')
+            self.assertEqual((g['klasse'], g['familie'], g['neuer_als_geprueft']), (klasse, familie, familie > 1010))
+
+    def test_belege_stehen_im_quelltext(self):
+        gefehlt = []
+        for x in geraet.optionen(geraet.angenommen('Apple M5 Pro,24')):
+            for b in x['beleg']:
+                if b['art'] == 'code':
+                    p = REPO/b['datei']
+                    if not p.is_file() or b['stelle'] not in p.read_text(encoding='utf-8', errors='replace'):
+                        gefehlt.append((x['id'], b['datei'], b['stelle']))
+        self.assertEqual(gefehlt, [])
+
+    def test_ausgabe_ist_eine_zeile_json(self):
+        with redirect_stdout(io.StringIO()) as aus:
+            geraet.main(['--json', '--assume', 'Apple M5 Max,64'])
+        d = json.loads(aus.getvalue())
+        self.assertEqual((aus.getvalue().count('\n'), d['geraet']['ram_gib'], d['geraet']['klasse']), (1, 64, 'max'))
+
+
+class Einrichten(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.o = Path(t.name).resolve()/'zustand'
+        self.o.mkdir()
+        self.p = self.o/'pfade.json'
+        m = mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(self.p))
+        m.start()
+        self.addCleanup(m.stop)
+
+    def fassung(self, k, schluessel, arten=('klassisch', 'hybrid'), wine=None):
+        o = self.o/'fassungen'/k
+        o.mkdir(parents=True)
+        (o/'winmac.exe').write_text('exe')
+        wine = wine or {a: 'w1' for a in arten}
+        (o/'fassung.json').write_text(json.dumps(dict(v=1, commit=k, gebaut='2026-12-24 1%d:00' % len(k), shader_schluessel=schluessel, wine=wine, **{a: True for a in arten})))
+        for a, w in wine.items():
+            q = self.o/('wine' if a == 'klassisch' else 'wine-arm')/w
+            (q/'bin').mkdir(parents=True, exist_ok=True)
+            (q/'bin/wine').write_text('')
+            (q/'fertig.json').write_text('{}')
+            (self.o/'prefix'/('%s-%s' % (a, w))).mkdir(parents=True, exist_ok=True)
+
+    def ruf(self, *worte):
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', *worte, '--json']):
+            code = e.main()
+        return code, [json.loads(z) for z in aus.getvalue().splitlines()]
+
+    def test_umschalten_laesst_fremde_felder_stehen(self):
+        fremd = dict(spiel='/spiel', spiel_exe='x.exe', titel='/t', ersatz='/e', laeufe='/l', klassisch=dict(warmcache='/w'))
+        self.p.write_text(json.dumps(fremd))
+        self.fassung('aaaaaaaaaaaa', '11')
+        code, z = self.ruf('switch', 'aaaaaaaaaaaa')
+        d = json.loads(self.p.read_text())
+        self.assertEqual((code, z[-1]['art'], z[-1]['shaders_again']), (0, 'done', False))
+        self.assertEqual({k: d[k] for k in ('spiel', 'spiel_exe', 'titel', 'ersatz', 'laeufe')}, {k: fremd[k] for k in ('spiel', 'spiel_exe', 'titel', 'ersatz', 'laeufe')})
+        self.assertEqual((d['fassung'], d['klassisch']['warmcache']), ('aaaaaaaaaaaa', '/w'))
+        self.assertEqual(d['hybrid']['bruecke'], str(self.o/'fassungen/aaaaaaaaaaaa/bruecke-arm'))
+        self.assertTrue(all(k in d['hybrid'] for k in ('wine', 'exe', 'bruecke', 'prefix')))
+
+    def test_neue_shader_werden_angesagt(self):
+        self.fassung('a', '11')
+        self.fassung('bb', '22')
+        self.fassung('ccc', '22')
+        self.assertFalse(self.ruf('switch', 'a')[1][-1]['shaders_again'])          # zum ersten Mal: nichts, was neu waere
+        self.assertTrue(self.ruf('switch', 'bb')[1][-1]['shaders_again'])
+        self.assertFalse(self.ruf('switch', 'ccc')[1][-1]['shaders_again'])
+        self.assertTrue(self.ruf('switch', 'a')[1][-1]['shaders_again'])           # zurueck zur alten
+
+    def test_zurueck_nimmt_das_alte_wine(self):
+        self.fassung('a', '11', wine=dict(klassisch='alt'), arten=('klassisch',))
+        self.fassung('bb', '11', wine=dict(klassisch='neu', hybrid='neu'))
+        self.ruf('switch', 'bb')
+        self.ruf('switch', 'a')
+        d = json.loads(self.p.read_text())
+        self.assertTrue(d['klassisch']['wine'].endswith('/wine/alt'))
+        self.assertNotIn('hybrid', d)                                              # diese Fassung hat keinen Hybrid
+
+    def test_entfernen(self):
+        self.fassung('a', '11', wine=dict(klassisch='alt', hybrid='beide'))
+        self.fassung('bb', '11', wine=dict(klassisch='neu', hybrid='beide'))
+        self.ruf('switch', 'bb')
+        self.assertEqual(self.ruf('remove', 'bb')[0], 1)                           # die eingeschaltete nie
+        self.assertEqual(self.ruf('remove', '../zustand')[0], 1)
+        self.assertEqual(self.ruf('remove', 'a')[0], 0)
+        da = sorted(str(p.relative_to(self.o)) for d in ('fassungen', 'wine', 'wine-arm', 'prefix') for p in (self.o/d).iterdir())
+        self.assertEqual(da, ['fassungen/bb', 'prefix/hybrid-beide', 'prefix/klassisch-neu', 'wine-arm/beide', 'wine/neu'])
+
+    def test_halbe_fassung_wird_nie_benutzt(self):
+        self.fassung('a', '11')
+        (self.o/'fassungen/a/winmac.exe').unlink()
+        self.assertEqual(self.ruf('switch', 'a')[0], 1)
+        self.assertFalse(self.p.exists())
+
+    def test_liste(self):
+        self.fassung('a', '11')
+        self.fassung('bb', '22')
+        (self.o/'fassungen/ccc.wird').mkdir()
+        self.ruf('switch', 'a')
+        x = self.ruf('versions')[1][0]['fassungen']
+        self.assertEqual([(f['id'], f['an'], f['ganz']) for f in x], [('bb', False, True), ('a', True, True)])
+
+    def test_nie_neben_dem_spiel(self):
+        """Und nie neben der Werkstatt: Beide benutzen gerade die Fassung, die hier umgeschaltet oder geloescht wuerde"""
+        self.fassung('a', '11')
+        for sperre, satz in (('starter.lock', 'The game is running. Please quit it first.'), ('speicher/gpu/werkstatt/sperre', 'The shaders are being prepared. Please stop that first.')):
+            (self.o/sperre).parent.mkdir(parents=True, exist_ok=True)
+            halter = sp.Popen([sys.executable, '-I', '-c', 'import fcntl,sys\nf=open(sys.argv[1],"a+")\nfcntl.flock(f,fcntl.LOCK_EX)\nprint(1,flush=True)\nsys.stdin.read()', str(self.o/sperre)],
+                              stdin=sp.PIPE, stdout=sp.PIPE)
+            try:
+                halter.stdout.readline()
+                for worte in (('switch', 'a'), ('remove', 'a')):
+                    code, z = self.ruf(*worte)
+                    self.assertEqual((code, z[-1]['text']), (1, satz))
+            finally:
+                halter.communicate()
+        self.assertTrue((self.o/'fassungen/a/winmac.exe').is_file())
+
+    def test_unter_dem_update_geht_es(self):
+        """Haelt der Rufende die Sperre des Starters selbst (tools/update), ist das kein Spiel."""
+        self.fassung('a', '11')
+        with open(self.o/'starter.lock', 'a+') as h:
+            fcntl.flock(h, fcntl.LOCK_EX)
+            r = sp.run([sys.executable, '-I', '-B', str(HIER.parent/'einrichten.py'), 'switch', 'a', '--json'], capture_output=True, text=True)
+        self.assertEqual((r.returncode, json.loads(r.stdout.splitlines()[-1])['art']), (0, 'done'), r.stdout+r.stderr)
+
+    def test_ohne_ja_kein_herunterladen(self):
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'stdin', io.StringIO('')):
+            with self.assertRaises(e.DuBistDran):
+                e.Reden(True).erlaubt('x', 'Download it?')
+            with self.assertRaises(e.DuBistDran):
+                e.Reden(False).erlaubt('x', 'Download it?')
+        self.assertEqual(json.loads(aus.getvalue().splitlines()[0])['art'], 'question')
+        with redirect_stdout(io.StringIO()), mock.patch.object(sys, 'stdin', io.StringIO('yes\n')):
+            e.Reden(True).erlaubt('x', 'Download it?')
+
+    def test_jedes_quellpaket_hat_ort_und_groesse(self):
+        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: False):
+            x = e.quellpakete()
+        self.assertEqual(len(x), 6)
+        for name, adresse, byte in x:
+            self.assertTrue(adresse.startswith('https://') and adresse.endswith('/'+name) and byte, name)
+
+    def test_nichts_laedt_ohne_frage(self):
+        """Ein Ladeprogramm gibt es nur an einer Stelle: bei den Dateien des Originals, und dort erst nach der Frage"""
+        for n, soll in (('einrichten.py', ['curl']), ('wine_bau.py', []), ('geraet.py', [])):
+            self.assertEqual(re.findall(r'\bcurl\b|\bwget\b|urllib|http\.client|requests', (HIER.parent/n).read_text(encoding='utf-8')), soll, n)
+
+    def test_keine_privaten_orte(self):
+        for p in HIER.parent.rglob('*.py'):
+            self.assertIsNone(re.search(r'/Us'+r'ers/\w', p.read_text(encoding='utf-8')), p.name)
+
+    def test_wine_wird_nur_neu_gebaut_wenn_noetig(self):
+        """Wine neu zu bauen dauert zehn Minuten. Eine Aenderung am Profil oder am Zaun darf das nicht ausloesen."""
+        teile = {x: wine_bau.stand(x) for x in ('klassisch', 'hybrid', 'profil')}
+        self.assertEqual(teile, {x: wine_bau.stand(x) for x in teile})
+        self.assertIn('build-crossover-wine.sh', teile['klassisch'])
+        self.assertIn('CrossArchitecture.framework', teile['hybrid'])
+        with mock.patch.object(wine_bau, 'EINSTELLUNGEN', 'anders'), mock.patch.object(wine_bau, 'zaun', None):
+            self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['profil'])
+        with mock.patch.object(wine_bau, 'OHNE', ()):
+            self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['hybrid'])
+
+    def test_kennung_mit_eigenen_aenderungen(self):
+        r = self.o/'repo'
+        r.mkdir()
+        git = lambda *w: sp.run(['/usr/bin/git', '-C', str(r), '-c', 'user.name=t', '-c', 'user.email=t', *w], check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-q')
+        (r/'a.txt').write_text('1')
+        git('add', '.')
+        git('commit', '-qm', 'x')
+        with mock.patch.object(e, 'REPO', r):
+            sauber = e.baum_kennung()
+            self.assertEqual(sauber, git('rev-parse', '--short=12', 'HEAD'))
+            (r/'README.md').write_text('nur Text')
+            self.assertEqual(e.baum_kennung(), sauber)
+            (r/'a.txt').write_text('2')
+            eins = e.baum_kennung()
+            (r/'b.txt').write_text('neu')
+            self.assertEqual(len({sauber, eins, e.baum_kennung()}), 3)
+            self.assertTrue(eins.startswith(sauber+'-'))
+
+
+class Ausgedacht(unittest.TestCase):
+    """Setup auf einem ausgedachten Mac"""
+    original_da = strahlen_da = True
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        m = mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t.name).resolve()/'pfade.json'))
+        m.start()
+        self.addCleanup(m.stop)
+
+    def setup(self, *worte, tun='build', mac='Apple M5 Pro,24,27.2.1', antwort='', **anders):
+        """(Code, Meldungen, was gebaut wuerde) fuer einen ausgedachten Mac, auf dem alles da ist ausser `anders`"""
+        g = geraet.angenommen(mac)
+        da = dict(geraet=lambda s: dict(geraet=g, optionen=geraet.optionen(g)), sdk=lambda s: ('27.3', ''), rosetta=lambda s: True, rust=lambda s: '',
+                  brew=lambda s: Path('/opt/homebrew/bin/brew'), brew_fehlt=lambda s: [], frei_gb=lambda s: 100.0,
+                  crossover=lambda s: (Path('/Applications/CrossOver Preview.app'), e.CROSSOVER_GEPRUEFT), toolkit=lambda s, o=None: (Path('/toolkit'), e.GPTK_GEPRUEFT))
+        gebaut, aus = [], io.StringIO()
+        with contextlib.ExitStack() as st:
+            for n, f in dict(da, **anders).items():
+                st.enter_context(mock.patch.object(e.Mac, n, f))
+            st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was: self.fail('started: %s' % was))))
+            st.enter_context(mock.patch.object(e.Setup, 'fassung', lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1'))
+            st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else sp.CompletedProcess(a, 0, '', '')))
+            st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
+            st.enter_context(mock.patch.object(e, 'quellpakete', lambda: []))
+            if self.original_da:
+                st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
+            if self.strahlen_da:
+                st.enter_context(mock.patch.object(e.Setup, 'strahlen_fragen', lambda s, nochmal: None))
+            st.enter_context(mock.patch.object(sys, 'argv', ['einrichten.py', tun, *worte, '--json']))
+            st.enter_context(mock.patch.object(sys, 'stdin', io.StringIO(antwort)))
+            with redirect_stdout(aus):
+                code = e.main()
+        return code, [json.loads(z) for z in aus.getvalue().splitlines()], gebaut
+
+
+class Fehlendes(Ausgedacht):
+    """Fehlt etwas auf dem Mac, sagt Setup es in einem Satz, bevor es irgendetwas baut oder laedt."""
+
+    def test_alles_da(self):
+        code, z, gebaut = self.setup()
+        self.assertEqual((code, z[-1]['art'], gebaut), (0, 'done', [['klassisch', 'hybrid']]))
+
+    def test_was_nur_der_mensch_kann(self):
+        for anders, satz in ((dict(sdk=lambda s: ('', 'Run in Terminal: xcode-select --install')), 'xcode-select'), (dict(rosetta=lambda s: False), 'softwareupdate --install-rosetta'),
+                             (dict(brew=lambda s: None), 'https://brew.sh'), (dict(toolkit=lambda s, o=None: (None, '')), 'developer.apple.com')):
+            code, z, gebaut = self.setup(**anders)
+            self.assertEqual((code, gebaut), (4, []), satz)
+            self.assertTrue(any(x['art'] == 'you' and satz in x['text'] for x in z), (satz, z))
+
+    def test_drei_dinge_auf_einmal(self):
+        code, z, _ = self.setup(sdk=lambda s: ('', 'x'), rosetta=lambda s: False, brew=lambda s: None)
+        self.assertEqual((code, [x['id'] for x in z if x['art'] == 'you' and 'id' in x]), (4, ['xcode', 'rosetta', 'homebrew']))
+
+    def test_ohne_crossover_nur_classic(self):
+        ohne = dict(crossover=lambda s: (None, 'Hybrid needs CrossOver Preview.'))
+        code, z, gebaut = self.setup(**ohne)
+        self.assertEqual((code, gebaut), (0, [['klassisch']]))
+        self.assertTrue(any(x.get('id') == 'crossover' for x in z))
+        self.assertEqual(self.setup('--only', 'hybrid', **ohne)[0::2], (4, []))
+
+    def test_zu_wenig_platz(self):
+        code, z, gebaut = self.setup(frei_gb=lambda s: 10.0)
+        self.assertEqual((code, gebaut), (1, []))
+        self.assertIn('10 GB free', z[-1]['text'])
+
+    def test_andere_macs(self):
+        for mac, soll in (('Apple M1,16,27.2.1', ['klassisch', 'hybrid']), ('Apple M3 Max,36,26.4', ['klassisch']), ('Apple M4,16,15.5', ['klassisch']),
+                          ('Apple M5 Max,64,27.2.1', ['klassisch', 'hybrid']), ('Apple M6 Max,64,28.0', ['hybrid']), ('Apple M2,16,14.5', None)):
+            code, z, gebaut = self.setup(mac=mac)
+            self.assertEqual((code, gebaut), (0, [soll]) if soll else (4, []), (mac, z))
+
+    def test_ohne_ja_wird_nichts_installiert(self):
+        for anders in (dict(brew_fehlt=lambda s: ['llvm']), dict(rust=lambda s: 'missing'), dict(rust=lambda s: 'target')):
+            for antwort in ('', 'no\n'):
+                code, z, gebaut = self.setup(antwort=antwort, **anders)
+                self.assertEqual((code, gebaut), (4, []))
+                self.assertTrue(any(x['art'] == 'question' for x in z))
+                self.assertIn('Nothing was downloaded', z[-1]['text'])
+
+    def test_alle_fragen_kommen_zuerst(self):
+        """Erst wenn jede Frage ein Ja hat, wird das Erste installiert"""
+        with mock.patch.object(e.Setup, 'werkzeuge', lambda s: self.fail('started too early')):
+            code, z, gebaut = self.setup(antwort='yes\nyes\nno\n', brew_fehlt=lambda s: ['llvm'], rust=lambda s: 'missing')
+        self.assertEqual((code, gebaut, [x['id'] for x in z if x['art'] == 'question']), (4, [], ['packages', 'rust', 'crates']))
+
+    def test_dateien_des_originals(self):
+        """Aus dem privaten Ordner, einem Original oder nach EINER Frage geladen; nur mit der richtigen Pruefsumme und mit unserer Aenderung"""
+        self.original_da, alt, neu, tabelle = False, b'eins\nzwei\ndrei\n', b'eins\nzwei und mehr\ndrei\n', bytes(range(256))
+        sha = lambda x: e.hashlib.sha256(x).hexdigest()
+        with tempfile.TemporaryDirectory() as t:
+            baum, zustand, eigene = Path(t)/'baum', Path(os.environ['WINMAC_HYBRID_PFADE']).parent, Path(t)/'eigene'
+            for o in (baum, eigene):
+                o.mkdir()
+            (eigene/'titel.toml').write_text('')
+            (baum/'Cargo.lock').write_text('')
+            (baum/'rust-toolchain.toml').write_text('')
+            (Path(t)/'a.patch').write_text('--- a/x/a.rs\n+++ b/x/a.rs\n@@ -2 +2 @@\n-zwei\n+zwei und mehr\n')
+            dinge = {'x/a.rs': alt, 'y/b.bin': tabelle}
+            (Path(t)/'original.json').write_text(json.dumps([dict(path='x/a.rs', bytes=len(alt), sha256=sha(alt), patch=str(Path(t)/'a.patch'), sha256_danach=sha(neu)),
+                                                             dict(path='y/b.bin', bytes=256, sha256=sha(tabelle), patch=None, sha256_danach=sha(tabelle))]))
+            fertig = lambda: {n: (baum/n).read_bytes() if (baum/n).exists() else None for n in dinge} == {'x/a.rs': neu, 'y/b.bin': tabelle}
+
+            def leg(ort, **anders):
+                for n, x in dict(dinge, **anders).items():
+                    (ort/n).parent.mkdir(parents=True, exist_ok=True)
+                    (ort/n).write_bytes(x)
+
+            def rufe(s, cmd, env, was):
+                self.assertRegex(cmd[-1], r'^https://raw\.githubusercontent\.com/sahib453/WinMac/v[\d.]+/\w')
+                Path(cmd[cmd.index('--output')+1]).write_bytes(self.netz[cmd[-1][len(e.original_ort()):]])
+            with mock.patch.multiple(e, REPO=baum, ORIGINAL=Path(t)/'original.json'), mock.patch.object(Fehlendes, 'rufe', rufe, create=True):
+                code, z, gebaut = self.setup(antwort='no\n')
+                fragen = [x for x in z if x['art'] == 'question']
+                self.assertEqual((code, gebaut, len(fragen), fragen[0]['id'], len(fragen[0]['dateien'])), (4, [], 1, 'original', 2))
+                for ort, worte in ((zustand/'nur-lokal/original', ()), (eigene/'original', ('--title', str(eigene))), (zustand/'original/v0.1.1', ())):
+                    leg(ort, **{'y/b.bin': b'fremd'})
+                    self.assertEqual(self.setup(*worte, antwort='no\n')[0], 4, 'falsche Pruefsumme')
+                    leg(ort)
+                    code, z, gebaut = self.setup(*worte)
+                    self.assertEqual((code, fertig(), any(x['art'] == 'question' for x in z)), (0, True, False), (ort, z))
+                    e.shutil.rmtree(ort)
+                    for n in dinge:
+                        (baum/n).unlink()
+                for self.netz, soll in (dict(dinge, **{'y/b.bin': b'fremd'}), 1), (dinge, 0):
+                    code, z, gebaut = self.setup(antwort='yes\n')
+                    self.assertEqual((code, fertig()), (soll, not soll), z)
+                (baum/'x/a.rs').write_bytes(b'von Hand')
+                code, z, gebaut = self.setup()
+                self.assertEqual((code, (baum/'x/a.rs').read_bytes()), (1, b'von Hand'))
+                self.assertIn('changed by hand', z[-1]['text'])
+
+    def test_privater_ordner(self):
+        """Hinlegen genuegt, ohne Schalter: Einrichten und Starter finden im Ordner nur-lokal dieselben Teile"""
+        sys.path.insert(0, str(REPO/'tools/starter'))
+        from kern import orte
+        p = Path(os.environ['WINMAC_HYBRID_PFADE']).parent/'nur-lokal'
+        zeile = lambda **k: next(x for x in self.setup(tun='check', **k)[1][0]['teile'] if x['id'] == 'private')
+        self.assertEqual((e.nur_lokal(p), zeile()['stand']), ({}, 'optional'))
+        for datei, teile in (('schattenliste.txt', []), ('titel.toml', ['titel']), ('ersatz/0.compute.views', ['titel']), ('ersatz/0.compute.dxil', ['titel', 'ersatz']),
+                             ('fsr4/src/x', ['titel', 'ersatz']), ('fsr4/build/a/bindings.json', ['titel', 'ersatz', 'fsr4']), ('original/a', ['titel', 'ersatz', 'fsr4'])):
+            (p/datei).parent.mkdir(parents=True, exist_ok=True)
+            (p/datei).write_text('')
+            self.assertEqual((list(e.nur_lokal(p)), e.nur_lokal(p)), (teile, orte.privates(p)), datei)
+        self.assertEqual(zeile()['text'], 'Private folder found: title notes, replacements, FSR 4 runtime, files of the original.')
+        for mac, soll in (('Apple M5 Max,64,27.2.1', (p/'fsr4').resolve()), ('Apple M4 Max,64,27.2.1', None)):      # FSR 4 wird nur eingebaut, wo es laeuft
+            self.assertEqual((self.setup(mac=mac)[0], self.mit_fsr4), (0, soll), mac)
+
+    def test_eigene_shader(self):
+        """nativ/bridge.patch.gz: neu hingelegt oder geaendert heisst neu bauen, sonst nicht"""
+        p, k = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, 'version1'
+        zeile = lambda: next(x['text'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'private')
+        with mock.patch.multiple(e, fassung_ganz=lambda o: True, baum_kennung=lambda: k):
+            for inhalt in (None, b'eins', b'zwei'):
+                if inhalt:
+                    (p/'nur-lokal/nativ').mkdir(parents=True, exist_ok=True)
+                    (p/'nur-lokal/nativ/bridge.patch.gz').write_bytes(inhalt)
+                self.assertEqual('hand-written shaders' in zeile(), bool(inhalt))
+                s = e.Setup(e.Reden(True))
+                self.assertEqual(s.umgebung().get('WINMAC_BRIDGE_PATCH'), str(p/'nur-lokal/nativ/bridge.patch.gz') if inhalt else None)
+                (p/'fassungen'/k).mkdir(parents=True, exist_ok=True)
+                self.assertEqual(s.fertig([]), None if inhalt else k)
+                e.schreib_json(p/'fassungen'/k/'fassung.json', dict(eigene_shader=s.eigene_summe()))
+                self.assertEqual(s.fertig([]), k)
+
+    def test_falsche_ordner(self):
+        with tempfile.TemporaryDirectory() as t:
+            for wort, satz in (('--fsr4', 'not a prepared runtime'), ('--title', 'titel.toml'), ('--replacements', '*.dxil')):
+                code, z, gebaut = self.setup(wort, t)
+                self.assertEqual((code, gebaut), (1, []), wort)
+                self.assertIn(satz, z[-1]['text'])
+        self.assertIn('nothing at the place', self.setup('--gptk', '/gibt/es/nicht.dmg')[1][-1]['text'])
+
+
+class Bruecke(unittest.TestCase):
+    """Eigene Teile fuer die Bruecken kommen nur in eine Abschrift. Passen sie nicht mehr, wird ohne sie gebaut."""
+
+    def test_eigene_teile(self):
+        text = ('#!/bin/sh\nset -eu\nh=$(dirname "$0")\n[ -f "$h/fsr4/x" ] && [ -f "$h/../metal/bridge/y.h" ] && [ -f "$h/dualsense.m" ]\n'
+                'echo eins > "$1/text"\n[ -z "${KAPUTT:-}" ]\n')
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve()
+            for n, x in {'tools/macos/fsr4/x': '', 'tools/metal/bridge/y.h': '', 'tools/macos/dualsense.m': '', 'tools/macos/metal-bridge.sh': text,
+                         'tools/bauen.sh': (REPO/'tools/bauen.sh').read_text(), 'brew/bin/x86_64-w64-mingw32-gcc': ''}.items():
+                (t/n).parent.mkdir(parents=True, exist_ok=True)
+                (t/n).write_text(x)
+            (t/'brew/bin/x86_64-w64-mingw32-gcc').chmod(0o755)
+            stand = lambda: {str(p): p.read_bytes() for p in (t/'tools').rglob('*') if p.is_file()}
+            vorher = stand()
+            for alt, soll, kaputt in ((None, 'eins', ''), (text, 'zwei', ''), (text.replace('$1/text', '$1/anders').replace('set', 'sat'), 'eins', ''), (text, None, '1')):
+                e.shutil.rmtree(t/'aus', ignore_errors=True)
+                env = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', HOMEBREW_PREFIX=str(t/'brew'), AUS=str(t/'aus'), KAPUTT=kaputt)
+                if alt:
+                    zeilen = difflib.unified_diff(alt.splitlines(True), alt.replace('eins', 'zwei').splitlines(True), 'a/tools/macos/metal-bridge.sh', 'b/tools/macos/metal-bridge.sh')
+                    (t/'eigene.gz').write_bytes(gzip.compress(''.join(zeilen).encode()))
+                    env['WINMAC_BRIDGE_PATCH'] = str(t/'eigene.gz')
+                r = sp.run(['/bin/sh', str(t/'tools/bauen.sh'), 'bruecke'], env=env, capture_output=True, text=True, stdin=sp.DEVNULL)
+                self.assertEqual(r.returncode, 0 if soll else 1, r.stderr)
+                self.assertEqual((t/'aus/bruecke/text').read_text().strip() if soll else None, soll, r.stdout)
+                self.assertEqual('do not fit' in r.stdout, bool(alt) and soll == 'eins', r.stdout)
+                self.assertEqual([p.name for p in (t/'aus').iterdir()], ['bruecke'] if soll else [])           # keine Reste
+            self.assertEqual(stand(), vorher)
+
+
+class Strahlen(Ausgedacht):
+    """Die Raytracing-Programme des Originals: eine Frage, eine Pruefsumme fuer den ganzen Ordner, hier gebaut. Eigenes bleibt unangetastet."""
+    A, B, strahlen_da = 'a'*16+'.compute', 'b'*16+'.compute', False
+
+    def setUp(self):
+        super().setUp()
+        self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        self.q = self.heim/'quelle/shaders/replace'
+        (self.q/'rt').mkdir(parents=True)
+        for n, x in {self.A+'.hlsl': 'x', 'rt/%s.hlsl' % self.B: 'y', 'rt/%s.views' % self.B: 'v', 'view_heap_layout.hlsli': '#ifndef A\n#define A\n#endif\n', 'README.md': 'r'}.items():
+            (self.q/n).write_text(x)
+        for n, x in dict(BAUM=ersatz.git_summe(self.q), PROGRAMME=2).items():
+            m = mock.patch.object(ersatz, n, x)
+            m.start()
+            self.addCleanup(m.stop)
+
+    def test_git_summe(self):
+        git = lambda *w: sp.run(['/usr/bin/git', '-C', str(self.q), *w], capture_output=True, text=True, check=True).stdout.strip()
+        git('init', '--quiet')
+        git('add', '.')
+        soll = git('write-tree')
+        e.shutil.rmtree(self.q/'.git')
+        self.assertEqual(ersatz.git_summe(self.q), soll)
+        self.assertTrue(ersatz.echt(self.q))
+        (self.q/'README.md').write_text('anders')
+        self.assertFalse(ersatz.echt(self.q))
+
+    def test_holen(self):
+        """Nur dieser Ordner kommt an, und nur wenn seine Pruefsumme stimmt"""
+        o = self.heim/'quelle'
+        git = lambda ordner, *w: sp.run(['/usr/bin/git', '-c', 'user.name=a', '-c', 'user.email=a@a', '-C', str(ordner), *w], capture_output=True, text=True, check=True)
+        (o/'anderes.txt').write_text('nicht holen')
+        for w in (('init', '--quiet'), ('config', 'uploadpack.allowFilter', 'true'), ('config', 'uploadpack.allowAnySHA1InWant', 'true'), ('add', '.'), ('commit', '--quiet', '-m', 'x'), ('tag', 'v1')):
+            git(o, *w)
+        ziel = self.heim/'da/original/shaders/replace'
+        ersatz.holen(git, o.as_uri(), 'v1', ziel)
+        self.assertTrue(ersatz.echt(ziel))
+        self.assertEqual([p.name for p in ziel.parent.iterdir()], ['replace'])
+        with mock.patch.object(ersatz, 'BAUM', '0'*40), self.assertRaises(ersatz.Fehler):
+            ersatz.holen(git, o.as_uri(), 'v1', self.heim/'falsch')
+        self.assertFalse((self.heim/'falsch').exists())
+
+    def test_umformen(self):
+        """Jede Regel einmal, und einmal eine Stelle, die sie in Ruhe lassen muss. Die Texte sind ausgedacht."""
+        for alt, neu in (
+                ('a = view_shifts.Load<uint>(i * 4 + 0);', 'a = winmac_zero_shift(i * 4 + 0);'),
+                ('ByteAddressBuffer tab : register(t252, space1);\nb = tab.Load3(i);', 'ByteAddressBuffer tab : register(t252, space1);\nb = winmac_table_list_load3(i);'),
+                ('ByteAddressBuffer tab : register(t9, space1);\nb = tab.Load3(i);', None),
+                ('c = uint2(p.Load<uint>(i * 4 + 0), p.Load<uint>((i + 1u) * 4 + 0));', 'c = p.Load2(i * 4 + 0);'),
+                ('c = uint2(p.Load<uint>(i * 4 + 0), p.Load<uint>((i + 2u) * 4 + 0));', None),
+                ('c = uint2(p.Load<uint>(i * 4 + 0), q.Load<uint>((i + 1u) * 4 + 0));', None),
+                ('  uint a = rt_pool.Load(x + 12u);\n  uint b = rt_pool.Load(x + 16u);\n  uint c = rt_pool.Load(x + 20u);\n',
+                 '  uint3 _fast_pool_0 = rt_pool.Load3(x + 12u);\n  uint a = _fast_pool_0.x;\n  uint b = _fast_pool_0.y;\n  uint c = _fast_pool_0.z;\n'),
+                ('  uint a = rt_pool.Load(x + 12u);\n  uint b = rt_pool.Load(x + 16u);\n  uint c = rt_pool.Load(x + 24u);\n', None),
+                ('groupshared uint _5[512];\n_5[i] = 7u;\nx = 1;\n', 'x = 1;\n'), ('groupshared uint _5[512];\n_5[i] = 7u;\nx = _5[0];\n', None),
+                ('RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;\nwhile (q.Proceed())\n{\n}\n', 'RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;\nq.Proceed();\n'),
+                ('RayQuery<RAY_FLAG_NONE> q;\nwhile (q.Proceed())\n{\n}\n', None),
+                ('RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;\nwhile (q.Proceed())\n{\n    n++;\n}\n', None),
+                ('n = %s;' % ersatz.ZAEHLEN, 'n = WaveGetLaneIndex();')):
+            self.assertEqual(ersatz.schneller(alt), alt if neu is None else neu)
+
+    def uebersetzer(self, code=0):
+        """Ein Schein-Uebersetzer: schreibt seine Schalter in die verlangte Datei"""
+        p = self.heim/'dxc'
+        p.write_text('#!/bin/sh\nwhile [ "$1" != -Fo ]; do shift; done\necho "$@" > "$2"\necho "no luck" >&2\nexit %d\n' % code)
+        p.chmod(0o755)
+        return p
+
+    def test_bauen(self):
+        ziel = self.heim/'fertig'
+        self.assertEqual(ersatz.bauen(self.q, ziel, self.uebersetzer()), 2)
+        self.assertEqual(sorted(p.name for p in ziel.iterdir()), sorted([self.A+'.dxil', self.A+'.m5opt.dxil', self.B+'.dxil', self.B+'.m5opt.dxil', self.B+'.views']))
+        for n, schnell in ((self.A+'.dxil', False), (self.A+'.m5opt.dxil', True)):
+            self.assertEqual('WINMAC_FAST_TABLES' in (ziel/n).read_text(), schnell)
+            self.assertIn('-DWINMAC_VIEW_HEAP_SIZE=%du' % ersatz.HALDE, (ziel/n).read_text())
+        with self.assertRaisesRegex(ersatz.Fehler, 'no luck'):
+            ersatz.bauen(self.q, self.heim/'kaputt', self.uebersetzer(1))
+
+    def test_ablauf(self):
+        """Nein heisst: ohne Raytracing weiter. Ein Update fragt danach nicht noch einmal, Setup schon."""
+        fragen = lambda z: [x['id'] for x in z if x['art'] == 'question']
+        zeile = lambda: next(x['stand'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
+        ziel, soll = self.heim/'nur-lokal/ersatz', [['klassisch', 'hybrid']]
+
+        def rufe(s, cmd, env, was):
+            self.assertEqual(was, 'dxc')
+            cmd[-1].parent.mkdir(parents=True, exist_ok=True)
+            e.shutil.copy(self.uebersetzer(), cmd[-1])
+        with mock.patch.dict(os.environ, CARGO_TARGET_DIR=str(self.heim/'ziel')), mock.patch.object(Strahlen, 'rufe', rufe, create=True):
+            code, z, gebaut = self.setup(antwort='no\n')
+            self.assertEqual((code, fragen(z), gebaut, zeile()), (0, ['raytracing'], soll, 'optional'))
+            self.assertEqual(fragen(self.setup(antwort='yes\n')[1]), [])
+            code, z, gebaut = self.setup(mac='Apple M2 Max,64,27.2.1')                                     # kann es nicht: keine Frage
+            self.assertEqual((code, fragen(z), gebaut), (0, [], soll))
+            e.schreib_json(self.heim/'einrichten.json', {})
+            with mock.patch.object(ersatz, 'holen', side_effect=ersatz.Fehler('no net')):
+                code, z, gebaut = self.setup(antwort='yes\n')                                              # misslingt das Laden, wird der Rest trotzdem fertig
+            self.assertEqual((code, gebaut, ziel.exists()), (0, soll, False))
+            self.assertTrue(any(x['art'] == 'you' and 'no net' in x['text'] for x in z), z)
+            e.shutil.copytree(self.q, self.heim/'nur-lokal/original'/ersatz.PFAD)                          # liegt der Quelltext schon da, wird nur gebaut
+            code, z, gebaut = self.setup()
+            self.assertEqual((code, fragen(z), zeile(), len(list(ziel.glob('*.dxil')))), (0, [], 'ok', 4), z)
+            stand = {p.name: p.stat().st_mtime_ns for p in ziel.iterdir()}
+            self.setup()
+            self.assertEqual({p.name: p.stat().st_mtime_ns for p in ziel.iterdir()}, stand)                # nichts doppelt
+            with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'neu'):                             # eine neue Fassung baut sie neu
+                self.assertTrue(any(x.get('schritt') == 'raytracing' for x in self.setup()[1]))
+            (ziel/e.GEBAUT).unlink()                                                                       # ohne unsere Marke gehoeren sie dem Menschen
+            for p in ziel.iterdir():
+                p.write_text('eigene')
+            self.setup()
+            self.assertEqual({p.read_text() for p in ziel.iterdir()}, {'eigene'})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -123,6 +123,50 @@ pub fn rosetta() -> bool {
     }
 }
 
+/// Whether x86-64 code here runs in an ARM64 Wine (Apple's CrossArchitecture)
+/// and not under Rosetta. There a raw `syscall` is a Windows system call:
+/// what this side asks macOS itself has to go through the Metal bridge's
+/// native side instead.
+pub fn crossarch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_ARM64;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+        let (mut process, mut native) = (0, 0);
+        // SAFETY: the pseudo handle of this process and two out values.
+        let asked = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) } != 0;
+        let on = asked && native == IMAGE_FILE_MACHINE_ARM64 && rosetta();
+        if on {
+            tracing::info!("ARM64 Wine: macOS memory calls go through the Metal bridge (no Rosetta system calls here)");
+        }
+        on
+    })
+}
+
+/// The lowest address title memory is asked for at: 4 GiB (what lies below is
+/// kept for 32-bit requests), and in an ARM64 Wine 512 GiB. There macOS has
+/// its shared libraries from 6 GiB on, the GPU's range from 63 to 448 GiB and
+/// two ranges of 12 GiB of its allocator somewhere between 448 and 512. Wine
+/// knows of none of them and looks for room from the lowest address allowed
+/// in steps of 64 KiB, under the lock every fault and every other request
+/// waits for. Once a request finds no room below 63 GiB (the title's second
+/// 24 GiB), that is 8 million refused maps, 1.7 s (measured), and the same
+/// for each smaller one once the range Wine took at its start is full (it
+/// lies at a random place up to 1 TiB).
+/// `WINMAC_ARM_TITLE_FLOOR` (GiB, 4 to 960) asks from elsewhere there.
+pub fn title_floor() -> usize {
+    static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        if !crossarch() {
+            return 4 << 30;
+        }
+        let asked = std::env::var("WINMAC_ARM_TITLE_FLOOR").ok().and_then(|v| v.trim().parse::<usize>().ok());
+        let gib = asked.filter(|g| (4..=960).contains(g)).unwrap_or(512);
+        tracing::info!(gib, "ARM64 Wine: title memory is asked for from this address on (WINMAC_ARM_TITLE_FLOOR)");
+        gib << 30
+    })
+}
+
 /// The unit tracked and copied: 64 KiB, the console's page. Finer units
 /// made the checks of the world's big buffers cost more than the copies
 /// they saved.
@@ -437,6 +481,8 @@ fn faulted_recently(page: usize, frame: u64) -> bool {
 /// Clears recent-fault markers for `[first, last)` when memory is remapped or
 /// no tracker holds it any more so a reused VA never inherits an old fault.
 fn forget_faulted(first: usize, last: usize) {
+    // mac: and what `WINMAC_HOT_TEX` counted there.
+    forget_streaks(first, last);
     for page in first..last {
         let slot = faulted_slot(page);
         let cur = slot.load(Ordering::Relaxed);
@@ -1340,6 +1386,182 @@ fn hot_open() -> Option<u32> {
 /// `WINMAC_HOT_OPEN`'s rule: a streak from 2 to 64, else off.
 fn hot_open_rule(value: Option<&str>) -> Option<u32> {
     value?.trim().parse().ok().filter(|k| (2..=64).contains(k))
+}
+
+/// mac: `WINMAC_HOT_TEX=<k>` (off unless set; `k` from 2 to 64, and only
+/// with the stripes, `WINMAC_WATCH_STRIPES`): [`hot_open`] for textures
+/// alone, a page's streak counted by the title's write faults on it instead
+/// of by takes in a row. A video decoder writes its planes in turns, a set
+/// every second or third frame, and may still be at it when the frame's
+/// textures are taken: no page of them is found changed at take after take,
+/// and each block costs a picture an exception, two protection calls and
+/// sixteen soft faults (some 65 us of CPU time under Wine and Rosetta,
+/// where hashing the block costs 2 to 4). A page that faulted in `k` frames,
+/// each at most [`STREAK_WINDOW`] after the last, is left open at the take
+/// and looked at every frame; what its hash finds unchanged is not uploaded
+/// (`metal::texture`). After [`RECHECK`] takes it is guarded again, and the
+/// first write to it then opens it for good again.
+///
+/// `1` counts only (the `hot texture pages` line): nothing is left open.
+fn hot_tex_value() -> u32 {
+    #[cfg(test)]
+    if let v @ 1.. = tests::HOT_TEX.with(std::cell::Cell::get) {
+        return if stripes() { v } else { 0 };
+    }
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let v = hot_tex_rule(std::env::var("WINMAC_HOT_TEX").ok().as_deref());
+        if v != 0 && !stripes() {
+            tracing::warn!("WINMAC_HOT_TEX does nothing without WINMAC_WATCH_STRIPES=1");
+            return 0;
+        }
+        if v != 0 {
+            tracing::info!(
+                k = v,
+                "WINMAC_HOT_TEX: texture pages the title's writes faulted on in k frames close together are left unguarded and looked at every frame (1: counted only)"
+            );
+        }
+        v
+    })
+}
+
+/// `WINMAC_HOT_TEX`'s rule: 1 to 64, else 0 (off).
+fn hot_tex_rule(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse().ok()).filter(|v| (1..=64).contains(v)).unwrap_or(0)
+}
+
+/// The streak at which `WINMAC_HOT_TEX` leaves a texture's page open.
+fn hot_tex() -> Option<u32> {
+    let v = hot_tex_value();
+    (v >= 2).then_some(v)
+}
+
+/// Whether takes leave pages that are open alone (`WINMAC_HOT_OPEN`, `WINMAC_HOT_TEX`).
+fn leaves_open() -> bool {
+    hot_open().is_some() || hot_tex().is_some()
+}
+
+/// Frames between two write faults on a page that still count as one streak.
+const STREAK_WINDOW: u32 = 12;
+
+/// Pages left open at once by `WINMAC_HOT_TEX` (64 MiB): each is hashed every frame.
+const HOT_TEX_PAGES: u64 = 1024;
+
+/// By a slot their number picks: pages the title's writes faulted on, as
+/// `page << 32 | frame << 8 | streak` (the frame's low 24 bits). Written
+/// under the guard lock; a page may push another out, which then starts
+/// again. Fixed and never allocated: the write-fault handler writes it.
+static FAULT_STREAKS: [AtomicU64; 1 << 13] = [const { AtomicU64::new(0) }; 1 << 13];
+
+/// Since the last line: write faults that opened a guarded block, and those
+/// of them on a page whose streak had reached the switch's `k` (3 where it
+/// only counts).
+static HOT_TEX_COUNTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn streak_slot(page: usize) -> &'static AtomicU64 {
+    &FAULT_STREAKS[((page as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 51) as usize % FAULT_STREAKS.len()]
+}
+
+const fn streak_entry(page: usize, frame: u64, streak: u32) -> u64 {
+    (page as u64 & 0xFFFF_FFFF) << 32 | (frame & 0xFF_FFFF) << 8 | streak as u64
+}
+
+/// The streak of `page` in frame `frame`, and the frames since its last
+/// fault: 0 if it has none that still counts.
+fn fault_streak(page: usize, frame: u64) -> (u32, u32) {
+    let entry = streak_slot(page).load(Ordering::Acquire);
+    let streak = (entry & 0xFF) as u32;
+    if streak == 0 || entry >> 32 != page as u64 & 0xFFFF_FFFF {
+        return (0, 0);
+    }
+    let ago = (frame as u32).wrapping_sub((entry >> 8) as u32) & 0xFF_FFFF;
+    if ago <= STREAK_WINDOW { (streak, ago) } else { (0, 0) }
+}
+
+/// The title's write faulted on `page` in frame `frame`: its streak now (a
+/// frame counts once).
+fn note_streak(page: usize, frame: u64) -> u32 {
+    let (streak, ago) = fault_streak(page, frame);
+    if streak != 0 && ago == 0 {
+        return streak;
+    }
+    let streak = (streak + 1).min(0xFF);
+    streak_slot(page).store(streak_entry(page, frame, streak), Ordering::Release);
+    streak
+}
+
+/// The write faults that opened `[first, last)` count for `WINMAC_HOT_TEX`,
+/// at every address that shows the pages. Under the guard lock, no allocation.
+fn note_streaks(g: &Guards, first: usize, last: usize) {
+    let k = hot_tex_value();
+    if k == 0 {
+        return;
+    }
+    let frame = crate::frame::current();
+    let mut most = 0;
+    for page in first..last {
+        most = most.max(note_streak(page, frame));
+        for &other in g.alias_of.get(&page).into_iter().flatten() {
+            most = most.max(note_streak(other, frame));
+        }
+    }
+    HOT_TEX_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    if most >= if k == 1 { 3 } else { k } {
+        HOT_TEX_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `page` is guarded again after its [`RECHECK`]: one more fault within the
+/// window leaves it open again.
+fn keep_streak(g: &Guards, page: usize) {
+    if let Some(k) = hot_tex() {
+        let frame = crate::frame::current();
+        for p in std::iter::once(page).chain(g.alias_of.get(&page).into_iter().flatten().copied()) {
+            streak_slot(p).store(streak_entry(p, frame, k - 1), Ordering::Release);
+        }
+    }
+}
+
+/// `[first, last)` shows something new, or no tracker holds it any more.
+fn forget_streaks(first: usize, last: usize) {
+    if hot_tex_value() == 0 {
+        return;
+    }
+    for page in first..last {
+        let slot = streak_slot(page);
+        let entry = slot.load(Ordering::Relaxed);
+        if entry != 0 && entry >> 32 == page as u64 & 0xFFFF_FFFF {
+            let _ = slot.compare_exchange(entry, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Of the changed pages `pages` (sorted) of a texture's tracker, those
+/// `WINMAC_HOT_TEX` leaves open.
+fn hot_by_faults(pages: &[usize], frame: u64) -> Vec<usize> {
+    let Some(k) = hot_tex() else {
+        return Vec::new();
+    };
+    if OPEN_PAGES.load(Ordering::Relaxed) >= HOT_TEX_PAGES {
+        return Vec::new();
+    }
+    pages.iter().copied().filter(|&p| fault_streak(p, frame).0 >= k).collect()
+}
+
+/// mac: the line of `WINMAC_HOT_TEX` for the last `frames` frames; `None` without the switch.
+pub(crate) fn hot_tex_line(frames: f64) -> Option<String> {
+    let k = hot_tex_value();
+    if k == 0 {
+        return None;
+    }
+    let per = |n: u64| n as f64 / frames.max(1.0);
+    let [faults, hot] = HOT_TEX_COUNTS.each_ref().map(|c| per(c.swap(0, Ordering::Relaxed)));
+    let [opened, closed, takes] = OPEN_COUNTS.each_ref().map(|c| per(c.swap(0, Ordering::Relaxed)));
+    Some(format!(
+        "hot texture pages (WINMAC_HOT_TEX={k}): {faults:.1} write faults a frame opened a guarded block, {hot:.1} of them on pages written \
+         again and again; {} pages open now, {opened:.1} opened, {closed:.1} guarded again and {takes:.1} looked at a frame",
+        OPEN_PAGES.load(Ordering::Relaxed)
+    ))
 }
 
 /// Takes of an open page after which it is guarded again.
@@ -2885,6 +3107,47 @@ pub fn writing(at: usize, len: usize) -> Writing {
     Writing { first, last }
 }
 
+/// Holds `[first, last)` writable across `metal::memory::wrap_writable` so no watch tracker
+/// can re-arm `PAGE_READONLY` while Metal maps the pages, and NEVER restores `PAGE_READONLY`
+/// on drop (fixes the `wrap_writable` vs `watch::writing` `0xc0000005` race).
+#[must_use]
+pub(crate) struct WrapWritable {
+    first: usize,
+    last: usize,
+}
+
+impl Drop for WrapWritable {
+    fn drop(&mut self) {
+        if self.first >= self.last {
+            return;
+        }
+        let mut g = guards();
+        if let Some(i) = g.busy.iter().position(|&r| r == (self.first, self.last)) {
+            g.busy.swap_remove(i);
+        }
+    }
+}
+
+/// Opens any currently watch-protected pages in `[at, at + len)` (plus any concurrent stripe
+/// protections in flight) and keeps `[first, last)` in `g.busy` while Metal wraps them, without
+/// touching `finals::written`, without saving old bytes (`save = false`), and without slamming
+/// `PAGE_READONLY` back on drop.
+pub(crate) fn keep_writable_for_wrap(at: usize, len: usize) -> WrapWritable {
+    let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
+    if first >= last {
+        return WrapWritable { first: 0, last: 0 };
+    }
+    if stripes() {
+        return striped::keep_writable_for_wrap_striped(first, last);
+    }
+    let mut g = guards();
+    g.busy.push((first, last));
+    if g.protected.range(first..last).next().is_some() {
+        changed(&mut g, first, last, false);
+    }
+    WrapWritable { first, last }
+}
+
 /// mac (`WINMAC_LANDER=verify`'s detail lines, `crate::host::lander`): what
 /// the guards hold of page `page` (a page number): read-only, a write the
 /// guards do not see under way, left open (`WINMAC_HOT_OPEN`), the trackers
@@ -3164,6 +3427,7 @@ fn install() {
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
         EXCEPTION_POINTERS,
     };
+    #[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_on_write"))]
     unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
         // mac: the sampler leaves a thread alone while it takes exceptions
         // (`crate::profile::excepted`; one load without `WINMAC_PROFILE`).
@@ -3282,7 +3546,16 @@ fn install() {
     ONCE.call_once(|| unsafe {
         // mac: read before any fault: the handler must not allocate.
         crate::nmt_pages::mode();
+        #[cfg(not(target_arch = "arm64ec"))]
         AddVectoredExceptionHandler(1, Some(on_write));
+        #[cfg(target_arch = "arm64ec")]
+        {
+            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            unsafe extern "system" {
+                fn winmac_x64_handler_watch(info: *mut EXCEPTION_POINTERS) -> i32;
+            }
+            AddVectoredExceptionHandler(1, Some(winmac_x64_handler_watch));
+        }
     });
 }
 
@@ -3571,6 +3844,64 @@ pub(crate) mod tests {
         assert_ne!(unsafe { VirtualFree(block.cast(), 0, MEM_RELEASE) }, 0);
     }
 
+    /// mac: the title writes with x86-64 code. In an ARM64EC build ARM64 code handles the fault (`winmac_x64_handler_watch`
+    /// goes before it), and x86-64 code carries on with its registers: here code made at run time, on eight threads, every
+    /// page guarded anew before it is written.
+    #[test]
+    fn faults_of_x86_64_code_open_pages_on_many_threads() {
+        use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, VirtualProtect};
+        const PAGES: usize = 4;
+        const ROUNDS: u64 = 200;
+        // `extern "system" fn(at, count, step, value) -> u64`: `count` words from `value` on, `step` bytes apart.
+        const CODE: [u8; 18] = [
+            0x4c, 0x89, 0x09, // mov qword ptr [rcx], r9
+            0x4c, 0x01, 0xc1, // add rcx, r8
+            0x49, 0xff, 0xc1, // inc r9
+            0x48, 0xff, 0xca, // dec rdx
+            0x75, 0xf2, // jne 0
+            0x4c, 0x89, 0xc8, // mov rax, r9
+            0xc3, // ret
+        ];
+        // SAFETY: a fresh page, filled with the whole function before it is made executable.
+        let write = unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>();
+            assert!(!page.is_null());
+            std::ptr::copy_nonoverlapping(CODE.as_ptr(), page, CODE.len());
+            assert_ne!(VirtualProtect(page.cast(), 4096, PAGE_EXECUTE_READ, &mut 0), 0);
+            std::mem::transmute::<*mut u8, extern "system" fn(usize, usize, usize, u64) -> u64>(page)
+        };
+        let faults: u64 = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8u64)
+                .map(|thread| {
+                    scope.spawn(move || {
+                        READ_AHEAD.with(|r| r.set(Some(false)));
+                        let p = pool(PAGES);
+                        let at = p + 8 * thread as usize;
+                        let before = OPENING_FAULTS.with(std::cell::Cell::get);
+                        for round in 0..ROUNDS {
+                            let t = track(p, PAGES * PAGE, true).expect("pool memory is tracked");
+                            let _ = t.take(p, p + PAGES * PAGE);
+                            assert!((0..PAGES).all(|i| read_only(p + i * PAGE)), "round {round}: guarded");
+                            let value = thread << 32 | round << 8;
+                            assert_eq!(write(at, PAGES, PAGE, value), value + PAGES as u64, "round {round}: the registers");
+                            for i in 0..PAGES {
+                                // SAFETY: a committed page of the pool.
+                                let word = unsafe { ((at + i * PAGE) as *const u64).read_volatile() };
+                                assert_eq!(word, value + i as u64, "round {round}: what page {i} holds");
+                                assert!(t.changed(p / PAGE + i) && writable(p + i * PAGE), "round {round}: page {i} is marked and open");
+                            }
+                        }
+                        free(p);
+                        OPENING_FAULTS.with(std::cell::Cell::get) - before
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().expect("a writer")).sum()
+        });
+        println!("{faults} write faults of x86-64 code");
+        assert!(faults >= 8 * ROUNDS * PAGES as u64, "every write met a guard: {faults}");
+    }
+
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
     };
@@ -3698,6 +4029,8 @@ pub(crate) mod tests {
     thread_local! {
         /// `WINMAC_HOT_OPEN` for this test thread's takes (0: as the variable).
         pub(super) static HOT_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// `WINMAC_HOT_TEX` for this test thread's takes and faults (0: as the variable).
+        pub(super) static HOT_TEX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// `WINMAC_WATCH_SUBPAGES` for this test thread's faults (`None`: as the variable).
         pub(super) static SUBPAGES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
         /// This test thread's write faults that opened a guarded block (the
@@ -3720,6 +4053,306 @@ pub(crate) mod tests {
         assert_eq!(hot_open_rule(Some(" 64 ")), Some(64));
         for off in [None, Some(""), Some("0"), Some("1"), Some("65"), Some("yes")] {
             assert_eq!(hot_open_rule(off), None, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn hot_tex_takes_1_to_64() {
+        assert_eq!(hot_tex_rule(Some("1")), 1);
+        assert_eq!(hot_tex_rule(Some(" 3 ")), 3);
+        assert_eq!(hot_tex_rule(Some("64")), 64);
+        for off in [None, Some(""), Some("0"), Some("65"), Some("-3"), Some("ja")] {
+            assert_eq!(hot_tex_rule(off), 0, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn fault_streaks_count_frames_close_together() {
+        // A page number no other test's pool has.
+        let page = 0x7ABC_0001usize;
+        let f = 0x12_0000u64;
+        assert_eq!(fault_streak(page, f), (0, 0));
+        assert_eq!(note_streak(page, f), 1);
+        assert_eq!(note_streak(page, f), 1, "a frame counts once");
+        assert_eq!(note_streak(page, f + 2), 2, "every second frame is close enough");
+        assert_eq!(note_streak(page, f + 2 + u64::from(STREAK_WINDOW)), 3);
+        assert_eq!(fault_streak(page, f + 3 + u64::from(STREAK_WINDOW)), (3, 1));
+        assert_eq!(note_streak(page, f + 40), 1, "a longer pause starts again");
+        // The 24 bits of the frame number wrap.
+        let page = 0x7ABC_0002usize;
+        assert_eq!(note_streak(page, 0xFF_FFFF), 1);
+        assert_eq!(note_streak(page, 0x100_0001), 2);
+        // Another page in the slot does not inherit the streak.
+        let other = page + (1usize << 32);
+        assert_eq!(streak_entry(page, 5, 7) >> 32, streak_entry(other, 5, 7) >> 32, "32 bits of the number are kept");
+        assert_eq!(fault_streak(page + 1, 0x100_0001), (0, 0));
+    }
+
+    /// What a texture's refresh does with a take: copies the runs into its own memory.
+    fn copy_taken(runs: &Runs, base: usize, mirror: &mut [u8]) {
+        for &(a, b) in runs {
+            // SAFETY: inside the test's pool, readable whether guarded or not.
+            let from = unsafe { std::slice::from_raw_parts(a as *const u8, b - a) };
+            mirror[a - base..b - base].copy_from_slice(from);
+        }
+    }
+
+    /// `HOT_TEX` for this thread until dropped.
+    struct HotTex;
+    impl HotTex {
+        fn set(k: u32) -> Self {
+            HOT_TEX.with(|h| h.set(k));
+            HotTex
+        }
+    }
+    impl Drop for HotTex {
+        fn drop(&mut self) {
+            HOT_TEX.with(|h| h.set(0));
+        }
+    }
+
+    /// Two sets of planes a video decoder fills in turns, half of a set
+    /// before the frame's take and half after it: with `k` as
+    /// `WINMAC_HOT_TEX`, the write faults of `frames` frames. Every take
+    /// brings the copies up to what was written before it.
+    fn planes_in_turns(k: u32, frames: usize) -> u64 {
+        const SET: usize = 4;
+        let _hot = HotTex::set(k);
+        let p = pool(2 * SET);
+        let sets = [0, 1].map(|s| track(p + s * SET * PAGE, SET * PAGE, true).expect("pool memory is tracked"));
+        let mut mirror = vec![0u8; 2 * SET * PAGE];
+        let refresh = |mirror: &mut [u8]| {
+            for (s, t) in sets.iter().enumerate() {
+                if !t.clean() {
+                    let at = p + s * SET * PAGE;
+                    copy_taken(&t.take(at, at + SET * PAGE), p, mirror);
+                }
+            }
+        };
+        refresh(&mut mirror);
+        let write = |page: usize, v: usize| {
+            for word in 0..16 {
+                // SAFETY: committed pool pages; the handler opens guarded ones.
+                unsafe { ((p + page * PAGE + word * 4096 + 8 * (v % 500)) as *mut u64).write_volatile(v as u64 + 1) };
+            }
+        };
+        let before = OPENING_FAULTS.with(std::cell::Cell::get);
+        for n in 0..frames {
+            crate::frame::advance_for_test();
+            let set = n % 2;
+            for i in 0..SET / 2 {
+                write(set * SET + i, n);
+            }
+            refresh(&mut mirror);
+            for i in 0..SET / 2 {
+                // SAFETY: as above.
+                let now = unsafe { std::slice::from_raw_parts((p + (set * SET + i) * PAGE) as *const u8, PAGE) };
+                assert!(now == &mirror[(set * SET + i) * PAGE..][..PAGE], "frame {n}: a page written before the take is copied");
+            }
+            for i in SET / 2..SET {
+                write(set * SET + i, n);
+            }
+        }
+        crate::frame::advance_for_test();
+        refresh(&mut mirror);
+        // SAFETY: as above.
+        assert!(unsafe { std::slice::from_raw_parts(p as *const u8, 2 * SET * PAGE) } == &mirror[..], "nothing is lost");
+        let faults = OPENING_FAULTS.with(std::cell::Cell::get) - before;
+        drop(sets);
+        assert!((0..2 * SET).all(|i| writable(p + i * PAGE)), "no guard stays behind");
+        free(p);
+        faults
+    }
+
+    #[test]
+    fn planes_written_in_turns_are_left_open_and_no_write_is_lost() {
+        if !stripes() {
+            return;
+        }
+        // No other test advances the frame meanwhile.
+        let _frames = crate::frame::timing_tests();
+        if std::env::var_os("WINMAC_HOT_TEX").is_none() {
+            assert_eq!(planes_in_turns(0, 200), 800, "without the switch every block faults in every picture");
+        }
+        // `1` counts only.
+        assert_eq!(planes_in_turns(1, 200), 800);
+        let hot = planes_in_turns(3, 200);
+        assert!(hot <= 60, "three faults a page until it is hot, then one every {RECHECK} takes: {hot}");
+    }
+
+    /// Random writes (the title's, straight and through another address, and
+    /// our own by [`writing`]) into textures that overlap, with takes in
+    /// between: a take always has every page written since the last.
+    #[test]
+    fn hot_texture_pages_never_lose_a_write() {
+        if !stripes() {
+            return;
+        }
+        let _frames = crate::frame::timing_tests();
+        for k in [1, 2, 3, 5] {
+            let _hot = HotTex::set(k);
+            const PAGES: usize = 12;
+            let p = pool(PAGES);
+            let shown = pool(2);
+            // Pages 10 and 11 are shown at another address too.
+            title_memory_aliased(shown, &[p + 10 * PAGE]);
+            title_memory_aliased(shown + PAGE, &[p + 11 * PAGE]);
+            let spans = [(0, 5), (3, 4), (4, 6), (9, 3)];
+            let texs = spans.map(|(at, n)| track(p + at * PAGE, n * PAGE, true).expect("tracked"));
+            let mut due: Vec<BTreeSet<usize>> = spans.iter().map(|&(at, n)| (at..at + n).collect()).collect();
+            let mut noise = 0x9e37_79b9_7f4a_7c15u64 ^ u64::from(k);
+            let mut next = || {
+                noise ^= noise << 13;
+                noise ^= noise >> 7;
+                noise ^= noise << 17;
+                noise as usize >> 8
+            };
+            for step in 0..4000usize {
+                if step % 7 == 0 {
+                    crate::frame::advance_for_test();
+                }
+                // Some pages are written far more often than others.
+                let page = if next() % 4 == 0 { next() % PAGES } else { [1, 4, 10, 11][next() % 4] };
+                let at = p + page * PAGE + next() % (PAGE - 8) / 8 * 8;
+                match next() % 8 {
+                    // SAFETY: committed pages of the two pools; `writing` opens what is guarded.
+                    0 => unsafe {
+                        let _w = writing(at, 8);
+                        (at as *mut u64).write_volatile(step as u64);
+                    },
+                    // SAFETY: as above.
+                    1 | 2 if page >= 10 => unsafe { ((shown + (page - 10) * PAGE + 64) as *mut u64).write_volatile(step as u64) },
+                    // SAFETY: as above.
+                    _ => unsafe { (at as *mut u64).write_volatile(step as u64) },
+                }
+                for (d, &(a, n)) in due.iter_mut().zip(&spans) {
+                    if (a..a + n).contains(&page) {
+                        d.insert(page);
+                    }
+                }
+                if next() % 5 == 0 {
+                    let i = next() % texs.len();
+                    let (a, n) = spans[i];
+                    let (from, to) = (p + a * PAGE, p + (a + n) * PAGE);
+                    let runs = if next() % 2 == 0 {
+                        texs[i].take_split(from, to).0
+                    } else {
+                        Tracked::take_many(&[(&texs[i], from, to)]).remove(0).0
+                    };
+                    for page in std::mem::take(&mut due[i]) {
+                        let at = p + page * PAGE;
+                        assert!(runs.iter().any(|&(x, y)| x <= at && at + PAGE <= y), "k={k} step {step}: page {page} was written");
+                    }
+                }
+            }
+            drop(texs);
+            title_memory_remapped(shown, 2 * PAGE);
+            assert!((0..PAGES).all(|i| writable(p + i * PAGE)));
+            free(p);
+            free(shown);
+        }
+    }
+
+    /// One thread writes on and on while another takes and copies: when the
+    /// writer has stopped, one more take makes the copy equal.
+    #[test]
+    fn hot_texture_pages_race_a_writer_and_end_equal() {
+        if !stripes() {
+            return;
+        }
+        let _frames = crate::frame::timing_tests();
+        let _hot = HotTex::set(2);
+        const PAGES: usize = 6;
+        let p = pool(PAGES);
+        let t = track(p, PAGES * PAGE, true).expect("tracked");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut mirror = vec![0u8; PAGES * PAGE];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _hot = HotTex::set(2);
+                let mut n = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    for page in 0..PAGES {
+                        // SAFETY: committed pool pages.
+                        unsafe { ((p + page * PAGE + (n as usize * 72) % (PAGE - 8) / 8 * 8) as *mut u64).write_volatile(n) };
+                    }
+                    if n % 16 == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+            for _ in 0..3000 {
+                crate::frame::advance_for_test();
+                copy_taken(&t.take(p, p + PAGES * PAGE), p, &mut mirror);
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        copy_taken(&t.take(p, p + PAGES * PAGE), p, &mut mirror);
+        // SAFETY: the writer is gone.
+        assert!(unsafe { std::slice::from_raw_parts(p as *const u8, PAGES * PAGE) } == &mirror[..]);
+        drop(t);
+        free(p);
+    }
+
+    /// What the planes of a video cost (`--ignored --nocapture`): two sets
+    /// of 32 blocks written whole in turns, taken and hashed as a texture's.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_video_planes() {
+        if !stripes() {
+            return;
+        }
+        let _frames = crate::frame::timing_tests();
+        const SET: usize = 32;
+        for k in [1, 3, 1, 3] {
+            let _hot = HotTex::set(k);
+            let p = pool(2 * SET);
+            let sets = [0, 1].map(|s| track(p + s * SET * PAGE, SET * PAGE, true).expect("tracked"));
+            let (mut write, mut take, mut hash) = (0.0, 0.0, 0.0);
+            let (frames, warm) = (400, 40);
+            let mut sum = 0u64;
+            let faults = OPENING_FAULTS.with(std::cell::Cell::get);
+            for n in 0..frames + warm {
+                if n == warm {
+                    (write, take, hash) = (0.0, 0.0, 0.0);
+                }
+                crate::frame::advance_for_test();
+                let started = std::time::Instant::now();
+                for word in 0..SET * PAGE / 8 {
+                    // SAFETY: committed pool pages.
+                    unsafe { ((p + (n % 2) * SET * PAGE + word * 8) as *mut u64).write_volatile((n * word) as u64) };
+                }
+                write += started.elapsed().as_secs_f64();
+                for (s, t) in sets.iter().enumerate() {
+                    if t.clean() {
+                        continue;
+                    }
+                    let at = p + s * SET * PAGE;
+                    let started = std::time::Instant::now();
+                    let runs = t.take(at, at + SET * PAGE);
+                    take += started.elapsed().as_secs_f64();
+                    let started = std::time::Instant::now();
+                    for &(a, b) in &runs {
+                        // SAFETY: inside the pool.
+                        for w in unsafe { std::slice::from_raw_parts(a as *const [u64; 8], (b - a) / 64) } {
+                            sum = w.iter().fold(sum, |h, &v| (h ^ v).wrapping_mul(0x0100_0000_01b3));
+                        }
+                    }
+                    hash += started.elapsed().as_secs_f64();
+                }
+            }
+            let per = |s: f64| s * 1e6 / frames as f64;
+            println!(
+                "WINMAC_HOT_TEX={k}: a frame ({SET} blocks written) {:.0} us: writing {:.0}, takes {:.0}, looking {:.0}; {:.1} faults a frame ({sum:x})",
+                per(write + take + hash),
+                per(write),
+                per(take),
+                per(hash),
+                (OPENING_FAULTS.with(std::cell::Cell::get) - faults) as f64 / (frames + warm) as f64
+            );
+            drop(sets);
+            free(p);
         }
     }
 

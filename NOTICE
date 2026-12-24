@@ -1,5 +1,7 @@
-WinMac
+WinMac Hybrid
+A modified version (fork) of WinMac v0.1.1, https://github.com/sahib453/WinMac
 Copyright (C) 2026 WinMac contributors
+Copyright (C) 2026 WinMac Hybrid contributors, for the changes
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free Software
@@ -10,33 +12,113 @@ This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE.
 
-Modified work
--------------
-WinMac is a modified version of earlier GPL-3.0-or-later compatibility-layer
-projects, combined and changed for Apple Silicon Macs from 2026 onward. The
-copyright of their authors in the parts that come from them is kept; this
-release carries no change to their licence.
+What this fork changed (December 2026; this version: 2026-12-24)
+----------------------------------------------------------------
+The first commit of this repository is WinMac v0.1.1 (commit d08a11c) as it
+was published, without its folder shaders/replace/, without the three files
+named under "Files taken from the published original at setup" and without the
+files about running the original project (.github/, AGENTS.md, CONTRIBUTING.md,
+START HERE.txt, Build Launcher.command). Everything after it is changed or
+added here:
+
+- The Hybrid: the native parts of the layer run as ARM64 code under an ARM64
+  Wine, and only the title and winmac.exe are translated. tools/hybrid/, and
+  one text for both kinds of bridge in tools/macos/metal-bridge.sh
+  (WINMAC_BRIDGE_ARCH=arm64).
+- Less work per frame for processor and graphics chip, guards against a
+  graphics chip that hangs, sound that breaks up less often, a small notice in
+  the picture while shaders are prepared. Nearly every change has a switch and
+  is off without it.
+- A starter (Start.command, tools/starter/), a setup for another Mac
+  (tools/einrichten/), a shader workshop that translates and improves the
+  title's programs on the Mac that runs them (tools/shader-werkstatt/), an
+  updater (tools/update/).
+- Taken out: all replacement shaders. If you allow it, Setup gets those of the
+  original from its page and builds them on the Mac that uses them. Numbers,
+  names and lists that come from the title and are not in the published WinMac
+  are not in this repository either; they are read from a private profile, if
+  there is one (docs/asset-policy.md).
+- Also taken out: tools/macos/package-release.sh, which packed the original's
+  releases. setup.sh now only opens the setup of this fork.
+- tools/sauber.py checks every commit and every push for all of that.
+
+Files taken from the published original at setup
+------------------------------------------------
+A build needs three files of WinMac v0.1.1 that this repository does not
+contain, because it is not ours to say that they may be passed on:
+- apps/winmac/src/mips.rs writes functions of the title down again, and
+  apps/winmac/src/pager.rs does so with one;
+- crates/winmac-formats/src/bcpack-tables.bin holds the constant tables of a
+  console's texture format. Nobody can derive them, so it is not clear whose
+  they are.
+Setup looks for copies on the Mac and otherwise asks before it gets them from
+the page of the original's author. tools/einrichten/original.json holds their
+checksums, and mips.patch beside it the six lines this fork adds to the first
+one (GPL-3.0-or-later).
+
+Parts taken over from later versions
+------------------------------------
+Parts were taken over from later public versions of WinMac (v0.1.4 to v0.1.15,
+the same licence) and changed: tools/macos/fsr4/, tools/metal/bridge/
+wire-overlay.h with crates/winmac-gpu/src/metal/wire_overlay.rs, and parts of
+apps/winmac/src/title_fixes.rs, crates/winmac-hle/src/modules/
+gameinput_dualsense.rs and sleep_direct.rs. Single changes follow its commits
+c248491, 39d48def and 852a73c6; the source names them where that is so.
+
+The original WinMac is itself a modified version of earlier GPL-3.0-or-later
+compatibility-layer projects, combined and changed for Apple Silicon Macs from
+2026 onward. The copyright of their authors in the parts that come from them is
+kept; this version carries no change to their licence.
 
 Included third-party material
 -----------------------------
-- Eight compute helpers and 64 tracing shaders with their binding files and
-  shared shadow include in shaders/replace/ by skuza-oss and upstream contributors
-  (GPL-3.0-or-later), adapted for WinMac on 2026-12-13. Source revision
-  b41937665944205050d39aca516887a53b2796c9 (https://github.com/skuza-oss).
-  WinMac adapted the view heap limits and slots to Metal, added source
-  notices and normalized whitespace. See shaders/replace/README.md.
 - crates/winmac-shader/src/gfx10/opcodes.rs: opcode table derived from Mesa
   (MIT licence, notice kept in the file).
 - crates/winmac-formats/src/texture.rs: tiling rules derived from AMD addrlib
   (MIT licence, notice kept in the file).
+- crates/winmac-hle/src/opus/: the decoder of opus-pure 0.2.4, a port of
+  libopus, cut down and changed (BSD-3-Clause, notice in
+  crates/winmac-hle/src/opus/LICENSE).
+- crates/winmac-hle/src/modules/crt_direct.rs and crt_direct/: the
+  coefficients of five functions of the C library, from musl.
+  exp2f, expf: Copyright (c) 2017-2018 Arm Limited, MIT licence (below).
+  sinf, cosf, atan2f: Copyright (C) 1993 by Sun Microsystems, Inc. All rights
+  reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission
+  to use, copy, modify, and distribute this software is freely granted,
+  provided that this notice is preserved.
 - tools/macos/patches/wineserver-view-tree.patch: a Wine patch written by
   UwUCammie against Wine 11.22 (LGPL-2.1-or-later, as Wine). The other
-  patches in tools/macos/patches apply to CodeWeavers' CrossOver Wine source
-  and share its licence.
+  patches in tools/macos/patches, winmac-hybrid.patch of this fork among them,
+  apply to CodeWeavers' CrossOver Wine source and share its licence.
+
+MIT licence, for the parts named above
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions: The above copyright
+  notice and this permission notice shall be included in all copies or
+  substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS",
+  WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+  TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+  FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+  THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Not included, and needed from their makers
+------------------------------------------
+Setup looks for these on the Mac it runs on, or builds them there, and asks
+before it downloads anything. None of them is part of this repository:
+Apple's Game Porting Toolkit and Metal Shader Converter, CodeWeavers' CrossOver
+Preview (for the Hybrid) and the source of CrossOver's Wine, and an FSR 4
+runtime with AMD's model. Each has a licence of its own.
 
 No game files
 -------------
-This repository contains no game executables, data, assets or saves. You need
-your own legally obtained copy. WinMac is not affiliated with, endorsed by or
-sponsored by any game developer, publisher or platform holder. All trademarks
-belong to their owners.
+This repository contains no game executables, data, assets, shaders or saves.
+You need your own legally obtained copy. WinMac Hybrid is not affiliated with,
+endorsed by or sponsored by any game developer, publisher or platform holder,
+nor by the authors of the original WinMac. All trademarks belong to their
+owners.

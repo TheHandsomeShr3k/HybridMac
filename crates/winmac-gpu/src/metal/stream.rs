@@ -9,6 +9,21 @@
 //! addresses are written into the commands when the stream is sealed, so
 //! the area may grow while recording.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) mod room;
+
+static EARLY_REORDERED_EPOCHS: AtomicU64 = AtomicU64::new(0);
+static EARLY_SORTED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
+
+/// Returns `(reordered_epochs, sorted_dispatches)` recorded by `WINMAC_M4_EARLY_COMPUTE_OPT=2`.
+pub(crate) fn early_compute_sort_stats() -> (u64, u64) {
+    (
+        EARLY_REORDERED_EPOCHS.load(Ordering::Relaxed),
+        EARLY_SORTED_DISPATCHES.load(Ordering::Relaxed),
+    )
+}
+
 /// Command kinds; tools/macos/metal-bridge.sh has the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
@@ -82,18 +97,29 @@ pub(crate) enum Kind {
     RtCopy = 34,
     /// `WINMAC_METAL_RT_COMPACT`: writes a structure's compacted size into a buffer ([`Stream::rt_size`]).
     RtSize = 35,
+    /// `WINMAC_METAL_RT_DIAG`: count-only GPU RT geometry audit into the 8192x64B ring ([`Stream::rt_diag`]).
+    RtDiag = 36,
     /// `WINMAC_DRAIN_BEFORE`: the command buffer is committed here; with 1, the encoding thread
     /// waits until the GPU has run it ([`Stream::drain`]).
     Drain = 42,
+    /// `WINMAC_WIRE_OVERLAY`: darkens an upscaled output by a wire coverage target ([`Stream::wire_resolve`]).
+    WireResolve = 45,
 }
 
 /// The pass of [`Stream::rt_decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
 pub(crate) enum RtPass {
     /// Index format 53 as 16-bit indices: 12 bytes a pair of triangles.
     Indices = 0,
     /// Vertex format 16 as packed float3: 12 bytes a vertex.
     Positions = 1,
+    /// Vertex format 6 (`R32G32B32_FLOAT`) sanitized to packed float3 (`qNaN` on non-finite or `|c| > 100_000`): 12 bytes a vertex.
+    Float3Positions = 2,
+    /// Plain 16-bit indices (index format 57) clamped against vertex count: 12 bytes a pair of triangles.
+    PlainIndices16 = 3,
+    /// Plain 32-bit indices (index format 42) clamped against vertex count: 12 bytes a triangle.
+    PlainIndices32 = 4,
 }
 
 /// One geometry of a bottom level as the library reads it ([`Stream::build_bottom`]): vertex
@@ -113,12 +139,17 @@ pub(crate) const RT_REFIT: u64 = 0x100;
 pub(crate) const RT_GEOMETRY: usize = 13;
 
 /// What an indirect execution runs per record ([`Stream::indirect`]).
+#[derive(Clone, Copy)]
 pub(crate) enum Indirect<'a> {
     Draw { primitive: u64 },
     Indexed { primitive: u64, wide: bool, index: (Handle, u64) },
     Dispatch { pipeline: Handle, threads: [u64; 3], heaps: (Handle, Handle), arguments: &'a [u8] },
     Mesh { threads: [u64; 3] },
     Geometry { sizes: GeometrySizes, indices: Option<GeometryIndices> },
+    /// Direct hardware `VS+PS` triangle draw for a `RECTANGLE_LIST` indirect
+    /// argument buffer: the bridge's clamp kernel doubles `(vert/3)*6` and
+    /// `(start/3)*6` in place before issuing `drawPrimitives:indirectBuffer:`.
+    RectDirectDraw { primitive: u64 },
 }
 
 /// A render pass attachment: texture, mip level, array slice, load (0 load,
@@ -192,7 +223,7 @@ pub(crate) enum Fix {
 }
 
 /// One argument-buffer fixup collected while building a stage's arguments.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArgFix {
     Gpu { byte: usize, va: u64, len: u64 },
     PairIndex { byte: usize, va: u64, first: u32, uav: bool },
@@ -205,6 +236,21 @@ pub(crate) struct Fixup {
     pub(crate) va: u64,
     pub(crate) len: u64,
     pub(crate) fix: Fix,
+}
+
+/// Where a title address is, as [`Stream::resolved`] is told: its buffer, the offset in it, the offset in its wrap or
+/// span, the GPU address, and the page-table pair id.
+pub(crate) type Resolved = (Handle, u64, u64, u64, Option<u32>);
+
+/// One buffered whitelisted early-compute dispatch awaiting end-of-epoch flush
+/// under `WINMAC_M4_EARLY_COMPUTE_OPT=2` (stable PSO bucket-sort).
+struct EpochDispatch {
+    pipeline: Handle,
+    threads: [u64; 3],
+    heaps: (Handle, Handle),
+    arguments: Vec<u8>,
+    groups: [u32; 3],
+    fixes: Vec<ArgFix>,
 }
 
 /// A recorded stream.
@@ -230,17 +276,47 @@ pub(crate) struct Stream {
     last_kept: usize,
     /// Whether the most recently pushed command was a barrier (deduplicates consecutive barriers).
     last_barrier: bool,
+    /// Buffered barrier-free whitelisted early-compute dispatches (`WINMAC_M4_EARLY_COMPUTE_OPT=2`).
+    epoch_dispatches: Vec<EpochDispatch>,
 }
 
 impl Stream {
-    /// Encoded header word of a standalone `Kind::Barrier` command.
+    /// Encoded header word of a standalone `Kind::Barrier` command (`M4_RENDER_ALL`).
     pub(crate) const BARRIER_WORD: u64 = Kind::Barrier as u64 | (1u64 << 16);
+    /// Encoded header word of a fragment-only `Kind::Barrier` command (`no_vertex_read`,
+    /// bit 32 = 1): allows Metal 4 TBDR `TA || 3D` overlap (`beforeEncoderStages:MTLStageFragment`)
+    /// under `WINMAC_METAL4_TBDR_OVERLAP=1`; Metal 3 ignores bits 32..63 automatically.
+    pub(crate) const BARRIER_FRAG_WORD: u64 = Kind::Barrier as u64 | (1u64 << 16) | (1u64 << 32);
+    /// Optional diagnostic metadata bits (`36..=63`) on a 1-word `Kind::Barrier` header word,
+    /// emitted ONLY when `WINMAC_M4_CLAMP_HOIST_DIAG=1` (0 when off -> bit-identical to B15.2a).
+    /// Bit 32 = `BARRIER_FRAG_WORD`, bit 34 = reserved `same_pass_safe`, bit 35 = reserved B-GPU-1.
+    pub(crate) const BARRIER_DIAG_SHIFT: u32 = 36;
+    pub(crate) const BARRIER_DIAG_MASK: u64 = !0u64 << Self::BARRIER_DIAG_SHIFT;
+    /// Flag bit set on operand 10 (`threads[2]` = `tz`, always `1..=1024`) of `Kind::Dispatch`
+    /// when `WINMAC_M4_EARLY_COMPUTE_OPT >= 1` tags a whitelisted early-compute dispatch as
+    /// safe to omit Metal 4's synthetic `cur_cpipe != o[0]` `bar_auto` between consecutive
+    /// tagged dispatches. Never set when `WINMAC_M4_EARLY_COMPUTE_OPT == 0`.
+    pub(crate) const DISPATCH_NO_AUTO_BARRIER: u64 = 1u64 << 32;
 
-    fn push(&mut self, kind: Kind, operands: &[u64]) {
+    fn push_raw(&mut self, kind: Kind, operands: &[u64]) {
         self.last_barrier = matches!(kind, Kind::Barrier);
         self.last_op = self.words.len() + 1;
         let len = operands.len() as u64 + 1;
         self.words.push(kind as u64 | len << 16);
+        self.words.extend_from_slice(operands);
+        self.commands += 1;
+    }
+
+    fn push(&mut self, kind: Kind, operands: &[u64]) {
+        self.flush_epoch_dispatches();
+        self.push_raw(kind, operands);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_raw_kind_for_test(&mut self, kind: u64, operands: &[u64]) {
+        self.flush_epoch_dispatches();
+        let len = operands.len() as u64 + 1;
+        self.words.push(kind | len << 16);
         self.words.extend_from_slice(operands);
         self.commands += 1;
     }
@@ -325,6 +401,24 @@ impl Stream {
         self.push(Kind::RtDecode, &[pass as u64, source.0, source.1, out.0, out.1, u64::from(count), u64::from(argument), u64::from(most), unmapped]);
     }
 
+    /// Emits `K_RT_DECODE` `kind=2` (`RtPass::Float3Positions`) to sanitize `vertices` raw `Float3`
+    /// vertices (`stride` bytes apart, 4-byte aligned) into packed stride-12 `float3` at `out`.
+    pub(crate) fn rt_float3_positions(&mut self, source: (Handle, u64), out: (Handle, u64), vertices: u32, stride: u32, unmapped: Handle) {
+        self.rt_decode(RtPass::Float3Positions, source, out, vertices, stride, 0, unmapped);
+    }
+
+    /// Emits `K_RT_DECODE` `kind=3` (`RtPass::PlainIndices16`) to clamp `triangles` plain `R16_UINT`
+    /// triangles (`source.1` 2-byte aligned) against `vertices` into `out` (`12 * ceil(triangles / 2)` bytes).
+    pub(crate) fn rt_plain_indices16(&mut self, source: (Handle, u64), out: (Handle, u64), triangles: u32, vertices: u32, unmapped: Handle) {
+        self.rt_decode(RtPass::PlainIndices16, source, out, triangles, 0, vertices, unmapped);
+    }
+
+    /// Emits `K_RT_DECODE` `kind=4` (`RtPass::PlainIndices32`) to clamp `triangles` plain `R32_UINT`
+    /// triangles (`source.1` 4-byte aligned) against `vertices` into `out` (`12 * triangles` bytes).
+    pub(crate) fn rt_plain_indices32(&mut self, source: (Handle, u64), out: (Handle, u64), triangles: u32, vertices: u32, unmapped: Handle) {
+        self.rt_decode(RtPass::PlainIndices32, source, out, triangles, 0, vertices, unmapped);
+    }
+
     /// Copies Metal structure `from` into `to`: a clone (`to` of `from`'s size or more), or compacted
     /// (`to` of the compacted size [`Stream::rt_size`] gave, or more).
     pub(crate) fn rt_copy(&mut self, to: Handle, from: Handle, compact: bool) {
@@ -335,6 +429,44 @@ impl Stream {
     /// at `at` (a layer buffer, an offset on 4 bytes).
     pub(crate) fn rt_size(&mut self, structure: Handle, at: (Handle, u64)) {
         self.push(Kind::RtSize, &[structure, at.0, at.1]);
+    }
+
+    /// Emits `K_RT_DIAG` (`Kind::RtDiag = 36`, 14 words = 1 header + 13 operands) for
+    /// `WINMAC_METAL_RT_DIAG=1` count-only GPU RT geometry auditing (zero geometry mutation).
+    /// Caller fixes up title addresses via `fix_place(0, 1, vb_va, vb_len)` and optionally
+    /// `fix_place(5, 6, ib_va, ib_len)` when `ib.0 != 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rt_diag(
+        &mut self,
+        vb: (Handle, u64),
+        vb_stride: u32,
+        vb_fmt: u32,
+        vertices: u32,
+        ib: (Handle, u64),
+        ib_kind: u32,
+        triangles: u32,
+        ring: (Handle, u64),
+        meta_flags: u32,
+        unmapped: Handle,
+    ) {
+        self.push(
+            Kind::RtDiag,
+            &[
+                vb.0,
+                vb.1,
+                u64::from(vb_stride),
+                u64::from(vb_fmt),
+                u64::from(vertices),
+                ib.0,
+                ib.1,
+                u64::from(ib_kind),
+                u64::from(triangles),
+                ring.0,
+                ring.1,
+                u64::from(meta_flags),
+                unmapped,
+            ],
+        );
     }
 
     /// Copies the positions of the triangles of one geometry of a bottom level (`geometry`, its words as
@@ -369,23 +501,37 @@ impl Stream {
         );
     }
 
-    /// Copies `arguments` into the stream's bytes; their place, for a patch.
-    fn keep(&mut self, arguments: &[u8]) -> usize {
+    /// Copies `arguments` into the stream's bytes without flushing buffered epoch dispatches.
+    fn keep_raw(&mut self, arguments: &[u8]) -> usize {
         let at = self.bytes.len();
         self.last_kept = at;
         let units = arguments.len().div_ceil(16);
-        self.bytes.resize(at + units, 0);
-        // SAFETY: `bytes` has `units * 16` bytes from `at`; u128 has no
-        // invalid bit patterns.
+        self.bytes.reserve(units);
+        // SAFETY: `reserve` provides `units * 16` spare bytes. The copy and
+        // zero padding initialize all of them before `set_len`. The source
+        // cannot alias this exclusively borrowed vector, and every bit
+        // pattern is valid for `u128`.
         unsafe {
-            std::ptr::copy_nonoverlapping(arguments.as_ptr(), self.bytes.as_mut_ptr().add(at).cast::<u8>(), arguments.len());
+            let dst = self.bytes.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+            std::ptr::copy_nonoverlapping(arguments.as_ptr(), dst, arguments.len());
+            let padding = units * 16 - arguments.len();
+            if padding != 0 {
+                dst.add(arguments.len()).write_bytes(0, padding);
+            }
+            self.bytes.set_len(at + units);
         }
         at
     }
 
-    /// A compute dispatch of `pipeline` (its thread-group size `threads`)
-    /// with the heaps bound at buffers 0 and 1 and `arguments` at 2.
-    pub(crate) fn dispatch(
+    /// Copies `arguments` into the stream's bytes; their place, for a patch.
+    /// Flushes any buffered early-compute epoch first so callers computing
+    /// `self.words.len() + offset` for `self.patches` always see post-flush offsets.
+    fn keep(&mut self, arguments: &[u8]) -> usize {
+        self.flush_epoch_dispatches();
+        self.keep_raw(arguments)
+    }
+
+    fn push_dispatch_raw(
         &mut self,
         pipeline: Handle,
         threads: [u64; 3],
@@ -393,9 +539,9 @@ impl Stream {
         arguments: &[u8],
         groups: [u32; 3],
     ) {
-        let at = self.keep(arguments);
+        let at = self.keep_raw(arguments);
         self.patches.push((self.words.len() + 4, at));
-        self.push(
+        self.push_raw(
             Kind::Dispatch,
             &[
                 pipeline,
@@ -413,10 +559,164 @@ impl Stream {
         );
     }
 
-    pub(crate) fn barrier(&mut self) {
-        if !self.last_barrier {
-            self.push(Kind::Barrier, &[]);
+    /// Flushes any buffered whitelisted early-compute dispatches (`WINMAC_M4_EARLY_COMPUTE_OPT=2`),
+    /// stably bucket-sorting them by pipeline handle (preserving first-seen pipeline order
+    /// and exact intra-pipeline dispatch order) before encoding into `self.words`.
+    fn flush_epoch_dispatches(&mut self) {
+        if self.epoch_dispatches.is_empty() {
+            return;
         }
+        let epoch = std::mem::take(&mut self.epoch_dispatches);
+        let total = epoch.len();
+        if total <= 1 {
+            for rec in epoch {
+                self.push_dispatch_raw(rec.pipeline, rec.threads, rec.heaps, &rec.arguments, rec.groups);
+                self.fix_bytes_raw(&rec.fixes);
+            }
+            return;
+        }
+        let mut order: Vec<Handle> = Vec::new();
+        for rec in &epoch {
+            if !order.contains(&rec.pipeline) {
+                order.push(rec.pipeline);
+            }
+        }
+        if order.len() == 1 {
+            for rec in epoch {
+                self.push_dispatch_raw(rec.pipeline, rec.threads, rec.heaps, &rec.arguments, rec.groups);
+                self.fix_bytes_raw(&rec.fixes);
+            }
+            return;
+        }
+        let mut reordered = false;
+        let mut buckets: Vec<Vec<EpochDispatch>> = (0..order.len()).map(|_| Vec::new()).collect();
+        let mut last_bucket: Option<usize> = None;
+        for rec in epoch {
+            let idx = order.iter().position(|&h| h == rec.pipeline).unwrap();
+            if let Some(prev) = last_bucket
+                && idx < prev
+            {
+                reordered = true;
+            }
+            last_bucket = Some(idx);
+            buckets[idx].push(rec);
+        }
+        if reordered {
+            EARLY_REORDERED_EPOCHS.fetch_add(1, Ordering::Relaxed);
+            EARLY_SORTED_DISPATCHES.fetch_add(total as u64, Ordering::Relaxed);
+        }
+        for bucket in buckets {
+            for rec in bucket {
+                self.push_dispatch_raw(rec.pipeline, rec.threads, rec.heaps, &rec.arguments, rec.groups);
+                self.fix_bytes_raw(&rec.fixes);
+            }
+        }
+    }
+
+    /// A compute dispatch of `pipeline` (its thread-group size `threads`)
+    /// with the heaps bound at buffers 0 and 1 and `arguments` at 2.
+    pub(crate) fn dispatch(
+        &mut self,
+        pipeline: Handle,
+        threads: [u64; 3],
+        heaps: (Handle, Handle),
+        arguments: &[u8],
+        groups: [u32; 3],
+    ) {
+        self.flush_epoch_dispatches();
+        self.push_dispatch_raw(pipeline, threads, heaps, arguments, groups);
+    }
+
+    /// Whitelisted early-compute dispatch (`WINMAC_M4_EARLY_COMPUTE_OPT`):
+    /// when `no_auto_barrier` is true, sets [`Self::DISPATCH_NO_AUTO_BARRIER`] on
+    /// operand 10 (`threads[2]`); when `sort_epoch` is also true (`=2`), buffers
+    /// the dispatch until the next barrier or non-buffered command so consecutive
+    /// independent early-compute dispatches are stably bucket-sorted by pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_early(
+        &mut self,
+        pipeline: Handle,
+        threads: [u64; 3],
+        heaps: (Handle, Handle),
+        arguments: &[u8],
+        groups: [u32; 3],
+        no_auto_barrier: bool,
+        sort_epoch: bool,
+    ) {
+        let mut tagged_threads = threads;
+        if no_auto_barrier {
+            tagged_threads[2] |= Self::DISPATCH_NO_AUTO_BARRIER;
+        }
+        if no_auto_barrier && sort_epoch {
+            self.last_barrier = false;
+            self.epoch_dispatches.push(EpochDispatch {
+                pipeline,
+                threads: tagged_threads,
+                heaps,
+                arguments: arguments.to_vec(),
+                groups,
+                fixes: Vec::new(),
+            });
+        } else {
+            self.flush_epoch_dispatches();
+            self.push_dispatch_raw(pipeline, tagged_threads, heaps, arguments, groups);
+        }
+    }
+
+    #[inline]
+    fn merge_barrier_diag(a: u64, b: u64) -> u64 {
+        let ta = a >> Self::BARRIER_DIAG_SHIFT;
+        let tb = b >> Self::BARRIER_DIAG_SHIFT;
+        if ta == 0 && tb == 0 {
+            return 0;
+        }
+        let oa = ta & 0x7;
+        let ob = tb & 0x7;
+        let orig = if oa == ob { oa } else { 7 }; // 7 = MERGED_MULTI
+        let flags_or = (ta | tb) & !0x17u64; // bits 3, 5, 6, 7..27 OR-ed
+        let b35_and = (ta & tb) & (1u64 << 4); // bit 4 (b35_cand) AND-ed!
+        (orig | flags_or | b35_and) << Self::BARRIER_DIAG_SHIFT
+    }
+
+    /// Emits a `Kind::Barrier` command with optional 28-bit diagnostic tag in bits `36..=63`
+    /// (`WINMAC_M4_CLAMP_HOIST_DIAG=1`; `diag_tag == 0` produces bit-identical legacy words).
+    pub(crate) fn barrier_with_diag(&mut self, frag_only: bool, diag_tag: u64) {
+        self.flush_epoch_dispatches();
+        let diag_bits = (diag_tag << Self::BARRIER_DIAG_SHIFT) & Self::BARRIER_DIAG_MASK;
+        if self.last_barrier {
+            if let Some(last) = self.words.last_mut() {
+                let base = *last & !Self::BARRIER_DIAG_MASK;
+                let merged_diag = if diag_bits != 0 || (*last & Self::BARRIER_DIAG_MASK) != 0 {
+                    Self::merge_barrier_diag(*last, diag_bits)
+                } else {
+                    0
+                };
+                // Full barrier upgrades frag-only in-place; frag-only never downgrades full.
+                let new_base = if !frag_only && base == Self::BARRIER_FRAG_WORD {
+                    Self::BARRIER_WORD
+                } else {
+                    base
+                };
+                *last = new_base | merged_diag;
+            }
+        } else {
+            self.last_barrier = true;
+            self.last_op = self.words.len() + 1;
+            let base = if frag_only { Self::BARRIER_FRAG_WORD } else { Self::BARRIER_WORD };
+            self.words.push(base | diag_bits);
+            self.commands += 1;
+        }
+    }
+
+    pub(crate) fn barrier(&mut self) {
+        self.barrier_with_diag(false, 0);
+    }
+
+    /// Emits a fragment-only barrier (`BARRIER_FRAG_WORD`, bit 32 = 1) when D3D12
+    /// `SyncAfter` excludes all vertex/mesh/index/indirect/all stages. If a barrier is
+    /// already queued at the tail of the stream, keeps it as-is (never downgrades a full barrier).
+    pub(crate) fn barrier_frag_only(&mut self) {
+        self.barrier_with_diag(true, 0);
     }
 
     pub(crate) fn copy(&mut self, from: (Handle, u64), to: (Handle, u64), bytes: u64) {
@@ -450,6 +750,7 @@ impl Stream {
                 None => (4, [sizes[0], sizes[1], sizes[2], 0, 0, 0, 0, 0]),
                 Some(i) => (5, [sizes[0], sizes[1], sizes[2], if i.wide { 2 } else { 1 }, i.address, 0, 0, 0]),
             },
+            Indirect::RectDirectDraw { primitive } => (6, [primitive, 0, 0, 0, 0, 0, 0, 0]),
         };
         let (count, count_at) = count.unwrap_or((0, 0));
         let words = [
@@ -521,7 +822,9 @@ impl Stream {
 
     /// Begins a render pass on up to 8 colour targets (their clear colours
     /// beside them), a depth and a stencil target; `size` and `samples` (and
-    /// `layers`) matter when it has no target.
+    /// `layers`) matter when it has no target. Returns the word index of operand 0
+    /// (`color[0].texture`), so color `i`'s actions word is `base + 5 * i + 2`,
+    /// depth's is `base + 42`, and stencil's is `base + 46`.
     pub(crate) fn pass(
         &mut self,
         colors: &[(Attachment, [f32; 4])],
@@ -530,7 +833,7 @@ impl Stream {
         size: (u32, u32),
         samples: u32,
         layers: u32,
-    ) {
+    ) -> usize {
         let mut o = [0u64; 52];
         for (i, (a, c)) in colors.iter().take(8).enumerate() {
             o[5 * i..5 * i + 5].copy_from_slice(&[a.texture, a.place(), a.actions(), pair(c[0], c[1]), pair(c[2], c[3])]);
@@ -543,6 +846,20 @@ impl Stream {
         }
         o[48..52].copy_from_slice(&[u64::from(size.0), u64::from(size.1), u64::from(samples), u64::from(layers)]);
         self.push(Kind::Pass, &o);
+        self.last_op
+    }
+
+    /// Retroactively flips an attachment's store action in an already-recorded `K_PASS`
+    /// command from `MTLStoreActionStore` (0) to `MTLStoreActionDontCare` (1).
+    /// Returns `true` if the bit transitioned from 0 to 1.
+    pub(crate) fn set_pass_store_dont_care(&mut self, action_word_idx: usize) -> bool {
+        if let Some(word) = self.words.get_mut(action_word_idx)
+            && (*word & (1u64 << 8)) == 0
+        {
+            *word |= 1u64 << 8;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn end_pass(&mut self) {
@@ -563,6 +880,22 @@ impl Stream {
 
     /// Viewports: x, y, width, height, near, far each.
     pub(crate) fn viewports(&mut self, viewports: &[[f32; 6]]) {
+        fn misc_diag_fast() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| crate::switch::on("WINMAC_MISC_DIAG_FAST"))
+        }
+        if misc_diag_fast() && viewports.len() <= 16 {
+            let mut o = [0u64; 1 + 3 * 16];
+            o[0] = viewports.len() as u64;
+            for (i, v) in viewports.iter().enumerate() {
+                let base = 1 + 3 * i;
+                o[base] = pair(v[0], v[1]);
+                o[base + 1] = pair(v[2], v[3]);
+                o[base + 2] = pair(v[4], v[5]);
+            }
+            self.push(Kind::Viewports, &o[..1 + 3 * viewports.len()]);
+            return;
+        }
         let mut o = vec![viewports.len() as u64];
         for v in viewports {
             o.extend([pair(v[0], v[1]), pair(v[2], v[3]), pair(v[4], v[5])]);
@@ -572,6 +905,21 @@ impl Stream {
 
     /// Scissor rectangles: x, y, width, height each.
     pub(crate) fn scissors(&mut self, rects: &[[u32; 4]]) {
+        fn misc_diag_fast() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| crate::switch::on("WINMAC_MISC_DIAG_FAST"))
+        }
+        if misc_diag_fast() && rects.len() <= 16 {
+            let mut o = [0u64; 1 + 2 * 16];
+            o[0] = rects.len() as u64;
+            for (i, r) in rects.iter().enumerate() {
+                let base = 1 + 2 * i;
+                o[base] = u64::from(r[0]) | u64::from(r[1]) << 32;
+                o[base + 1] = u64::from(r[2]) | u64::from(r[3]) << 32;
+            }
+            self.push(Kind::Scissors, &o[..1 + 2 * rects.len()]);
+            return;
+        }
         let mut o = vec![rects.len() as u64];
         for r in rects {
             o.extend([u64::from(r[0]) | u64::from(r[1]) << 32, u64::from(r[2]) | u64::from(r[3]) << 32]);
@@ -590,6 +938,56 @@ impl Stream {
     /// Commits the command buffer here ([`Kind::Drain`]); `wait`: and waits for the GPU to run it.
     pub(crate) fn drain(&mut self, wait: bool) {
         self.push(Kind::Drain, &[u64::from(wait)]);
+    }
+
+    /// `WINMAC_WIRE_OVERLAY`: darkens `dst` (an upscaler's output, float or RGB9E5 packed in R32Uint)
+    /// toward `color` (linear) by the `R16Float` coverage in `coverage` times `gain`, over `size`.
+    /// Outside a render pass.
+    pub(crate) fn wire_resolve(&mut self, coverage: Handle, dst: Handle, size: [u32; 2], gain: f32, color: [f32; 3]) {
+        self.push(
+            Kind::WireResolve,
+            &[
+                coverage,
+                dst,
+                u64::from(size[0]) | u64::from(size[1]) << 32,
+                pair(gain, 0.0),
+                pair(color[0], color[1]),
+                pair(color[2], 0.0),
+            ],
+        );
+    }
+
+    /// `other`'s commands after this stream's, with its argument bytes and title-address fixups.
+    pub(crate) fn append(&mut self, other: &Stream) {
+        debug_assert!(other.epoch_dispatches.is_empty());
+        self.flush_epoch_dispatches();
+        if other.commands == 0 {
+            return;
+        }
+        let (w, u) = (self.words.len(), self.bytes.len());
+        self.words.extend_from_slice(&other.words);
+        self.bytes.extend_from_slice(&other.bytes);
+        self.patches.extend(other.patches.iter().map(|&(word, at)| (word + w, at + u)));
+        self.fixups.extend(other.fixups.iter().map(|f| Fixup {
+            fix: match f.fix {
+                Fix::Place { handle, offset } => Fix::Place { handle: handle + w, offset: offset + w },
+                Fix::Gpu { word } => Fix::Gpu { word: word + w },
+                Fix::Bytes { unit, byte } => Fix::Bytes { unit: unit + u, byte },
+                Fix::PairIndex { unit, byte, first, uav } => Fix::PairIndex { unit: unit + u, byte, first, uav },
+                Fix::WrapOffset { unit, byte } => Fix::WrapOffset { unit: unit + u, byte },
+            },
+            ..*f
+        }));
+        self.commands += other.commands;
+        self.last_op = other.last_op + w;
+        self.last_kept = other.last_kept + u;
+        self.last_barrier = other.last_barrier;
+
+    }
+
+    /// The argument bytes, to keep alive while the sealed words that point into them are in use.
+    pub(crate) fn into_bytes(self) -> Vec<u128> {
+        self.bytes
     }
 
     /// One stage's root arguments (at buffer 2) and heaps (at 0 and 1).
@@ -805,11 +1203,11 @@ impl Stream {
     /// Commands recorded.
     #[cfg(test)]
     pub(crate) fn commands(&self) -> usize {
-        self.commands
+        self.commands + self.epoch_dispatches.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.commands == 0
+        self.commands == 0 && self.epoch_dispatches.is_empty()
     }
 
     /// The last command's operands `handle` and `offset` (a buffer and an
@@ -825,8 +1223,7 @@ impl Stream {
         self.fixups.push(Fixup { va, len, fix: Fix::Gpu { word: self.last_op + operand } });
     }
 
-    /// The last command's argument bytes hold these title-address fixups.
-    pub(crate) fn fix_bytes(&mut self, fixes: &[ArgFix]) {
+    fn fix_bytes_raw(&mut self, fixes: &[ArgFix]) {
         let unit = self.last_kept;
         for &f in fixes {
             let (va, len, fix) = match f {
@@ -838,28 +1235,28 @@ impl Stream {
         }
     }
 
+    /// The last command's argument bytes hold these title-address fixups.
+    pub(crate) fn fix_bytes(&mut self, fixes: &[ArgFix]) {
+        if let Some(last) = self.epoch_dispatches.last_mut() {
+            last.fixes.extend_from_slice(fixes);
+            return;
+        }
+        self.fix_bytes_raw(fixes);
+    }
+
     /// The stream as it runs now: when a title address it names resolves
     /// elsewhere than recorded (`resolve`: `(va, len, root_view)` -> buffer,
     /// buffer offset, offset within its wrap/span, GPU address, and page-table
     /// pair id), its words and argument bytes with every one written in, the
     /// argument addresses sealed to those bytes; `None` when nothing moved.
     /// Valid while the returned bytes live.
-    pub(crate) fn resolved(&self, resolve: impl Fn(u64, u64, bool) -> (Handle, u64, u64, u64, Option<u32>)) -> Option<(Vec<u64>, Vec<u128>)> {
+    pub(crate) fn resolved(&self, resolve: impl Fn(u64, u64, bool) -> Resolved) -> Option<(Vec<u64>, Vec<u128>)> {
+        debug_assert!(self.epoch_dispatches.is_empty(), "Stream::resolved called before sealed()");
         if self.fixups.is_empty() {
             return None;
         }
-        let read_u64 = |bytes: &[u128], unit: usize, byte: usize| -> u64 {
-            // SAFETY: inside the unit run the command kept (8 bytes at a
-            // root parameter's offset).
-            unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u64>().read_unaligned() }
-        };
-        let read_u32 = |bytes: &[u128], unit: usize, byte: usize| -> u32 {
-            // SAFETY: inside the unit run the command kept (4 bytes at a
-            // root constant's offset).
-            unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().read_unaligned() }
-        };
-        let mut last_root: Option<(u64, (Handle, u64, u64, u64, Option<u32>))> = None;
-        let now: Vec<(Handle, u64, u64, u64, Option<u32>)> = self
+        let mut last_root: Option<(u64, Resolved)> = None;
+        let now: Vec<Resolved> = self
             .fixups
             .iter()
             .map(|f| {
@@ -877,15 +1274,7 @@ impl Stream {
                 }
             })
             .collect();
-        let moved = self.fixups.iter().zip(&now).any(|(f, &(handle, offset, wrap_offset, gpu, id))| match f.fix {
-            Fix::Place { handle: h, offset: o } => self.words[h] != handle || self.words[o] != offset,
-            Fix::Gpu { word } => self.words[word] != gpu,
-            Fix::Bytes { unit, byte } => read_u64(&self.bytes, unit, byte) != gpu,
-            Fix::PairIndex { unit, byte, first, uav } => {
-                read_u32(&self.bytes, unit, byte) != super::pages::pair_index_of(first, id) + u32::from(uav)
-            }
-            Fix::WrapOffset { unit, byte } => read_u32(&self.bytes, unit, byte) != wrap_offset as u32,
-        });
+        let moved = self.fixups.iter().zip(&now).any(|(f, &place)| !self.names(f, place));
         if !moved {
             return None;
         }
@@ -894,16 +1283,16 @@ impl Stream {
             match f.fix {
                 Fix::Place { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
                 Fix::Gpu { word } => words[word] = gpu,
-                // SAFETY: as in `read_u64`.
+                // SAFETY: inside the unit run the command kept (8 bytes at a root parameter's offset).
                 Fix::Bytes { unit, byte } => unsafe {
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u64>().write_unaligned(gpu);
                 },
-                // SAFETY: as in `read_u32`.
+                // SAFETY: inside the unit run the command kept (4 bytes at a root constant's offset).
                 Fix::PairIndex { unit, byte, first, uav } => unsafe {
                     let value = super::pages::pair_index_of(first, id) + u32::from(uav);
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().write_unaligned(value);
                 },
-                // SAFETY: as in `read_u32`.
+                // SAFETY: inside the unit run the command kept (4 bytes at a root constant's offset).
                 Fix::WrapOffset { unit, byte } => unsafe {
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().write_unaligned(wrap_offset as u32);
                 },
@@ -916,15 +1305,69 @@ impl Stream {
         Some((words, bytes))
     }
 
+    /// Whether what was recorded for `f` is `place`.
+    #[inline]
+    fn names(&self, f: &Fixup, (handle, offset, wrap_offset, gpu, id): Resolved) -> bool {
+        // SAFETY: inside the unit run the command kept (8 bytes at a root parameter's offset, 4 at a root constant's).
+        let at = |unit: usize, byte: usize| unsafe { self.bytes.as_ptr().cast::<u8>().add(unit * 16 + byte) };
+        match f.fix {
+            Fix::Place { handle: h, offset: o } => self.words[h] == handle && self.words[o] == offset,
+            Fix::Gpu { word } => self.words[word] == gpu,
+            // SAFETY: as above.
+            Fix::Bytes { unit, byte } => unsafe { at(unit, byte).cast::<u64>().read_unaligned() == gpu },
+            // SAFETY: as above.
+            Fix::PairIndex { unit, byte, first, uav } => unsafe {
+                at(unit, byte).cast::<u32>().read_unaligned() == super::pages::pair_index_of(first, id) + u32::from(uav)
+            },
+            // SAFETY: as above.
+            Fix::WrapOffset { unit, byte } => unsafe { at(unit, byte).cast::<u32>().read_unaligned() == wrap_offset as u32 },
+        }
+    }
+
+    /// mac: the first title address the commands name that is elsewhere in `words` and `bytes` ([`Stream::resolved`]'s) and
+    /// that nothing there is shows where it was recorded any more; its length, and what stands for it here and there.
+    /// `shown` asks of each wrap and span that holds an address ([`super::memory::shown`]): several may, each a buffer of its
+    /// own over the same memory.
+    pub(crate) fn first_gone(
+        &self,
+        words: &[u64],
+        bytes: &[u128],
+        shown: impl Fn(u64, &dyn Fn(Resolved) -> bool) -> bool,
+    ) -> Option<(u64, u64, [[u64; 2]; 2])> {
+        let part = |bytes: &[u128], at: usize, len: usize| (at..at + len).rev().fold(0u64, |v, k| v << 8 | u64::from((bytes[k / 16] >> (k % 16 * 8)) as u8));
+        // A root view's pair and its offset are of one wrap or span.
+        let root = |f: &Fixup| match f.fix {
+            Fix::PairIndex { unit, .. } | Fix::WrapOffset { unit, .. } => Some((f.va, unit)),
+            _ => None,
+        };
+        self.fixups.iter().find_map(|f| {
+            let both = [(&self.words[..], &self.bytes[..]), (words, bytes)].map(|(words, bytes)| match f.fix {
+                Fix::Place { handle, offset } => [words[handle], words[offset]],
+                Fix::Gpu { word } => [words[word], 0],
+                Fix::Bytes { unit, byte } => [part(bytes, unit * 16 + byte, 8), 0],
+                Fix::PairIndex { unit, byte, .. } | Fix::WrapOffset { unit, byte } => [part(bytes, unit * 16 + byte, 4), 0],
+            });
+            let of = root(f);
+            let stands = both[0] == both[1]
+                || shown(f.va, &|place| match of {
+                    None => self.names(f, place),
+                    _ => self.fixups.iter().filter(|g| root(g) == of).all(|g| self.names(g, place)),
+                });
+            (!stands).then_some((f.va, f.len, both))
+        })
+    }
+
     /// The words as they are: sealed once [`Stream::sealed`] ran and nothing
     /// was recorded since.
     pub(crate) fn words(&self) -> &[u64] {
+        debug_assert!(self.epoch_dispatches.is_empty(), "Stream::words called before sealed()");
         &self.words
     }
 
     /// The words, with the argument addresses written in: valid while
     /// `self` lives unchanged (its buffers do not move when it does).
     pub(crate) fn sealed(&mut self) -> &[u64] {
+        self.flush_epoch_dispatches();
         let base = self.bytes.as_ptr() as u64;
         for &(word, at) in &self.patches {
             self.words[word] = base + at as u64 * 16;
@@ -936,6 +1379,86 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_replay_rebases_the_nine_argument_blocks_and_index_offsets() {
+        let mut wire = Stream::default();
+        wire.args(RenderStage::Vertex, (3, 4), &[0; 16]);
+        wire.fix_bytes(&[
+            ArgFix::Gpu { byte: 0, va: 0x3000, len: 8 },
+            ArgFix::PairIndex { byte: 8, va: 0x4000, first: 100, uav: true },
+            ArgFix::WrapOffset { byte: 12, va: 0x4000 },
+        ]);
+        wire.draw_indexed(3, 6, false, (12, 0), 1, 0, 0);
+        wire.fix_place(3, 4, 0x5000, 12);
+        let mut s = Stream::default();
+        s.args(RenderStage::Fragment, (0, 0), &[0x55; 48]);
+        let prefix = s.words().len();
+        let stride = wire.words().len();
+        for _ in 0..9 {
+            s.append(&wire);
+        }
+        let (words, bytes) = s.resolved(|va, _, _| match va {
+            0x3000 => (1, 2, 3, 0x1010_3030, None),
+            0x4000 => (2, 0x118, 0x88, 0x4444, Some(9)),
+            0x5000 => (27, 0x218, 0, 0, None),
+            _ => panic!("unexpected address"),
+        }).expect("remap");
+        assert_eq!(bytes.len(), 12);
+        assert!(bytes[..3].iter().all(|v| *v == u128::from_ne_bytes([0x55; 16])));
+        assert_eq!(words[2], bytes.as_ptr() as u64);
+        for i in 0..9 {
+            let at = prefix + i * stride;
+            assert_eq!(words[at + 2], bytes.as_ptr() as u64 + (3 + i as u64) * 16);
+            let block = bytes[3+i].to_ne_bytes();
+            assert_eq!(&block[..8], &0x1010_3030u64.to_le_bytes());
+            assert_eq!(&block[8..12], &119u32.to_le_bytes());
+            assert_eq!(&block[12..], &0x88u32.to_le_bytes());
+            assert_eq!(&words[at+10..at+12], &[27, 0x218]);
+        }
+        assert_eq!(wire.bytes, vec![0]);
+    }
+
+    #[test]
+    fn wire_resolve_format_and_sealed_storage() {
+        let mut wire = Stream::default();
+        wire.args(RenderStage::Mesh, (100, 101), &[0x5a; 32]);
+        wire.draw_mesh([2, 1, 1], [32, 1, 1]);
+        let mut overlay = Stream::default();
+        overlay.append(&wire);
+        overlay.append(&wire);
+        overlay.barrier();
+        overlay.wire_resolve(22, 33, [2560, 1440], 0.85, [0.05, 0.05, 0.05]);
+        overlay.barrier();
+        let w = overlay.sealed().to_vec();
+        let bytes = overlay.into_bytes();
+        assert_eq!(w[2], bytes.as_ptr() as u64);
+        assert_eq!(w[wire.words().len()+2], bytes.as_ptr() as u64 + 32);
+        assert_eq!(&w[w.len()-8..], &[45|(7u64 << 16), 22, 33, 2560|(1440u64 << 32),
+            pair(0.85, 0.0), pair(0.05, 0.05), pair(0.05, 0.0), Stream::BARRIER_WORD]);
+        assert_eq!(bytes.len(), 4);
+    }
+
+    #[test]
+    fn argument_copies_clear_only_padding_and_preserve_earlier_blocks() {
+        let mut stream = Stream::default();
+        // Reuse nonzero capacity so missing padding writes cannot pass by chance.
+        stream.bytes.resize(64, u128::MAX);
+        stream.bytes.clear();
+        let mut expected = Vec::new();
+        for len in (0..=65).chain([127, 128, 129, 4095, 4096, 4097, 0]) {
+            let args: Vec<u8> = (0..len).map(|i| (i + len) as u8).collect();
+            let at = stream.keep(&args);
+            assert_eq!(at, expected.len());
+            assert_eq!(stream.last_kept, at);
+            for chunk in args.chunks(16) {
+                let mut block = [0; 16];
+                block[..chunk.len()].copy_from_slice(chunk);
+                expected.push(u128::from_ne_bytes(block));
+            }
+            assert_eq!(stream.bytes, expected);
+        }
+    }
 
     #[test]
     fn title_addresses_resolve_again_at_submission() {
@@ -983,7 +1506,14 @@ mod tests {
             ArgFix::WrapOffset { byte: 4, va: 0x4000 },
         ]);
         assert!(s.resolved(|_, _, root| { assert!(root); (1, 0x10040, 0x40, 0, Some(5)) }).is_none());
-        let (_, bytes) = s.resolved(|_, _, root| { assert!(root); (2, 0x20080, 0x80, 0, Some(9)) }).expect("patched");
+        let (words, bytes) = s.resolved(|_, _, root| { assert!(root); (2, 0x20080, 0x80, 0, Some(9)) }).expect("patched");
+        // Where it was recorded: shown still by the span it was recorded in, or by none that has both, the pair and the offset.
+        let gone = |there: &[Resolved]| s.first_gone(&words, &bytes, |va, is| va == 0x4000 && there.iter().any(|&place| is(place)));
+        assert_eq!(gone(&[(2, 0x20080, 0x80, 0, Some(9)), (1, 0x10040, 0x40, 0, Some(5))]), None);
+        for there in [&[(2, 0x20080, 0x80, 0, Some(9))][..], &[(1, 0x10040, 0x40, 0, Some(9)), (1, 0x10040, 0x80, 0, Some(5))]] {
+            assert_eq!(gone(there), Some((0x4000, 1, [[111, 0], [119, 0]])), "{there:?}");
+        }
+        assert_eq!(s.first_gone(&s.words, &s.bytes, |_, _| false), None, "nothing is elsewhere");
         // SAFETY: the first unit's two dwords at bytes 0 and 4.
         let pair = unsafe { bytes.as_ptr().cast::<u32>().read_unaligned() };
         let offset = unsafe { bytes.as_ptr().cast::<u32>().add(1).read_unaligned() };
@@ -1040,5 +1570,269 @@ mod tests {
         assert_eq!(w[49], 32 | 10 << 16);
         assert_eq!(&w[50..59], &[1, 7, 48, 60, 256, 100, 8, 0, 77]);
         assert_eq!(s.fixups[1].fix, Fix::Place { handle: 51, offset: 52 }, "the pass's source");
+    }
+
+    #[test]
+    fn barrier_frag_only_coalesces_monotonically_and_pass_store_patches_cleanly() {
+        let mut s = Stream::default();
+        // Frag-only followed by frag-only stays single BARRIER_FRAG_WORD.
+        s.barrier_frag_only();
+        s.barrier_frag_only();
+        assert_eq!(s.commands(), 1);
+        assert_eq!(s.words(), &[Stream::BARRIER_FRAG_WORD]);
+        assert_eq!(Stream::BARRIER_FRAG_WORD, 0x0000_0001_0001_0002);
+
+        // Full barrier after frag-only upgrades in-place to full BARRIER_WORD.
+        s.barrier();
+        assert_eq!(s.commands(), 1);
+        assert_eq!(s.words(), &[Stream::BARRIER_WORD]);
+
+        // Frag-only after full barrier NEVER downgrades to frag-only.
+        s.barrier_frag_only();
+        assert_eq!(s.commands(), 1);
+        assert_eq!(s.words(), &[Stream::BARRIER_WORD]);
+
+        // Retroactive MTLStoreActionDontCare patching on color, depth, stencil action words.
+        let c0 = Attachment { texture: 10, level: 0, slice: 0, load: 2, store: 0 };
+        let d = Attachment { texture: 20, level: 0, slice: 0, load: 1, store: 0 };
+        let st = Attachment { texture: 20, level: 0, slice: 0, load: 0, store: 0 };
+        let base = s.pass(&[(c0, [0.0; 4])], Some((d, 1.0)), Some((st, 0)), (1280, 720), 1, 1);
+        s.end_pass();
+        assert!(s.set_pass_store_dont_care(base + 2));
+        assert!(!s.set_pass_store_dont_care(base + 2), "second patch is idempotent no-op");
+        assert!(s.set_pass_store_dont_care(base + 42));
+        assert_eq!(s.words()[base + 2], 2 | (1 << 8), "color load=DontCare + store=DontCare");
+        assert_eq!(s.words()[base + 42], 1 | (1 << 8), "depth load=Clear + store=DontCare");
+        assert_eq!(s.words()[base + 46], 0, "stencil remains load=Load + store=Store");
+    }
+
+    #[test]
+    fn rect_direct_draw_indirect_encodes_kind_6_with_triangle_primitive() {
+        let mut s = Stream::default();
+        s.indirect(Indirect::RectDirectDraw { primitive: 3 }, (42, 128), 20, 16, Some((77, 64)), 0);
+        assert_eq!(s.commands(), 1);
+        let w = s.words();
+        assert_eq!(w.len(), 17);
+        assert_eq!(w[1], 6, "kind == 6 for RectDirectDraw");
+        assert_eq!(w[2], 42, "arg buffer handle");
+        assert_eq!(w[3], 128, "arg buffer offset");
+        assert_eq!(w[4], 20, "record stride");
+        assert_eq!(w[5], 16, "max records");
+        assert_eq!(w[6], 77, "count buffer handle");
+        assert_eq!(w[7], 64, "count buffer offset");
+        assert_eq!(w[8], 0, "widest unused for draw");
+        assert_eq!(w[9], 3, "MTLPrimitiveTypeTriangle");
+        assert_eq!(&w[10..17], &[0; 7]);
+    }
+
+    #[test]
+    fn early_compute_dispatch_sets_no_auto_barrier_bit_without_corrupting_tz() {
+        let mut s = Stream::default();
+        s.dispatch_early(0xA0, [64, 1, 8], (3, 4), &[0x11u8; 16], [5, 2, 1], true, false);
+        s.dispatch_early(0xB0, [32, 2, 4], (3, 4), &[0x22u8; 16], [7, 1, 1], false, false);
+        let w = s.sealed();
+        assert_eq!(w.len(), 24);
+        // Dispatch 0: tagged with DISPATCH_NO_AUTO_BARRIER on operand 10 (word index 11).
+        assert_eq!(w[0], Kind::Dispatch as u64 | (12u64 << 16));
+        assert_eq!(w[1], 0xA0);
+        assert_eq!(w[11], 8 | Stream::DISPATCH_NO_AUTO_BARRIER);
+        assert_eq!(w[11] & 0xffff_ffff, 8);
+        assert_eq!((w[11] >> 32) & 1, 1);
+        // Dispatch 1: untagged (bit 32 clear).
+        assert_eq!(w[12], Kind::Dispatch as u64 | (12u64 << 16));
+        assert_eq!(w[13], 0xB0);
+        assert_eq!(w[23], 4);
+        assert_eq!((w[23] >> 32) & 1, 0);
+    }
+
+    #[test]
+    fn early_compute_epoch_sort_groups_interleaved_psos_and_preserves_fixups() {
+        let mut s = Stream::default();
+        let make_args = |tag: u64| {
+            let mut buf = [0u8; 16];
+            buf[0..8].copy_from_slice(&tag.to_le_bytes());
+            buf
+        };
+        // Interleaved sequence: A1, B1, A2, B2, C1, A3 -> expected [A1, A2, A3, B1, B2, C1].
+        let seq: [(Handle, u64, u32); 6] = [
+            (0xA, 0x1000, 1),
+            (0xB, 0x2000, 2),
+            (0xA, 0x3000, 3),
+            (0xB, 0x4000, 4),
+            (0xC, 0x5000, 5),
+            (0xA, 0x6000, 6),
+        ];
+        for (pipe, va, gx) in seq {
+            let args = make_args(va);
+            s.dispatch_early(pipe, [64, 1, 1], (1, 2), &args, [gx, 1, 1], true, true);
+            s.fix_bytes(&[ArgFix::Gpu { byte: 0, va, len: 8 }]);
+        }
+        assert!(!s.is_empty());
+        assert_eq!(s.commands(), 6);
+        let w = s.sealed().to_vec();
+        assert_eq!(w.len(), 6 * 12);
+        let got: Vec<(Handle, u64, u64)> = (0..6)
+            .map(|i| {
+                let base = i * 12;
+                (w[base + 1], w[base + 6], w[base + 11])
+            })
+            .collect();
+        let expected_tag = 1 | Stream::DISPATCH_NO_AUTO_BARRIER;
+        assert_eq!(
+            got,
+            vec![
+                (0xA, 1, expected_tag),
+                (0xA, 3, expected_tag),
+                (0xA, 6, expected_tag),
+                (0xB, 2, expected_tag),
+                (0xB, 4, expected_tag),
+                (0xC, 5, expected_tag),
+            ]
+        );
+        // Verify fixups followed each reordered dispatch to its exact new argument slot.
+        let (words, bytes) = s
+            .resolved(|va, _, _| (0, 0, 0, va + 0x10_0000, None))
+            .expect("all 6 GPU addresses moved");
+        let expected_vas = [0x1000u64, 0x3000, 0x6000, 0x2000, 0x4000, 0x5000];
+        for (i, &va) in expected_vas.iter().enumerate() {
+            let ptr = words[i * 12 + 4] as *const u8;
+            assert!(ptr >= bytes.as_ptr().cast::<u8>());
+            // SAFETY: points to the i-th sealed 16-byte argument slot in `bytes`.
+            let relocated = unsafe { ptr.cast::<u64>().read_unaligned() };
+            assert_eq!(relocated, va + 0x10_0000, "dispatch {i} fixup relocated cleanly");
+        }
+    }
+
+    #[test]
+    fn early_compute_epoch_flushes_before_barrier_copy_and_untagged_dispatch() {
+        let mut s = Stream::default();
+        s.barrier();
+        s.dispatch_early(0xB, [64, 1, 1], (1, 2), &[1u8; 16], [1, 1, 1], true, true);
+        s.dispatch_early(0xA, [64, 1, 1], (1, 2), &[2u8; 16], [2, 1, 1], true, true);
+        s.dispatch_early(0xB, [64, 1, 1], (1, 2), &[3u8; 16], [3, 1, 1], true, true);
+        // Barrier after buffered epoch must NEVER be deduplicated against the leading barrier.
+        s.barrier();
+        // Second epoch followed by an untagged regular dispatch (flushes via keep/dispatch).
+        s.dispatch_early(0xC, [64, 1, 1], (1, 2), &[4u8; 16], [4, 1, 1], true, true);
+        s.dispatch(0xD, [64, 1, 1], (1, 2), &[5u8; 16], [5, 1, 1]);
+        let w = s.sealed();
+        // Layout: barrier(1) + 3 dispatches(36) + barrier(1) + 2 dispatches(24) = 62 words.
+        assert_eq!(w.len(), 62);
+        assert_eq!(w[0], Stream::BARRIER_WORD);
+        // Epoch 1 sorted preserving first-seen order (B then A): [B(1), B(3), A(2)].
+        assert_eq!((w[1 + 1], w[1 + 6]), (0xB, 1));
+        assert_eq!((w[13 + 1], w[13 + 6]), (0xB, 3));
+        assert_eq!((w[25 + 1], w[25 + 6]), (0xA, 2));
+        // Intervening barrier preserved!
+        assert_eq!(w[37], Stream::BARRIER_WORD);
+        // Epoch 2 (tagged C) followed by untagged D with valid sealed argument pointer.
+        assert_eq!((w[38 + 1], w[38 + 6], (w[38 + 11] >> 32) & 1), (0xC, 4, 1));
+        assert_eq!((w[50 + 1], w[50 + 6], (w[50 + 11] >> 32) & 1), (0xD, 5, 0));
+        // SAFETY: w[50 + 4] points to D's 16-byte arguments `[5u8; 16]`.
+        let d_args = unsafe { std::slice::from_raw_parts(w[50 + 4] as *const u8, 16) };
+        assert_eq!(d_args, &[5u8; 16]);
+    }
+
+    #[test]
+    fn rt_decode_encodes_float3_and_plain_index_passes_with_fixups() {
+        let mut s = Stream::default();
+        // kind=2: Float3 vertex sanitization (stride 32, 120 vertices).
+        s.rt_float3_positions((11, 64), (90, 0), 120, 32, 999);
+        s.fix_place(1, 2, 0x10_0040, 120 * 32);
+        // kind=3: Plain R16_UINT index clamping (2-byte aligned offset 18, 45 triangles, 120 vertices).
+        s.rt_plain_indices16((12, 18), (90, 1536), 45, 120, 999);
+        s.fix_place(1, 2, 0x20_0012, 45 * 6);
+        // kind=4: Plain R32_UINT index clamping (4-byte aligned offset 128, 30 triangles, 200 vertices).
+        s.rt_plain_indices32((13, 128), (90, 2048), 30, 200, 999);
+        s.fix_place(1, 2, 0x30_0080, 30 * 12);
+
+        let hdr = Kind::RtDecode as u64 | (10u64 << 16);
+        let w = s.sealed().to_vec();
+        assert_eq!(w.len(), 30);
+        assert_eq!(&w[0..10], &[hdr, 2, 11, 64, 90, 0, 120, 32, 0, 999]);
+        assert_eq!(&w[10..20], &[hdr, 3, 12, 18, 90, 1536, 45, 0, 120, 999]);
+        assert_eq!(&w[20..30], &[hdr, 4, 13, 128, 90, 2048, 30, 0, 200, 999]);
+
+        // Verify title-VA relocation updates operands 1 and 2 (`src_handle`, `src_offset`) including 2-byte offset.
+        let (reloc, _) = s
+            .resolved(|va, _len, _| match va {
+                0x10_0040 => (21, 128, 128, 0, None),
+                0x20_0012 => (22, 34, 34, 0, None),
+                0x30_0080 => (23, 256, 256, 0, None),
+                _ => unreachable!(),
+            })
+            .expect("all three sources relocated");
+        assert_eq!(&reloc[0..10], &[hdr, 2, 21, 128, 90, 0, 120, 32, 0, 999]);
+        assert_eq!(&reloc[10..20], &[hdr, 3, 22, 34, 90, 1536, 45, 0, 120, 999]);
+        assert_eq!(&reloc[20..30], &[hdr, 4, 23, 256, 90, 2048, 30, 0, 200, 999]);
+    }
+
+    #[test]
+    fn barrier_with_diag_zero_matches_legacy_words() {
+        let mut s = Stream::default();
+        s.barrier_with_diag(true, 0);
+        assert_eq!(s.words(), &[Stream::BARRIER_FRAG_WORD]);
+        s.barrier_with_diag(false, 0);
+        assert_eq!(s.words(), &[Stream::BARRIER_WORD]);
+        s.barrier_with_diag(true, 0);
+        assert_eq!(s.words(), &[Stream::BARRIER_WORD]);
+        assert_eq!(s.commands(), 1);
+    }
+
+    #[test]
+    fn barrier_with_diag_coalesces_upgrade_and_merges_tags() {
+        let mut s = Stream::default();
+        // tag1: orig=1 (ENHANCED), b35_cand=1 (bit 4), sa_lo20=0x10 (PIXEL_SHADING)
+        let tag1: u64 = 1 | (1 << 4) | (0x10 << 7);
+        // tag2: orig=3 (LEGACY_RB), b35_cand=0, com_ind=1 (bit 5), sa_lo20=0x08 (VERTEX_SHADING)
+        let tag2: u64 = 3 | (1 << 5) | (0x08 << 7);
+        s.barrier_with_diag(true, tag1);
+        assert_eq!(s.words().len(), 1);
+        assert_eq!(s.words()[0] & !Stream::BARRIER_DIAG_MASK, Stream::BARRIER_FRAG_WORD);
+        assert_eq!(s.words()[0] >> Stream::BARRIER_DIAG_SHIFT, tag1);
+
+        // Coalesce full barrier onto frag-only: upgrades base to BARRIER_WORD, merges tags:
+        // orig -> 7 (MULTI), b35_cand -> 1 & 0 = 0, com_ind -> 0 | 1 = 1, sa -> 0x18.
+        s.barrier_with_diag(false, tag2);
+        assert_eq!(s.commands(), 1);
+        assert_eq!(s.words().len(), 1);
+        assert_eq!(s.words()[0] & !Stream::BARRIER_DIAG_MASK, Stream::BARRIER_WORD);
+        let merged = s.words()[0] >> Stream::BARRIER_DIAG_SHIFT;
+        assert_eq!(merged & 0x7, 7, "distinct origins merge to MULTI (7)");
+        assert_eq!((merged >> 4) & 1, 0, "b35_cand must be AND-ed");
+        assert_eq!((merged >> 5) & 1, 1, "com_ind must be OR-ed");
+        assert_eq!((merged >> 7) & 0x000F_FFFF, 0x18, "SyncAfter union must be OR-ed");
+
+        // Coalesce two identical-origin b35_cand=1 barriers: keeps origin and b35_cand=1.
+        let mut s2 = Stream::default();
+        let t_a: u64 = 1 | (1 << 4) | (0x02 << 7);
+        let t_b: u64 = 1 | (1 << 4) | (0x08 << 7);
+        s2.barrier_with_diag(false, t_a);
+        s2.barrier_with_diag(true, t_b);
+        let m2 = s2.words()[0] >> Stream::BARRIER_DIAG_SHIFT;
+        assert_eq!(s2.words()[0] & !Stream::BARRIER_DIAG_MASK, Stream::BARRIER_WORD);
+        assert_eq!(m2 & 0x7, 1);
+        assert_eq!((m2 >> 4) & 1, 1);
+        assert_eq!((m2 >> 7) & 0x000F_FFFF, 0x0A);
+    }
+
+    #[test]
+    fn stream_rt_diag_emits_14_words_opcode_36() {
+        let mut s = Stream::default();
+        s.rt_diag((10, 64), 32, 30, 500, (20, 128), 1, 300, (30, 192), 0x1A, 99);
+        s.fix_place(0, 1, 0x1000_0040, 500 * 32);
+        s.fix_place(5, 6, 0x2000_0080, 300 * 6);
+        let w = s.sealed().to_vec();
+        assert_eq!(w.len(), 14);
+        assert_eq!(w[0], Kind::RtDiag as u64 | (14u64 << 16));
+        assert_eq!(&w[1..14], &[10, 64, 32, 30, 500, 20, 128, 1, 300, 30, 192, 0x1A, 99]);
+        let (reloc, _) = s
+            .resolved(|va, _, _| match va {
+                0x1000_0040 => (110, 256, 256, 0, None),
+                0x2000_0080 => (120, 512, 512, 0, None),
+                _ => unreachable!(),
+            })
+            .expect("both VB and IB relocated");
+        assert_eq!(&reloc[1..14], &[110, 256, 32, 30, 500, 120, 512, 1, 300, 30, 192, 0x1A, 99]);
     }
 }

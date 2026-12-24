@@ -2719,17 +2719,74 @@ pub(crate) fn unregister(resource: usize, start: u64) {
     }
 }
 
+/// The innermost of the title buffers `map` holding `[address, end)`: its key and its end.
+fn innermost(map: &BTreeMap<(u64, usize), Entry>, address: u64, end: u64) -> Option<((u64, usize), u64)> {
+    let lowest = end.saturating_sub(BIG_THRESHOLD);
+    let small = if lowest <= address {
+        map.range((lowest, 0)..=(address, usize::MAX)).rev().find(|(_, e)| e.end >= end).map(|(k, e)| (*k, e.end))
+    } else {
+        None
+    };
+    if small.is_some() {
+        return small;
+    }
+    let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
+    let max_span = MAX_SPAN.load(Ordering::Relaxed);
+    let big_low = end.saturating_sub(max_span);
+    if big_low > address {
+        return None;
+    }
+    big.range((big_low, 0)..=(address, usize::MAX)).rev().find(|&(_, &e)| e >= end).map(|(k, &e)| (*k, e))
+}
+
+/// mac (`WINMAC_FIND_KEPT=1`): [`buffer_holding`] by what the thread keeps: a buffer with the addresses around `address`
+/// it is the innermost one for.
+#[cfg(windows)]
+fn buffer_kept(address: u64, end: u64, epoch: u64) -> Option<(u64, u64)> {
+    if let Some(found) = crate::metal::kept::buffer(address, end, epoch) {
+        return found;
+    }
+    let map = buffers_read();
+    let found = innermost(&map, address, end);
+    // What holds the byte at `address` alone is kept. It is what holds the whole range where that is held at all and no
+    // buffer further in ends between, and it is the same up to the next buffer's start: every buffer that starts at or
+    // before `address`, further in, ends at or before it.
+    let byte = if end - address == 1 { found } else { innermost(&map, address, address + 1) };
+    let next = map.range((address, usize::MAX)..).map(|(k, _)| k.0).find(|&start| start > address).unwrap_or(u64::MAX);
+    let bounds = match byte {
+        // No buffer starts between it and `address`: it is the innermost from its start on.
+        Some((key, end)) if map.range(..=(address, usize::MAX)).next_back().is_some_and(|(k, _)| *k == key) => (key.0, next.min(end)),
+        Some((_, end)) => (address, next.min(end)),
+        None => (address, next),
+    };
+    crate::metal::kept::keep_buffer(address, byte.map(|((start, _), end)| (start, end - start)), bounds, epoch);
+    found.map(|((start, _), end)| (start, end - start))
+}
+
 /// The innermost title buffer `(start, len)` holding `[address, address + len)`.
 pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(len.max(1))?;
     let epoch = LOOKUP_EPOCH.load(Ordering::Acquire);
+    // mac (`WINMAC_FIND_KEPT`): the thread's title buffers by page.
+    #[cfg(windows)]
+    if crate::metal::kept::on() {
+        return buffer_kept(address, end, epoch);
+    }
     thread_local! {
         // Direct-mapped cache of `(addr, end, found_start, found_len)` where
         // `found_len == u64::MAX` caches a miss.
         static HOLD_CACHE: std::cell::RefCell<(u64, [(u64, u64, u64, u64); 256])> =
             const { std::cell::RefCell::new((0, [(0, 0, 0, 0); 256])) };
     }
-    let slot = (address.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ end) as usize & 255;
+    fn hold_cache_high() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("WINMAC_HOLD_CACHE_HIGH"))
+    }
+    let slot = if hold_cache_high() {
+        ((address ^ end.rotate_left(32)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize
+    } else {
+        (address.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ end) as usize & 255
+    };
     let cached = HOLD_CACHE.with(|c| {
         let mut g = c.borrow_mut();
         if g.0 != epoch {
@@ -2747,33 +2804,7 @@ pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
     if let Some(res) = cached {
         return res;
     }
-    let res = {
-        let map = buffers_read();
-        let lowest = end.saturating_sub(BIG_THRESHOLD);
-        let small = if lowest <= address {
-            map.range((lowest, 0)..=(address, usize::MAX))
-                .rev()
-                .find(|(_, e)| e.end >= end)
-                .map(|(k, e)| (k.0, e.end - k.0))
-        } else {
-            None
-        };
-        if small.is_some() {
-            small
-        } else {
-            let big = BIG_BUFFERS.read().unwrap_or_else(|e| e.into_inner());
-            let max_span = MAX_SPAN.load(Ordering::Relaxed);
-            let big_low = end.saturating_sub(max_span);
-            if big_low <= address {
-                big.range((big_low, 0)..=(address, usize::MAX))
-                    .rev()
-                    .find(|&(_, &e)| e >= end)
-                    .map(|(k, &e)| (k.0, e - k.0))
-            } else {
-                None
-            }
-        }
-    };
+    let res = innermost(&buffers_read(), address, end).map(|((start, _), end)| (start, end - start));
     HOLD_CACHE.with(|c| {
         let mut g = c.borrow_mut();
         if g.0 == epoch {
@@ -5511,6 +5542,78 @@ void main(uint3 id : SV_DispatchThreadID) {
         unregister(1, base);
         assert_eq!(found, Some((base, 1)));
         assert!(buffers().range((base, 0)..=(base + len, usize::MAX)).next().is_none());
+    }
+
+    /// mac (`WINMAC_FIND_KEPT`): the title buffer kept by page is the one a look at every buffer finds, small and big
+    /// ones, one in another, as they come and go; and what was kept is used.
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_title_buffer_is_the_innermost_one() {
+        let base = 0x7e00_0000_0000u64;
+        let mut there: Vec<(u64, usize, u64)> = Vec::new();
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        let holding = |there: &[(u64, usize, u64)], at: u64, len: u64| {
+            let end = at + len.max(1);
+            there.iter().filter(|&&(start, _, e)| start <= at && e >= end).max().map(|&(start, _, e)| (start, e - start))
+        };
+        let (mut same, mut kept, mut found) = (0u32, 0u32, 0u32);
+        let mut resource = 1000usize;
+        for _ in 0..3000 {
+            for _ in 0..next(4) {
+                if there.len() > 60 || (there.len() > 20 && next(2) == 0) {
+                    let (start, resource, _) = there.swap_remove(next(there.len() as u64) as usize);
+                    unregister(resource, start);
+                } else {
+                    // Among 16 MiB: most of a few pages, some longer than what is looked for among all.
+                    let start = base + next(4096) * 0x1000 + next(4) * 256;
+                    let len = match next(8) {
+                        0 => BIG_THRESHOLD + 1 + next(8 << 20),
+                        1 => BIG_THRESHOLD - next(2) * 256,
+                        _ => 256 * (1 + next(600)),
+                    };
+                    resource += 1;
+                    register(resource, start, len);
+                    there.push((start, resource, start + len));
+                }
+            }
+            for _ in 0..12 {
+                // Near a start or an end, or anywhere; often the byte alone, as the draws ask.
+                let at = match (next(3), there.is_empty()) {
+                    (0, false) => there[next(there.len() as u64) as usize].0.saturating_add(next(3) * 0x100),
+                    (1, false) => there[next(there.len() as u64) as usize].2.saturating_sub(next(3)),
+                    _ => base + next(17 << 20),
+                };
+                for step in 0..3 {
+                    let at = at + step * next(0x3000);
+                    let len = if next(2) == 0 { 1 } else { next(300 << 10) };
+                    let wanted = holding(&there, at, len);
+                    let epoch = lookup_epoch();
+                    if crate::metal::kept::buffer(at, at + len.max(1), epoch).is_some() && epoch == lookup_epoch() {
+                        kept += 1;
+                    }
+                    crate::metal::kept::FORCED.set(Some(true));
+                    let new = buffer_holding(at, len);
+                    crate::metal::kept::FORCED.set(Some(false));
+                    let old = buffer_holding(at, len);
+                    crate::metal::kept::FORCED.set(None);
+                    assert_eq!(old, wanted, "as before: {at:#x} + {len:#x}");
+                    assert_eq!(new, wanted, "kept: {at:#x} + {len:#x}");
+                    same += 1;
+                    found += u32::from(wanted.is_some());
+                }
+            }
+        }
+        for (start, resource, _) in there {
+            unregister(resource, start);
+        }
+        assert!(kept > same / 50, "{kept} of {same} from what was kept");
+        assert!(found > same / 10 && found < same, "{found} of {same} in a buffer");
     }
 
     #[test]

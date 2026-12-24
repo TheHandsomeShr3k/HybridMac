@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuses a push that would upload something that does not belong here: every version of every file in the commits that
+# go up is looked at, not only the newest. See tools/sauber.py and docs/asset-policy.md.
+# Switch the hooks on once per copy of the repository:  git config core.hooksPath .githooks
+# Git calls this with the name of the remote and its address, and gives the branches and tags on standard input.
+root=$(git rev-parse --show-toplevel) || exit 1
+exec /usr/bin/python3 -I -B -S "$root/tools/sauber.py" --push "$1"

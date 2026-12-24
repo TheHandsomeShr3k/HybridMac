@@ -25,7 +25,7 @@ use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
-use winmac_formats::bcpack::{self, Tables};
+use winmac_formats::bcpack::Tables;
 
 use super::xasync::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put, text};
@@ -142,6 +142,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    // mac: `WINMAC_FILE_CACHE_LEAN`: its reads leave nothing in macOS's file cache.
+    #[cfg(windows)]
+    winmac_gpu::file_pages::streamed(&file);
     let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, path: name });
     put(out, file)
 }
@@ -242,9 +245,10 @@ extern "system" fn create_queue(
 
 /// The title asks for 32 MiB and stops if this fails.
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
-    tracing::info!(size, "dstorage: staging buffer size");
+    let eff = u64::from(size).max(staging_floor());
+    tracing::info!(size, effective = eff, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size);
+        scheduler.lock().staging = eff;
     }
     S_OK
 }
@@ -346,8 +350,23 @@ struct Scheduler {
 /// Priority weights per class (low, normal, high and real-time), as the
 /// console's: about 10x per level, counted against request sizes.
 const COST: [u64; 3] = [100, 10, 1];
-/// The console's default staging buffer.
+/// The console's default staging buffer (can be raised via `WINMAC_DSTORAGE_STAGING_MB=32..512`).
 const STAGING: u64 = 32 << 20;
+
+fn staging_floor() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let mb = std::env::var("WINMAC_DSTORAGE_STAGING_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&mb| (32..=512).contains(&mb))
+            .unwrap_or(32);
+        if mb > 32 {
+            tracing::info!("WINMAC_DSTORAGE_STAGING_MB={mb}: DirectStorage staging buffer floor raised to {mb} MiB");
+        }
+        mb << 20
+    })
+}
 
 struct Lanes {
     lanes: HashMap<u64, Lane>,
@@ -382,6 +401,51 @@ struct Lanes {
     /// (with [`Lanes::ordered`] these keep their place, else they go
     /// behind the later reads).
     overtaken: [u64; 3],
+    /// Threads currently waiting on `Scheduler::finished` (`close_lane` or
+    /// full-queue `enqueue`), protected by `Scheduler::lanes`.
+    finished_waiters: usize,
+}
+
+/// `WINMAC_DSTORAGE_OPT=1` (off by default): lossless DirectStorage worker
+/// overhead reductions — (1) reuse a bounded per-worker 2 MiB scratch buffer
+/// for ZLIB+BCPack intermediates instead of per-request `vec![0; n]`,
+/// (2) skip `finished.notify_all()` when `finished_waiters == 0`, and
+/// (3) cap default workers at 6 only when `WINMAC_DSTORAGE_WORKERS` is unset
+/// AND `WINMAC_XMEM_RW` is off (when `WINMAC_XMEM_RW=1` shares `xmem::PHYSICAL`
+/// reads across workers, the full core-count worker pool is preserved so
+/// high-speed streaming never starves).
+fn dstorage_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("WINMAC_DSTORAGE_OPT").is_some_and(|v| !v.is_empty() && v != "0");
+        if on {
+            if xmem_rw_on() {
+                tracing::info!(
+                    "WINMAC_DSTORAGE_OPT=1: DirectStorage intermediate scratch reuse and waiter-gated notify enabled (full worker pool kept with WINMAC_XMEM_RW=1)"
+                );
+            } else {
+                tracing::info!(
+                    "WINMAC_DSTORAGE_OPT=1: DirectStorage intermediate scratch reuse, waiter-gated notify, and 6-worker contention cap enabled"
+                );
+            }
+        }
+        on
+    })
+}
+
+/// Whether `WINMAC_XMEM_RW=1` is active (shared `RwLockReadGuard` on
+/// `xmem::PHYSICAL`, removing the exclusive lock contention between workers).
+fn xmem_rw_on() -> bool {
+    std::env::var_os("WINMAC_XMEM_RW").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Default worker count when `WINMAC_DSTORAGE_WORKERS` is not set.
+fn default_workers(cores: usize, opt: bool, xmem_rw: bool) -> usize {
+    if opt && !xmem_rw {
+        cores.clamp(1, 6)
+    } else {
+        cores.max(1)
+    }
 }
 
 /// mac: whether DirectStorage commands keep the sequence numbers of their
@@ -466,7 +530,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
-                    staging: STAGING,
+                    staging: staging_floor(),
                     starved: false,
                     clock: [0; 3],
                     now: 0,
@@ -478,6 +542,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     since: None,
                     ordered: order_on(),
                     overtaken: [0; 3],
+                    finished_waiters: 0,
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -486,17 +551,28 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         // `WINMAC_DSTORAGE_WORKERS`: more reads in flight for storage
-        // with a long wait per read (a network share), else one per core.
+        // with a long wait per read (a network share), else one per core
+        // (capped at 6 only when `WINMAC_DSTORAGE_OPT=1` without `WINMAC_XMEM_RW=1`).
         let workers = std::env::var("WINMAC_DSTORAGE_WORKERS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&n| (1..=256).contains(&n))
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+            .unwrap_or_else(|| {
+                default_workers(
+                    std::thread::available_parallelism().map_or(4, |n| n.get()),
+                    dstorage_opt(),
+                    xmem_rw_on(),
+                )
+            });
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(|| {
+                        #[cfg(windows)]
+                        winmac_gpu::thread_class::enter(winmac_gpu::thread_class::Group::Storage);
+                        work(scheduler)
+                    })
                     .is_ok()
             })
             .count();
@@ -509,11 +585,31 @@ impl Scheduler {
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn wait_finished<'a>(&'a self, mut lanes: MutexGuard<'a, Lanes>) -> MutexGuard<'a, Lanes> {
+        lanes.finished_waiters += 1;
+        let mut lanes = self
+            .finished
+            .wait(lanes)
+            .unwrap_or_else(|e| e.into_inner());
+        lanes.finished_waiters -= 1;
+        lanes
+    }
+
+    fn notify_finished(&self, lanes: &Lanes, gated: bool) -> bool {
+        if !gated || lanes.finished_waiters > 0 {
+            self.finished.notify_all();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     let mut input = Vec::new();
+    let mut intermediate = Vec::new();
     let mut lanes = scheduler.lock();
     loop {
         let Some(job) = lanes.start() else {
@@ -525,16 +621,21 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         let started = std::time::Instant::now();
+        // A read into a mip handle's transient buffer (`WINMAC_MIPS_ON_CARD`):
+        // claim the buffer's hold before executing so private `crate::mips`
+        // `VirtualAlloc` staging buffers can skip `kernel_will_write` (`GUARDS`)
+        // under `WINMAC_DSTORAGE_MIP_NOWATCH=1`, while keeping the buffer alive
+        // until `mips::landed` detiles and queues its GPU upload below.
+        let mip_hold = take_hold(&job.request);
+        let skip_watch = mip_hold.is_some() && dstorage_mip_nowatch_on();
         // `WINMAC_MIPS_ON_CARD`: a mip handle is no memory to
         // write; a request that names one fails.
-        let result = if names_handle(&job.request) { Err(E_INVALIDARG) } else { execute(&job.request, &mut input) };
-        // A read into a mip handle's transient buffer: its bytes are in (or
-        // failed), and the buffer it completes is detiled and its upload
-        // queued here, before the status entry after it is written
-        // (`Lanes::finish`): a view the title writes after the status never
-        // names a level whose upload is not queued. Its hold on the buffer's
-        // memory goes with it.
-        if let Some(into) = take_hold(&job.request) {
+        let result = if names_handle(&job.request) {
+            Err(E_INVALIDARG)
+        } else {
+            execute_with_scratch(&job.request, &mut input, &mut intermediate, skip_watch)
+        };
+        if let Some(into) = mip_hold {
             winmac_gpu::mips::landed(into, result.is_ok());
         }
         // `WINMAC_PAGER_ARENA`: a read into the
@@ -548,7 +649,7 @@ fn work(scheduler: &'static Scheduler) {
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
-        scheduler.finished.notify_all();
+        scheduler.notify_finished(&lanes, dstorage_opt());
     }
 }
 
@@ -574,7 +675,7 @@ impl Lanes {
         if elapsed.as_secs() >= 5 {
             let waiting: usize = self.lanes.values().map(|l| l.reads.len()).sum();
             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
-            tracing::debug!(
+            tracing::info!(
                 requests = *requests,
                 mb_per_s = format_args!("{:.1}", *bytes as f64 / elapsed.as_secs_f64() / 1e6),
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
@@ -589,6 +690,8 @@ impl Lanes {
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 page_destinations = std::mem::take(&mut self.pages),
+                libz_ok = LIBZ_OK_COUNT.swap(0, Ordering::Relaxed),
+                libz_fallback = LIBZ_FALLBACK_COUNT.swap(0, Ordering::Relaxed),
                 waiting,
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
@@ -867,6 +970,15 @@ fn drop_unrun(command: Command) {
 
 /// [`drop_unrun`] for a read.
 fn drop_unrun_read(request: &Request) {
+    if winmac_gpu::pager::on()
+        && request.options & PAGE_DESTINATION == 0
+        && !request.destination.is_null()
+    {
+        winmac_gpu::pager::read_finished(
+            request.destination as usize,
+            request.destination_size as usize,
+        );
+    }
     if let Some(into) = take_hold(request) {
         winmac_gpu::mips::landed(into, false);
     }
@@ -901,13 +1013,10 @@ fn close_lane(id: u64) {
     dropped.extend(std::mem::take(&mut lane.reads).into_values());
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
-        lanes = scheduler
-            .finished
-            .wait(lanes)
-            .unwrap_or_else(|e| e.into_inner());
+        lanes = scheduler.wait_finished(lanes);
     }
     lanes.lanes.remove(&id);
-    scheduler.finished.notify_all();
+    scheduler.notify_finished(&lanes, dstorage_opt());
     drop(lanes);
     for request in &dropped {
         drop_unrun_read(request);
@@ -1099,10 +1208,7 @@ fn queue(this: QueueRef, command: Command) {
             lanes.submit(id);
             scheduler.work.notify_all();
         }
-        lanes = scheduler
-            .finished
-            .wait(lanes)
-            .unwrap_or_else(|e| e.into_inner());
+        lanes = scheduler.wait_finished(lanes);
     }
     let Some(lane) = lanes.lanes.get_mut(&id) else {
         drop(lanes);
@@ -1158,8 +1264,80 @@ extern "system" fn close(this: QueueRef) {
     close_lane(unsafe { &*this }.state.id);
 }
 
+/// Maximum per-worker retained ZLIB+BCPack intermediate scratch buffer size (2 MiB).
+const INTERMEDIATE_KEEP: usize = 2 * 1024 * 1024;
+
+/// Inflates a ZLIB+BCPack intermediate buffer, reusing `scratch` when `reuse` is
+/// enabled and `expected <= INTERMEDIATE_KEEP`.
+fn inflate_intermediate<'a>(
+    source: &[u8],
+    expected: usize,
+    scratch: &'a mut Vec<u8>,
+    reuse: bool,
+) -> Result<Cow<'a, [u8]>, HRESULT> {
+    if reuse && expected <= INTERMEDIATE_KEEP {
+        if scratch.len() < expected {
+            if expected > scratch.capacity() {
+                scratch.reserve_exact(expected - scratch.len());
+            }
+            scratch.resize(expected, 0);
+        }
+        let n = inflate(source, &mut scratch[..expected])?;
+        return Ok(Cow::Borrowed(&scratch[..n]));
+    }
+    let mut packed = vec![0; expected];
+    let n = inflate(source, &mut packed)?;
+    packed.truncate(n);
+    Ok(Cow::Owned(packed))
+}
+
+fn dstorage_mip_nowatch_from(
+    specific: Option<&std::ffi::OsStr>,
+    alias: Option<&std::ffi::OsStr>,
+    umbrella: Option<&std::ffi::OsStr>,
+) -> bool {
+    let is_on = |v: &std::ffi::OsStr| v != "0";
+    if let Some(v) = specific {
+        return is_on(v);
+    }
+    if let Some(v) = alias {
+        return is_on(v);
+    }
+    umbrella.is_some_and(is_on)
+}
+
+/// `WINMAC_DSTORAGE_MIP_NOWATCH=1` / `WINMAC_DSTORAGE_WATCH_OPT=1` (or `WINMAC_PHASE10_MEM_OPT=1`):
+/// skips `winmac_gpu::kernel_will_write` (`GUARDS.write()`) when DirectStorage writes into
+/// private, unwatched `crate::mips` transient `VirtualAlloc` buffers.
+fn dstorage_mip_nowatch_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dstorage_mip_nowatch_from(
+            std::env::var_os("WINMAC_DSTORAGE_MIP_NOWATCH").as_deref(),
+            std::env::var_os("WINMAC_DSTORAGE_WATCH_OPT").as_deref(),
+            std::env::var_os("WINMAC_PHASE10_MEM_OPT").as_deref(),
+        );
+        if on {
+            tracing::info!(
+                "WINMAC_DSTORAGE_MIP_NOWATCH=1: DirectStorage skips page-watch GUARDS on private mips transient buffers"
+            );
+        }
+        on
+    })
+}
+
 /// Reads, inflates and/or unpacks, and writes one request.
+#[cfg(test)]
 fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
+    execute_with_scratch(request, input, &mut Vec::new(), false)
+}
+
+fn execute_with_scratch(
+    request: &Request,
+    input: &mut Vec<u8>,
+    intermediate: &mut Vec<u8>,
+    skip_watch: bool,
+) -> Result<(), HRESULT> {
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| {
         tracing::warn!(
@@ -1188,7 +1366,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
             return Err(fail(E_INVALIDARG, "source larger than destination"));
         }
         let size = request.source_size as usize;
-        return into_destination(request, size, |out| read_into(request, out).map(|()| size))
+        return into_destination(request, size, skip_watch, |out| read_into(request, out).map(|()| size))
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 {
@@ -1199,15 +1377,13 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
     let source = read_source(request, input).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
-        packed.truncate(n);
-        Cow::Owned(packed)
+        inflate_intermediate(&source, request.intermediate_size as usize, intermediate, dstorage_opt())
+            .map_err(|hr| fail(hr, "zlib"))?
     } else {
         source
     };
-    into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
+    into_destination(request, size, skip_watch, |out| match tables {
+        Some(tables) => crate::kerne::bcpack_decode(bc, &source, out, tables)
             .map(|()| out.len())
             .map_err(|e| fail(INVALID_DATA, &e.to_string())),
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
@@ -1221,14 +1397,95 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibzMode {
+    Off,
+    On,
+    Check,
+}
+
+fn libz_mode_from(val: Option<&std::ffi::OsStr>) -> LibzMode {
+    match val.and_then(|v| v.to_str()).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1") => LibzMode::On,
+        Some("check") => LibzMode::Check,
+        _ => LibzMode::Off,
+    }
+}
+
+fn libz_mode() -> LibzMode {
+    static MODE: OnceLock<LibzMode> = OnceLock::new();
+    *MODE.get_or_init(|| libz_mode_from(std::env::var_os("WINMAC_DSTORAGE_LIBZ").as_deref()))
+}
+
+static LIBZ_CHECK_FAILS: AtomicU64 = AtomicU64::new(0);
+static LIBZ_OK_COUNT: AtomicU64 = AtomicU64::new(0);
+static LIBZ_FALLBACK_COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn inflate_miniz(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    miniz_oxide::inflate::decompress_slice_iter_to_slice(out, std::iter::once(source), true, false).map_err(|status| {
+        tracing::debug!(?status, "dstorage: zlib stream");
+        INVALID_DATA
+    })
+}
+
+fn inflate_with(
+    source: &[u8],
+    out: &mut [u8],
+    mode: LibzMode,
+    try_libz: impl FnOnce(&[u8], &mut [u8]) -> Option<usize>,
+) -> Result<usize, HRESULT> {
+    match mode {
+        LibzMode::Off => inflate_miniz(source, out),
+        LibzMode::On => {
+            if let Some(n) = try_libz(source, out) {
+                LIBZ_OK_COUNT.fetch_add(1, Ordering::Relaxed);
+                return Ok(n);
+            }
+            LIBZ_FALLBACK_COUNT.fetch_add(1, Ordering::Relaxed);
+            inflate_miniz(source, out)
+        }
+        LibzMode::Check => {
+            let r_miniz = inflate_miniz(source, out);
+            let mut libz_buf = vec![0u8; out.len()];
+            let r_libz = try_libz(source, &mut libz_buf);
+            match (r_miniz, r_libz) {
+                (Ok(n), Some(m)) if n == m && out[..n] == libz_buf[..m] => {}
+                (Ok(n), Some(m)) => {
+                    let fails = LIBZ_CHECK_FAILS.fetch_add(1, Ordering::Relaxed) + 1;
+                    tracing::warn!(miniz_len = n, libz_len = m, fails, "dstorage: WINMAC_DSTORAGE_LIBZ=check mismatch");
+                }
+                (Ok(n), None) => {
+                    let fails = LIBZ_CHECK_FAILS.fetch_add(1, Ordering::Relaxed) + 1;
+                    tracing::warn!(miniz_len = n, fails, "dstorage: WINMAC_DSTORAGE_LIBZ=check libz returned None");
+                }
+                (Err(_), Some(m)) => {
+                    let fails = LIBZ_CHECK_FAILS.fetch_add(1, Ordering::Relaxed) + 1;
+                    tracing::warn!(libz_len = m, fails, "dstorage: WINMAC_DSTORAGE_LIBZ=check libz succeeded where miniz failed");
+                }
+                (Err(_), None) => {}
+            }
+            r_miniz
+        }
+    }
+}
+
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
+///
+/// Strictly runs behind `kernel_will_write` / `keep_writable_for_wrap` in callers.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     let started = std::time::Instant::now();
-    let result = miniz_oxide::inflate::decompress_slice_iter_to_slice(out, std::iter::once(source), true, false).map_err(|status| {
-        tracing::debug!(?status, "dstorage: zlib stream");
-        INVALID_DATA
+    let result = inflate_with(source, out, libz_mode(), |src, dst| {
+        #[cfg(windows)]
+        {
+            winmac_gpu::metal_inflate(src, dst)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (src, dst);
+            None
+        }
     });
     INFLATING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     result
@@ -1348,11 +1605,12 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 fn into_destination(
     request: &Request,
     len: usize,
+    skip_watch: bool,
     fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     let started = std::time::Instant::now();
     let filling = std::cell::Cell::new(std::time::Duration::ZERO);
-    let result = into_destination_inner(request, len, |out| {
+    let result = into_destination_inner(request, len, skip_watch, |out| {
         let t = std::time::Instant::now();
         let r = fill(out);
         filling.set(filling.get() + t.elapsed());
@@ -1365,12 +1623,15 @@ fn into_destination(
 fn into_destination_inner(
     request: &Request,
     len: usize,
+    skip_watch: bool,
     fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
-        // Raw reads land through the kernel, which does not fault into the
-        // GPU side's guard on title buffers; open them first.
-        let _writing = winmac_gpu::kernel_will_write(request.destination as usize, len);
+        // Raw reads into title memory land through the kernel, which does not
+        // fault into the GPU side's guard on title buffers; open them first.
+        // Private `crate::mips` transient `VirtualAlloc` buffers (`skip_watch`)
+        // are never registered with `watch` and skip `GUARDS` completely.
+        let _writing = (!skip_watch).then(|| winmac_gpu::kernel_will_write(request.destination as usize, len));
         // SAFETY: the title's destination holds `destination_size` bytes, at
         // least `len`, and nothing else writes it until completion.
         let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
@@ -1479,6 +1740,9 @@ pub(crate) fn module() -> HleModule {
         exports: vec![hle_export!(DStorageGetFactory)],
     }
 }
+
+#[cfg(test)]
+mod native_writes;
 
 #[cfg(test)]
 mod tests {
@@ -1816,6 +2080,7 @@ mod tests {
             since: None,
             ordered: false,
             overtaken: [0; 3],
+            finished_waiters: 0,
         }
     }
 
@@ -2046,7 +2311,7 @@ mod tests {
             }
             t.extend([0; 256 + 64 + 256]);
             t.extend((0..64u8).map(|v| (v & 7) | (v >> 3) << 4));
-            t.resize(bcpack::TABLES_SIZE, 0);
+            t.resize(winmac_formats::bcpack::TABLES_SIZE, 0);
             let dir = tempfile::tempdir().unwrap().keep();
             std::fs::write(dir.join("tables.bin"), t).unwrap();
             use_bcpack_tables(dir);
@@ -2527,5 +2792,183 @@ mod tests {
         enqueue_request(q, &request(MEMORY_SOURCE, ptr.cast(), 64, std::ptr::null(), 0, 64));
         assert_mip_read_dropped(handle, ptr, "enqueueing onto a closed queue");
         release(q.cast_mut());
+    }
+
+    #[test]
+    fn intermediate_scratch_reuses_allocation_and_caps_retained_capacity() {
+        let mut scratch = Vec::new();
+
+        // 1. Small payload (1 KiB) populates scratch.
+        let p1: Vec<u8> = (0..1024).map(|i| (i * 31) as u8).collect();
+        let z1 = miniz_oxide::deflate::compress_to_vec_zlib(&p1, 6);
+        let out1 = inflate_intermediate(&z1, p1.len(), &mut scratch, true).unwrap();
+        assert!(matches!(out1, Cow::Borrowed(_)));
+        assert_eq!(&*out1, p1.as_slice());
+
+        // 2. Larger payload (64 KiB) grows scratch up to 64 KiB.
+        let p2: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 17) ^ (i >> 3)) as u8).collect();
+        let z2 = miniz_oxide::deflate::compress_to_vec_zlib(&p2, 6);
+        let out2 = inflate_intermediate(&z2, p2.len(), &mut scratch, true).unwrap();
+        assert!(matches!(out2, Cow::Borrowed(_)));
+        assert_eq!(&*out2, p2.as_slice());
+        drop(out2);
+        let cap_after_64k = scratch.capacity();
+        let ptr_after_64k = scratch.as_ptr();
+
+        // 3. Subsequent smaller payload (16 KiB) reuses the exact same allocation with zero realloc.
+        let p3: Vec<u8> = (0usize..(16 * 1024)).map(|i| (i.wrapping_mul(53) ^ 0xa5) as u8).collect();
+        let z3 = miniz_oxide::deflate::compress_to_vec_zlib(&p3, 6);
+        let out3 = inflate_intermediate(&z3, p3.len(), &mut scratch, true).unwrap();
+        assert!(matches!(out3, Cow::Borrowed(_)));
+        assert_eq!(&*out3, p3.as_slice());
+        drop(out3);
+        assert_eq!(scratch.as_ptr(), ptr_after_64k);
+        assert_eq!(scratch.capacity(), cap_after_64k);
+
+        // 4. Oversized payload (> INTERMEDIATE_KEEP) uses a transient owned allocation without bloating scratch.
+        let big = vec![0x5cu8; INTERMEDIATE_KEEP + 64 * 1024];
+        let zbig = miniz_oxide::deflate::compress_to_vec_zlib(&big, 1);
+        let out_big = inflate_intermediate(&zbig, big.len(), &mut scratch, true).unwrap();
+        assert!(matches!(out_big, Cow::Owned(_)));
+        assert_eq!(out_big.len(), big.len());
+        assert_eq!(out_big[0], 0x5c);
+        assert_eq!(out_big[big.len() - 1], 0x5c);
+        assert_eq!(scratch.capacity(), cap_after_64k);
+    }
+
+    #[test]
+    fn notify_finished_skips_wakeup_without_waiters_and_wakes_blocked_waiter() {
+        let sched = std::sync::Arc::new(Scheduler {
+            lanes: Mutex::new(Lanes {
+                lanes: HashMap::new(),
+                next_id: 0,
+                next_seq: 0,
+                staged: 0,
+                staging: STAGING,
+                starved: false,
+                clock: [0; 3],
+                now: 0,
+                lane_now: [0; 3],
+                done: Default::default(),
+                refused: 0,
+                bcpack: Default::default(),
+                pages: 0,
+                since: None,
+                ordered: false,
+                overtaken: [0; 3],
+                finished_waiters: 0,
+            }),
+            work: Condvar::new(),
+            finished: Condvar::new(),
+        });
+
+        // With no waiters, gated notify skips the condvar broadcast; ungated always notifies.
+        {
+            let lanes = sched.lock();
+            assert!(!sched.notify_finished(&lanes, true));
+            assert!(sched.notify_finished(&lanes, false));
+        }
+
+        // Spawn a thread that blocks in wait_finished until `starved` flips true.
+        let s2 = sched.clone();
+        let handle = std::thread::spawn(move || {
+            let mut lanes = s2.lock();
+            while !lanes.starved {
+                lanes = s2.wait_finished(lanes);
+            }
+        });
+
+        // Wait until the spawned thread enters wait_finished and increments finished_waiters.
+        loop {
+            let mut lanes = sched.lock();
+            if lanes.finished_waiters == 1 {
+                lanes.starved = true;
+                assert!(sched.notify_finished(&lanes, true));
+                break;
+            }
+            drop(lanes);
+            std::thread::yield_now();
+        }
+        handle.join().unwrap();
+        assert_eq!(sched.lock().finished_waiters, 0);
+    }
+
+    #[test]
+    fn default_workers_caps_only_when_opt_enabled_without_xmem_rw() {
+        assert_eq!(default_workers(14, false, false), 14);
+        assert_eq!(default_workers(14, false, true), 14);
+        assert_eq!(default_workers(14, true, false), 6);
+        assert_eq!(default_workers(14, true, true), 14);
+        assert_eq!(default_workers(16, true, true), 16);
+        assert_eq!(default_workers(4, true, false), 4);
+        assert_eq!(default_workers(0, true, false), 1);
+        assert_eq!(default_workers(0, true, true), 1);
+    }
+
+    #[test]
+    fn dstorage_mip_nowatch_switch_defaults_off_and_honors_bisect_overrides() {
+        use std::ffi::OsStr;
+        assert!(!dstorage_mip_nowatch_from(None, None, None));
+        assert!(dstorage_mip_nowatch_from(Some(OsStr::new("1")), None, None));
+        assert!(dstorage_mip_nowatch_from(None, Some(OsStr::new("1")), None));
+        assert!(dstorage_mip_nowatch_from(None, None, Some(OsStr::new("1"))));
+        assert!(!dstorage_mip_nowatch_from(Some(OsStr::new("0")), Some(OsStr::new("1")), Some(OsStr::new("1"))));
+        assert!(!dstorage_mip_nowatch_from(None, Some(OsStr::new("0")), Some(OsStr::new("1"))));
+    }
+
+    #[test]
+    fn dstorage_libz_modes_and_fallback() {
+        use std::ffi::OsStr;
+        assert_eq!(libz_mode_from(None), LibzMode::Off);
+        assert_eq!(libz_mode_from(Some(OsStr::new("0"))), LibzMode::Off);
+        assert_eq!(libz_mode_from(Some(OsStr::new("1"))), LibzMode::On);
+        assert_eq!(libz_mode_from(Some(OsStr::new("check"))), LibzMode::Check);
+        assert_eq!(libz_mode_from(Some(OsStr::new("CHECK"))), LibzMode::Check);
+
+        let plain = b"hello DirectStorage libz path!".repeat(8);
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6);
+
+        // Off never calls libz.
+        let mut out = vec![0u8; plain.len()];
+        let n = inflate_with(&packed, &mut out, LibzMode::Off, |_, _| panic!("must not call libz")).unwrap();
+        assert_eq!(&out[..n], &plain[..]);
+
+        // On uses libz when it returns Some.
+        let mut out = vec![0u8; plain.len()];
+        let n = inflate_with(&packed, &mut out, LibzMode::On, |src, dst| {
+            let k = inflate_miniz(src, dst).ok()?;
+            Some(k)
+        })
+        .unwrap();
+        assert_eq!(&out[..n], &plain[..]);
+
+        // On seamlessly falls back to miniz_oxide when libz returns None.
+        let mut out = vec![0u8; plain.len()];
+        let n = inflate_with(&packed, &mut out, LibzMode::On, |_, _| None).unwrap();
+        assert_eq!(&out[..n], &plain[..]);
+
+        // Check matches cleanly without incrementing LIBZ_CHECK_FAILS.
+        let before = LIBZ_CHECK_FAILS.load(Ordering::Relaxed);
+        let mut out = vec![0u8; plain.len()];
+        let n = inflate_with(&packed, &mut out, LibzMode::Check, |src, dst| inflate_miniz(src, dst).ok()).unwrap();
+        assert_eq!(&out[..n], &plain[..]);
+        assert_eq!(LIBZ_CHECK_FAILS.load(Ordering::Relaxed), before);
+
+        // Check detects byte mismatch and increments LIBZ_CHECK_FAILS while returning miniz output.
+        let mut out = vec![0u8; plain.len()];
+        let n = inflate_with(&packed, &mut out, LibzMode::Check, |src, dst| {
+            let k = inflate_miniz(src, dst).ok()?;
+            dst[0] ^= 0xFF;
+            Some(k)
+        })
+        .unwrap();
+        assert_eq!(&out[..n], &plain[..]);
+        assert_eq!(LIBZ_CHECK_FAILS.load(Ordering::Relaxed), before + 1);
+
+        // Check treats both failing as matching (no extra failure).
+        let before2 = LIBZ_CHECK_FAILS.load(Ordering::Relaxed);
+        let mut out = vec![0u8; 16];
+        assert!(inflate_with(b"not-zlib", &mut out, LibzMode::Check, |_, _| None).is_err());
+        assert_eq!(LIBZ_CHECK_FAILS.load(Ordering::Relaxed), before2);
     }
 }

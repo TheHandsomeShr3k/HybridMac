@@ -43,23 +43,132 @@ const CONSTANT_ADDRESS_BITS: u32 = 47;
 /// Bits of a placed view's address in its record: placed memory is title
 /// memory, which lies below 1 TiB. The 22 bits above them number its shape.
 const PLACED_ADDRESS_BITS: u32 = 40;
-const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
+pub(super) const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
 
 /// A view of placed memory without its address: whether it is unordered
 /// access, the resource description, and the view's words but the two that
 /// hold the address (10 and 11).
 type Shape = (bool, [u32; 14], [u32; 14]);
 
+#[derive(Default)]
+struct ShapeHasher(u64);
+
+impl std::hash::Hasher for ShapeHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^ (h >> 31)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            h = h.rotate_left(11).wrapping_add(v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            h = h.rotate_left(11).wrapping_add(tail).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = self.0.rotate_left(11).wrapping_add(u64::from(i)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = self.0.rotate_left(11).wrapping_add(u64::from(i)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+fn fast_shape_table() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_FAST_SHAPE_TABLE"))
+}
+
+enum ShapeIndex {
+    Tree(std::collections::BTreeMap<Shape, u32>),
+    Fast(std::collections::HashMap<Shape, u32, std::hash::BuildHasherDefault<ShapeHasher>>),
+}
+
+impl ShapeIndex {
+    #[inline]
+    fn get(&self, shape: &Shape) -> Option<&u32> {
+        match self {
+            ShapeIndex::Tree(m) => m.get(shape),
+            ShapeIndex::Fast(m) => m.get(shape),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, shape: Shape, at: u32) {
+        match self {
+            ShapeIndex::Tree(m) => {
+                m.insert(shape, at);
+            }
+            ShapeIndex::Fast(m) => {
+                m.insert(shape, at);
+            }
+        }
+    }
+}
+
 /// The shapes of placed views named whole, and where each is. A lock of its
 /// own: nearly every placed view has a shape seen before, so it is taken
 /// shared, apart from the table's.
 struct Shapes {
     list: Vec<Shape>,
-    index: std::collections::BTreeMap<Shape, u32>,
+    index: ShapeIndex,
 }
 
-static SHAPE_TABLE: std::sync::RwLock<Shapes> =
-    std::sync::RwLock::new(Shapes { list: Vec::new(), index: std::collections::BTreeMap::new() });
+fn shape_table() -> &'static std::sync::RwLock<Shapes> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<Shapes>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let index = if fast_shape_table() {
+            ShapeIndex::Fast(std::collections::HashMap::with_capacity_and_hasher(
+                32768,
+                std::hash::BuildHasherDefault::default(),
+            ))
+        } else {
+            ShapeIndex::Tree(std::collections::BTreeMap::new())
+        };
+        std::sync::RwLock::new(Shapes { list: Vec::new(), index })
+    })
+}
+
+/// Lock-free bitset marking placed shapes whose `resource[0] == 1` (buffer views).
+/// Covers the full `SHAPES` (`4,194,304` = `65,536 * 64`) range in `512 KiB`.
+static BUFFER_SHAPES: [std::sync::atomic::AtomicU64; 65536] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 65536];
+
+fn buf_shape_skip_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_BUF_SHAPE_SKIP").ok().as_deref() != Some("0"))
+}
+
+#[inline]
+pub(super) fn is_placed_buffer(i: u32, generation: u32) -> bool {
+    if !buf_shape_skip_enabled() || kind(generation) != PLACED {
+        return false;
+    }
+    let shape = (payload(i, generation) >> PLACED_ADDRESS_BITS) as usize;
+    let word = shape >> 6;
+    word < BUFFER_SHAPES.len()
+        && (BUFFER_SHAPES[word].load(std::sync::atomic::Ordering::Relaxed) & (1u64 << (shape & 63))) != 0
+}
 
 /// The kind a record's `generation` word says (0: a table entry).
 pub(super) fn kind(generation: u32) -> u32 {
@@ -103,6 +212,21 @@ fn constant_of(i: u32, generation: u32) -> View {
     View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
 }
 
+/// The address and size of the constant buffer view a record of kind [`CONSTANT`] names ([`constant_of`]).
+#[inline]
+pub(super) fn constant_parts(i: u32, generation: u32) -> (u64, u32) {
+    let payload = payload(i, generation);
+    let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
+    (payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 })
+}
+
+/// The shape number and address of the view a record of kind [`PLACED`] names ([`view_of`]).
+#[inline]
+pub(super) fn placed_parts(i: u32, generation: u32) -> (usize, u64) {
+    let payload = payload(i, generation);
+    ((payload >> PLACED_ADDRESS_BITS) as usize, payload & ((1 << PLACED_ADDRESS_BITS) - 1))
+}
+
 /// `WINMAC_VIEW_SHAPE_PADDING=0` leaves the padding words of a shape as the title had them
 /// (as until 10 December 2026: see [`shape_of`]).
 fn padding_cleared() -> bool {
@@ -143,10 +267,53 @@ fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, 
 /// The number of `shape`, a new one if it is not there yet; `None` when the
 /// shapes are full (the view is then a table entry).
 fn shape_number(shape: Shape) -> Option<u32> {
-    if let Some(&at) = SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).index.get(&shape) {
+    #[cfg(windows)]
+    let _timed = super::metal::ShapeTimed::start();
+    if let Some(hints) = hints::table() {
+        let key = hints::key(&shape);
+        let place = hints::place(&key);
+        if let Some(at) = hints.find(&key, place) {
+            return Some(at);
+        }
+        let at = numbered(shape)?;
+        hints.note(at, key, place);
         return Some(at);
     }
-    let mut shapes = SHAPE_TABLE.write().unwrap_or_else(|e| e.into_inner());
+    thread_local! {
+        static SHAPE_TLS: std::cell::RefCell<([Option<(Shape, u32)>; 8], usize)> =
+            const { std::cell::RefCell::new(([None; 8], 0)) };
+    }
+    let fast = fast_shape_table();
+    if fast
+        && let Some(at) = SHAPE_TLS.with(|tls| {
+            let cache = tls.borrow();
+            cache.0.iter().find_map(|entry| {
+                let (cached, at) = entry.as_ref()?;
+                (*cached == shape).then_some(*at)
+            })
+        })
+    {
+        return Some(at);
+    }
+    let at = numbered(shape)?;
+    if fast {
+        SHAPE_TLS.with(|tls| {
+            let mut cache = tls.borrow_mut();
+            let slot = cache.1 & 7;
+            cache.0[slot] = Some((shape, at));
+            cache.1 = slot.wrapping_add(1);
+        });
+    }
+    Some(at)
+}
+
+/// [`shape_number`] from the table itself. A shape keeps its number for good: the table only grows.
+fn numbered(shape: Shape) -> Option<u32> {
+    let table = shape_table();
+    if let Some(&at) = table.read().unwrap_or_else(|e| e.into_inner()).index.get(&shape) {
+        return Some(at);
+    }
+    let mut shapes = table.write().unwrap_or_else(|e| e.into_inner());
     if let Some(&at) = shapes.index.get(&shape) {
         return Some(at);
     }
@@ -158,10 +325,133 @@ fn shape_number(shape: Shape) -> Option<u32> {
     if crate::heapprof::on() && at >= 1024 && at.is_power_of_two() {
         tracing::info!("heap profile: placed shape {at}: unordered {}, resource {:x?}, view {:x?}", shape.0, shape.1, shape.2);
     }
+    if shape.1[0] == 1 {
+        let word = (at as usize) >> 6;
+        if word < BUFFER_SHAPES.len() {
+            BUFFER_SHAPES[word].fetch_or(1u64 << (at & 63), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     shapes.list.push(shape);
     shapes.index.insert(shape, at);
     Some(at)
 }
+
+/// `WINMAC_SHAPE_HINTS=1` (off unless set): a shape's number from a table of hints, in place of the thread's last eight
+/// shapes (each compared whole) and then the shapes' lock and map.
+///
+/// A hint is a number that may be the shape's; it counts only when the whole shape kept by that number is the one asked
+/// for. Any other case (no hint, another shape's) asks the table as before and leaves its answer as the hint. So the
+/// numbers are the table's, in every case.
+mod hints {
+    use super::{SHAPES, Shape};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A shape, two of its words in each of these.
+    pub(super) type Key = [u64; 15];
+
+    /// The title has 15,000 to 35,000 shapes (logs of 18 December 2026); few of them share a place.
+    const PLACES: usize = 1 << 18;
+    const PAGE: usize = 256;
+
+    pub(super) struct Hints {
+        /// By [`place`]: a shape's number plus one; 0: none yet.
+        numbers: Box<[AtomicU32]>,
+        /// The shapes hinted at by number, [`PAGE`] together, each written once.
+        shapes: Box<[OnceLock<Box<[OnceLock<Key>]>>]>,
+    }
+
+    /// The table, with the switch on.
+    #[inline]
+    pub(super) fn table() -> Option<&'static Hints> {
+        #[cfg(any(test, feature = "slotprobe"))]
+        if let Some(on) = FORCED.get() {
+            static FORCED_ON: OnceLock<Hints> = OnceLock::new();
+            return on.then(|| FORCED_ON.get_or_init(Hints::new));
+        }
+        static TABLE: OnceLock<Option<Hints>> = OnceLock::new();
+        TABLE
+            .get_or_init(|| {
+                let on = crate::switch::on("WINMAC_SHAPE_HINTS");
+                if on {
+                    // (Said as from the heaps' module: the title's log settings show that one's lines.)
+                    tracing::info!(
+                        target: "winmac_gpu::descriptor::metal",
+                        "WINMAC_SHAPE_HINTS=1: the shapes of placed views are found through a table of hints"
+                    );
+                }
+                on.then(Hints::new)
+            })
+            .as_ref()
+    }
+
+    #[cfg(any(test, feature = "slotprobe"))]
+    thread_local! {
+        pub(crate) static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[inline]
+    pub(super) fn key(&(unordered, resource, rest): &Shape) -> Key {
+        let two = |words: &[u32; 14], k: usize| u64::from(words[2 * k]) | u64::from(words[2 * k + 1]) << 32;
+        std::array::from_fn(|k| match k {
+            0..7 => two(&resource, k),
+            7..14 => two(&rest, k - 7),
+            _ => u64::from(unordered),
+        })
+    }
+
+    /// Odd numbers without a pattern (splitmix64 of 1 to 15).
+    const FACTORS: Key = {
+        let mut all = [0u64; 15];
+        let mut k = 0;
+        while k < 15 {
+            let mut z = (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            all[k] = z ^ (z >> 31) | 1;
+            k += 1;
+        }
+        all
+    };
+
+    /// Where a shape's hint stands: products that need not wait for one another, and their sum's highest bits.
+    #[inline]
+    pub(super) fn place(key: &Key) -> usize {
+        let sum = key.iter().zip(&FACTORS).fold(0u64, |sum, (k, f)| sum.wrapping_add(k.wrapping_mul(*f)));
+        (sum >> (64 - PLACES.trailing_zeros())) as usize
+    }
+
+    impl Hints {
+        fn new() -> Hints {
+            Hints {
+                numbers: std::iter::repeat_with(|| AtomicU32::new(0)).take(PLACES).collect(),
+                shapes: std::iter::repeat_with(OnceLock::new).take(SHAPES / PAGE).collect(),
+            }
+        }
+
+        #[inline]
+        pub(super) fn find(&self, key: &Key, place: usize) -> Option<u32> {
+            let at = self.numbers[place].load(Ordering::Acquire).checked_sub(1)?;
+            let kept = self.shapes.get(at as usize / PAGE)?.get()?.get(at as usize % PAGE)?.get()?;
+            let other = key.iter().zip(kept).fold(0, |other, (a, b)| other | (a ^ b));
+            (other == 0).then_some(at)
+        }
+
+        /// Shape `key`, whose number the table of shapes says is `at`, is hinted at `place` from here.
+        #[cold]
+        #[inline(never)]
+        pub(super) fn note(&self, at: u32, key: Key, place: usize) {
+            let Some(page) = self.shapes.get(at as usize / PAGE) else { return };
+            // (No array on the stack: the title's threads come here.)
+            let page = page.get_or_init(|| std::iter::repeat_with(OnceLock::new).take(PAGE).collect());
+            page[at as usize % PAGE].get_or_init(|| key);
+            self.numbers[place].store(at + 1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "slotprobe"))]
+pub(super) use hints::FORCED as FORCED_HINTS;
 
 /// The record words that name `view` whole, if `placed` (`=all`) allows its
 /// kind and it fits; `None`: the view is a table entry, as without the
@@ -195,7 +485,7 @@ pub(super) fn view_of(i: u32, generation: u32) -> Option<View> {
             let payload = payload(i, generation);
             let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
             let address = if kind == MIP { crate::mips::from_record(address) } else { address };
-            let shapes = SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner());
+            let shapes = shape_table().read().unwrap_or_else(|e| e.into_inner());
             let &(unordered, resource, rest) = shapes.list.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
             let mut desc = [0u32; 16];
             desc[..10].copy_from_slice(&rest[..10]);
@@ -215,7 +505,7 @@ pub(super) fn current(i: u32, generation: u32) -> bool {
         CONSTANT => true,
         PLACED | MIP => {
             let shape = (payload(i, generation) >> PLACED_ADDRESS_BITS) as usize;
-            shape < SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).list.len()
+            shape < shape_table().read().unwrap_or_else(|e| e.into_inner()).list.len()
         }
         _ => false,
     }
@@ -224,7 +514,7 @@ pub(super) fn current(i: u32, generation: u32) -> bool {
 /// The shapes of placed views kept (for the views line).
 #[cfg(windows)]
 pub(super) fn shapes() -> usize {
-    SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).list.len()
+    shape_table().read().unwrap_or_else(|e| e.into_inner()).list.len()
 }
 
 #[cfg(test)]
@@ -321,6 +611,75 @@ mod tests {
         assert_eq!(kind(GENERATIONS), 0);
         assert!(!current(5, 1));
         assert_eq!(view_of(5, 1), None);
+    }
+
+    /// With `WINMAC_SHAPE_HINTS` every shape has the number the table gives it: shapes seen before and new ones, first
+    /// asked for on either way, by several threads at once, and thousands of them sharing a place among the hints.
+    #[test]
+    fn hinted_shapes_have_the_tables_numbers() {
+        let shape = |n: u32| -> Shape {
+            let mut resource = [1u32, 0, 0, 0, 0x5ee4_0000, 0, 1, 1 | 1 << 16, 0, 1, 0, 1, 0, 0];
+            let mut rest = [0u32; 14];
+            (rest[1], rest[6], rest[7]) = (1, n % 1000, 16);
+            (rest[4], resource[4]) = (n / 1000 % 100, 0x5ee4_0000 + n / 100_000);
+            (n.is_multiple_of(7), resource, rest)
+        };
+        let ask = |on: bool, n: u32| {
+            FORCED_HINTS.set(Some(on));
+            let at = shape_number(shape(n)).expect("room");
+            FORCED_HINTS.set(None);
+            at
+        };
+        const COUNT: u32 = 70_000;
+        std::thread::scope(|s| {
+            for t in 0..4u32 {
+                let ask = &ask;
+                s.spawn(move || {
+                    for k in 0..COUNT / 2 {
+                        let n = (k * 2 + t % 2).wrapping_mul(48_271) % COUNT;
+                        assert_eq!(ask(t >= 2, n), ask(t < 2, n), "shape {n}");
+                    }
+                });
+            }
+        });
+        let places: std::collections::HashSet<usize> = (0..COUNT).map(|n| hints::place(&hints::key(&shape(n)))).collect();
+        assert!((COUNT / 2..COUNT - 2000).contains(&(places.len() as u32)), "{} places", places.len());
+        let mut numbers = std::collections::HashSet::new();
+        for n in 0..COUNT {
+            let at = ask(true, n);
+            assert_eq!(at, ask(false, n), "shape {n}");
+            assert!(numbers.insert(at), "a number of its own");
+            let shapes = shape_table().read().unwrap();
+            assert_eq!(shapes.list[at as usize], shape(n));
+        }
+    }
+
+    /// Every word of a shape is in its key, and nearly all shapes have a place of their own among the hints.
+    #[test]
+    fn hint_keys_hold_every_word() {
+        let plain: Shape = (false, std::array::from_fn(|k| k as u32), std::array::from_fn(|k| 100 + k as u32));
+        let key = hints::key(&plain);
+        for k in 0..29 {
+            for bit in [0, 1, 13, 31] {
+                let mut other = plain;
+                match k {
+                    0..14 => other.1[k] ^= 1 << bit,
+                    14..28 => other.2[k - 14] ^= 1 << bit,
+                    _ => other.0 = true,
+                }
+                assert_ne!(hints::key(&other), key, "word {k} bit {bit}");
+            }
+        }
+        // Views that count up in one field, as a title's do: first element, count, stride, width.
+        for word in [4usize, 6, 7, 18] {
+            let mut places = std::collections::HashSet::new();
+            for n in 0..4096u32 {
+                let mut other = plain;
+                if word < 14 { other.2[word] = n } else { other.1[word - 14] = n << 8 }
+                places.insert(hints::place(&hints::key(&other)));
+            }
+            assert!(places.len() > 3700, "word {word}: {} places of 4096 shapes", places.len());
+        }
     }
 
     /// The padding words of the two descriptions are no part of a shape: views alike but for what

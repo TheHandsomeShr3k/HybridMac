@@ -1,7 +1,11 @@
 # Reproduce the native Metal numbers
 
+> From the original WinMac, and about it. Its numbers were measured with the replacement shaders in its `shaders/replace/`,
+> which this fork leaves out ([asset-policy.md](asset-policy.md)), and with its own `setup.sh`. They are not numbers of
+> WinMac Hybrid.
+
 This is the exact setup behind the published fps numbers, so that someone with the same Mac gets the same result. You need
-your own copy of the title; the replacement shaders are in `shaders/replace/` (see [asset-policy.md](asset-policy.md)).
+your own copy of the title.
 
 ## The machine the numbers come from
 

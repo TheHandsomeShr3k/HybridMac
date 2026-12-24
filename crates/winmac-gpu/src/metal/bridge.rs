@@ -19,7 +19,13 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 28;
+// Local B.3d wire prototype. Incompatible with stock 35 and upstream 38.
+pub(crate) const ABI: u64 = 3501;
+/// `GraphicsArgs::kind` flag: the bridge's wire coverage fragment program in place of the title's
+/// (`WINMAC_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const WIRE_OVERLAY: u64 = 1 << 34;
+
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +56,89 @@ pub(crate) enum Call {
     Placed = 21,
     Structure = 22,
     PollMouse = 23,
+    DualSense = 24,
+    ArchiveFlush = 25,
+    Inflate = 26,
 }
+
+/// `inflate_entry`'s (ABI 34, index 26, Weg A Schritt 4a): zlib inflate via macOS system libz.
+/// `ok` is `1` only on `Z_STREAM_END`, with `out_len` set to `zs.total_out`.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct InflateArgs {
+    pub(crate) src: u64,
+    pub(crate) src_len: u64,
+    pub(crate) dst: u64,
+    pub(crate) dst_len: u64,
+    pub(crate) out_len: u64,
+    pub(crate) ok: u64,
+}
+
+const _: () = assert!(size_of::<InflateArgs>() == 48);
+
+/// `archive_flush_entry`'s (ABI 31, index 25, #78): the exit flush of the bridge's MTLBinaryArchive writer.
+/// `timeout_ms` (in) bounds the wait for its add queue (0: 10 s); `ok` 1 when nothing was left to write or the
+/// sidecar (rebuild: base) write succeeded, `dirty` the PSOs pending a write at entry, `pending` adds still queued.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct ArchiveFlushArgs {
+    pub(crate) timeout_ms: u64,
+    pub(crate) ok: u64,
+    pub(crate) dirty: u64,
+    pub(crate) pending: u64,
+}
+
+const _: () = assert!(size_of::<ArchiveFlushArgs>() == 32);
+
+/// Drain the same serial writer as the regular process exit. Wait until the
+/// caller can verify that the pending count reached zero.
+pub(crate) fn finish_archive() -> Option<(u64, u64, u64)> {
+    let bridge = SHARED.get()?;
+    let mut args = ArchiveFlushArgs { timeout_ms: 30_000, ..Default::default() };
+    // SAFETY: ABI 31+ ArchiveFlushArgs and the provisioned entry are identical.
+    let status = unsafe { bridge.call(Call::ArchiveFlush, &mut args) };
+    (status == 0).then_some((args.ok, args.dirty, args.pending))
+}
+
+/// At the end of a run (`pipeline::save_pipeline_cache`, before the process is terminated): has the bridge write
+/// this session's late pipelines into a new `pipelines-delta-late-<epoch>-<pid>.metallib` sidecar, synchronously.
+/// Nothing when the bridge was never loaded (another backend).
+pub(crate) fn flush_archive_at_exit() {
+    let Some(&bridge) = SHARED.get() else { return };
+    let mut args = ArchiveFlushArgs { timeout_ms: 10_000, ..Default::default() };
+    // SAFETY: `ArchiveFlushArgs` matches `struct archive_flush_args` in `metal-bridge.sh`.
+    let status = unsafe { bridge.call(Call::ArchiveFlush, &mut args) };
+    tracing::info!(status, ok = args.ok, dirty = args.dirty, pending = args.pending, "metal archive exit flush");
+}
+
+/// `wm_dualsense_call`'s strictly typed 4-opcode payload (ABI 29, index 24).
+/// `op`: `0` = poll, `1` = 4-motor rumble, `2` = shutdown, `3` = lightbar/resistance config.
+/// Must match `tools/macos/dualsense.m::wm_dualsense_args` byte-for-byte (88 bytes).
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct DualSenseArgs {
+    pub(crate) op: u64,
+    pub(crate) connected: u64,
+    pub(crate) buttons: u64,
+    pub(crate) left_trigger: f32,
+    pub(crate) right_trigger: f32,
+    pub(crate) left_x: f32,
+    pub(crate) left_y: f32,
+    pub(crate) right_x: f32,
+    pub(crate) right_y: f32,
+    pub(crate) motor_low: f32,
+    pub(crate) motor_high: f32,
+    pub(crate) motor_lt: f32,
+    pub(crate) motor_rt: f32,
+    pub(crate) light_r: f32,
+    pub(crate) light_g: f32,
+    pub(crate) light_b: f32,
+    pub(crate) flags: u32,
+    pub(crate) seq: u32,
+    pub(crate) ok: u32,
+}
+
+const _: () = assert!(size_of::<DualSenseArgs>() == 88);
 
 /// `poll_mouse`'s: the AppKit mouse look's input since the last call: relative motion
 /// and scroll summed, `buttons` held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is captured;
@@ -86,6 +174,15 @@ pub(crate) struct StructureArgs {
     pub(crate) ok: u64,
     pub(crate) handle: u64,
     pub(crate) resource_id: u64,
+}
+
+/// `op` 2: a heap the structures lie in, its bytes and those in use (`WINMAC_METAL_RT_HEAP_TIDY`, `super::rt::tidy`).
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StructureHeap {
+    pub(crate) heap: u64,
+    pub(crate) size: u64,
+    pub(crate) used: u64,
 }
 
 /// One structure to size: a bottom level of `count` geometries (the address of
@@ -144,7 +241,12 @@ pub(crate) struct MemoryArgs {
     pub(crate) rt_used: u64,
     pub(crate) buf: u64,
     pub(crate) buf_used: u64,
+    pub(crate) residency: u64,
+    /// ABI 35 (`WINMAC_FOOTPRINT_BRAKE`): process `TASK_VM_INFO.phys_footprint` bytes.
+    pub(crate) phys_footprint: u64,
 }
+
+const _: () = assert!(size_of::<MemoryArgs>() == 104);
 
 /// `placed`'s: the title's alias pool as a placement heap
 /// (`super::poolheap`). `op` 0: the size and alignment a private texture of
@@ -521,6 +623,59 @@ pub(crate) fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64
     // SAFETY: `ThreadQosArgs` matches `struct thread_qos_args` in `metal-bridge.sh`.
     let status = unsafe { bridge.call(Call::ThreadQos, &mut args) };
     (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
+}
+
+/// Where [`place_current_thread`] puts the calling thread.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Place {
+    /// Into the kernel's work group of this number (0 to 15), made when its
+    /// first thread comes.
+    Group(u8),
+    /// Into a work group for itself.
+    OwnGroup,
+    /// Out of its work group.
+    NoGroup,
+    /// On the first cluster of the cores that are not the fastest, for good.
+    OtherCores,
+}
+
+/// Puts the calling thread at a place (`join_thread_group` of the bridge).
+/// `Ok` has the address of the bridge's word of the groups that are to be
+/// left for now, a bit each; the error is the call's status or the errno. A
+/// bridge from before this does not know the classes and answers with an
+/// error; the period without a computation keeps it from setting a policy in
+/// their place.
+pub(crate) fn place_current_thread(place: Place) -> Result<usize, i64> {
+    let bridge = if let Some(&b) = SHARED.get() {
+        b
+    } else if let Ok(b) = Bridge::load() {
+        let _ = SHARED.set(b);
+        b
+    } else {
+        return Err(-1);
+    };
+    let mut args = ThreadQosArgs {
+        qos_class: match place {
+            Place::Group(n) => 0x1000 + u64::from(n & 15),
+            Place::NoGroup => 0x2000,
+            Place::OtherCores => 0x3000,
+            Place::OwnGroup => 0x4000,
+        },
+        relative: 0,
+        rt_period_ns: 1,
+        rt_comp_ns: 0,
+        rt_constraint_ns: 0,
+        ok: 0,
+        qos_rc: 0,
+        rt_kr: 0,
+    };
+    // SAFETY: `ThreadQosArgs` matches `struct thread_qos_args` in `metal-bridge.sh`.
+    let status = unsafe { bridge.call(Call::ThreadQos, &mut args) };
+    match (status, args.ok) {
+        (0, 1..) => Ok(args.rt_constraint_ns as usize),
+        (0, 0) => Err(args.qos_rc as i64),
+        _ => Err(i64::from(status)),
+    }
 }
 
 /// `NtQueryVirtualMemory`'s class for a module's unix library (Wine's

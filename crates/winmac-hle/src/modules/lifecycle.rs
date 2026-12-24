@@ -292,6 +292,27 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     } else {
         fit(std::ptr::null_mut(), x, y, width, height)
     };
+    let (ex_style, style, (x, y, width, height)) = if fullscreen_asked() {
+        // The display the window would be on, so this goes with
+        // `WINMAC_WINDOW_SECONDARY` too. A default place (`CW_USEDEFAULT`)
+        // is on none: then the primary one, which holds the origin.
+        let (middle_x, middle_y) = (x.wrapping_add(width / 2), y.wrapping_add(height / 2));
+        match monitor_at(middle_x, middle_y).or_else(|| monitor_at(0, 0)) {
+            Some(monitor) => {
+                let whole = covering(&monitor.rcMonitor, ex_style, style);
+                tracing::info!(rect = ?whole.2, asked = ?(ex_style, style), "title window covers its display");
+                whole
+            }
+            None => {
+                tracing::warn!(
+                    "no display found for WINMAC_FULLSCREEN=1; the title stays in a window"
+                );
+                (ex_style, style, (x, y, width, height))
+            }
+        }
+    } else {
+        (ex_style, style, (x, y, width, height))
+    };
     let mut text = vec![0u16; 512];
     // SAFETY: a window this thread just created; the buffer holds 512
     // characters. Its icon, if its class has one.
@@ -323,6 +344,45 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     unsafe { wm::SetPropW(title, STAND_IN, window) };
 }
 
+/// Whether `WINMAC_FULLSCREEN=1` asks for a window over the whole display
+/// (off by default). macOS turns its Game Mode on only for a window that
+/// covers a display entirely; the presenter keeps the picture 16:9 and
+/// leaves the rest black. `WINMAC_WINDOW_MAX` has no meaning then. Wine's
+/// Mac driver puts such a window above the menu bar and the Dock while the
+/// title is in front, and back among the others when it is not, so
+/// switching away works as with any window; Alt+F4 (Command+F4 on a Mac
+/// keyboard) still closes it.
+fn fullscreen_asked() -> bool {
+    std::env::var("WINMAC_FULLSCREEN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Extended style, style and place (left, top, width, height) of a window
+/// that covers `screen`: no title bar and no frame, so its client area is
+/// the display. Everything else is as the title asked.
+fn covering(screen: &RECT, ex_style: u32, style: u32) -> (u32, u32, (i32, i32, i32, i32)) {
+    const EDGES: u32 = wm::WS_EX_DLGMODALFRAME
+        | wm::WS_EX_WINDOWEDGE
+        | wm::WS_EX_CLIENTEDGE
+        | wm::WS_EX_STATICEDGE;
+    // The caption is the border and the dialog frame together.
+    const FRAME: u32 = wm::WS_CAPTION
+        | wm::WS_THICKFRAME
+        | wm::WS_SYSMENU
+        | wm::WS_MINIMIZEBOX
+        | wm::WS_MAXIMIZEBOX
+        | wm::WS_MINIMIZE
+        | wm::WS_MAXIMIZE
+        | wm::WS_HSCROLL
+        | wm::WS_VSCROLL;
+    let place = (
+        screen.left,
+        screen.top,
+        screen.right - screen.left,
+        screen.bottom - screen.top,
+    );
+    (ex_style & !EDGES, style & !FRAME | wm::WS_POPUP, place)
+}
+
 /// Whether `WINMAC_WINDOW_SECONDARY` asks for a display: `1` (the only
 /// non-primary one) or `x,y` (the one holding that desktop point).
 pub fn secondary_asked() -> bool {
@@ -339,6 +399,11 @@ fn secondary_point(v: &str) -> Option<(i32, i32)> {
 /// The work area of the display `WINMAC_WINDOW_SECONDARY=x,y` names, or
 /// none if no display holds that point.
 fn work_area_at(x: i32, y: i32) -> Option<RECT> {
+    monitor_at(x, y).map(|m| m.rcWork)
+}
+
+/// The display that holds the desktop point `x,y`, or none.
+fn monitor_at(x: i32, y: i32) -> Option<windows_sys::Win32::Graphics::Gdi::MONITORINFO> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
@@ -353,7 +418,7 @@ fn work_area_at(x: i32, y: i32) -> Option<RECT> {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info)
     }
 }
 
@@ -734,6 +799,114 @@ mod tests {
             "secondary work area: {},{} to {},{}",
             secondary.left, secondary.top, secondary.right, secondary.bottom
         );
+    }
+
+    #[test]
+    fn a_window_over_the_whole_display_has_no_frame() {
+        let screen = RECT {
+            left: 1512,
+            top: -100,
+            right: 1512 + 1920,
+            bottom: 980,
+        };
+        let asked = wm::WS_OVERLAPPEDWINDOW | wm::WS_CLIPSIBLINGS;
+        let edges = wm::WS_EX_WINDOWEDGE | wm::WS_EX_CLIENTEDGE;
+        let (ex_style, style, place) = covering(&screen, edges | wm::WS_EX_APPWINDOW, asked);
+        assert_eq!(style, wm::WS_POPUP | wm::WS_CLIPSIBLINGS);
+        assert_eq!(ex_style, wm::WS_EX_APPWINDOW);
+        assert_eq!(place, (1512, -100, 1920, 1080));
+        // Shown or not, enabled or not: as the title asked.
+        for bit in [wm::WS_VISIBLE, wm::WS_DISABLED] {
+            assert_eq!(covering(&screen, 0, asked | bit).1, style | bit);
+        }
+    }
+
+    #[test]
+    fn a_window_over_the_whole_display_fills_it_and_still_closes() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_RETURN};
+        let screen = monitor_at(0, 0).expect("a primary display").rcMonitor;
+        assert!(work_area_at(0, 0).is_some());
+        let (ex_style, style, place) = covering(&screen, 0x100, wm::WS_OVERLAPPEDWINDOW);
+        // Never shown: the test takes nothing from anyone's screen.
+        let window = make_stand_in(&[0], ex_style, style, place, 0);
+        assert!(!window.is_null());
+        // SAFETY: our window, on this thread; live output structs.
+        unsafe {
+            let (mut outer, mut inner) = (RECT::default(), RECT::default());
+            wm::GetWindowRect(window, &mut outer);
+            wm::GetClientRect(window, &mut inner);
+            let edges = |r: &RECT| (r.left, r.top, r.right, r.bottom);
+            assert_eq!(edges(&outer), edges(&screen));
+            assert_eq!(edges(&inner), (0, 0, place.2, place.3));
+            // Without a title bar the keyboard has to close it: Alt+F4 asks
+            // for the close (which then ends the title, so it is not
+            // dispatched here), Alt+Return and a plain F4 ask for nothing.
+            let commands = |key: u16, alt: isize| {
+                let message = if alt != 0 {
+                    wm::WM_SYSKEYDOWN
+                } else {
+                    wm::WM_KEYDOWN
+                };
+                wm::SendMessageW(window, message, key as usize, 1 | alt << 29);
+                let mut found = Vec::new();
+                let mut message: wm::MSG = std::mem::zeroed();
+                let command = wm::WM_SYSCOMMAND;
+                while wm::PeekMessageW(&mut message, window, command, command, wm::PM_REMOVE) != 0 {
+                    found.push(message.wParam as u32);
+                }
+                found
+            };
+            assert_eq!(commands(VK_F4, 1), [wm::SC_CLOSE]);
+            assert_eq!(commands(VK_F4, 0), [0u32; 0]);
+            assert_eq!(commands(VK_RETURN, 1), [0u32; 0]);
+            wm::DestroyWindow(window);
+        }
+    }
+
+    /// Run it without and with `WINMAC_FULLSCREEN=1`: the tests share the
+    /// environment, so one run sees one of the two.
+    #[test]
+    fn the_switch_decides_whether_the_stand_in_covers_the_display() {
+        let null = std::ptr::null_mut();
+        let screen = monitor_at(0, 0).expect("a primary display").rcMonitor;
+        let hwnd = CreateWindowExW(
+            wm::WS_EX_CLIENTEDGE,
+            w!("STATIC"),
+            w!("covers"),
+            wm::WS_OVERLAPPEDWINDOW,
+            20,
+            30,
+            320,
+            180,
+            null,
+            null,
+            null,
+            std::ptr::null(),
+        );
+        let stand_in = stand_in_of(hwnd);
+        assert!(!stand_in.is_null());
+        let mut rect = RECT::default();
+        // SAFETY: our windows; a live output struct.
+        let style = unsafe {
+            wm::GetWindowRect(stand_in, &mut rect);
+            wm::GetWindowLongPtrW(stand_in, wm::GWL_STYLE) as u32
+        };
+        let rect = (rect.left, rect.top, rect.right, rect.bottom);
+        if fullscreen_asked() {
+            assert_eq!(rect, (screen.left, screen.top, screen.right, screen.bottom));
+            assert_eq!(style & (wm::WS_POPUP | wm::WS_CAPTION), wm::WS_POPUP);
+        } else {
+            assert_eq!(rect, (20, 30, 340, 210));
+            assert_eq!(style & (wm::WS_POPUP | wm::WS_CAPTION), wm::WS_CAPTION);
+        }
+        // The title's own window keeps the size it asked for either way.
+        let mut own = RECT::default();
+        // SAFETY: as above.
+        unsafe {
+            wm::GetWindowRect(hwnd, &mut own);
+            wm::DestroyWindow(hwnd);
+        }
+        assert_eq!((own.right - own.left, own.bottom - own.top), (320, 180));
     }
 
     #[test]

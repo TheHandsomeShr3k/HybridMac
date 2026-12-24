@@ -1,0 +1,7 @@
+# Sources of the translator that translate exactly like an earlier one, and the key of that one (build.rs).
+# An entry needs a proof: build both. The programs may differ in nothing but the time of the build.
+# The hash of the source at hand is in target/.../build/winmac-shader-*/output, line "cargo:source_hash=".
+#
+# hash of the source   its key            what changed
+84660653a6c6f924       ea85cd23dd5a408d   remarks only: they no longer name programs of a title (2026-12-24)
+55936a7a7f8b9815       ea85cd23dd5a408d   remarks only: no counts from a title, no internal names (2026-12-24)

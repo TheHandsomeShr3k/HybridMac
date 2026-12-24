@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the core knows about this Mac and your settings (tools/starter/kern/fenster.py), field for field.
+import Foundation
+
+/// The value of an option: one of its names, or a number from a slider.
+enum Setting: Codable, Hashable, Sendable {
+    case name(String), number(Double)
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.singleValueContainer()
+        self = if let number = try? box.decode(Double.self) { .number(number) } else { .name(try box.decode(String.self)) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var box = encoder.singleValueContainer()
+        switch self {
+        case .name(let name): try box.encode(name)
+        case .number(let number): try box.encode(number)
+        }
+    }
+
+    var name: String { if case .name(let name) = self { name } else { "" } }
+    var number: Double? { if case .number(let number) = self { number } else { nil } }
+}
+
+struct Status: Decodable, Sendable {
+    struct Missing: Decodable, Sendable, Hashable { let name, reason: String }
+    struct Mac: Decodable, Sendable { let line: String; let missing: [Missing] }
+    struct Setup: Decodable, Sendable { let done, possible: Bool }
+    struct Profile: Decodable, Sendable, Identifiable { let id, name, note, label: String; let tested: Bool }
+    struct Game: Decodable, Sendable { let ok: Bool; let reason, folder, file: String }
+    struct Value: Decodable, Sendable, Identifiable, Hashable { let id, name, text, blocked: String; let rule: Bool }
+    struct Span: Decodable, Sendable { let low, high, step: Double }
+    struct Option: Decodable, Sendable, Identifiable {
+        let id, title, card, text, shown, badge, remark: String
+        let value: Setting
+        let applies: Bool
+        let values: [Value]
+        let range: Span?
+    }
+    struct Earlier: Decodable, Sendable, Identifiable { let id, label: String }
+    struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier] }
+    struct Guard: Decodable, Sendable { let on: Bool; let text: String }
+    struct Start: Decodable, Sendable { let ok: Bool; let reason: String }
+    struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }
+    struct Built: Decodable, Sendable, Identifiable { let id, commit, built: String }
+    struct Original: Decodable, Sendable { let tag, commit: String; let ready: Bool }
+    struct Updates: Decodable, Sendable { let commit, date, base, version, previous: String; let versions: [Built]; let original: Original }
+
+    let mac: Mac
+    let setup: Setup
+    let profile, recommended, recommendation: String
+    let profiles: [Profile]
+    let game: Game
+    let choice: [String: Setting]
+    let notes: [String]
+    let options: [Option]
+    let size: String
+    let saves: Saves?
+    let `guard`: Guard
+    let start: Start
+    let blocked: String
+    let running: Bool
+    let logs: Logs
+    let updates: Updates?
+
+    func option(_ id: String) -> Option? { options.first { $0.id == id } }
+    func options(on card: String) -> [Option] { options.filter { $0.card == card } }
+}
+
+struct SessionLog: Decodable, Sendable, Identifiable {
+    struct File: Decodable, Sendable, Identifiable { let name: String; let bytes: Int; var id: String { name } }
+    let path, name, day, version, level, note, summary: String
+    let bytes, seconds: Int
+    let fps: Double?
+    let files: [File]
+    var id: String { name }
+    var url: URL { URL(filePath: path) }
+    var line: String {
+        let minutes = seconds < 90 ? "\(seconds) seconds" : "\(Int((Double(seconds) / 60).rounded())) minutes"
+        return [minutes, fps.map { $0.formatted(.number.precision(.fractionLength(1)).locale(.english)) + " FPS" }, bytes.asSize]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Numbers look the same everywhere in the window, whatever region the Mac is set to: the core writes them in English.
+extension Locale { static let english = Locale(identifier: "en_US") }
+
+extension Int {
+    var asSize: String { Int64(self).formatted(.byteCount(style: .file).locale(.english)) }
+    var asCount: String { formatted(.number.locale(.english)) }
+}
+
+/// How far the shaders of this Mac are (tools/shader-werkstatt).
+struct Shaders: Decodable, Sendable {
+    let ok, done, running: Bool
+    let ready, total: Int
+    let text: String
+}

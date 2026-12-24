@@ -55,8 +55,16 @@ pub struct BindReport {
 pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     winmac_core::ensure_outside_repo(dir)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join(prepared.file_name());
-    write_if_changed(&path, &prepared.bytes)?;
+    let mut path = dir.join(prepared.file_name());
+    // mac (`WINMAC_TITLE_LOW=1`): a copy of its own that asks for a place below 4 GiB.
+    let low = low::copy(prepared);
+    if let Some(copy) = &low {
+        path.set_file_name(low::file_name(&prepared.file_name()));
+        write_if_changed(&path, &copy.bytes)?;
+    } else {
+        write_if_changed(&path, &prepared.bytes)?;
+    }
+    drop(low);
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: `wide` is a NUL-terminated path. The image has no entry point
@@ -106,6 +114,63 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     );
     crate::threads::mapped(&loaded);
     Ok(loaded)
+}
+
+/// mac: the title's images below 4 GiB (`WINMAC_TITLE_LOW=1`, off unless set).
+///
+/// Wine maps a title image at `0x6fff_xxxx_xxxx` or `0x7ff0_xxxx_xxxx`, an address with three 16-bit pieces that are
+/// not 0. Rosetta builds it out of three instructions wherever the title's code names one: once in every access to
+/// static data, twice in every call. Below 4 GiB it takes two ([`prepare::rebase`]).
+mod low {
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree};
+
+    use crate::{PreparedImage, prepare};
+
+    /// Where images may go: above our own exe should it lie low (`0x1000_0000`), with room for the loader's trampolines on
+    /// both sides, and below `0x5000_0000`, from where on the title's data files use the addresses as marks.
+    const PLACES: std::ops::Range<usize> = 0x2000_0000..0x5000_0000;
+    const STEP: usize = 0x100_0000;
+
+    fn on() -> bool {
+        std::env::var("WINMAC_TITLE_LOW").as_deref() == Ok("1")
+    }
+
+    pub(super) fn file_name(name: &str) -> String {
+        format!("{}-low.dll", name.trim_end_matches(".dll"))
+    }
+
+    /// A free range of `size` bytes in [`PLACES`].
+    pub(super) fn place(size: usize) -> Option<usize> {
+        PLACES.step_by(STEP).take_while(|at| at + size <= PLACES.end).find(|&at| {
+            // SAFETY: reserves free address space at a hint, or fails; given back at once, nothing used it.
+            unsafe {
+                let p = VirtualAlloc(at as *const _, size, MEM_RESERVE, PAGE_NOACCESS);
+                !p.is_null() && VirtualFree(p, 0, MEM_RELEASE) != 0 && p as usize == at
+            }
+        })
+    }
+
+    /// `prepared` with a free place below 4 GiB for its base; `None` without the switch, and where it cannot be.
+    pub(super) fn copy(prepared: &PreparedImage) -> Option<PreparedImage> {
+        if !on() {
+            return None;
+        }
+        let Some(base) = place(prepared.info.size_of_image as usize) else {
+            tracing::warn!("WINMAC_TITLE_LOW=1: no room below 4 GiB for {:#x} bytes; mapped as without it", prepared.info.size_of_image);
+            return None;
+        };
+        let mut copy = prepared.clone();
+        match prepare::rebase(&mut copy, base as u64) {
+            Ok(addresses) => {
+                tracing::info!(base = format_args!("{base:#x}"), addresses, "WINMAC_TITLE_LOW=1: an image of the title asks for a place below 4 GiB");
+                Some(copy)
+            }
+            Err(why) => {
+                tracing::warn!("WINMAC_TITLE_LOW=1: {why}; mapped as without it");
+                None
+            }
+        }
+    }
 }
 
 /// Maps the DLLs the title ships in `title_dir` that `main` imports,
@@ -467,5 +532,104 @@ impl LoadedImage {
         crate::threads::unmapped(self.base());
         // SAFETY: guaranteed by the caller.
         unsafe { FreeLibrary(self.module) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use winmac_pe::layout;
+
+    use super::*;
+
+    /// Every address in `bytes` that a base relocation names: where in the image, and which place of the image it is.
+    fn named(bytes: &[u8], info: &ImageInfo) -> Vec<(u32, u64)> {
+        let at = layout::optional_header_offset(bytes).unwrap();
+        let base = layout::read_u64(bytes, at + 24).unwrap();
+        prepare::dir64_relocations(bytes, info)
+            .into_iter()
+            .map(|(_, rva)| (rva, layout::read_u64(bytes, info.rva_to_file_offset(rva).unwrap() as usize).unwrap() - base))
+            .collect()
+    }
+
+    /// An image given a place below 4 GiB is the same image: mapped there, and mapped elsewhere when the place is taken, every
+    /// address in it is of the same place in the image; and given its old base again it has its old bytes.
+    #[test]
+    fn an_image_rebased_low_is_mapped_there_and_names_the_same_places() {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree};
+
+        // As a DLL, so that `load` leaves its TLS index alone: unloaded with the index an executable is given (0), the image
+        // would free the TLS slot of this very program.
+        let mut original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let kind = layout::file_header_offset(&original).unwrap() + layout::FILE_HEADER_CHARACTERISTICS;
+        let was = u16::from_le_bytes([original[kind], original[kind + 1]]);
+        original[kind..kind + 2].copy_from_slice(&(was | layout::file_flags::DLL).to_le_bytes());
+        let prepared = prepare(&original).unwrap();
+        let before = named(&prepared.bytes, &prepared.info);
+        assert!(before.len() > 1000, "{}", before.len());
+        let size = prepared.info.size_of_image as usize;
+        let base = low::place(size).expect("room below 4 GiB");
+        assert!((0x2000_0000..0x5000_0000).contains(&base) && base + size <= 0x5000_0000);
+        // The page for an executable's TLS loads is within reach of all of it.
+        let page = crate::tls::near_image(base, size, 4096).unwrap() as usize;
+        assert!(page.abs_diff(base).max(page.abs_diff(base + size)) < 1 << 31, "{page:#x}");
+
+        let mut copy = prepared.clone();
+        assert_eq!(prepare::rebase(&mut copy, base as u64).unwrap(), before.len());
+        assert_eq!(named(&copy.bytes, &copy.info), before);
+        // Back again: only the two flags differ.
+        let mut back = copy.clone();
+        prepare::rebase(&mut back, prepared.info.image_base).unwrap();
+        let flags = layout::optional_header_offset(&original).unwrap() + layout::OPT_DLL_CHARACTERISTICS;
+        let differ: Vec<usize> = (0..back.bytes.len()).filter(|&i| back.bytes[i] != prepared.bytes[i]).collect();
+        assert!(differ.iter().all(|i| (flags..flags + 2).contains(i)), "{differ:?}");
+
+        let folder = tempfile::tempdir().unwrap();
+        for taken in [false, true] {
+            // SAFETY: a reservation at a free place, or null.
+            let hold = taken.then(|| unsafe { VirtualAlloc(base as *const _, 0x1_0000, MEM_RESERVE, PAGE_NOACCESS) });
+            assert!(hold.is_none_or(|p| p as usize == base));
+            let image = load(&copy, folder.path()).unwrap();
+            assert_eq!(image.base() == base, !taken, "mapped at {:#x}, asked for {base:#x}", image.base());
+            let skip = image.info().tls.as_ref().map(|t| t.directory_rva + 16);
+            for &(rva, place) in &before {
+                // SAFETY: an address inside the image just mapped, as its relocations name it.
+                let there = unsafe { ((image.base() + rva as usize) as *const u64).read_unaligned() };
+                assert!(there.wrapping_sub(image.base() as u64) == place || Some(rva) == skip, "{rva:#x}");
+            }
+            // SAFETY: never attached, and the reservation is ours.
+            unsafe {
+                image.unload();
+                if let Some(p) = hold {
+                    VirtualFree(p, 0, MEM_RELEASE);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_rebased_stays_as_it_is() {
+        let original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let prepared = prepare(&original).unwrap();
+        for wrong in [1, 0x1000, u64::MAX & !0xffff] {
+            let mut copy = prepared.clone();
+            assert!(prepare::rebase(&mut copy, wrong).is_err());
+            assert!(copy.bytes == prepared.bytes);
+        }
+        let mut copy = prepared.clone();
+        copy.info.has_relocations = false;
+        assert!(prepare::rebase(&mut copy, 0x2000_0000).is_err());
+        // An address its relocations name that is none of the image.
+        let mut copy = prepared.clone();
+        let (_, rva) = prepare::dir64_relocations(&copy.bytes, &copy.info)[7];
+        let at = copy.info.rva_to_file_offset(rva).unwrap() as usize;
+        copy.bytes[at..at + 8].copy_from_slice(&0x7fff_0000_0000u64.to_le_bytes());
+        let was = copy.bytes.clone();
+        assert!(prepare::rebase(&mut copy, 0x2000_0000).is_err());
+        assert!(copy.bytes == was);
+    }
+
+    #[test]
+    fn low_copies_have_a_name_of_their_own() {
+        assert_eq!(low::file_name("winmac-image-0123456789abcdef.dll"), "winmac-image-0123456789abcdef-low.dll");
     }
 }

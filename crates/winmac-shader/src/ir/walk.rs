@@ -117,10 +117,122 @@ fn far_jump_to_end(p: &Program, b: usize) -> bool {
         })
 }
 
+/// What a scalar value is a copy of ([`skip`]): `s_mov_b32` and `s_mov_b64` of registers, and
+/// joins whose arguments (but for the join itself) are all copies of one value. Made by passes
+/// over the program that start with every value its own root, so that what they merge is merged
+/// on every path.
+struct Roots {
+    root: std::collections::HashMap<Value, Value>,
+    /// A value that is a copy of another (moves and spills read back).
+    copy: std::collections::HashMap<Value, Value>,
+    /// The arguments of the joins.
+    phi: std::collections::HashMap<Value, Vec<Value>>,
+}
+
+impl Roots {
+    fn new(p: &Program, restored: &crate::structure::Map<Value, Value>) -> Self {
+        let mut copies: Vec<(Value, Value)> = Vec::new();
+        let mut phis: Vec<&Phi> = Vec::new();
+        for block in &p.blocks {
+            phis.extend(block.phis.iter());
+            for inst in &block.insts {
+                if matches!(inst.name(), "s_mov_b32" | "s_mov_b64")
+                    && !inst.reads.is_empty()
+                    && inst.reads.len() == inst.writes.len()
+                    && inst
+                        .reads
+                        .iter()
+                        .all(|r| matches!(r.0, Reg::S(c) if c != EXEC && c != EXEC + 1))
+                {
+                    copies.extend(inst.writes.iter().zip(&inst.reads).map(|(w, r)| (w.1, r.1)));
+                }
+            }
+        }
+        // An SGPR parked in a VGPR lane and read back is the SGPR (`Structured::restored`).
+        copies.extend(restored.iter().map(|(&read, &spilled)| (read, spilled)));
+        let mut root = std::collections::HashMap::new();
+        for _ in 0..8 {
+            let mut changed = false;
+            let at = |root: &std::collections::HashMap<Value, Value>, v: Value| {
+                *root.get(&v).unwrap_or(&v)
+            };
+            for &(w, r) in &copies {
+                let to = at(&root, r);
+                if at(&root, w) != to {
+                    root.insert(w, to);
+                    changed = true;
+                }
+            }
+            for f in &phis {
+                let mut one: Option<Value> = None;
+                let mut same = true;
+                for &a in &f.args {
+                    let ra = at(&root, a);
+                    if a == f.value || ra == f.value {
+                        continue;
+                    }
+                    match one {
+                        None => one = Some(ra),
+                        Some(o) if o == ra => {}
+                        Some(_) => same = false,
+                    }
+                }
+                if let (true, Some(o)) = (same, one)
+                    && at(&root, f.value) != o
+                {
+                    root.insert(f.value, o);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Roots {
+            root,
+            copy: copies.into_iter().collect(),
+            phi: phis.iter().map(|f| (f.value, f.args.clone())).collect(),
+        }
+    }
+
+    fn root(&self, v: Value) -> Value {
+        *self.root.get(&v).unwrap_or(&v)
+    }
+
+    /// Whether `v` is `target` (a root) on every way it can be reached: through copies, and
+    /// through joins all of whose arguments are. A join met again on the way (a loop) is taken to
+    /// be so, as what it holds then is what the first arrival held; one value that is not, ends
+    /// the search.
+    fn always(&self, v: Value, target: Value) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![v];
+        while let Some(v) = stack.pop() {
+            if !seen.insert(v) || self.root(v) == target {
+                continue;
+            }
+            if let Some(&src) = self.copy.get(&v) {
+                stack.push(src);
+            } else if let Some(args) = self.phi.get(&v) {
+                stack.extend(args);
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// The skip block `b` ends in, if it is one that can be left out (the
 /// module notes): where the code goes on, the region, and the region's join
 /// (none for an early-out).
-fn skip(p: &Program, b: usize) -> Option<(usize, Vec<bool>, Option<usize>)> {
+///
+/// A scalar the region moves through other registers and puts back, or parks
+/// in a VGPR lane and reads back (`restored`), is not changed by it.
+fn skip(
+    p: &Program,
+    b: usize,
+    restored: &crate::structure::Map<Value, Value>,
+) -> Option<(usize, Vec<bool>, Option<usize>)> {
     let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
         return None;
     };
@@ -160,8 +272,12 @@ fn skip(p: &Program, b: usize) -> Option<(usize, Vec<bool>, Option<usize>)> {
     if (0..inside.len()).any(|x| inside[x] && side(x)) {
         return None;
     }
-    // The join merges no scalar the region changed.
+    // The join merges no scalar the region changed. A value that is a copy of another
+    // (`s_mov_b32`, `s_mov_b64`: the register allocator's moves and swaps) or a join of copies of
+    // one value is that value, so a scalar the region moved through other registers and put back
+    // is not changed.
     let join = &p.blocks[j];
+    let mut roots: Option<Roots> = None;
     for phi in &join.phis {
         let scalar = match phi.reg {
             Reg::S(c) => c != EXEC && c != EXEC + 1,
@@ -173,7 +289,12 @@ fn skip(p: &Program, b: usize) -> Option<(usize, Vec<bool>, Option<usize>)> {
         }
         let args = || join.preds.iter().zip(&phi.args);
         let before: Vec<Value> = args().filter(|a| *a.0 == b).map(|a| *a.1).collect();
-        if args().any(|(q, a)| inside[*q] && !before.contains(a)) {
+        if !args().any(|(q, a)| inside[*q] && !before.contains(a)) {
+            continue;
+        }
+        let roots = roots.get_or_insert_with(|| Roots::new(p, restored));
+        let before: Vec<Value> = before.iter().map(|&v| roots.root(v)).collect();
+        if args().any(|(q, a)| inside[*q] && !before.iter().any(|&t| roots.always(*a, t))) {
             return None;
         }
     }
@@ -183,12 +304,23 @@ fn skip(p: &Program, b: usize) -> Option<(usize, Vec<bool>, Option<usize>)> {
 /// `p` without the skips ([`skip`]) that go round a block of `wanted`, and
 /// those skips; `None` if there is none, or the control flow that is left
 /// would need blocks copied.
+#[cfg(test)]
 pub(crate) fn walked(p: &Program, wanted: &[bool]) -> Option<(Program, Vec<Skip>)> {
+    walked_with(p, wanted, &Default::default())
+}
+
+/// [`walked`] with the values the structure pass found parked in VGPR lanes and read back
+/// (`restored`).
+pub(crate) fn walked_with(
+    p: &Program,
+    wanted: &[bool],
+    restored: &crate::structure::Map<Value, Value>,
+) -> Option<(Program, Vec<Skip>)> {
     let n = p.blocks.len();
     let mut blocks = p.blocks.clone();
     let mut left = Vec::new();
     for b in 0..n {
-        if let Some((next, inside, join)) = skip(p, b)
+        if let Some((next, inside, join)) = skip(p, b, restored)
             && inside.iter().zip(wanted).any(|(i, w)| *i && *w)
         {
             // (the branch instruction stays until its EXEC has its new name)
@@ -456,6 +588,39 @@ mod tests {
         // Set and used inside only: walked.
         let p = build_words(&an_if(&[0xBE84_0380, 0x7E02_0204]));
         assert!(walked(&p, &all(&p)).is_some());
+    }
+
+    /// A scalar the region moves through another register and puts back (the
+    /// register allocator's swaps) is not changed: the region is walked. A
+    /// scalar it replaces by another value is.
+    #[test]
+    fn a_scalar_moved_and_put_back_is_not_changed() {
+        let p = build_words(&[
+            0xBE84_0381, // s_mov_b32 s4, 1
+            SAVE,
+            CMPX,
+            execz(2),
+            0xBE85_0304, // s_mov_b32 s5, s4
+            0xBE84_0305, // s_mov_b32 s4, s5
+            RESTORE,
+            0x7E04_0204, // v_mov_b32 v2, s4
+            S_ENDPGM,
+        ]);
+        assert!(p.blocks[2].phis.iter().any(|f| f.reg == Reg::S(4)));
+        assert!(walked(&p, &all(&p)).is_some());
+        // The same moves, but s5 is set to 0 on the way: s4 changed.
+        let p = build_words(&[
+            0xBE84_0381, // s_mov_b32 s4, 1
+            SAVE,
+            CMPX,
+            execz(2),
+            0xBE85_0380, // s_mov_b32 s5, 0
+            0xBE84_0305, // s_mov_b32 s4, s5
+            RESTORE,
+            0x7E04_0204, // v_mov_b32 v2, s4
+            S_ENDPGM,
+        ]);
+        assert!(walked(&p, &all(&p)).is_none());
     }
 
     /// The early-out: the branch to the end is left out and the lanes that

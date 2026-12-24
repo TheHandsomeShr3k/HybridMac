@@ -12,11 +12,15 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 mod host;
+mod kerne;
 pub mod modules;
+mod opus;
 pub mod population;
 mod registry;
 pub mod runtime;
 pub mod settings;
+#[cfg(test)]
+mod test_heap;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};

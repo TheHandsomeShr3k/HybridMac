@@ -301,6 +301,16 @@ fn name_word(name: &str) -> u64 {
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
+    run_model(m, seed, false)
+}
+
+/// Model the target's ordered comparison with zero, independently of
+/// any compiler used to run these CPU-only lowering tests.
+pub(crate) fn run_m5_daz(m: &Module) -> (Vec<Event>, bool) {
+    run_model(m, 1, true)
+}
+
+fn run_model(m: &Module, seed: u64, m5: bool) -> (Vec<Event>, bool) {
     let mut trace: Vec<Event> = Vec::new();
     if m.blocks.is_empty() {
         return (trace, false);
@@ -483,6 +493,18 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                             }
                         }
                         None => {
+                            let (x, y) = if m5 {
+                                let daz = |v: u64| {
+                                    if v & 0x7f80_0000 == 0 {
+                                        v & 0x8000_0000
+                                    } else {
+                                        v
+                                    }
+                                };
+                                (daz(x), daz(y))
+                            } else {
+                                (x, y)
+                            };
                             let (x, y) = (f32::from_bits(x as u32), f32::from_bits(y as u32));
                             if x.is_nan() || y.is_nan() {
                                 p & 8 != 0
@@ -509,6 +531,9 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                     let r = match op {
                         Cast::Trunc | Cast::ZExt | Cast::Bitcast => x,
                         Cast::SExt => signed(bits(from_ty).unwrap_or(64), x) as u64,
+                        Cast::FpTrunc => {
+                            u64::from(crate::emit::f16_host_tests::exact_narrow16(x as u32, false))
+                        }
                         Cast::FpToUi => f() as u64,
                         Cast::FpToSi => f() as i64 as u64,
                         Cast::UiToFp => u64::from((x as f32).to_bits()),
@@ -565,6 +590,14 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                     writes += 1;
                     lanes += 1;
                     hash(seed, &[9, old, u64::from(old == args[1])])
+                }
+                Op::Call(f, _)
+                    if m5
+                        && args.len() == 2
+                        && args[0] == 6
+                        && m.funcs[*f as usize].name == "dx.op.unary.f32" =>
+                {
+                    args[1] & 0x7fff_ffff
                 }
                 Op::Call(f, _) => {
                     let func = &m.funcs[*f as usize];

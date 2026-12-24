@@ -59,6 +59,40 @@ pub const REUSE: u32 = 4;
 pub const FACTS: u32 = 8;
 /// One read for one place within a block, while nothing is stored.
 pub const LOADS: u32 = 16;
+/// Keep calls fetching the bridge's immutable descriptor, page and view
+/// metadata in the dominator table. Inspired by VODKA's FIXED pass. The
+/// emitter identifies bindings directly, never by inferring aliasing.
+pub const HOST_TABLES: u32 = 32;
+mod float_clean;
+mod gather_opt;
+mod lanes;
+mod lazy_mat_sink;
+mod lds_bounds;
+mod legacy_coil;
+mod light_descalar;
+mod lockstep_bar_fuse;
+mod lockstep_pp;
+mod low_or;
+mod material_ballot;
+mod narrow16;
+mod ps_waterfall;
+mod raw_coalesce_v2;
+mod remat_cheap;
+mod remat_ro;
+mod skin_unorm8;
+mod tgsm_spill;
+mod typed_fuse;
+mod wide_window;
+mod wrlf_opt;
+pub const LANE_DEMAND: u32 = 2048;
+/// Compare binary32 constants like the M5 hardware, including constants
+/// that appear only after propagating bitcasts. Leaves the raw bits intact.
+pub const DAZ_CMP: u32 = 4096;
+/// Split lane-only, TGSM, and device-memory invalidation in [`LOADS`] so
+/// non-aliasing writes (output exports, TGSM stores/barriers) preserve
+/// unrelated cached reads, and promote explicit non-derivative SRV loads to
+/// dominator-tree GVN ([`REUSE`]) in modules with zero device writes.
+pub const SRV_GVN: u32 = 8192;
 /// The passes over the module.
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS;
 /// Every pass.
@@ -84,6 +118,8 @@ struct Tree {
     children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
     preds: Vec<Vec<usize>>,
+    /// Immediate dominator per block (`usize::MAX` if unreachable).
+    idom: Vec<usize>,
 }
 
 /// The comparison that holds exactly when `p` does not (floats 0-15,
@@ -182,6 +218,54 @@ pub(super) enum Effect {
     Writes,
 }
 
+/// Which cached read tables a write-class instruction invalidates under
+/// [`SRV_GVN`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Invalidate {
+    device: bool,
+    tgsm: bool,
+    lanes: bool,
+}
+
+impl Invalidate {
+    const NONE: Self = Self {
+        device: false,
+        tgsm: false,
+        lanes: false,
+    };
+    const ALL: Self = Self {
+        device: true,
+        tgsm: true,
+        lanes: true,
+    };
+}
+
+/// Memory reads that also depend on implicit quad derivatives (active lanes):
+/// invalidated by both device writes and `dx.op.discard`, and never promoted to
+/// cross-block [`Effect::Pure`].
+fn is_lane_sensitive_read(f: &Func) -> bool {
+    let name = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
+    name.starts_with("sample.")
+        || name.starts_with("sampleBias.")
+        || name.starts_with("sampleCmp.")
+        || name.starts_with("calculateLOD.")
+}
+
+/// Explicit non-derivative device SRV/buffer/texture loads eligible for
+/// dominator-tree GVN ([`Effect::Pure`]) when the module has zero device writes
+/// and zero device memory fences.
+fn is_explicit_srv_read(f: &Func) -> bool {
+    let name = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
+    name.starts_with("rawBufferLoad.")
+        || name.starts_with("bufferLoad.")
+        || name.starts_with("textureLoad.")
+        || name.starts_with("sampleLevel.")
+        || name.starts_with("sampleGrad.")
+        || name.starts_with("sampleCmpLevelZero.")
+        || name.starts_with("textureGather.")
+        || name.starts_with("textureGatherCmp.")
+}
+
 pub(super) fn effect(f: &Func) -> Effect {
     let name = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
     match f.attr {
@@ -217,6 +301,9 @@ impl Module {
                     break;
                 }
             }
+        }
+        if passes & LANE_DEMAND != 0 {
+            self.remove_unobserved_arms();
         }
         if passes & DEAD != 0 {
             self.drop_dead();
@@ -323,6 +410,7 @@ impl Module {
             order,
             children,
             preds,
+            idom,
         }
     }
 
@@ -395,7 +483,7 @@ impl Module {
     /// The value instruction `i` is known to have without it, if any: a
     /// constant or an earlier value. May instead give `i` simpler operands
     /// (`changed` says so).
-    fn simplify(&mut self, i: u32, changed: &mut bool) -> Option<V> {
+    fn simplify(&mut self, i: u32, changed: &mut bool, daz: bool) -> Option<V> {
         let ty = self.insts[i as usize].ty;
         match self.insts[i as usize].op {
             Op::Bin(op, a, b) => {
@@ -454,7 +542,15 @@ impl Module {
                 else {
                     return None;
                 };
-                let (x, y) = (f32::from_bits(*x), f32::from_bits(*y));
+                let input = |bits: u32| {
+                    let bits = if daz && bits & 0x7f80_0000 == 0 {
+                        bits & 0x8000_0000
+                    } else {
+                        bits
+                    };
+                    f32::from_bits(bits)
+                };
+                let (x, y) = (input(*x), input(*y));
                 let unordered = x.is_nan() || y.is_nan();
                 // Bits 0-2 of a predicate: equal, greater, less; bit 3:
                 // or unordered.
@@ -622,6 +718,143 @@ impl Module {
         }
     }
 
+    /// The earlier call must dominate the later one. Only the result of a
+    /// raw load of the table itself stays constant, never the resources it
+    /// names. Root descriptors supplied by the game can alias a writable
+    /// heap even if their own binding is read-only.
+    fn immutable_table_read(&self, i: u32) -> bool {
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return false;
+        };
+        let [opcode, handle, _, _, _, _] = args.as_slice() else {
+            return false;
+        };
+        self.host_tables.contains(handle)
+            && self.int_value(*opcode) == Some(139)
+            && self.funcs[*f as usize].name == "dx.op.rawBufferLoad.f32"
+    }
+
+    /// Whether pointer `p` lives in threadgroup-shared memory (`addrspace(3)`),
+    /// regardless of whether it comes from a global, GEP, `select`, or `phi`.
+    fn is_tgsm_ptr(&self, p: V) -> bool {
+        matches!(self.types[self.type_of(p).0 as usize], TypeDef::Ptr(_, 3))
+    }
+
+    /// Calls whose result depends on active/helper lane state even when
+    /// declared `ReadOnly`/`ReadNone` in DXIL: `isHelperLane` changes across
+    /// `dx.op.discard`, and DXIL quad derivatives (`dx.op.unary.*` opcodes
+    /// `83..=86` = `DerivCoarseX/Y`, `DerivFineX/Y`, or `deriv*`) depend on
+    /// active quad lanes.
+    fn is_lane_override_call(&self, f: u32, args: &[V]) -> bool {
+        let name = self.funcs[f as usize]
+            .name
+            .strip_prefix("dx.op.")
+            .unwrap_or(&self.funcs[f as usize].name);
+        name.starts_with("isHelperLane")
+            || name.starts_with("deriv")
+            || (name.starts_with("unary.")
+                && matches!(args.first().and_then(|&v| self.int_value(v)), Some(83..=86)))
+    }
+
+    /// What read domains a write-class instruction invalidates under [`SRV_GVN`].
+    /// Uses a strict allowlist for non-aliasing writes; any unknown call
+    /// conservatively invalidates all domains.
+    fn write_invalidation(&self, i: u32) -> Invalidate {
+        match &self.insts[i as usize].op {
+            Op::Store(p, _) | Op::AtomicRmw(_, p, _) | Op::CmpXchg(p, _, _) => {
+                if self.is_tgsm_ptr(*p) {
+                    Invalidate {
+                        device: false,
+                        tgsm: true,
+                        lanes: false,
+                    }
+                } else {
+                    Invalidate {
+                        device: true,
+                        tgsm: true,
+                        lanes: false,
+                    }
+                }
+            }
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize]
+                    .name
+                    .strip_prefix("dx.op.")
+                    .unwrap_or(&self.funcs[*f as usize].name);
+                if name == "discard" {
+                    return Invalidate {
+                        device: false,
+                        tgsm: false,
+                        lanes: true,
+                    };
+                }
+                if name.starts_with("storeOutput.")
+                    || name.starts_with("storeVertexOutput.")
+                    || name.starts_with("storePrimitiveOutput.")
+                    || name.starts_with("storePatchConstant.")
+                    || matches!(
+                        name,
+                        "setMeshOutputCounts"
+                            | "emitIndices"
+                            | "emitStream"
+                            | "cutStream"
+                            | "emitThenCutStream"
+                    )
+                {
+                    return Invalidate::NONE;
+                }
+                if name == "barrier" {
+                    let mode = args
+                        .get(1)
+                        .and_then(|&v| self.int_value(v))
+                        .map(|k| k as u32);
+                    return match mode {
+                        Some(m) => Invalidate {
+                            // Bit 1 (2) = UAV_FENCE_GLOBAL, bit 2 (4) = UAV_FENCE_THREAD_GROUP.
+                            // Bit 0 (1) = SYNC_THREAD_GROUP, bit 3 (8) = TGSM_FENCE.
+                            device: (m & 6) != 0,
+                            tgsm: (m & 9) != 0,
+                            lanes: false,
+                        },
+                        None => Invalidate {
+                            device: true,
+                            tgsm: true,
+                            lanes: false,
+                        },
+                    };
+                }
+                if name.starts_with("rawBufferStore.")
+                    || name.starts_with("bufferStore.")
+                    || name.starts_with("textureStore.")
+                    || name.starts_with("atomicBinOp.")
+                    || name.starts_with("atomicCompareExchange.")
+                    || name == "bufferUpdateCounter"
+                {
+                    return Invalidate {
+                        device: true,
+                        tgsm: false,
+                        lanes: false,
+                    };
+                }
+                Invalidate::ALL
+            }
+            _ => Invalidate::ALL,
+        }
+    }
+
+    /// Whether any reachable block contains a device memory write, device
+    /// memory fence (`barrier` mode bits 1 or 2), or unknown effectful call.
+    fn has_device_writes(&self, effects: &[Effect], order: &[usize]) -> bool {
+        for &b in order {
+            for &i in &self.blocks[b].body {
+                if self.class(effects, i) == Effect::Writes && self.write_invalidation(i).device {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn key(&self, i: u32) -> Option<Key> {
         let inst = &self.insts[i as usize];
         Some(match &inst.op {
@@ -700,6 +933,14 @@ impl Module {
         let mut known: HashMap<Key, V> = HashMap::new();
         // The reads of the block being walked since its last store.
         let mut read: HashMap<Key, V> = HashMap::new();
+        // Under `SRV_GVN`, split TGSM loads, lane/wave ops, and implicit-derivative
+        // reads out of `read` so non-aliasing writes do not clobber unrelated domains.
+        let srv_gvn = passes & SRV_GVN != 0;
+        let device_ro =
+            srv_gvn && passes & REUSE != 0 && !self.has_device_writes(&effects, &tree.order);
+        let mut tgsm_read: HashMap<Key, V> = HashMap::new();
+        let mut lanes: HashMap<Key, V> = HashMap::new();
+        let mut deriv_read: HashMap<Key, V> = HashMap::new();
         let mut facts = Facts::default();
         let (yes, no) = (self.bool(true), self.bool(false));
         enum Step {
@@ -741,6 +982,11 @@ impl Module {
                 None => v,
             };
             read.clear();
+            if srv_gvn {
+                tgsm_read.clear();
+                lanes.clear();
+                deriv_read.clear();
+            }
             // Two joins of the same values from the same blocks are one.
             if passes & REUSE != 0 && self.blocks[b].phis.len() > 1 {
                 let mut joins: HashMap<Vec<(usize, V)>, V> = HashMap::new();
@@ -788,13 +1034,32 @@ impl Module {
                     continue;
                 }
                 if passes & FOLD != 0
-                    && let Some(v) = self.simplify(i, &mut changed)
+                    && let Some(v) = self.simplify(i, &mut changed, passes & DAZ_CMP != 0)
                 {
                     repl[i as usize] = Some(v);
                     changed = true;
                     continue;
                 }
-                let class = self.class(&effects, i);
+                let mut class = self.class(&effects, i);
+                if srv_gvn
+                    && let Op::Call(f, args) = &self.insts[i as usize].op
+                    && self.is_lane_override_call(*f, args)
+                {
+                    class = Effect::Lanes;
+                }
+                if passes & (HOST_TABLES | REUSE) == (HOST_TABLES | REUSE)
+                    && class == Effect::Reads
+                    && self.immutable_table_read(i)
+                {
+                    class = Effect::Pure;
+                }
+                if device_ro
+                    && class == Effect::Reads
+                    && let Op::Call(f, _) = &self.insts[i as usize].op
+                    && is_explicit_srv_read(&self.funcs[*f as usize])
+                {
+                    class = Effect::Pure;
+                }
                 if passes & REUSE != 0
                     && class == Effect::Pure
                     && let Some(key) = self.key(i)
@@ -807,21 +1072,62 @@ impl Module {
                     known.insert(key.clone(), V::Inst(i));
                     added.push(key);
                 }
-                // Reads of memory, and wave operations (the same lanes run
-                // the whole block): the block's own earlier one.
-                if passes & LOADS != 0
-                    && matches!(class, Effect::Reads | Effect::Lanes)
-                    && let Some(key) = self.key(i)
-                {
-                    if let Some(&first) = read.get(&key) {
-                        repl[i as usize] = Some(first);
-                        changed = true;
-                        continue;
+                if srv_gvn {
+                    if passes & LOADS != 0
+                        && matches!(class, Effect::Reads | Effect::Lanes)
+                        && let Some(key) = self.key(i)
+                    {
+                        let table = match class {
+                            Effect::Lanes => &mut lanes,
+                            Effect::Reads => match &self.insts[i as usize].op {
+                                Op::Load(p) if self.is_tgsm_ptr(*p) => &mut tgsm_read,
+                                Op::Call(f, _)
+                                    if is_lane_sensitive_read(&self.funcs[*f as usize]) =>
+                                {
+                                    &mut deriv_read
+                                }
+                                _ => &mut read,
+                            },
+                            _ => unreachable!(),
+                        };
+                        if let Some(&first) = table.get(&key) {
+                            repl[i as usize] = Some(first);
+                            changed = true;
+                            continue;
+                        }
+                        table.insert(key, V::Inst(i));
                     }
-                    read.insert(key, V::Inst(i));
-                }
-                if class == Effect::Writes {
-                    read.clear();
+                    if class == Effect::Writes {
+                        let inv = self.write_invalidation(i);
+                        if inv.device {
+                            read.clear();
+                            deriv_read.clear();
+                        }
+                        if inv.tgsm {
+                            tgsm_read.clear();
+                        }
+                        if inv.lanes {
+                            lanes.clear();
+                            deriv_read.clear();
+                        }
+                    }
+                } else {
+                    // Reads of memory, and wave operations (the same lanes run
+                    // the whole block): the block's own earlier one.
+                    if passes & LOADS != 0
+                        && matches!(class, Effect::Reads | Effect::Lanes)
+                        && let Some(key) = self.key(i)
+                    {
+                        if let Some(&first) = read.get(&key) {
+                            repl[i as usize] = Some(first);
+                            changed = true;
+                            continue;
+                        }
+                        read.insert(key, V::Inst(i));
+                    }
+                    if class == Effect::Writes {
+                        read.clear();
+                    }
                 }
                 kept.push(i);
             }
@@ -1140,6 +1446,40 @@ mod tests {
     }
 
     #[test]
+    fn folding_subnormal_comparisons_depends_on_the_target() {
+        for (passes, uses_daz) in [(ALL, false), (ALL | DAZ_CMP, true)] {
+            let Kit { mut m, b, writes, .. } = kit();
+            let tiny = m.f32(1);
+            let negative = m.f32(0x807f_ffff);
+            let normal = m.f32(0x0080_0000);
+            let zero = m.f32(0);
+            let yes = m.i32(1);
+            let no = m.i32(0);
+            let mut expected = Vec::new();
+            for (p, x, y, want) in [
+                (pred::OEQ, tiny, zero, uses_daz),
+                (pred::OGT, tiny, negative, !uses_daz),
+                (pred::OLT, negative, zero, !uses_daz),
+                (pred::UNE, tiny, negative, !uses_daz),
+                (pred::OGT, normal, tiny, true),
+            ] {
+                let c = m.cmp(b, p, x, y);
+                let value = m.select(b, c, yes, no);
+                m.call(b, writes, vec![value, no]);
+                expected.push(vec![if want { yes } else { no }, no]);
+            }
+            // Folding comparisons must not alter typed buffer payloads.
+            let i32t = m.int(32);
+            let payload = m.cast(b, Cast::Bitcast, tiny, i32t);
+            m.call(b, writes, vec![payload, no]);
+            expected.push(vec![yes, no]);
+            m.terminate(b, Term::Ret);
+            m.optimise(passes);
+            assert_eq!(stores(&m, b), expected);
+        }
+    }
+
+    #[test]
     fn float_arithmetic_is_not_folded() {
         let Kit {
             mut m, b, writes, ..
@@ -1366,6 +1706,54 @@ mod tests {
     }
 
     #[test]
+    fn host_table_reuse_stops_at_mutable_resources_and_sibling_blocks() {
+        for (fixed, marked, expect) in [
+            (0, true, false),
+            (HOST_TABLES, false, false),
+            (HOST_TABLES, true, true),
+        ] {
+            let Diamond {
+                k: Kit {
+                    mut m, b, writes, ..
+                },
+                x,
+                y,
+                then,
+                other,
+                ..
+            } = diamond();
+            let i32t = m.int(32);
+            let fty = m.func_ty(i32t, vec![i32t; 6]);
+            m.ptr(fty);
+            let raw = m.function("dx.op.rawBufferLoad.f32", fty, Some(Attr::ReadOnly), false);
+            let code = m.i32(139);
+            let one = m.i32(1);
+            let four = m.i32(4);
+            let index = m.i32(12);
+            if marked {
+                m.host_tables.push(x);
+            }
+            let at = |addr| vec![code, x, addr, one, one, four];
+            let top = m.call(b, raw, at(index));
+            m.call(b, writes, vec![top, top]);
+            let lower = m.call(then, raw, at(index));
+            let offset = m.call(then, raw, at(four));
+            let mutable = m.call(then, raw, vec![code, y, index, one, one, four]);
+            m.call(then, writes, vec![lower, offset]);
+            m.call(then, writes, vec![mutable, lower]);
+            let sibling = m.call(other, raw, at(four));
+            m.call(other, writes, vec![sibling, sibling]);
+            m.optimise(REUSE | LOADS | fixed);
+            let value = if expect { top } else { lower };
+            assert_eq!(
+                stores(&m, then),
+                [vec![value, offset], vec![mutable, value]]
+            );
+            assert_eq!(stores(&m, other), [vec![sibling, sibling]]);
+        }
+    }
+
+    #[test]
     fn a_read_is_reused_within_its_block_until_a_store() {
         let Diamond {
             k:
@@ -1454,6 +1842,54 @@ mod tests {
         assert_eq!(stores[0], [x, p]);
         assert_eq!(stores[1][1], p);
         m.write();
+    }
+
+    #[test]
+    fn guard_demand_does_not_drop_lanes_needed_by_other_reads() {
+        for mode in 0..6 {
+            let Kit {
+                mut m, b, writes, ..
+            } = kit();
+            let ty = m.int(32);
+            let f = m.func_ty(ty, vec![ty, ty]);
+            m.ptr(f);
+            let input = m.function("dx.op.loadInput.i32", f, Some(Attr::ReadNone), false);
+            let cross = m.function(
+                "dx.op.waveReadLaneFirst.i32",
+                f,
+                Some(Attr::NoUnwind),
+                false,
+            );
+            let (z, o, k) = (m.i32(0), m.i32(1), m.i32(9));
+            let x = m.call(b, input, vec![z, z]);
+            let p = m.cmp(b, pred::IULT, x, k);
+            let keep = m.select(b, p, o, k);
+            let shared = m.bin(b, Bin::Mul, keep, k);
+            let sum = m.bin(b, Bin::Add, shared, x);
+            let xtra = match mode {
+                2 => m.call(b, cross, vec![z, shared]),
+                3 => m.bin(b, Bin::LShr, x, keep),
+                _ => m.bin(b, Bin::Xor, shared, o),
+            };
+            let first = m.select(b, p, sum, x);
+            let second = match mode {
+                1 => m.select(b, p, x, xtra),
+                4 => xtra,
+                5 => m.select(b, p, xtra, x),
+                _ => m.select(b, p, xtra, k),
+            };
+            m.call(b, writes, vec![z, first]);
+            m.call(b, writes, vec![o, second]);
+            m.terminate(b, Term::Ret);
+            let before: Vec<_> = (0..35).map(|n| run(&m, &[n])).collect();
+            let removed = m.remove_unobserved_arms();
+            assert_eq!(removed, usize::from(mode == 0 || mode == 5), "mode {mode}");
+            m.optimise(DEAD);
+            for (i, want) in before.iter().enumerate() {
+                assert_eq!(run(&m, &[i as u32]), *want, "mode {mode} i={i}");
+            }
+            m.write();
+        }
     }
 
     // ---- the passes against an interpreter, on random programs ----
@@ -1949,6 +2385,9 @@ mod tests {
                 FOLD | FACTS,
                 FOLD | REUSE | DEAD,
                 ALL,
+                LANE_DEMAND | DEAD,
+                HOST_TABLES | LANE_DEMAND | ALL,
+                SRV_GVN | ALL,
             ] {
                 let mut m = random_program(seed);
                 m.optimise(passes);
@@ -1964,5 +2403,258 @@ mod tests {
         }
         // The programs are of the wasteful kind: the passes find work.
         assert!(removed > 4000, "{removed} instructions removed");
+    }
+
+    #[test]
+    fn srv_gvn_splits_lanes_tgsm_and_device_domains_and_respects_discard() {
+        let build = || -> (Module, usize, V, V, V, V, V) {
+            let mut m = Module::default();
+            let b = m.new_block();
+            let i1t = m.int(1);
+            let i32t = m.int(32);
+            let void = m.void();
+            let fty_i32_2 = m.func_ty(i32t, vec![i32t, i32t]);
+            let fty_i1_1 = m.func_ty(i1t, vec![i32t]);
+            let fty_void_1 = m.func_ty(void, vec![i32t]);
+            let fty_void_2 = m.func_ty(void, vec![i32t, i32t]);
+            let fty_void_i1 = m.func_ty(void, vec![i32t, i1t]);
+
+            let raw_load = m.function("dx.op.rawBufferLoad.f32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let sample = m.function("dx.op.sample.f32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let wrlf = m.function("dx.op.waveReadLaneFirst.i32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let helper = m.function("dx.op.isHelperLane.i1", fty_i1_1, Some(Attr::ReadOnly), false);
+            let unary = m.function("dx.op.unary.f32", fty_i32_2, Some(Attr::ReadNone), false);
+            let store_out = m.function("dx.op.storeOutput.i32", fty_void_2, Some(Attr::NoUnwind), false);
+            let store_vtx = m.function("dx.op.storeVertexOutput.i32", fty_void_2, Some(Attr::NoUnwind), false);
+            let raw_store = m.function("dx.op.rawBufferStore.i32", fty_void_2, Some(Attr::NoUnwind), false);
+            let barrier = m.function("dx.op.barrier", fty_void_2, Some(Attr::NoDuplicate), false);
+            let discard = m.function("dx.op.discard", fty_void_i1, Some(Attr::NoUnwind), false);
+            let sink = m.function("dx.op.sink", fty_void_1, Some(Attr::NoUnwind), false);
+
+            let arr = m.array(4, i32t);
+            let lds = m.global("lds", arr, 3);
+            let (zero, one, two, nine) = (m.i32(0), m.i32(1), m.i32(2), m.i32(9));
+            let (op_raw, op_bar, op_disc, op_hlp, op_ddx) =
+                (m.i32(139), m.i32(80), m.i32(82), m.i32(221), m.i32(83));
+            let cond = m.bool(true);
+            let p0 = m.element(b, lds, zero);
+            let p1 = m.element(b, lds, one);
+            // Dynamic condition (from raw_load) so `select` stays an `Op::Select` on `addrspace(3)`.
+            let r0 = m.call(b, raw_load, vec![op_raw, one]);
+            let sel_cond = m.cmp(b, pred::EQ, r0, zero);
+            let p_sel = m.select(b, sel_cond, p0, p1);
+
+            // 1) Seed device load, TGSM load (direct + selected ptr), implicit sample, wave op, isHelperLane, and DerivCoarseX.
+            let l0 = m.load(b, p0);
+            let ls0 = m.load(b, p_sel);
+            let s0 = m.call(b, sample, vec![one, two]);
+            let w0 = m.call(b, wrlf, vec![one, r0]);
+            let h0 = m.call(b, helper, vec![op_hlp]);
+            let d0 = m.call(b, unary, vec![op_ddx, r0]);
+
+            // 2) Output exports clear NONE of device/TGSM/sample/lanes.
+            m.call(b, store_out, vec![zero, r0]);
+            m.call(b, store_vtx, vec![zero, l0]);
+            let r1 = m.call(b, raw_load, vec![op_raw, one]);
+            let l1 = m.load(b, p0);
+            let ls1 = m.load(b, p_sel);
+            let s1 = m.call(b, sample, vec![one, two]);
+            let w1 = m.call(b, wrlf, vec![one, r0]);
+            let h1 = m.call(b, helper, vec![op_hlp]);
+            let d1 = m.call(b, unary, vec![op_ddx, r0]);
+
+            // 3) TGSM store + TGSM barrier(9) clear TGSM ONLY (both direct & selected TGSM ptr; device, sample, lanes survive).
+            m.store(b, p0, one);
+            m.call(b, barrier, vec![op_bar, nine]);
+            let r2 = m.call(b, raw_load, vec![op_raw, one]);
+            let l2 = m.load(b, p0);
+            let ls2 = m.load(b, p_sel);
+            let s2 = m.call(b, sample, vec![one, two]);
+            let w2 = m.call(b, wrlf, vec![one, r0]);
+            let h2 = m.call(b, helper, vec![op_hlp]);
+            let d2 = m.call(b, unary, vec![op_ddx, r0]);
+
+            // 4) discard(82) clears lanes (wave + isHelperLane + DerivCoarseX) + implicit sample; device + TGSM survive.
+            m.call(b, discard, vec![op_disc, cond]);
+            let r3 = m.call(b, raw_load, vec![op_raw, one]);
+            let l3 = m.load(b, p0);
+            let ls3 = m.load(b, p_sel);
+            let s3 = m.call(b, sample, vec![one, two]);
+            let w3 = m.call(b, wrlf, vec![one, r0]);
+            let h3 = m.call(b, helper, vec![op_hlp]);
+            let d3 = m.call(b, unary, vec![op_ddx, r0]);
+
+            // 5) rawBufferStore clears device + implicit sample; TGSM (direct & selected) + lanes survive.
+            m.call(b, raw_store, vec![one, two]);
+            let r4 = m.call(b, raw_load, vec![op_raw, one]);
+            let l4 = m.load(b, p0);
+            let ls4 = m.load(b, p_sel);
+            let s4 = m.call(b, sample, vec![one, two]);
+            let w4 = m.call(b, wrlf, vec![one, r0]);
+            let h4 = m.call(b, helper, vec![op_hlp]);
+            let d4 = m.call(b, unary, vec![op_ddx, r0]);
+
+            // 6) Device barrier(2) clears device + implicit sample; TGSM + lanes survive.
+            m.call(b, barrier, vec![op_bar, two]);
+            let r5 = m.call(b, raw_load, vec![op_raw, one]);
+            let l5 = m.load(b, p0);
+            let ls5 = m.load(b, p_sel);
+
+            for v in [
+                r0, r1, r2, r3, r4, r5, l0, l1, l2, l3, l4, l5, ls0, ls1, ls2, ls3, ls4, ls5, s0,
+                s1, s2, s3, s4, w0, w1, w2, w3, w4, d0, d1, d2, d3, d4,
+            ] {
+                m.call(b, sink, vec![v]);
+            }
+            for h in [h0, h1, h2, h3, h4] {
+                let z = m.cast(b, Cast::ZExt, h, i32t);
+                m.call(b, sink, vec![z]);
+            }
+            m.terminate(b, Term::Ret);
+            (m, b, raw_load, sample, wrlf, helper, unary)
+        };
+
+        let count_calls = |m: &Module, b: usize, f: V| -> usize {
+            let V::Func(fid) = f else { unreachable!() };
+            m.blocks[b]
+                .body
+                .iter()
+                .filter(|&&i| matches!(m.insts[i as usize].op, Op::Call(c, _) if c == fid))
+                .count()
+        };
+        let count_loads = |m: &Module, b: usize| -> usize {
+            m.blocks[b]
+                .body
+                .iter()
+                .filter(|&&i| matches!(m.insts[i as usize].op, Op::Load(_)))
+                .count()
+        };
+
+        // Default-OFF (SRV_GVN unset): every Effect::Writes clears all reads.
+        let (mut legacy, b, raw_load, sample, wrlf, helper, _) = build();
+        legacy.optimise(LOADS | DEAD);
+        assert_eq!(count_calls(&legacy, b, raw_load), 6);
+        assert_eq!(count_loads(&legacy, b), 12);
+        assert_eq!(count_calls(&legacy, b, sample), 5);
+        assert_eq!(count_calls(&legacy, b, wrlf), 5);
+        assert_eq!(count_calls(&legacy, b, helper), 5);
+
+        // SRV_GVN ON:
+        // - raw_load: r0 == r1 == r2 == r3, then r4 after raw_store, then r5 after barrier(2) => 3
+        // - TGSM load (direct p0 + selected p_sel): each 0 == 1, then 2 == 3 == 4 == 5 after TGSM store/barrier(9) => 4 total
+        // - sample (implicit deriv): s0 == s1 == s2, s3 after discard, s4 after raw_store => 3
+        // - wrlf, isHelperLane, DerivCoarseX (unary 83): 0 == 1 == 2, then 3 == 4 after discard => 2 each
+        let (mut opt, b, raw_load, sample, wrlf, helper, unary) = build();
+        opt.optimise(LOADS | SRV_GVN | DEAD);
+        assert_eq!(count_calls(&opt, b, raw_load), 3);
+        assert_eq!(count_loads(&opt, b), 4);
+        assert_eq!(count_calls(&opt, b, sample), 3);
+        assert_eq!(count_calls(&opt, b, wrlf), 2);
+        assert_eq!(count_calls(&opt, b, helper), 2);
+        assert_eq!(count_calls(&opt, b, unary), 2);
+        opt.write();
+    }
+
+    #[test]
+    fn srv_gvn_promotes_explicit_srv_cross_bb_only_without_device_writes() {
+        let build = |device_write: Option<u8>| -> (Module, V, V, V) {
+            let mut m = Module::default();
+            let entry = m.new_block();
+            let then = m.new_block();
+            let other = m.new_block();
+            let join = m.new_block();
+            let i32t = m.int(32);
+            let void = m.void();
+            let fty_i32_2 = m.func_ty(i32t, vec![i32t, i32t]);
+            let fty_void_2 = m.func_ty(void, vec![i32t, i32t]);
+
+            let raw_load = m.function("dx.op.rawBufferLoad.f32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let sample_lvl = m.function("dx.op.sampleLevel.f32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let sample = m.function("dx.op.sample.f32", fty_i32_2, Some(Attr::ReadOnly), false);
+            let store_out = m.function("dx.op.storeOutput.i32", fty_void_2, Some(Attr::NoUnwind), false);
+            let raw_store = m.function("dx.op.rawBufferStore.i32", fty_void_2, Some(Attr::NoUnwind), false);
+            let barrier = m.function("dx.op.barrier", fty_void_2, Some(Attr::NoDuplicate), false);
+
+            let arr = m.array(4, i32t);
+            let lds = m.global("lds", arr, 3);
+            let (zero, one, two, nine, op_bar) = (m.i32(0), m.i32(1), m.i32(2), m.i32(9), m.i32(80));
+            let p0 = m.element(entry, lds, zero);
+
+            let r0 = m.call(entry, raw_load, vec![one, two]);
+            let sl0 = m.call(entry, sample_lvl, vec![one, two]);
+            let s0 = m.call(entry, sample, vec![one, two]);
+            let l0 = m.load(entry, p0);
+            let c = m.cmp(entry, pred::IULT, r0, sl0);
+            m.terminate(entry, Term::CondBr(c, then, other));
+
+            // Dominated duplicates in `then`:
+            let r1 = m.call(then, raw_load, vec![one, two]);
+            let sl1 = m.call(then, sample_lvl, vec![one, two]);
+            let s1 = m.call(then, sample, vec![one, two]);
+            let l1 = m.load(then, p0);
+            m.call(then, store_out, vec![r1, sl1]);
+            m.call(then, store_out, vec![s1, l1]);
+            m.terminate(then, Term::Br(join));
+
+            // `other` has either a non-aliasing TGSM store + barrier(9), a device store, or barrier(2).
+            match device_write {
+                None => {
+                    m.store(other, p0, one);
+                    m.call(other, barrier, vec![op_bar, nine]);
+                }
+                Some(1) => {
+                    m.call(other, raw_store, vec![one, two]);
+                }
+                Some(_) => {
+                    m.call(other, barrier, vec![op_bar, two]);
+                }
+            }
+            m.terminate(other, Term::Br(join));
+
+            m.call(join, store_out, vec![r0, s0]);
+            m.call(join, store_out, vec![sl0, l0]);
+            m.terminate(join, Term::Ret);
+            (m, raw_load, sample_lvl, sample)
+        };
+
+        let count_calls = |m: &Module, f: V| -> usize {
+            let V::Func(fid) = f else { unreachable!() };
+            m.blocks
+                .iter()
+                .flat_map(|b| &b.body)
+                .filter(|&&i| matches!(m.insts[i as usize].op, Op::Call(c, _) if c == fid))
+                .count()
+        };
+        let count_loads = |m: &Module| -> usize {
+            m.blocks
+                .iter()
+                .flat_map(|b| &b.body)
+                .filter(|&&i| matches!(m.insts[i as usize].op, Op::Load(_)))
+                .count()
+        };
+
+        // Device-write-free + SRV_GVN: explicit SRVs (`rawBufferLoad`, `sampleLevel`)
+        // merge cross-BB, while implicit-derivative `sample` and TGSM `Load` stay 2!
+        let (mut ro, raw_load, sample_lvl, sample) = build(None);
+        ro.optimise(REUSE | LOADS | SRV_GVN | DEAD);
+        assert_eq!(count_calls(&ro, raw_load), 1);
+        assert_eq!(count_calls(&ro, sample_lvl), 1);
+        assert_eq!(count_calls(&ro, sample), 2);
+        assert_eq!(count_loads(&ro), 2);
+        ro.write();
+
+        // Default-OFF (no SRV_GVN): no cross-BB SRV merge.
+        let (mut off, raw_load, sample_lvl, _) = build(None);
+        off.optimise(REUSE | LOADS | DEAD);
+        assert_eq!(count_calls(&off, raw_load), 2);
+        assert_eq!(count_calls(&off, sample_lvl), 2);
+
+        // Module with `rawBufferStore` or `barrier(80, 2)`: cross-BB SRV promotion MUST stay disabled.
+        for kind in [1, 2] {
+            let (mut rw, raw_load, sample_lvl, _) = build(Some(kind));
+            rw.optimise(REUSE | LOADS | SRV_GVN | DEAD);
+            assert_eq!(count_calls(&rw, raw_load), 2, "kind {kind}");
+            assert_eq!(count_calls(&rw, sample_lvl), 2, "kind {kind}");
+        }
     }
 }

@@ -82,6 +82,32 @@ pub fn mapped_metal(
     }
 }
 
+/// `xmem` mapped `len` bytes of a Mach-VM-backed Metal physical section
+/// (`section_arc`, byte `base_offset`) from page `index` at `at`.
+#[cfg(windows)]
+pub(crate) fn mapped_metal_mach_vm(
+    at: usize,
+    len: usize,
+    mach_vm: std::sync::Arc<crate::metal::memory::MachVmSection>,
+    base_offset: usize,
+    section: usize,
+    index: usize,
+) {
+    if crate::metal::on() {
+        crate::metal::memory::wrap_mach_vm_slice(at, len, mach_vm, base_offset);
+    }
+    if counting() {
+        VIEWS_NOW.fetch_add(1, Relaxed);
+    }
+    crate::native_metal::view_mapped(at, len, section, index * PAGE);
+    if on() {
+        VIEWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(at, (len, section, index));
+    }
+}
+
 /// `xmem` unmapped the view at `at`.
 pub fn unmapped(at: usize) {
     if counting() {

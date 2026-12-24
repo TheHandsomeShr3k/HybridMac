@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_UNSUPPORTED_FORMAT, AudioObjectType, AudioObjectType_BackLeft,
     AudioObjectType_BackRight, AudioObjectType_Dynamic, AudioObjectType_FrontCenter,
-    AudioObjectType_FrontLeft, AudioObjectType_FrontRight, AudioObjectType_LowFrequency,
+    AudioObjectType_FrontLeft, AudioObjectType_FrontRight,
     AudioObjectType_SideLeft, AudioObjectType_SideRight, DEVICE_STATE, DEVICE_STATE_ACTIVE,
     EDataFlow, ERole, IAudioFormatEnumerator, IAudioFormatEnumerator_Impl, IMMDevice,
     IMMDevice_Impl, IMMDeviceCollection, IMMDeviceCollection_Impl, IMMDeviceEnumerator,
@@ -46,7 +46,10 @@ use windows::core::{
     BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement,
 };
 
+use super::super::audio_watch::{self, Listener};
 use super::super::files::host;
+use super::bed;
+use super::record::{self, Recorder};
 use crate::{HleModule, hle_export};
 
 /// What the title is offered: 48 kHz mono float objects, 10 ms at a time.
@@ -61,15 +64,8 @@ const FORMAT: WAVEFORMATEX = WAVEFORMATEX {
     wBitsPerSample: 32,
     cbSize: 0,
 };
-/// A 7.1 bed.
-const STATIC_OBJECTS: i32 = AudioObjectType_FrontLeft.0
-    | AudioObjectType_FrontRight.0
-    | AudioObjectType_FrontCenter.0
-    | AudioObjectType_LowFrequency.0
-    | AudioObjectType_SideLeft.0
-    | AudioObjectType_SideRight.0
-    | AudioObjectType_BackLeft.0
-    | AudioObjectType_BackRight.0;
+/// A 7.1 bed, unless `WINMAC_AUDIO_BED` names another.
+const STATIC_OBJECTS: i32 = bed::SEVEN;
 const DYNAMIC_OBJECTS: u32 = 111;
 
 /// The silent device's id, stable between runs.
@@ -92,9 +88,21 @@ struct Clock {
     changed: Condvar,
 }
 
+/// `WINMAC_SILENT_CLOCK=1`: the timer thread is time critical. A device has
+/// a clock of its own; this one's thread, at the priority it starts at, waits
+/// for a core when the title keeps them all busy, and a period it is late for
+/// is one the title never makes: a gap that no real endpoint has.
+fn punctual() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WINMAC_SILENT_CLOCK").is_some_and(|v| v == "1"))
+}
+
 /// Signals `event` once per period while the clock runs. Periods are kept
 /// on a fixed schedule, so a late wake-up is made up for, not added to.
 fn tick(clock: &Clock, event: usize, period: Duration) {
+    if punctual() {
+        super::super::apu::raise_helper("silent-audio", 15);
+    }
     let mut state = lock(&clock.state);
     let mut next = Instant::now() + period;
     loop {
@@ -108,6 +116,7 @@ fn tick(clock: &Clock, event: usize, period: Duration) {
         }
         let now = Instant::now();
         if now >= next {
+            audio_watch::asked(now - next);
             // SAFETY: the title's event handle, valid while it keeps the stream.
             let _ = unsafe { SetEvent(HANDLE(event as *mut c_void)) };
             next += period;
@@ -126,6 +135,22 @@ fn tick(clock: &Clock, event: usize, period: Duration) {
     }
 }
 
+/// Signals `event` as a started stream of this endpoint does, until dropped.
+#[cfg(test)]
+pub(crate) fn ask_every_period(event: usize) -> Asking {
+    let stream = SilentStream::new(Request {
+        event,
+        max_dynamic: 0,
+        static_mask: 0,
+    });
+    lock(&stream.clock.state).0 = true;
+    stream.clock.changed.notify_all();
+    Asking(stream)
+}
+
+#[cfg(test)]
+pub(crate) struct Asking(#[allow(dead_code)] SilentStream);
+
 /// What the title asked for in `ActivateSpatialAudioStream`.
 struct Request {
     event: usize,
@@ -140,6 +165,40 @@ struct SilentStream {
     request: Request,
     /// Dynamic objects the title holds.
     dynamic: Arc<AtomicU32>,
+    /// The title's objects, where someone listens to what it writes there:
+    /// the watch looks for gaps in the front speakers', and the recorder
+    /// writes down all of them.
+    objects: Mutex<Vec<Played>>,
+    recorder: Option<Mutex<Recorder>>,
+}
+
+struct Played {
+    kind: AudioObjectType,
+    buffer: Arc<Mutex<Vec<u8>>>,
+    listener: Listener,
+}
+
+impl Played {
+    fn front(&self) -> bool {
+        [AudioObjectType_FrontLeft, AudioObjectType_FrontRight, AudioObjectType_FrontCenter].contains(&self.kind)
+    }
+
+    /// How loud it is in the left and the right channel of a recording.
+    fn sides(&self) -> (f32, f32) {
+        const FAR: f32 = 0.7;
+        let is = |kinds: [AudioObjectType; 2]| kinds.contains(&self.kind);
+        if is([AudioObjectType_SideLeft, AudioObjectType_BackLeft]) {
+            (FAR, 0.0)
+        } else if is([AudioObjectType_SideRight, AudioObjectType_BackRight]) {
+            (0.0, FAR)
+        } else if self.kind == AudioObjectType_FrontLeft {
+            (1.0, 0.0)
+        } else if self.kind == AudioObjectType_FrontRight {
+            (0.0, 1.0)
+        } else {
+            (FAR, FAR)
+        }
+    }
 }
 
 impl SilentStream {
@@ -161,6 +220,8 @@ impl SilentStream {
             thread,
             request,
             dynamic: Arc::default(),
+            objects: Mutex::default(),
+            recorder: Recorder::start().map(Mutex::new),
         }
     }
 
@@ -210,6 +271,25 @@ impl ISpatialAudioObjectRenderStreamBase_Impl for SilentStream_Impl {
         Ok(())
     }
     fn EndUpdatingAudioObjects(&self) -> Result<()> {
+        audio_watch::delivered();
+        if !audio_watch::on() && self.recorder.is_none() {
+            return Ok(());
+        }
+        let mut objects = lock(&self.objects);
+        // Ours is the last reference to the buffer of an object let go.
+        objects.retain(|o| Arc::strong_count(&o.buffer) > 1);
+        let mut period = vec![0.0; 2 * FRAMES as usize];
+        for object in &mut *objects {
+            let samples: Vec<f32> =
+                lock(&object.buffer).as_chunks::<4>().0.iter().map(|&s| f32::from_le_bytes(s)).collect();
+            record::mix(&mut period, samples.iter().copied(), object.sides());
+            if audio_watch::on() && object.front() {
+                audio_watch::heard(&mut object.listener, &samples);
+            }
+        }
+        if let Some(recorder) = &self.recorder {
+            lock(recorder).period(Instant::now(), record::to_pcm(&period));
+        }
         Ok(())
     }
 }
@@ -226,9 +306,13 @@ impl ISpatialAudioObjectRenderStream_Impl for SilentStream_Impl {
         } else if kind.0 & self.request.static_mask == 0 {
             return Err(E_INVALIDARG.into());
         }
+        let buffer = Arc::new(Mutex::new(vec![0; FRAMES as usize * 4]));
+        if audio_watch::on() || self.recorder.is_some() {
+            lock(&self.objects).push(Played { kind, buffer: Arc::clone(&buffer), listener: Listener::default() });
+        }
         Ok(SilentObject {
             kind,
-            buffer: Mutex::new(vec![0; FRAMES as usize * 4]),
+            buffer,
             held: dynamic.then(|| self.dynamic.clone()),
         }
         .into())
@@ -239,7 +323,7 @@ impl ISpatialAudioObjectRenderStream_Impl for SilentStream_Impl {
 #[implement(ISpatialAudioObject)]
 struct SilentObject {
     kind: AudioObjectType,
-    buffer: Mutex<Vec<u8>>,
+    buffer: Arc<Mutex<Vec<u8>>>,
     held: Option<Arc<AtomicU32>>,
 }
 
@@ -369,10 +453,10 @@ impl ISpatialAudioClient_Impl for SilentClient_Impl {
         Ok(())
     }
     fn GetNativeStaticObjectTypeMask(&self) -> Result<AudioObjectType> {
-        Ok(AudioObjectType(STATIC_OBJECTS))
+        Ok(AudioObjectType(bed::chosen().unwrap_or(STATIC_OBJECTS)))
     }
     fn GetMaxDynamicObjectCount(&self) -> Result<u32> {
-        Ok(DYNAMIC_OBJECTS)
+        Ok(if bed::chosen().is_some() { 0 } else { DYNAMIC_OBJECTS })
     }
     fn GetSupportedAudioObjectFormatEnumerator(&self) -> Result<IAudioFormatEnumerator> {
         Ok(Formats(Box::new(FORMAT)).into())
@@ -404,6 +488,7 @@ impl ISpatialAudioClient_Impl for SilentClient_Impl {
         if iid.is_null() || stream.is_null() {
             return Err(E_POINTER.into());
         }
+        bed::asked(params, true);
         let stream_object: IUnknown =
             ISpatialAudioObjectRenderStream::from(SilentStream::new(request(params)?)).into();
         // SAFETY: non-null out parameters.
@@ -415,6 +500,11 @@ impl ISpatialAudioClient_Impl for SilentClient_Impl {
 
 #[implement(IMMDevice)]
 struct SilentDevice;
+
+#[cfg(test)]
+pub(super) fn silent_device() -> IMMDevice {
+    SilentDevice.into()
+}
 
 impl IMMDevice_Impl for SilentDevice_Impl {
     fn Activate(
@@ -548,7 +638,7 @@ fn route(native: IMMDeviceEnumerator, mute: bool) -> IMMDeviceEnumerator {
             .and_then(|devices| devices.GetCount())
     };
     if !mute && active != Ok(0) {
-        return native;
+        return if bed::wanted() { bed::told(native, bed::chosen()) } else { native };
     }
     tracing::info!(mute, "title uses a silent audio endpoint");
     SilentEnumerator {

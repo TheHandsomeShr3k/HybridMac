@@ -1,0 +1,10 @@
+#!/bin/zsh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the drawing tool from the app's own source. It writes PNG files, no window appears.
+#   tools/starter/pruefen/bilder.sh FOLDER      then: FOLDER/Picture STATUS.json SHADERS.json OUT.png [scene] [dark]
+set -eu
+HERE="${0:A:h}"
+OUT="${1:?folder}"
+mkdir -p "$OUT"
+sources=("$HERE"/../app/*.swift(N) "$HERE/Picture.swift")
+swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos15.0 -module-cache-path "$OUT/cache" -o "$OUT/Picture" ${sources:#*/App.swift}

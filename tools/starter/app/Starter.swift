@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Everything the window shows and does. Each action is one call of the core, nothing here knows a switch or a rule.
+import AppKit
+import Observation
+import UniformTypeIdentifiers
+
+@MainActor @Observable
+final class Starter {
+    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, original }
+    struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String? }
+
+    let core: Core?
+    private(set) var status: Status?
+    private(set) var shaders: Shaders?
+    private(set) var work = Work.none
+    private(set) var messages: [Message] = []       // of the current or last session, update or shader run
+    private(set) var progress: Message?
+    private(set) var stopping = false
+    private(set) var update: Message?               // answers of the two update checks
+    private(set) var original: Message?
+    private(set) var checking: Core.Script?
+    private(set) var uploads = false                // may logs go to the own private repo?
+    var openLog: SessionLog?
+    var notice: Notice?
+    var switchTo: Message?                          // a built version that waits for a yes
+    var question: Message?                          // a download that waits for a yes
+
+    private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
+    private var saving: Task<Void, Never>?
+    private var job: Running?
+
+    init(core: Core?) { self.core = core }
+
+    /// For pictures of the window in every state (pruefen/Picture.swift).
+    init(status: Status, shaders: Shaders?, work: Work = .none, messages: [Message] = [], progress: Message? = nil, update: Message? = nil) {
+        core = nil
+        (self.status, self.shaders, self.work, self.messages, self.progress, self.update) = (status, shaders, work, messages, progress, update)
+    }
+
+    var busy: Bool { work != .none }
+
+    // MARK: Settings
+
+    func value(_ option: Status.Option) -> Setting { pending[option.id] ?? option.value }
+
+    func set(_ option: String, to value: Setting) {
+        guard pending[option] ?? status?.option(option)?.value != value else { return }
+        pending[option] = value
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(for: .milliseconds(200))      // a slider sends many values
+            if !Task.isCancelled { await save() }
+        }
+    }
+
+    private func save() async {
+        let sent = pending
+        guard !sent.isEmpty, let data = try? JSONEncoder().encode(sent) else { return }
+        await load(["--choice", String(decoding: data, as: UTF8.self), "--save"])
+        pending = pending.filter { sent[$0.key] != $0.value }
+    }
+
+    func use(profile: String) { Task { await load(["--profile", profile, "--save"]) } }
+
+    func load(_ more: [String] = []) async {
+        guard let core else { return }
+        do {
+            status = try await core.ask(["state", "--json"] + more, as: Status.self)
+        } catch {
+            show("WinMac Hybrid cannot read its settings", error)
+        }
+    }
+
+    func loadShaders() async {
+        guard let core else { return }
+        shaders = try? await core.ask(["shaders", "status", "--json"], as: Shaders.self)
+    }
+
+    // MARK: The game
+
+    func chooseGame() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the .exe file of your own copy of the game. It is only read, never copied or changed."
+        panel.prompt = "Choose"
+        panel.allowedContentTypes = [UTType(filenameExtension: "exe") ?? .data]
+        if panel.runModal() == .OK, let url = panel.url { choose(game: url) }
+    }
+
+    func choose(game url: URL) {
+        struct Answer: Decodable { let ok: Bool }
+        Task {
+            do { _ = try await core?.ask(["game", url.path, "--json"], as: Answer.self) } catch { show("This is not the game", error) }
+            await load()
+        }
+    }
+
+    func play() {
+        Task {
+            saving?.cancel()
+            await save()
+            await perform(.starting, .starter, ["start", "--for-app"]) { [self] message in
+                switch message.art {
+                case "running": work = .playing(since: .now)
+                case "hang": notice = Notice(title: "Please restart your Mac", text: message.text ?? "")
+                case "end" where message.code != 0: notice = Notice(title: "The game did not end normally", text: message.text ?? "")
+                case "log":
+                    openLog = message.log ?? openLog
+                    if let offer = message.offer, notice != nil { notice?.unsaved = offer }
+                default: break
+                }
+            }
+        }
+    }
+
+    func useSave(_ words: String...) {
+        Task {
+            do { _ = try await core?.ask(["saves"] + words + ["--json"], as: Status.Saves.self) } catch { show("The save was not changed", error) }
+            await load()
+        }
+    }
+
+    // MARK: Shaders
+
+    func prepareShaders(all: Bool) {
+        Task {
+            await perform(.shaders, .starter, ["shaders", all ? "all" : "warm", "--json"])
+            await loadShaders()
+        }
+    }
+
+    // MARK: Session logs
+
+    func saveLog(of session: String) {
+        Task {
+            do { openLog = try await core?.ask(["logs", "pack", session, "--json"], as: SessionLog.self) } catch { show("The log was not saved", error) }
+            await load()
+        }
+    }
+
+    func note(_ text: String, on log: SessionLog) async -> SessionLog? {
+        do { return try await core?.ask(["logs", "note", log.path, "--text", text, "--json"], as: SessionLog.self) } catch {
+            show("The note was not saved", error)
+            return nil
+        }
+    }
+
+    func upload(_ log: SessionLog) async -> String? {
+        struct Answer: Decodable { let text: String }
+        do { return try await core?.ask(["logs", "upload", log.path, "--json"], as: Answer.self).text } catch {
+            show("The log was not uploaded", error)
+            return nil
+        }
+    }
+
+    func findOutAboutUploads() async {
+        struct Answer: Decodable { let ok: Bool }
+        uploads = (try? await core?.ask(["logs", "can-upload", "--json"], as: Answer.self).ok) ?? false
+    }
+
+    func deleteLogs() {
+        struct Answer: Decodable { let ok: Bool }
+        Task {
+            do { _ = try await core?.ask(["logs", "delete", "--yes", "--json"], as: Answer.self) } catch { show("The logs were not deleted", error) }
+            await load()
+        }
+    }
+
+    // MARK: Updates
+
+    func checkForUpdates() { Task { update = await answer(["--json", "check"], for: .update) } }
+    func checkOriginal() { Task { original = await answer(["--json", "original", "check"], for: .starter) } }
+
+    private func answer(_ words: [String], for card: Core.Script) async -> Message? {
+        guard let core, checking == nil else { return nil }
+        checking = card
+        defer { checking = nil }
+        do {
+            var last: Message?
+            for await message in try core.run(.update, words).1 where message.art != "exit" { last = message }
+            return last
+        } catch {
+            show("The check did not work", error)
+            return nil
+        }
+    }
+
+    func install() { change(.updating, ["--json", "install"]) }
+    func use(version: String, agreed: Bool = false) { change(.updating, ["--json", "switch", version] + (agreed ? ["--yes"] : [])) }
+    func goBack() { change(.updating, ["--json", "back"]) }
+    func installOriginal() { change(.original, ["--json", "original", "install"]) }
+
+    private func change(_ kind: Work, _ words: [String]) {
+        Task {
+            await perform(kind, .update, words) { [self] message in
+                switch message.art {
+                case "confirm": switchTo = message
+                case "question": question = message
+                case "done": update = kind == .updating ? message : update
+                default: break
+                }
+            }
+            await loadShaders()
+        }
+    }
+
+    // MARK: Running a command of the core
+
+    private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], each: @escaping (Message) -> Void = { _ in }) async {
+        guard let core, !busy else { return }
+        (work, messages, progress, stopping) = (kind, [], nil, false)
+        do {
+            let (job, lines) = try core.run(script, words)
+            self.job = job
+            for await message in lines where message.art != "exit" {
+                if message.art == "progress" { progress = message } else if message.art != "question", message.text != nil { messages.append(message) }
+                if message.art == "error" { notice = Notice(title: "That did not work", text: message.text ?? "") }
+                each(message)
+            }
+        } catch { show("That did not work", error) }
+        (job, question) = (nil, nil)
+        await load()            // before the buttons work again, so that they already know what has changed
+        (work, progress) = (.none, nil)
+    }
+
+    func stop() {
+        stopping = true
+        job?.stop()
+    }
+
+    func answer(_ yes: Bool) {
+        question = nil
+        job?.answer(yes)
+    }
+
+    func openSetup() { if let core { NSWorkspace.shared.open(core.repo.appending(path: "tools/starter/Setup.command")) } }
+
+    private func show(_ title: String, _ error: Error) { notice = Notice(title: title, text: error.localizedDescription) }
+}

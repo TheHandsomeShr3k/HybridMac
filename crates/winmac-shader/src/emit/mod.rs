@@ -324,7 +324,7 @@ mod deltas;
 mod rect;
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
-pub use rect::{rectangle_gs, right_angle};
+pub use rect::{rect_direct_flat_mask, rectangle_gs, rectangle_gs_strip, right_angle};
 #[cfg(all(test, windows))]
 mod memory_tests;
 #[cfg(test)]
@@ -363,6 +363,11 @@ use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
+pub use bitcode::reopt::{
+    reopt_compute_dxil, reopt_compute_dxil_v8, reopt_compute_dxil_v9, reopt_compute_dxil_v10,
+    reopt_compute_dxil_v11, reopt_compute_dxil_v12, reopt_compute_dxil_with_opts,
+    reopt_compute_dxil_with_tgsm,
+};
 pub use sampler::StaticSampler;
 pub use shader::{
     ATOMIC_LOCK_ROUNDS, ATOMIC_LOCK_SPINS, ATOMIC_LOCK_SPINS_DRAWN, ATOMIC_LOCKS, ATOMIC_LOCKS_AT,
@@ -863,6 +868,183 @@ pub struct Options {
     /// on the midpoint of two f16s (one f16 ulp; `lower::host16` says when).
     /// The shader cache keys on it. Mac.
     pub f16_host: bool,
+    /// Round normalized buffer loads with a split reciprocal
+    /// (`WINMAC_NORM_SPLIT`). The shader cache keys on this option.
+    pub norm_split: bool,
+    /// Use a single rounded f32 addition to narrow to nearest-even f16
+    /// (`WINMAC_F16_RNE`). Keeps the toward-zero path. The explicit
+    /// `f16_host` override takes precedence. The shader cache keys on this.
+    pub f16_rne: bool,
+    /// Exact arithmetic paths tested on the M5 Pro. Requires
+    /// flushing f32 comparison inputs and zero metadata for null buffers.
+    /// Off unless selected by the Metal backend, before caching.
+    pub m5_exact: bool,
+    /// Bit-exact M5 float-lowering simplifications (`WINMAC_M5_FLOAT_OPT`):
+    /// 0 off (default), 1 all, 2 no-fmin (recommended), 3 fmin-only. Requires `m5_exact`.
+    /// The shader cache keys on this option.
+    pub m5_float_opt: u8,
+    /// Opt-in M5 wide raw-buffer load coalescing (`WINMAC_M5_WIDE_WINDOW`):
+    /// 0 off (default), 2..=32 max dword gap (8 when set to `1`/`on`).
+    /// Coalesces same-handle RO `rawBufferLoad`s in a block into `load4`s
+    /// (requires Apple 10 bounds checks OFF so gap lanes never fault).
+    /// The shader cache keys on this option.
+    pub m5_wide_window: u8,
+    /// Opt-in M5 read-only raw-buffer load rematerialisation (`WINMAC_M5_REMAT_RO`):
+    /// 0 off (default), 1 auto (`handle_count < 120 && has_loops`), 2 force all.
+    /// Rematerialises small RO raw-buffer loads near their loop uses to cut
+    /// register pressure and stack spills on M5 AGX.
+    /// The shader cache keys on this option.
+    pub m5_remat_ro: u8,
+    /// Opt-in M5 `narrow16` native FP16 / non-NaN cleanup (`WINMAC_M5_NARROW16`):
+    /// 0 off (default), 1 strictly non-NaN proven sites only (bit-exact),
+    /// 2 safe spill-gated all-`narrow16` (recommended; unlocks native M5 AGX FP16
+    /// ALU while skipping spill-sensitive giant low-site shaders), 3 force all.
+    /// Requires `m5_exact`. The shader cache keys on this option.
+    pub m5_narrow16: u8,
+    /// Bit-exact M5 `v_med3_f32` lowering (`WINMAC_M5_MED3=1`). Requires `m5_exact`.
+    /// Replaces 5x `max_min_flushed` (~74 IR ops) with 2-3 op constant clamps and
+    /// a single-fixup M5 median. The shader cache keys on this option.
+    pub m5_med3: bool,
+    /// Bit-exact global `ftz`, `max_min_sz` (1), `legacy_mul` (2, `P8-3`), sign-bit/skin/wave
+    /// (3), `rsqrt`/SOZ (4), bounded-int dyadic-grid + FMA SOZ (5, `W3-3B`), and `FMax(x,+0.0)`
+    /// `fcmp oge` + multi-hop `>= 2^-100` SOZ/subnormal-shield cleanup (6, `W4-3`)
+    /// (`WINMAC_M5_FLOAT_CLEAN=1..6`). Requires `m5_exact`. The shader cache keys on this option.
+    pub m5_float_clean: u8,
+    /// Strictly 0-ULP bit-exact structural `u8`/`u16` normalized skinning-weight reciprocal and
+    /// weight-flag simplification (`WINMAC_M5_SKIN_UNORM8=1`, `W3-3A`). Requires `m5_exact`.
+    /// The shader cache keys on this option.
+    pub m5_skin_unorm8: bool,
+    /// Bit-exact de-scalarisation of wave-scalarized bitmask light loops
+    /// (`WINMAC_M5_LIGHT_DESCALAR=1|2`, `1` pure only, `2` pure + textured `P8-1`).
+    /// Compute only. The shader cache keys on this option.
+    pub m5_light_descalar: u8,
+    /// Opt-in zero-barrier per-lane `addrspace(3)` TGSM spill staging (`WINMAC_M5_TGSM_SPILL`,
+    /// `P8-4`/`P9-V5.3`): 0 off, 1..=96 slot cap (`48` default when enabled). Compute `[32,1,1]`/`[8,4,1]`
+    /// with 0 barriers and 0 existing TGSM only. The shader cache keys on this option.
+    pub m5_tgsm_spill: u8,
+    /// Opt-in CFG-interference TGSM slot coloring (`WINMAC_M5_TGSM_COLOR`, `P10-V6.1`):
+    /// 0 off (default, legacy 1-value-per-slot), 1 CFG-colored slot reuse + 6k gate
+    /// (unlocks light gathering), 2 mode 1 + pre-loop RO TGSM reload inside loops,
+    /// 3 mode 2 + 64-thread (`<= 8 KiB`) & compact (`>= 2.5k` insts) severe-spill unlock
+    /// (caches for light from the sky and from clouds, projected decals),
+    /// 4 mode 3 + `G47` write-only loop-carried TGSM snapshot staging (`W4-3`).
+    /// The shader cache keys on this option.
+    pub m5_tgsm_color: u8,
+    /// Opt-in M5 wide raw-buffer load coalescing v2 (`WINMAC_M5_ADDR_WIDE_V2=1`, `P10-V6.2`):
+    /// thread-aware/u24 bounds, affine + recursive address splitting, mixed-mask merging,
+    /// and dominator-safe reverse-order hoisting. Requires Metal bounds checks OFF.
+    /// The shader cache keys on this option.
+    pub m5_addr_wide_v2: bool,
+    /// Opt-in provable LDS bounds-check elision + straight-line `ds_write` diamond
+    /// unshattering (`WINMAC_M5_LDS_OPT=1`, `P10-V6.3`). The shader cache keys on this option.
+    pub m5_lds_opt: bool,
+    /// Opt-in Wave64 `@lockstep` / `@exchange0` static per-site ping-pong double-buffering
+    /// + threadgroup-uniform ballot elision (`WINMAC_M5_LOCKSTEP_PP=1`, `P10-V6.4`).
+    /// The shader cache keys on this option.
+    pub m5_lockstep_pp: bool,
+    /// Opt-in Wave 7 `W7-1` (`WINMAC_M5_LOCKSTEP_BAR_FUSE=1`) Wave64 `@exchange` / `@lockstep`
+    /// same-BB ballot & exchange CSE, CFG-proven WAR barrier elision, and same-BB independent
+    /// exchange barrier batching (compute only; 0 extra TGSM, 0 extra regs).
+    /// The shader cache keys on this option.
+    pub m5_lockstep_bar_fuse: bool,
+    /// Opt-in Wave 8 `W7-1 v2` (`WINMAC_M5_LOCKSTEP_BAR_FUSE=2|3` selective non-cull):
+    /// allows strictly read-only CBV/SRV loads between merged `dx.op.barrier(80, 9)` pairs
+    /// (`0` extra TGSM, `0` extra regs, strictly 0-ULP). The shader cache keys on this option.
+    pub m5_lockstep_bar_fuse_v2: bool,
+    /// Opt-in elimination of synthetic `16,384`-iteration loop-watchdog `dx.op.discard(true)`
+    /// in Pixel Shaders that emit no guest discard (`WINMAC_M5_ABORT_NO_DISCARD=1`),
+    /// emitting zeroed `storeOutput` + `Ret` on the unreachable watchdog block so Metal AIR
+    /// compiles with `discards = false` (restoring Apple TBDR Early-Z / HSR fast-paths on
+    /// programs that are drawn over the screen in tiles).
+    /// The shader cache keys on this option.
+    pub m5_abort_no_discard: bool,
+    /// Opt-in exact CFG forward-dataflow hazard-driven intra-wave LDS barrier placement
+    /// in `lockstep.rs` (`WINMAC_M5_LOCKSTEP_LDS=1`), replacing brute-force before+after
+    /// barriers on every `ds_write`/`ds_atomic`. The shader cache keys on this option.
+    pub m5_lockstep_lds: bool,
+    /// Opt-in lowered `legacy_coil` threshold (`WINMAC_M5_COIL_LOW=1`, `P10-V6.5`):
+    /// lowers compute `COIL_MIN_LIVE_INSTS` from `10_000` to `2_500`.
+    /// The shader cache keys on this option.
+    pub m5_coil_low: bool,
+    /// Opt-in `VIEW_STRIDES` (`t255`) entry-block LICM + adjacent same-condition
+    /// typed-buffer diamond coalescing (`WINMAC_M5_STRIDE_LICM=1`).
+    /// The shader cache keys on this option.
+    pub m5_stride_licm: bool,
+    /// Opt-in 1D/2D Pixel Shader descriptor waterfall elimination using native
+    /// `nonUniform = true` handles + pre-computed coarse quad gradients for
+    /// implicit-LOD `sample.f32` (`WINMAC_M5_PS_WATERFALL_OPT=1`).
+    /// The shader cache keys on this option.
+    pub m5_ps_waterfall: bool,
+    /// Opt-in high-pressure lazy material-table RO data-load sinking + dynamic
+    /// table-mux loop materialization (`WINMAC_M5_LAZY_MAT_SINK=1`, Wave 3 `W3-6A`).
+    /// Never touches handles (`createHandle*`/`annotateHandle`). The shader cache keys on this option.
+    pub m5_lazy_mat_sink: bool,
+    /// Opt-in light-gathering + general volumetric boolean/diamond-phi collapse (`1`),
+    /// control-flow-equivalent cross-block RO `float4` coalescing (`2`, bounds-off only),
+    /// `SKY116` empty-density zero-edge jump-threading (`3` bounds-off / `4` bounds-on),
+    /// and spill-capped pure-ALU preheader LICM + repeated-predicate pure/RO texture arm
+    /// sinking (`5` bounds-off / `6` bounds-on) (`WINMAC_M5_GATHER_OPT=1|2|3|5`,
+    /// Wave 3 `W3-6B` + Wave 4 `W4-3` + Wave 5 `W5-1`). The shader cache keys on this option.
+    pub m5_gather_opt: u8,
+    /// Opt-in Wave 5 `W5-1` (`WINMAC_M5_RAW_OR=1|2`) terminal known-zero-bits
+    /// `Add -> Or` byte-offset canonicalization for aligned scalar RO `rawBufferLoad.{f32,i32}`
+    /// (`1` = compute only, `2` = all stages incl. Pixel/Mesh/Vertex). Runs strictly after
+    /// `wide_window_v2`, `remat_ro`, and `tgsm_spill`. The shader cache keys on this option.
+    pub m5_raw_or: u8,
+    /// Opt-in Wave 5 `W5-5A` (`WINMAC_M5_WATERFALL_V2=1`) cross-stage Form-A/B/2D read-only
+    /// `waveReadLaneFirst` waterfall dissolution (`nonUniform = true` handles + pixel-only
+    /// `sample.f32 -> sampleGrad.f32`), `u32_bounds_with_threads` `EQ`/`NE` known-bits folding,
+    /// and seed-identity RDNA2 `v_movrels` select-chain pruning. The shader cache keys on this option.
+    pub m5_waterfall_v2: bool,
+    /// Opt-in Wave 6 `V10-2` (`WINMAC_M5_COIL_ALL=1|2`) strictly same-block local
+    /// `legacy_coil` across Pixel and Mesh shaders (`1` = single-use leaf, `2` = same-block
+    /// closed acyclic tree + carried chain). Zero cross-BB motion (+0 B spill).
+    /// The shader cache keys on this option.
+    pub m5_coil_all: u8,
+    /// Opt-in Wave 6 `V10-3` (`WINMAC_M5_REMAT_CHEAP=1`) strictly-free (`-1` full live reg
+    /// at Peak BB, `0` new operands) cross-block rematerialisation of cheap ops (`fneg`,
+    /// `FAbs`, `int_k`, `cmp_k`, `M5z`) across all shader stages.
+    /// The shader cache keys on this option.
+    pub m5_remat_cheap: bool,
+    /// Opt-in Wave 6 `W6-2C` (`WINMAC_M5_MATERIAL_BALLOT=1`) proof-carrying Wave64
+    /// `@lockstep` 26-step material-ladder collapse for `[8, 8, 1]` compute shaders.
+    /// The shader cache keys on this option.
+    pub m5_material_ballot: bool,
+    /// Opt-in Wave 7 `W7-2` (`WINMAC_M5_RAW_COALESCE_V2=1`) generalized contiguous RO
+    /// `rawBufferLoad` coalescing & same-offset dedup across all shader stages.
+    /// The shader cache keys on this option.
+    pub m5_raw_coalesce_v2: bool,
+    /// Opt-in Wave 7 `W7-3` (`1`) + Wave 8 `W8-WRLF-PHI` (`2`) (`WINMAC_M5_WRLF_OPT=1|2`):
+    /// `1` = single-wave `WRLF(tid)` fold, wave-uniform `WRLF` elimination, same-BB CSE &
+    /// uniform-RHS commutation; `2` = mode `1` + lockstep uniform-loop `Phi` propagation &
+    /// `select(c, u, u) -> u` fold. The shader cache keys on this option.
+    pub m5_wrlf_opt: u8,
+    /// Opt-in 0-ULP split-scale `UNORM2/8/10` + `SNORM16` normalization and FP32
+    /// `v_cmp_class_f32` masks `516|504` lowering (`WINMAC_M5_NORM_CLASS_OPT=1`).
+    /// The shader cache keys on this option (no hidden env `OnceLock`).
+    pub m5_norm_class_opt: bool,
+    /// Opt-in 0-ULP split-domain `LOADS` invalidation (separating device, TGSM,
+    /// lane/wave, and implicit-derivative reads across non-aliasing writes) and
+    /// cross-BB dominator-tree SRV GVN in device-write-free modules
+    /// (`WINMAC_M5_OPT_GVN=1`). The shader cache keys on this option.
+    pub m5_opt_gvn: bool,
+    /// Opt-in narrow 0-ULP sign-preserving intermediate `ftz` elision in
+    /// `max_min_sz -> ftz(F32Sign) -> max_min_sz` chains ending in a final flush
+    /// (`WINMAC_M5_FC_CHAIN=0|1`). Requires `m5_exact` and `m5_float_clean != 0`.
+    /// The shader cache keys on this option.
+    pub m5_fc_chain: bool,
+    /// Opt-in pre-coloring bidirectional bitcast deduplication in `tgsm_spill`
+    /// (`WINMAC_M5_TGSM_DUP_FIX=0|1`). The shader cache keys on this option.
+    pub m5_tgsm_dup_fix: bool,
+    /// Opt-in 0-ULP flushed/nonneg producer propagation (`format_load` UNORM/SNORM/
+    /// USCALED/SSCALED, `as_int`/`as_float`, `v_cndmask_b32`, `trig_turns`) and dead
+    /// `trig_turns` zero-select removal (`WINMAC_M5_FLUSH_PROD=1`). Requires `m5_exact`.
+    /// The shader cache keys on this option.
+    pub m5_flush_prod: bool,
+    /// Opt-in extension of `clean::M5_UINT` direct unsigned `v_cvt_u32_f32` conversion to
+    /// Pixel, Mesh, and Vertex stages (`WINMAC_M5_UINT_ALL=1`, `P9-V5.2`).
+    /// The shader cache keys on this option.
+    pub m5_uint_all: bool,
     /// Quad permutations of pixel and mesh programs (DPP `quad_perm`,
     /// `ds_swizzle_b32` within the quad) as one `QuadOp` where the pattern
     /// swaps lanes across X, Y or the diagonal, one `QuadReadLaneAt` where
@@ -870,6 +1052,10 @@ pub struct Options {
     /// of four reads and a select (`lower::quad_swap`).
     /// Exact. The shader cache keys on it. Mac.
     pub quad_swap: bool,
+    /// Opt-in Wave 4 `W4-6B` (`WINMAC_M5_LAZY_MAT_SINK_V2=1`) generalized non-loop + wide-layer
+    /// (`W <= 32`) + zero-branch in-place LUT lazy material-table RO data-load sinking.
+    /// Never touches handles (`createHandle*`/`annotateHandle`). The shader cache keys on this option.
+    pub m5_lazy_mat_sink_v2: bool,
     /// Every BVH node test (`image_bvh_intersect_ray`, `_bvh64_`) misses
     /// without reading the node: a box node gives no child, a triangle
     /// node the triangle miss (`lower::bvh`;
@@ -931,6 +1117,12 @@ pub struct Options {
     /// before it came (`WINMAC_HALVES_WHOLE_WAVE_LDS` lists the programs
     /// that keep it; mac, `notes/far-ray.md`). The shader cache keys on it.
     pub halves_whole_wave_no_lds: bool,
+    /// With [`Options::halves_whole_wave`]: exempt read-only `Fields::Smem`
+    /// loads from one-wave lockstep `LaneZero` barrier synchronization
+    /// (`WINMAC_LOCKSTEP_RO`: 0 off, 1 immutable/CBV, 2 SRV-safe,
+    /// 3 spill-guarded SRV, 4 unguarded SRV).
+    /// The shader cache keys on it.
+    pub halves_lockstep_ro: u8,
     /// A vector buffer load (`buffer_load_dword*`) through a descriptor the
     /// program builds around its own constant table (`s_getpc_b64`) reads
     /// the table's dwords, 0 past its byte count (`lower::code_table`).
@@ -1068,8 +1260,15 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// Read immutable host tables once along each dominated path.
+    pub const HOST_TABLES: u32 = super::bitcode::opt::HOST_TABLES;
+    /// The standard passes, unchanged for callers requesting all of them.
     pub const ALL: u32 = super::bitcode::opt::ALL;
+    /// Additional cleanup for the opt-in M5 translator.
+    pub const M5_EXACT: u32 = ALL | HOST_TABLES | super::bitcode::opt::LANE_DEMAND | super::bitcode::opt::DAZ_CMP;
+    /// A separate cache identity for the direct M5 unsigned conversion.
+    /// The extra bit is reserved for lowering and never changes module optimization.
+    pub const M5_UINT: u32 = M5_EXACT | (1 << 29);
 }
 
 /// Metal's limit on a mesh shader's outputs per thread group, in bytes:
@@ -1165,6 +1364,52 @@ pub fn mesh_outputs(dxil: &[u8]) -> Option<MeshOutputs> {
         }
     };
     Some(MeshOutputs::of(&elements(FourCC::OSG1)?, &elements(FourCC::PSG1)?, half(12), half(14)))
+}
+
+/// Exact conservative per-vertex output byte savings (in bytes/vertex, Metal's
+/// `mesh_size::struct_bytes` layout) if a translated mesh shader `ms_dxil` and
+/// its paired translated pixel shader `ps_dxil` are linked under `merge`
+/// (`WINMAC_MERGE_MESH_ROWS`, excluding `idle_clip` / `soft_clip` which can
+/// only save even more).
+///
+/// Parses only `OSG1` (from `ms_dxil`) and `ISG1` (from `ps_dxil`) with zero
+/// IR lowering, running the exact [`lower::plan_merge`] +
+/// [`lower::prune_signature`] + [`lower::merge_rows`] signature transform.
+/// Returns `0` on parse failure, non-shrinking pairs, or malformed inputs.
+pub fn mesh_link_vertex_savings(ms_dxil: &[u8], ps_dxil: &[u8], merge: u8) -> u32 {
+    let Ok(mc) = Container::parse(ms_dxil) else {
+        return 0;
+    };
+    let Some(osg_part) = mc.part(FourCC::OSG1) else {
+        return 0;
+    };
+    let Ok(outputs) = signature(osg_part.data) else {
+        return 0;
+    };
+    let Ok(mut reads) = pixel_input_reads(ps_dxil) else {
+        return 0;
+    };
+    let before = mesh_size::struct_bytes(&outputs);
+    if merge != 0 {
+        lower::plan_merge(
+            &mut reads,
+            &outputs,
+            merge == 2,
+            merge >= 3,
+            merge >= 4,
+            merge == 5,
+            merge >= 6,
+            None,
+            &[],
+        );
+    }
+    let mut pruned = outputs;
+    lower::prune_signature(&mut pruned, &reads);
+    if merge != 0 {
+        lower::merge_rows(&mut pruned, &reads);
+    }
+    let after = mesh_size::struct_bytes(&pruned);
+    before.saturating_sub(after)
 }
 
 struct Prepared<'a> {
@@ -1279,6 +1524,56 @@ pub fn translate_with(container: &[u8], options: Options) -> Result<HostShader, 
     )
 }
 
+/// Translates a console vertex shader container into a 6-vertex-per-rectangle
+/// direct `MTLPrimitiveTypeTriangle` vertex shader (`R14`, `WINMAC_RECT_DIRECT_VS=1`),
+/// bypassing 2-stage `Object -> Payload -> Mesh` geometry-shader emulation.
+///
+/// Returns `Ok(Ok(host))` if eligible and rewritten, or `Ok(Err(reason))` with
+/// the exact skip reason so the caller can log telemetry and fall back cleanly
+/// to [`rectangle_gs_strip`] / [`rectangle_gs`].
+pub fn translate_rect_direct_vs_with_reason(
+    console_vs: &[u8],
+    ps_dxil: Option<&[u8]>,
+    options: Options,
+) -> Result<Result<HostShader, &'static str>, ShaderError> {
+    if rect_direct_flat_mask(ps_dxil).is_none() {
+        return Ok(Err("ps_flat_mask"));
+    }
+    let prep = prepare_for(console_vs, options.thread_counts)?;
+    if prep.native.stage != HwStage::Vs {
+        return Ok(Err("not_vs"));
+    }
+    let _clean = shader::CleanScope::new(options.shader_clean);
+    let _unsigned = shader::CleanScope::m5_unsigned(&options, prep.native.stage, true);
+    emit_form_rect_direct(
+        &EmitInput {
+            c: &prep.c,
+            native: &prep.native,
+            p: &prep.p,
+            st: &prep.st,
+            io: &prep.io,
+            res: &prep.res,
+        },
+        options,
+        ps_dxil,
+    )
+}
+
+/// Translates a console vertex shader container into a 6-vertex-per-rectangle
+/// direct `MTLPrimitiveTypeTriangle` vertex shader (`R14`, `WINMAC_RECT_DIRECT_VS=1`),
+/// bypassing 2-stage `Object -> Payload -> Mesh` geometry-shader emulation.
+///
+/// Returns `Ok(Some(host))` if eligible and rewritten, or `Ok(None)` if the VS
+/// or paired PS is ineligible so the caller falls back cleanly to
+/// [`rectangle_gs_strip`] / [`rectangle_gs`].
+pub fn translate_rect_direct_vs(
+    console_vs: &[u8],
+    ps_dxil: Option<&[u8]>,
+    options: Options,
+) -> Result<Option<HostShader>, ShaderError> {
+    Ok(translate_rect_direct_vs_with_reason(console_vs, ps_dxil, options)?.ok())
+}
+
 /// Re-translates a mesh shader together with its paired pixel shader (or
 /// `None` for depth-only draws), pruning arbitrary mesh outputs the pixel
 /// shader never reads so the mesh shader fits within [`METAL_MESH_OUTPUT_BYTES`]
@@ -1302,6 +1597,20 @@ pub fn translate_linked(
     options: Options,
     merge: u8,
 ) -> Result<(HostShader, Option<HostShader>), ShaderError> {
+    translate_linked_with(mesh, pixel, options, options, merge)
+}
+
+/// [`translate_linked`] with independent [`Options`] for the mesh stage and
+/// the paired pixel stage (`WINMAC_M5_LINKED=1`), so linked `MS+PS` pairs
+/// preserve per-stage M5 optimizations instead of falling back to plain
+/// `runtime_options()`.
+pub fn translate_linked_with(
+    mesh: &[u8],
+    pixel: Option<&[u8]>,
+    mesh_options: Options,
+    pixel_options: Options,
+    merge: u8,
+) -> Result<(HostShader, Option<HostShader>), ShaderError> {
     let mp = prepare(mesh)?;
     let ms_in = EmitInput {
         c: &mp.c,
@@ -1312,7 +1621,7 @@ pub fn translate_linked(
         res: &mp.res,
     };
     let emit_mesh = |reads: &lower::KeptOutputs| {
-        let linked = emit_pruned(&ms_in, options, Some(reads))?;
+        let linked = emit_pruned(&ms_in, mesh_options, Some(reads))?;
         let bytes = mesh_outputs(&linked.dxil)
             .ok_or(ShaderError::Malformed(
                 "linked shader has no mesh output declaration",
@@ -1343,7 +1652,7 @@ pub fn translate_linked(
         io: &pp.io,
         res: &pp.res,
     };
-    let full_ps = emit_pruned(&ps_in, options, None)?;
+    let full_ps = emit_pruned(&ps_in, pixel_options, None)?;
     let mut reads = pixel_input_reads(&full_ps.dxil)?;
     if merge != 0 {
         let outputs = match mp.c.part(FourCC::OSG1) {
@@ -1382,7 +1691,7 @@ pub fn translate_linked(
         lower::plan_merge(&mut reads, &outputs, merge == 2, merge >= 3, merge >= 4, merge == 5, merge >= 6, soft_clip, &live_clip);
     }
     let linked_ms = emit_mesh(&reads)?;
-    let linked_ps = emit_pruned(&ps_in, options, Some(&reads))?;
+    let linked_ps = emit_pruned(&ps_in, pixel_options, Some(&reads))?;
     Ok((linked_ms, Some(linked_ps)))
 }
 
@@ -1475,6 +1784,9 @@ fn emit_pruned(
             return Ok(exact);
         }
     }
+    // Only the ordinary form gets the opt-in. The two exact collective
+    // forms above use the original split conversion.
+    let _unsigned = shader::CleanScope::m5_unsigned(&options, input.native.stage, keep.is_none());
     emit_form(input, options, keep)
 }
 
@@ -1493,6 +1805,27 @@ fn emit_form_with(
     keep: Option<&lower::KeptOutputs>,
     lockstep: Option<&lockstep::Plan>,
 ) -> Result<HostShader, ShaderError> {
+    match emit_form_inner(input, options, keep, lockstep, None)? {
+        Ok(h) => Ok(h),
+        Err(_) => unreachable!("normal emit never returns Err"),
+    }
+}
+
+fn emit_form_rect_direct(
+    input: &EmitInput<'_>,
+    options: Options,
+    ps_dxil: Option<&[u8]>,
+) -> Result<Result<HostShader, &'static str>, ShaderError> {
+    emit_form_inner(input, options, None, None, Some(ps_dxil))
+}
+
+fn emit_form_inner(
+    input: &EmitInput<'_>,
+    options: Options,
+    keep: Option<&lower::KeptOutputs>,
+    lockstep: Option<&lockstep::Plan>,
+    rect_direct_ps: Option<Option<&[u8]>>,
+) -> Result<Result<HostShader, &'static str>, ShaderError> {
     let EmitInput {
         c,
         native,
@@ -1594,6 +1927,43 @@ fn emit_form_with(
             across: options.halves_across,
             wide_loads: options.wide_loads,
             f16_host: options.f16_host,
+            norm_split: options.norm_split,
+            f16_rne: options.f16_rne,
+            m5_exact: options.m5_exact,
+            m5_float_opt: options.m5_float_opt,
+            m5_wide_window: options.m5_wide_window,
+            m5_remat_ro: options.m5_remat_ro,
+            m5_narrow16: options.m5_narrow16,
+            m5_med3: options.m5_med3,
+            m5_float_clean: options.m5_float_clean,
+            m5_skin_unorm8: options.m5_skin_unorm8,
+            m5_light_descalar: options.m5_light_descalar,
+            m5_tgsm_spill: options.m5_tgsm_spill,
+            m5_tgsm_color: options.m5_tgsm_color,
+            m5_addr_wide_v2: options.m5_addr_wide_v2,
+            m5_lds_opt: options.m5_lds_opt,
+            m5_lockstep_pp: options.m5_lockstep_pp,
+            m5_lockstep_bar_fuse: options.m5_lockstep_bar_fuse,
+            m5_lockstep_bar_fuse_v2: options.m5_lockstep_bar_fuse_v2,
+            m5_abort_no_discard: options.m5_abort_no_discard,
+            m5_coil_low: options.m5_coil_low,
+            m5_stride_licm: options.m5_stride_licm,
+            m5_ps_waterfall: options.m5_ps_waterfall,
+            m5_lazy_mat_sink: options.m5_lazy_mat_sink,
+            m5_lazy_mat_sink_v2: options.m5_lazy_mat_sink_v2,
+            m5_gather_opt: options.m5_gather_opt,
+            m5_raw_or: options.m5_raw_or,
+            m5_waterfall_v2: options.m5_waterfall_v2,
+            m5_coil_all: options.m5_coil_all,
+            m5_remat_cheap: options.m5_remat_cheap,
+            m5_material_ballot: options.m5_material_ballot,
+            m5_raw_coalesce_v2: options.m5_raw_coalesce_v2,
+            m5_wrlf_opt: options.m5_wrlf_opt,
+            m5_norm_class_opt: options.m5_norm_class_opt,
+            m5_opt_gvn: options.m5_opt_gvn,
+            m5_flush_prod: options.m5_flush_prod,
+            m5_fc_chain: options.m5_fc_chain,
+            m5_tgsm_dup_fix: options.m5_tgsm_dup_fix,
             quad_swap: options.quad_swap,
             bvh_miss: options.bvh_miss,
             bvh_branch: options.bvh_branch,
@@ -1616,18 +1986,28 @@ fn emit_form_with(
             read_marks_verify: options.host_read_marks && options.read_marks_verify,
         },
     };
-    let l = match lower::lower_with(&parts(st, res), keep, lockstep) {
-        // Discarded lanes kept on as helpers can read what no surviving
-        // lane does (a register only killed lanes skipped writing); such a
-        // program kills them as the console does (`structure::killing`).
-        Err(_) if !st.discards.is_empty() => {
-            let st = structure::killing(p)?;
-            let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
-            lower::lower_with(&parts(&st, &res), keep, lockstep)?
+    let l = if let Some(ps_opt) = rect_direct_ps {
+        let Some(flat_outputs) = rect::rect_direct_output_flats(&outputs, ps_opt) else {
+            return Ok(Err("ps_output_flats"));
+        };
+        match lower::lower_rect_direct(&parts(st, res), &flat_outputs)? {
+            Ok(l) => l,
+            Err(why) => return Ok(Err(why)),
         }
-        l => l?,
+    } else {
+        match lower::lower_with(&parts(st, res), keep, lockstep) {
+            // Discarded lanes kept on as helpers can read what no surviving
+            // lane does (a register only killed lanes skipped writing); such a
+            // program kills them as the console does (`structure::killing`).
+            Err(_) if !st.discards.is_empty() => {
+                let st = structure::killing(p)?;
+                let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+                lower::lower_with(&parts(&st, &res), keep, lockstep)?
+            }
+            l => l?,
+        }
     };
-    Ok(HostShader {
+    Ok(Ok(HostShader {
         stage: native.stage,
         dxil: l.dxil,
         user_data: l.user_data,
@@ -1655,7 +2035,7 @@ fn emit_form_with(
         heap_writes: l.heap_writes,
         view_marks: l.view_marks,
         host_reads: std::sync::Arc::new(l.host_reads),
-    })
+    }))
 }
 
 /// The rows of an `ISG1`/`OSG1` part.
@@ -4317,5 +4697,108 @@ mod tests {
             }
         }
     }
-}
 
+    #[test]
+    fn mesh_link_vertex_savings_predicts_exact_merge8_shrinkage() {
+        let sig_el = |name: &str, kind: u8, index: u32, row: u32, cols: u8, usage: u8| SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: Some(row),
+            col: 0,
+            cols,
+            usage,
+            half: false,
+        };
+        // Case 1: Decal/Shadow-style <144 B/vtx pair (P f4 f3 f4 = 64 B -> P f2 f3 = 36 B, -28 B).
+        let ms_decal = crate::dxbc::build(&[(
+            FourCC::OSG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 1, 2, 3, 0x7),
+                    sig_el("TEXCOORD", 0, 2, 3, 4, 0xf),
+                ],
+                false,
+            ),
+        )]);
+        let ps_decal = crate::dxbc::build(&[(
+            FourCC::ISG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 4, 0b0011),
+                    sig_el("TEXCOORD", 0, 1, 2, 3, 0b0111),
+                ],
+                true,
+            ),
+        )]);
+        assert_eq!(mesh_link_vertex_savings(&ms_decal, &ps_decal, 8), 28);
+        assert_eq!(mesh_link_vertex_savings(&ms_decal, &ps_decal, 0), 28);
+
+        // Case 2: Reorder-only alignment shrink (P f3 f4 = 64 B -> P f4 f3 = 48 B, -16 B under merge=8).
+        let ms_pad = crate::dxbc::build(&[(
+            FourCC::OSG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 3, 0x7),
+                    sig_el("TEXCOORD", 0, 1, 2, 4, 0xf),
+                ],
+                false,
+            ),
+        )]);
+        let ps_pad_all = crate::dxbc::build(&[(
+            FourCC::ISG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 3, 0x7),
+                    sig_el("TEXCOORD", 0, 1, 2, 4, 0xf),
+                ],
+                true,
+            ),
+        )]);
+        assert_eq!(mesh_link_vertex_savings(&ms_pad, &ps_pad_all, 0), 0);
+        assert_eq!(mesh_link_vertex_savings(&ms_pad, &ps_pad_all, 8), 16);
+
+        // Case 3: Already-packed non-shrinking pair (P f4 f3 = 48 B -> 48 B, 0 B saved).
+        let ms_packed = crate::dxbc::build(&[(
+            FourCC::OSG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 1, 2, 3, 0x7),
+                ],
+                false,
+            ),
+        )]);
+        let ps_packed_all = crate::dxbc::build(&[(
+            FourCC::ISG1,
+            &container::signature(
+                &[
+                    sig_el("SV_Position", 3, 0, 0, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 0, 1, 4, 0xf),
+                    sig_el("TEXCOORD", 0, 1, 2, 3, 0x7),
+                ],
+                true,
+            ),
+        )]);
+        assert_eq!(mesh_link_vertex_savings(&ms_packed, &ps_packed_all, 8), 0);
+
+        // Case 4: Valid PS with no ISG1 (reads zero interpolants) shrinks P f3 f4 (64 B) -> P (16 B).
+        let ps_no_isg1 = crate::dxbc::build(&[(
+            FourCC::OSG1,
+            &container::signature(&[sig_el("SV_Target", 16, 0, 0, 4, 0xf)], false),
+        )]);
+        assert_eq!(mesh_link_vertex_savings(&ms_pad, &ps_no_isg1, 8), 48);
+
+        // Case 5: Empty or malformed DXBC safely returns 0.
+        assert_eq!(mesh_link_vertex_savings(&[], &ps_decal, 8), 0);
+        assert_eq!(mesh_link_vertex_savings(&ms_decal, &[], 8), 0);
+    }
+}

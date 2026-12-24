@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Was man im Starter einstellen kann: jede Option mit ihrem echten Schalter und der Stelle im Quelltext, dazu, was
+davon wirklich schon gefahren wurde und was sich ausschliesst. Die Profile stehen in profiles.json (profile.py).
+
+Ein Schalter steht hier nur, wenn unser Programm oder die Bruecke ihn liest (pruefen/test_belege.py sucht jede Stelle).
+"tested" heisst: so lief das Spiel am 24.12.2026 auf einem M5 Pro mit genau diesem Stand. Rechnen und Lesen zaehlt nicht.
+Alles, was ein Mensch zu sehen bekommt, ist Englisch."""
+from typing import NamedTuple, Optional, Tuple
+
+TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
+KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
+AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440)}
+
+
+class Wert(NamedTuple):
+    id: str
+    name: str
+    text: str = ''      # was genau dieser Wert bedeutet, ein bis zwei Saetze
+
+
+class Regler(NamedTuple):
+    von: float
+    bis: float
+    schritt: float
+
+
+class Beleg(NamedTuple):
+    schalter: str       # Name der Umgebungsvariable, '' = kein Schalter im Programm
+    datei: str          # Datei im Repo
+    stelle: str         # Text, der dort steht
+
+
+class Option(NamedTuple):
+    id: str
+    titel: str
+    karte: str
+    werte: Tuple[Wert, ...]
+    text: str
+    belege: Tuple[Beleg, ...]
+    regler: Optional[Regler] = None
+
+
+AN_AUS = (Wert('on', 'On'), Wert('off', 'Off'))
+HOOKS, POP = 'apps/winmac/src/hooks.rs', 'crates/winmac-hle/src/population.rs'
+BRUECKE = 'tools/macos/metal-bridge.sh'
+PAD, PADWAHL = 'crates/winmac-hle/src/modules/gameinput.rs', 'crates/winmac-hle/src/modules/gameinput_controller.rs'
+
+OPTIONEN = (
+    Option('version', 'Version', 'game',
+           (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively, only the game and WinMac itself are translated.'),
+            Wert('classic', 'Classic', 'Everything runs through Rosetta, the way WinMac always did.'),
+            Wert('original', 'Original', 'The unchanged WinMac by its author, installed next to this one. It uses its own settings, only generated frames are off.')),
+           'Which build of WinMac runs the game.',
+           (Beleg('', 'tools/starter/kern/orte.py', 'def fassung'),)),
+    Option('console', 'Console', 'game', (Wert('x', 'Series X'), Wert('s', 'Series S')),
+           'The console the game believes it runs on. Series S shows less detail, needs less memory and stops at 1080p.',
+           (Beleg('', 'apps/winmac/src/main.rs', 'console: Console'),
+            Beleg('WINMAC_HUD_1080P', 'crates/winmac-loader/src/resolution.rs', 'pub fn hud_1080p_wanted'),
+            Beleg('WINMAC_PRESENT_COMPOSITE', 'crates/winmac-gpu/src/queue.rs', 'WINMAC_PRESENT_COMPOSITE=1'))),
+    Option('controller', 'Controller', 'game',
+           (Wert('dualsense', 'DualSense'), Wert('xbox', 'Xbox'), Wert('keyboard', 'Keyboard')),
+           'DualSense talks to macOS directly. Xbox uses XInput and is right for every other controller. '
+           'The keyboard always works; "Keyboard" ignores controllers.',
+           (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
+            Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),
+            Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'))),
+    Option('display', 'Screen', 'game',
+           (Wert('gamemode', 'Full screen, Game Mode'), Wert('fullscreen', 'Full screen'), Wert('window', 'Window')),
+           'macOS turns Game Mode on by itself when the game starts from an app, fills the screen and is in front. '
+           'There is no switch for it in the program.',
+           (Beleg('WINMAC_FULLSCREEN', 'crates/winmac-hle/src/modules/lifecycle.rs', 'WINMAC_FULLSCREEN'),
+            Beleg('', 'tools/starter/kern/orte.py', 'def programm'))),
+    Option('output', 'Output', 'picture', (Wert('1080p', '1080p'), Wert('1440p', '1440p')),
+           'The size of the finished picture.',
+           (Beleg('WINMAC_OUTPUT', 'crates/winmac-loader/src/resolution.rs', 'pub const SWITCH: &str = "WINMAC_OUTPUT"'),)),
+    Option('inner', 'Rendered at', 'picture',
+           (Wert('1280x720', '1280 × 720'), Wert('1472x828', '1472 × 828'), Wert('game', "The game's choice")),
+           'The size the game renders at before upscaling, never below 1280 × 720. At 1080p there is only this one size. '
+           "At 1440p it is 1472 × 828 or the game's own choice (two thirds, about 1707 × 960).",
+           (Beleg('WINMAC_UPSCALER_MODE', HOOKS, 'fn render_dimensions'),
+            Beleg('WINMAC_SERIES_X_TEMPORAL', HOOKS, 'fn series_x_temporal_scale'),
+            Beleg('WINMAC_TEST_SERIES_X_1440', HOOKS, 'WINMAC_TEST_SERIES_X_1440'))),
+    Option('fsr4', 'FSR 4', 'picture', AN_AUS,
+           "Upscaling with FSR 4.1.2, needs an M5 chip or newer. Off uses Apple's MetalFX instead.",
+           (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
+            Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
+    Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
+           'Sharpening after upscaling, with FSR 4 and with MetalFX. Any value above 0 adds a pass over the whole picture.',
+           (Beleg('WINMAC_METALFX_SHARPNESS', BRUECKE, 'WINMAC_METALFX_SHARPNESS'),), Regler(0, 100, 5)),
+    Option('raytracing', 'Ray tracing', 'picture', AN_AUS,
+           'Rays on the graphics chip, from M3 on. It needs the ray tracing programs that Setup builds on your Mac. '
+           'Off uses estimated light instead.',
+           (Beleg('WINMAC_METAL_RT', 'crates/winmac-gpu/src/mac_switches.rs', 'pub fn metal_rt_only'),
+            Beleg('WINMAC_AMBIENT', 'crates/winmac-gpu/src/ambient.rs', 'WINMAC_AMBIENT=estimate'),
+            Beleg('WINMAC_SHADER_REPLACE', 'crates/winmac-gpu/src/shader_replace.rs', 'WINMAC_SHADER_REPLACE'))),
+    Option('draw_distance', 'Draw distance', 'picture', (),
+           "How far away the world keeps its detail. 100 % is the game's own setting.",
+           (Beleg('WINMAC_DRAW_SCALE', POP, 'pub fn draw_scale'),), Regler(0.2, 1.5, 0.05)),
+    Option('pedestrians', 'Pedestrians', 'picture', (),
+           "How many people are out. 100 % is the game's own setting. Costs CPU time above all.",
+           (Beleg('WINMAC_CROWD_DENSITY', POP, 'WINMAC_CROWD_DENSITY'),), Regler(0.0, 1.5, 0.05)),
+    Option('traffic', 'Traffic', 'picture', (),
+           "How many cars drive and park. 100 % is the game's own setting. Costs CPU time above all.",
+           (Beleg('WINMAC_TRAFFIC_DENSITY', POP, 'WINMAC_TRAFFIC_DENSITY'),), Regler(0.0, 1.5, 0.05)),
+    Option('prewarmed', 'Start prewarmed', 'shaders', AN_AUS,
+           'The game starts with the shaders and pipelines this Mac has already prepared. There is no switch for it in the '
+           'program: every start gets a copy of the shader cache. Off starts with an empty cache and builds everything while you play.',
+           (Beleg('', 'crates/winmac-gpu/src/pipeline/library.rs', 'early-pipelines.txt'),
+            Beleg('', 'tools/starter/kern/lauf.py', 'def bereiten'))),
+    Option('hud', 'Performance display', 'footer', (Wert('off', 'Off'), Wert('apple', 'macOS'), Wert('bridge', 'WinMac')),
+           "macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge.",
+           (Beleg('', 'tools/starter/kern/umgebung.py', 'MTL_HUD_ENABLED'),
+            Beleg('WINMAC_METAL_FPS_OVERLAY', BRUECKE, 'WINMAC_METAL_FPS_OVERLAY'))),
+    Option('log', 'Session log', 'log', AN_AUS,
+           'Records how a session ran. After the game you get one ZIP file to look at or to share. Nothing is sent by itself.',
+           (Beleg('', 'tools/starter/kern/protokoll.py', 'def packen'),)),
+    Option('log_level', 'Level', 'log',
+           (Wert('low', 'Low', 'Settings, errors, FPS and memory once a second. No measurable cost expected.'),
+            Wert('medium', 'Medium', 'Also the time of every frame, the cause of frames over 50 ms, audio gaps and clock speeds. Costs up to about 0.1 FPS.'),
+            Wert('high', 'High', 'Also CPU time per thread and the last command buffers. May lower the frame rate a little.')),
+           'How much a session log records.',
+           (Beleg('WINMAC_METAL_HITCH_MS', BRUECKE, 'WINMAC_METAL_HITCH_MS'),
+            Beleg('WINMAC_METAL_FRAME_LEVELS', BRUECKE, 'WINMAC_METAL_FRAME_LEVELS'),
+            Beleg('WINMAC_AUDIO_WATCH', 'crates/winmac-hle/src/modules/audio_watch.rs', 'WINMAC_AUDIO_WATCH'))),
+)
+NACH_ID = {o.id: o for o in OPTIONEN}
+# Nur das hier macht ein Profil aus. Fassung, Controller, Anzeige und Aufzeichnung sind Sache des Menschen und des Macs:
+# Wer einen anderen Controller nimmt, faehrt immer noch "Standard".
+IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
+STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off'}      # so ruft die Shader-Werkstatt den Starter noch auf
+
+# So lief der Hybrid am 24.12.2026 ab 11:27, um 10:57 dieselbe Einstellung mit der bisherigen Fassung ("classic"). Dort
+# lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
+STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
+                fsr4='on', sharpness='game', raytracing='on', draw_distance=0.7, pedestrians=0.5, traffic=0.5, prewarmed='on',
+                hud='apple', log='off', log_level='medium')
+
+
+def fertig(wahl, grund=STANDARD):
+    """Wahl mit allen Optionen und erlaubten Werten; fehlt eine, gilt `grund`. ValueError bei Unbekanntem."""
+    aus = dict(grund)
+    for name, wert in wahl.items():
+        if name not in NACH_ID:
+            raise ValueError('There is no such option: ' + str(name))
+        aus[name] = wert_lesen(name, wert)
+    return aus
+
+
+def wert_lesen(name, wert):
+    """Ein Wert aus Text oder Zahl, geprueft."""
+    o = NACH_ID[name]
+    if isinstance(wert, str):
+        wert = STILLE_ZWEITNAMEN.get(wert, wert)
+        if any(w.id == wert for w in o.werte):
+            return wert
+    if o.regler and not isinstance(wert, bool):
+        try:
+            zahl = float(str(wert).replace(',', '.').rstrip('%'))
+        except ValueError:
+            zahl = None
+        if zahl is not None:
+            if isinstance(wert, str) and wert.endswith('%') and o.regler.bis <= 2:
+                zahl /= 100
+            if o.regler.von <= zahl <= o.regler.bis:   # schliesst nan und unendlich aus
+                return int(round(zahl)) if o.regler.schritt >= 1 else round(zahl, 2)
+        raise ValueError('%s goes from %s to %s.' % (o.titel, zeigen(name, o.regler.von), zeigen(name, o.regler.bis)))
+    raise ValueError('%s takes %s.' % (o.titel, ', '.join(w.id for w in o.werte)))
+
+
+def gilt(id, wahl):
+    """Wirkt diese Option bei dieser Wahl ueberhaupt? Das Original stellt fast alles selbst ein."""
+    return (wahl['version'] != 'original' or id in ('version', 'console', 'log', 'log_level')) and (id != 'log_level' or wahl['log'] == 'on')
+
+
+def marke(name, wert, wahl, lage=None):
+    """Das kleine graue Wort neben der Option, '' = geprueft."""
+    s = stand(name, wert, wahl, lage)[0]
+    if name == 'log':       # gemeint ist das Spielen ohne Log, nicht das Log
+        return {TESTED: '', OLDER: 'off: only with an older build', UNTESTED: 'off is untested'}[s]
+    return {TESTED: '', OLDER: 'older build', UNTESTED: 'untested'}[s]
+
+
+def zeigen(name, wert):
+    """Wert so, wie ihn die Oberflaeche und das Terminal schreiben."""
+    o = NACH_ID[name]
+    for w in o.werte:
+        if w.id == wert:
+            return w.name
+    return '%d %%' % round(wert if o.regler.bis > 2 else wert * 100)
+
+
+def groesse(wahl):
+    """(Ausgabe, innen) in Pixeln, so wie hooks.rs sie rechnet. Ueberlaesst man es dem Spiel, sind es zwei Drittel."""
+    aus = AUSGABE[wahl['output']]
+    if wahl['inner'] == 'game':
+        return aus, (round(aus[0] * 2 / 3), round(aus[1] * 2 / 3))
+    b, h = wahl['inner'].split('x')
+    return aus, (int(b), int(h))
+
+
+def sperre(name, wert, wahl, lage=None):
+    """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
+    s, x1440 = wahl['console'] == 's', wahl['output'] == '1440p' and wahl['console'] == 'x'
+    if name == 'output' and wert == '1440p' and s:
+        return 'Series S stops at 1080p, the game has no room for more there.'
+    if name == 'inner':
+        if wert == '1280x720' and x1440:
+            return "At 1440p the game renders at 1472 × 828 or at its own choice."
+        if wert != '1280x720' and not x1440:
+            return 'Only at 1440p with Series X.'
+    return lage.sperre(name, wert, wahl) if lage else ''
+
+
+def moeglich(name, wahl, lage=None):
+    return [w.id for w in NACH_ID[name].werte if not sperre(name, w.id, wahl, lage)]
+
+
+# Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
+REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'raytracing', 'sharpness', 'controller', 'display', 'prewarmed',
+         'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
+
+
+def angepasst(wahl, lage=None):
+    """Die Wahl ohne gesperrte Werte, dazu je Aenderung ein Satz. Gibt es fuer eine Option gar keinen Wert, bleibt sie stehen."""
+    wahl, saetze = dict(wahl), []
+    for name in REIHE:
+        grund = sperre(name, wahl[name], wahl, lage)
+        if not grund:
+            continue
+        frei = moeglich(name, wahl, lage)
+        if frei:
+            wahl[name] = frei[0]
+            if name != 'inner':      # ergibt sich aus der Ausgabe, das muss niemand gesagt bekommen
+                saetze.append('%s: %s. %s' % (NACH_ID[name].titel, zeigen(name, frei[0]), grund))
+    return wahl, saetze
+
+
+def fehler(wahl, lage=None):
+    """Alle gesperrten Werte der Wahl mit Grund."""
+    return ['%s "%s" does not work here. %s' % (NACH_ID[n].titel, zeigen(n, wahl[n]), g) for n in REIHE
+            for g in [sperre(n, wahl[n], wahl, lage)] if g]
+
+
+def stand(name, wert, wahl, lage=None):
+    """(tested | older | untested, Satz dazu) fuer diesen Wert in dieser Einstellung, mit `lage` auch auf diesem Mac."""
+    if name == 'version' and wert != 'original' and lage is not None and lage.ungeprueft():
+        return UNTESTED, lage.ungeprueft()
+    hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
+    if name == 'version' and wert == 'original':
+        return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
+    if name == 'console' and wert == 's':
+        return UNTESTED, 'Two test runs on 22 Dec 2026 rendered at 1120 × 624. At 1280 × 720 Series S was never run.'
+    if name == 'output' and wert == '1440p' or name == 'inner' and wert == '1472x828':
+        satz = '20 test runs on 22 and 23 Dec 2026 with an older classic build, none with this build.'
+        return (UNTESTED if hybrid else OLDER), satz
+    if name == 'inner' and wert == 'game':
+        return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
+    if name == 'inner' and s:
+        return UNTESTED, 'The source says 1280 × 720. It was never run with Series S.'
+    if name == 'fsr4' and wert == 'off':
+        return UNTESTED, 'Every run used FSR 4. MetalFX was only the fallback so far.'
+    if name == 'sharpness' and wert != 'game':
+        return UNTESTED, 'The switch is in the source, nobody has used it yet.'
+    if name == 'raytracing' and wert == 'off':
+        return UNTESTED, ('Every run used ray tracing. Some shaders are only needed without it. If they are not prepared yet, the game '
+                          'builds them while you play.')
+    if name == 'draw_distance' and wert != 0.7:
+        return UNTESTED, 'Every run used 70 %.'
+    if name in ('pedestrians', 'traffic') and wert != 0.5:
+        if wert == 1.0 and not hybrid:
+            return TESTED, ''      # zwei Messfahrten vom 24.12. mit genau diesem Stand
+        return UNTESTED, 'Hybrid was only run at 50 %.' if hybrid else 'Only 50 % and 100 % were run.'
+    if name == 'prewarmed' and wert == 'off':
+        return UNTESTED, 'Every run started with a prepared cache.'
+    if name == 'controller' and wert != 'dualsense':
+        return UNTESTED, 'Only DualSense was used so far.'
+    if name == 'display' and wert == 'fullscreen':
+        return UNTESTED, 'Full screen always ran with Game Mode so far.'
+    if name == 'display' and wert == 'window' and hybrid:
+        return UNTESTED, 'Only the classic version was run in a window.'
+    if name == 'hud' and wert == 'bridge':
+        return UNTESTED, 'The switch is in the source, nobody has used it yet.'
+    if name == 'log' and wert == 'off':
+        satz = 'Runs without recording were on 22 Dec 2026, none with this build.'
+        return (UNTESTED if hybrid else OLDER), satz
+    if name == 'log_level' and wert != 'high':
+        return UNTESTED, 'The test drives recorded about what High records.'
+    return TESTED, ''

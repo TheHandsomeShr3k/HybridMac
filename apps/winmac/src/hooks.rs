@@ -2,7 +2,9 @@
 //! memory (`WINMAC_METAL_RT_FREE`): the table is the profile's `[bvh]`, else
 //! `winmac_game::hooks` (`crate::tables::bvh`). For the crowd and traffic
 //! densities and the draw distance (`winmac_hle::population`): the table is
-//! `winmac_game::hooks`. The detours are the loader's.
+//! `winmac_game::hooks`. For the Series X profile's temporal upscaler
+//! (`WINMAC_SERIES_X_TEMPORAL`): the profile's `[series_x_temporal]` alone
+//! (`crate::tables::series_x_temporal`). The detours are the loader's.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -93,18 +95,27 @@ pub fn bvh_memory(base: usize) -> bool {
 }
 
 /// The density getters as they were.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_ORIG_CROWD_ACTIVE"))]
 static ORIG_CROWD_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_ORIG_CROWD"))]
 static ORIG_CROWD: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_ORIG_CROWD_PLACES"))]
 static ORIG_CROWD_PLACES: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_ORIG_TRAFFIC"))]
 static ORIG_TRAFFIC: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_ORIG_TRAFFIC_PARKED"))]
 static ORIG_TRAFFIC_PARKED: AtomicUsize = AtomicUsize::new(0);
 
 /// What each group's answers are multiplied by (`winmac_hle::population` keeps them).
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_SCALE_CROWD_ACTIVE"))]
 static SCALE_CROWD_ACTIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_SCALE_CROWD"))]
 static SCALE_CROWD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_SCALE_TRAFFIC"))]
 static SCALE_TRAFFIC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
 
 // The getter as it was, then its answer in xmm0 times the scale.
+#[cfg(target_arch = "x86_64")]
 macro_rules! density_hook {
     ($name:ident, $orig:ident, $scale:ident) => {
         #[unsafe(naked)]
@@ -124,11 +135,31 @@ macro_rules! density_hook {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 density_hook!(crowd_active_hook, ORIG_CROWD_ACTIVE, SCALE_CROWD_ACTIVE);
+#[cfg(target_arch = "x86_64")]
 density_hook!(crowd_hook, ORIG_CROWD, SCALE_CROWD);
+#[cfg(target_arch = "x86_64")]
 density_hook!(crowd_places_hook, ORIG_CROWD_PLACES, SCALE_CROWD);
+#[cfg(target_arch = "x86_64")]
 density_hook!(traffic_hook, ORIG_TRAFFIC, SCALE_TRAFFIC);
+#[cfg(target_arch = "x86_64")]
 density_hook!(traffic_parked_hook, ORIG_TRAFFIC_PARKED, SCALE_TRAFFIC);
+
+// ARM64EC: the same text, assembled as x86-64 objects (tools/macos/arm64ec/stubs.py).
+#[cfg(target_arch = "arm64ec")]
+unsafe extern "C" {
+    #[link_name = "winmac_x64_crowd_active_hook"]
+    fn crowd_active_hook();
+    #[link_name = "winmac_x64_crowd_hook"]
+    fn crowd_hook();
+    #[link_name = "winmac_x64_crowd_places_hook"]
+    fn crowd_places_hook();
+    #[link_name = "winmac_x64_traffic_hook"]
+    fn traffic_hook();
+    #[link_name = "winmac_x64_traffic_parked_hook"]
+    fn traffic_parked_hook();
+}
 
 type TitleHook<'a> = (&'a str, &'a winmac_game::hooks::Function, usize, &'a AtomicUsize);
 
@@ -222,7 +253,54 @@ pub fn draw_scale(base: usize) {
 
 static RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-static RENDER_PERCENT: OnceLock<i32> = OnceLock::new();
+#[derive(Clone, Copy)]
+enum RenderScale {
+    Percent(i32),
+    MatchSeriesX,
+    SeriesX1440Balanced,
+}
+
+static RENDER_SCALE: OnceLock<RenderScale> = OnceLock::new();
+static TITLE_SCALER: AtomicUsize = AtomicUsize::new(0);
+static SCALER_FEATURES: AtomicUsize = AtomicUsize::new(0);
+static TEMPORAL: OnceLock<crate::tables::Temporal> = OnceLock::new();
+const RENDER_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
+/// `picked`, or `to` where the title picked `from` and `features` has the bits of `feature`.
+fn temporal_choice(picked: u32, features: u8, feature: u8, from: u32, to: u32) -> u32 {
+    if picked == from && feature != 0 && features & feature == feature { to } else { picked }
+}
+
+extern "system" fn choose_temporal() -> u32 {
+    // SAFETY: the title's mode getter initializes its capabilities on the
+    // first call. Both pointers belong to the same checked build and remain
+    // valid until the process exits.
+    let original: extern "system" fn() -> u32 =
+        unsafe { std::mem::transmute(TITLE_SCALER.load(Ordering::Acquire)) };
+    let picked = original();
+    let Some(t) = TEMPORAL.get() else { return picked };
+    let ptr = SCALER_FEATURES.load(Ordering::Acquire) as *const u8;
+    // SAFETY: as above.
+    let features = unsafe { ptr.read_volatile() };
+    let choice = temporal_choice(picked, features, t.feature, t.from, t.to);
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| tracing::info!(picked, features, choice, "Series X temporal mode"));
+    choice
+}
+
+fn render_dimensions(scale: RenderScale, x: i32, y: i32) -> (i32, i32) {
+    match scale {
+        RenderScale::Percent(p) => (scaled_side(x, p), scaled_side(y, p)),
+        // Two thirds of a 1080p output a side, as the title's own Series X path
+        // takes it. Never apply the separate Balanced preset in this mode.
+        RenderScale::MatchSeriesX if (x, y) == (1920, 1080) => (1280, 720),
+        // The 16:9 Series X Balanced profile in WinMac c248491 uses a 16-wide render
+        // width and scales height proportionally. Rounding both sides independently
+        // would give a different image. Only the dedicated test profile opts in.
+        RenderScale::SeriesX1440Balanced if (x, y) == (2560, 1440) => (1472, 828),
+        RenderScale::MatchSeriesX | RenderScale::SeriesX1440Balanced => (x, y),
+    }
+}
 
 // Restrict experiments to the interval between balanced and the title's quality scale.
 fn render_percent(mode: &str) -> Option<i32> {
@@ -245,8 +323,8 @@ extern "system" fn scaled_size(context: usize, width: *mut i32, height: *mut i32
     if width.is_null() || height.is_null() || x < 16 || y < 16 {
         return result;
     }
-    let Some(&percent) = RENDER_PERCENT.get() else { return result };
-    let (w, h) = (scaled_side(x, percent), scaled_side(y, percent));
+    let Some(&scale) = RENDER_SCALE.get() else { return result };
+    let (w, h) = render_dimensions(scale, x, y);
     // SAFETY: the verified function writes these two output dimensions and returns the height.
     unsafe {
         if result != height.read() || w > width.read() || h > result {
@@ -258,7 +336,30 @@ extern "system" fn scaled_size(context: usize, width: *mut i32, height: *mut i32
     h
 }
 
+fn series_x_temporal_scale(output: &str, mode: &str, trial_1440: bool) -> Option<RenderScale> {
+    match output {
+        "1920x1080" => Some(RenderScale::MatchSeriesX),
+        "2560x1440" if trial_1440 && mode.trim() == "balanced" => Some(RenderScale::SeriesX1440Balanced),
+        _ => None,
+    }
+}
+
 pub fn render_mode(base: usize, hash: &str) {
+    if std::env::var("WINMAC_SERIES_X_TEMPORAL").as_deref() == Ok("1")
+        && winmac_hle::console::current() == winmac_hle::console::Console::SeriesX
+        && winmac_hle::modules::fidelityfx::metal_temporal_selected()
+        && let Some(scale) = series_x_temporal_scale(
+            &std::env::var("WINMAC_OUTPUT").unwrap_or_default(),
+            &std::env::var("WINMAC_UPSCALER_MODE").unwrap_or_default(),
+            std::env::var("WINMAC_TEST_SERIES_X_1440").as_deref() == Ok("1"),
+        )
+    {
+        if hash != RENDER_BUILD {
+            tracing::warn!("Series X temporal unavailable for this title build");
+            return;
+        }
+        return match_series_x(base, scale);
+    }
     let Ok(mode) = std::env::var("WINMAC_UPSCALER_MODE") else { return };
     if matches!(mode.trim(), "" | "quality") {
         return;
@@ -267,19 +368,65 @@ pub fn render_mode(base: usize, hash: &str) {
         tracing::warn!("WINMAC_UPSCALER_MODE accepts balanced, quality or 58% through 66%, keeping the title's size");
         return;
     };
-    if hash != "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93" {
+    if hash != RENDER_BUILD {
         tracing::warn!("render scale override unavailable for this title build");
         return;
     }
-    let size = winmac_game::hooks::Function {
-        rva: 0x28E_F680,
-        entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
-        rip_relative: &[],
-    };
-    let group = [("render size", &size, scaled_size as *const () as usize, &RENDER_SIZE)];
-    if group_matches(base, &group) && RENDER_PERCENT.set(percent).is_ok() && place_group(base, &group) {
+    let group = [("render size", &FFX_SIZE, scaled_size as *const () as usize, &RENDER_SIZE)];
+    if group_matches(base, &group) && RENDER_SCALE.set(RenderScale::Percent(percent)).is_ok() && place_group(base, &group) {
         tracing::info!("WINMAC_UPSCALER_MODE={mode}: using {percent}% render scale on the FidelityFX path");
     }
+}
+
+const FFX_SIZE: winmac_game::hooks::Function = winmac_game::hooks::Function {
+    rva: 0x28E_F680,
+    entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+    rip_relative: &[],
+};
+
+/// `WINMAC_SERIES_X_TEMPORAL=1`: has the title run its temporal upscaler
+/// (which the host's FidelityFX serves) where the Series X profile would pick
+/// another. The place is the title profile's (`[series_x_temporal]`): without
+/// it the title keeps its own choice and size. Both entries are checked before
+/// either hook is placed; the size goes first, so that a failure cannot leave
+/// a full-resolution temporal path.
+fn match_series_x(base: usize, scale: RenderScale) {
+    let t = match crate::tables::series_x_temporal(None) {
+        Some(Ok(t)) => t,
+        Some(Err(why)) => return println!("series x       WINMAC_SERIES_X_TEMPORAL=1 not applied: {why}"),
+        None => return println!("series x       WINMAC_SERIES_X_TEMPORAL=1 left out: no [series_x_temporal] in a title profile"),
+    };
+    let group = [
+        ("render size", &FFX_SIZE, scaled_size as *const () as usize, &RENDER_SIZE),
+        ("temporal provider", &t.choose, choose_temporal as *const () as usize, &TITLE_SCALER),
+    ];
+    if !group_matches(base, &group) || RENDER_SCALE.set(scale).is_err() || TEMPORAL.set(t).is_err() {
+        return;
+    }
+    SCALER_FEATURES.store(base + t.features, Ordering::Release);
+    if place_group(base, &group) {
+        if matches!(scale, RenderScale::SeriesX1440Balanced) {
+            tracing::info!("WINMAC_TEST_SERIES_X_1440=1: requested the 1472x828 to 2560x1440 FidelityFX path");
+        } else {
+            tracing::info!("WINMAC_SERIES_X_TEMPORAL=1: requested the 720p to 1080p FidelityFX path");
+        }
+    }
+}
+
+#[test]
+fn series_x_temporal_preserves_unavailable_and_unknown_modes() {
+    // Invented choices: 3 becomes 9 where bit 2 is set.
+    for features in 0..=u8::MAX {
+        let expected = if features & 4 == 0 { 3 } else { 9 };
+        assert_eq!(temporal_choice(3, features, 4, 3, 9), expected);
+        for mode in [0, 1, 5, 9, 10, u32::MAX] {
+            assert_eq!(temporal_choice(mode, features, 4, 3, 9), mode);
+        }
+        assert_eq!(temporal_choice(3, features, 0, 3, 9), 3, "no bit named");
+    }
+    assert_eq!(render_dimensions(RenderScale::MatchSeriesX, 1920, 1080), (1280, 720));
+    assert_eq!(render_dimensions(RenderScale::MatchSeriesX, 1280, 720), (1280, 720));
+    assert_eq!(render_dimensions(RenderScale::Percent(58), 1920, 1080), (1120, 624));
 }
 
 #[test]
@@ -298,5 +445,25 @@ fn render_percent_is_bounded_and_grid_aligned() {
     for (mode, expected) in [("58%", (1120, 624)), ("62%", (1184, 672)), ("65%", (1248, 704)), ("66%", (1264, 720))] {
         let p = render_percent(mode).unwrap();
         assert_eq!((scaled_side(1920, p), scaled_side(1080, p)), expected);
+    }
+}
+
+#[test]
+fn series_x_1440_is_explicit_and_bounded() {
+    for mode in ["balanced", "quality", "58%", "performance", ""] {
+        for trial in [false, true] {
+            let base = series_x_temporal_scale("1920x1080", mode, trial).unwrap();
+            assert_eq!(render_dimensions(base, 1920, 1080), (1280, 720));
+            assert_eq!(render_dimensions(base, 2560, 1440), (2560, 1440));
+            assert!(series_x_temporal_scale("2304x1440", mode, trial).is_none());
+            assert!(series_x_temporal_scale("3840x2160", mode, trial).is_none());
+            let high = series_x_temporal_scale("2560x1440", mode, trial);
+            assert_eq!(high.is_some(), trial && mode == "balanced");
+            if let Some(scale) = high {
+                assert_eq!(render_dimensions(scale, 2560, 1440), (1472, 828));
+                assert_eq!(render_dimensions(scale, 1920, 1080), (1920, 1080));
+                assert_eq!(render_dimensions(scale, 3840, 2160), (3840, 2160));
+            }
+        }
     }
 }

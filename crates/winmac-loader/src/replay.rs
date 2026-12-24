@@ -45,7 +45,9 @@ pub const MAX_ADDED: usize = 16;
 
 /// Where the thread's TLS array holds the title's block (the index by 8),
 /// and the offsets in the block of the flag and the index bytes.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_TLS_SLOT"))]
 static TLS_SLOT: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_FLAG_AT"))]
 static FLAG_AT: AtomicUsize = AtomicUsize::new(0);
 static INDEX_AT: AtomicUsize = AtomicUsize::new(0);
 /// The index byte of each added slot's thread, and how many there are.
@@ -80,13 +82,17 @@ struct Entry {
 fn block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
+    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+    #[cfg(target_arch = "arm64ec")]
+    unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
     // SAFETY: the array has a slot for every TLS index of the process.
     unsafe { ((array + TLS_SLOT.load(Ordering::Relaxed)) as *const usize).read() }
 }
 
 /// Called by the thunk with the flag 0, before the function's first run:
 /// how many more runs follow it.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_begin"))]
 extern "C" fn begin(entry: *const Entry) -> u32 {
     // SAFETY: an entry of `replay_install`, never freed.
     if unsafe { (*entry).dirty } != 0 {
@@ -104,6 +110,7 @@ extern "C" fn begin(entry: *const Entry) -> u32 {
 
 /// Before each added run (`left` of them still to make, this one counted):
 /// the thread's bytes say it records for that slot.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_pass"))]
 extern "C" fn pass(_entry: *const Entry, left: u32) {
     let count = ADDED_COUNT.load(Ordering::Relaxed);
     let Some(slot) = count.checked_sub(left as usize) else { return };
@@ -125,6 +132,7 @@ extern "C" fn pass(_entry: *const Entry, left: u32) {
 /// After the added runs, before the function runs as the title called it
 /// (last, so what it leaves in the calling thread's own state is what the
 /// title left there): the thread's two bytes as they were.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_restore"))]
 extern "C" fn restore(_entry: *const Entry) {
     if !FAKED.replace(false) {
         return;
@@ -137,6 +145,7 @@ extern "C" fn restore(_entry: *const Entry) {
     }
 }
 
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_end"))]
 extern "C" fn end(entry: *const Entry) {
     // SAFETY: an entry of `replay_install`, never freed.
     let dirty = unsafe { (*entry).dirty };
@@ -156,6 +165,7 @@ extern "C" fn end(entry: *const Entry) {
 }
 
 /// One run of the function at [rbx] with the arguments the thunk saved.
+#[cfg(target_arch = "x86_64")]
 macro_rules! run {
     () => {
         "
@@ -180,6 +190,8 @@ macro_rules! run {
 // In: r11 = the function's `Entry`; everything else as the function's
 // caller left it. rax and r11 carry nothing between functions in the
 // title's calling convention.
+// ARM64EC: the same text, assembled as an x86-64 object (tools/macos/arm64ec/stubs.py).
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     concat!(
         "

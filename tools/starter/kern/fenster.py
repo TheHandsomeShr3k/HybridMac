@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Alles, was das Fenster zeigt, als ein JSON-Objekt. Die App rechnet nichts selbst, darum sagen App und Terminal dasselbe."""
+import time
+
+from . import lauf, optionen as o, original, profile, protokoll, spiel, umgebung, wache
+from .lage import REPO
+from .staende import Staende
+
+
+def option(x, wahl, lage):
+    wert = wahl[x.id]
+    satz = o.stand(x.id, wert, wahl, lage)[1]
+    r = x.regler
+    # `rule`: gesperrt nur wegen der uebrigen Einstellung (z. B. 1440p mit Series S), nicht wegen dieses Macs
+    return dict(id=x.id, title=x.titel, card=x.karte, text=x.text, value=wert, shown=o.zeigen(x.id, wert), badge=o.marke(x.id, wert, wahl, lage), remark=satz,
+                applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
+                values=[dict(id=w.id, name=w.name, text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
+                        for w in x.werte],
+                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None)
+
+
+def zeit(name):
+    return time.strftime('%d %b %Y, %H:%M', time.strptime(name, '%Y%m%d-%H%M%S'))
+
+
+def spielstaende(orte):
+    if spiel.pruefen(orte.spiel_exe):
+        return None
+    s = Staende(orte)
+    return dict(kind=s.quelle()[1], text=s.satz(), original=bool(s.original), earlier=[dict(id=n, label=zeit(n)) for n in s.liste()])
+
+
+def groessentext(wahl):
+    (ab, ah), (ib, ih) = o.groesse(wahl)
+    return 'Rendered at %s%d × %d, shown at %d × %d' % ('about ' if wahl['inner'] == 'game' and wahl['output'] == '1440p' else '', ib, ih, ab, ah)
+
+
+def aufbauen(lage, wunsch, updates=None):
+    """`wunsch` ist, was eingestellt wurde. Was dieser Mac davon kann, steht in `choice`, der Unterschied in `notes`."""
+    wahl, saetze = o.angepasst(wunsch, lage)
+    orte, g = lage.orte, lage.geraet
+    fuer_original = wahl['version'] == 'original'
+    # Fehlt etwas auf diesem Mac, steht der Grund schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen
+    daneben = [x for x in o.OPTIONEN if wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl)]
+    if daneben:
+        saetze = ['Not everything you chose is possible here yet: %s. The reason is next to each.' % ', '.join(
+            x.titel if wunsch[x.id] == 'on' else o.zeigen(x.id, wunsch[x.id]) for x in daneben)]+[
+            s for s in saetze if not s.startswith(tuple(x.titel+': ' for x in daneben))]
+    empfohlen, warum = profile.empfehlung(g)
+    if not fuer_original:
+        saetze += umgebung.unterschiede(lage, umgebung.bauen(wahl, lage)[1]) if orte.da else [s for s in [lage.ungeprueft()] if s]
+    grund = spiel.pruefen(orte.spiel_exe)
+    fehlt = lage.start_fehlt(wahl)
+    logs = [protokoll.angaben(p) for p in protokoll.alle(orte)]
+    offen = [str(r) for r in protokoll.unsere_laeufe(orte) if (r/'fertig').exists()][:1]
+    dieses = profile.profil_von(wunsch)
+
+    def schild(p):
+        if fuer_original:
+            return False, 'Original uses its own settings'
+        return (True, 'Tested') if p['tested'] and not lage.ungeprueft() else (False, 'Estimate, not tested yet')
+    return dict(
+        v=1, repo=str(REPO), mac=dict(line=lage.zeile(), missing=[dict(name=n, reason=s) for n, s in lage.fehlliste(wahl)]),
+        setup=dict(done=orte.da, possible=(REPO/'tools/einrichten/einrichten.py').is_file()),
+        profile=dieses, recommended=empfohlen, recommendation=warum,
+        profiles=[dict(id=k, name=p['name'], note=p['note'], tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
+        game=dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name),
+        wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN],
+        size='' if fuer_original else groessentext(wahl), saves=None if fuer_original else spielstaende(orte),
+        guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
+        start=dict(ok=not fehlt, reason=fehlt), blocked=wache.gesperrt(orte), running=lauf.belegt(orte),
+        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), updates=updates)

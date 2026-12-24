@@ -97,9 +97,34 @@ const POOL: (u32, u64, u32) = (0x2040_2000, 0x23, 0x2404);
 /// from a table for this build (the count is not patched: the title's own stands).
 const POOL_PAGES: [usize; 2] = [0x1290, 0x2C60];
 /// The pages of one section of the pool's allocation with
-/// `WINMAC_METAL_ALIAS_LAZY`: 1 MiB, so that a buffer the title has in the
-/// pool wires little beside itself.
+/// `WINMAC_METAL_ALIAS_LAZY`: 1 MiB legacy constant (use [`lazy_pages`] for
+/// the configurable `WINMAC_METAL_ALIAS_LAZY_MB` size, default `352` MiB).
 pub const LAZY_PAGES: usize = 16;
+
+/// Count of 64 KiB pages per lazy alias-pool section (`WINMAC_METAL_ALIAS_LAZY_MB`,
+/// default `352` MiB -> `5632` pages, splitting Series X `0x2C60` = `710 MiB`
+/// into `352 + 352 + 6 MiB`). Warns and falls back to `352` on invalid values.
+pub fn lazy_pages() -> usize {
+    static PAGES: OnceLock<usize> = OnceLock::new();
+    *PAGES.get_or_init(|| {
+        const DEFAULT_MB: usize = 352;
+        let mb = match std::env::var("WINMAC_METAL_ALIAS_LAZY_MB") {
+            Ok(raw) => match raw.trim().parse::<usize>() {
+                Ok(v) if (1..=710).contains(&v) => v,
+                _ => {
+                    tracing::warn!(
+                        value = %raw,
+                        default_mb = DEFAULT_MB,
+                        "WINMAC_METAL_ALIAS_LAZY_MB: unknown value; falling back to default"
+                    );
+                    DEFAULT_MB
+                }
+            },
+            Err(_) => DEFAULT_MB,
+        };
+        mb * 16
+    })
+}
 
 /// Whether an allocation of `pages` physical pages is the alias pool's and
 /// is to be made as sections left out of the residency set until used
@@ -111,8 +136,41 @@ pub fn lazy_section(pages: usize) -> bool {
             let on = super::on() && crate::switch::on("WINMAC_METAL_ALIAS_LAZY");
             if on {
                 tracing::info!(
-                    "WINMAC_METAL_ALIAS_LAZY: the alias pool's physical pages are sections of 1 MiB that are not wired \
+                    lazy_mb = lazy_pages() / 16,
+                    "WINMAC_METAL_ALIAS_LAZY=1: the alias pool's physical pages are lazy Metal sections not wired \
                      until something uses them"
+                );
+            }
+            on
+        })
+}
+
+/// Slice size (in bytes) for `WINMAC_METAL_ALIAS_MACH_VM=1`, configured via
+/// `WINMAC_METAL_ALIAS_SLICE_MB` (`1 | 2 | 4 | 8 | 16`, default `4` MiB).
+pub fn mach_vm_slice_bytes() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let mb = std::env::var("WINMAC_METAL_ALIAS_SLICE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&m| matches!(m, 1 | 2 | 4 | 8 | 16))
+            .unwrap_or(4);
+        mb << 20
+    })
+}
+
+/// Whether an allocation of `pages` physical pages is the alias pool's and
+/// should be backed by a single-VM-object anonymous `VirtualAlloc` with lazy
+/// `MTLBuffer` slices (`WINMAC_METAL_ALIAS_MACH_VM=1`, default OFF).
+pub fn mach_vm_section(pages: usize) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    POOL_PAGES.contains(&pages)
+        && *ON.get_or_init(|| {
+            let on = super::on() && crate::watch::rosetta() && crate::switch::on("WINMAC_METAL_ALIAS_MACH_VM");
+            if on {
+                tracing::info!(
+                    slice_mb = mach_vm_slice_bytes() >> 20,
+                    "WINMAC_METAL_ALIAS_MACH_VM=1: alias pool backed by single-VM-object anonymous VirtualAlloc with lazy Metal slices"
                 );
             }
             on
@@ -415,9 +473,9 @@ fn args_for(desc: &ResourceDesc) -> Option<(TextureArgs, bool)> {
 }
 
 /// Where the texture of `args` for the target at `memory` is placed: the
-/// heap, the offset and which placement of the pool the place is of
-/// ([`stale`]). `None`: it is made with memory of its own.
-pub(crate) fn place(memory: usize, args: &TextureArgs) -> Option<(Arc<PoolHeap>, u64, u64)> {
+/// heap, the byte offset, the placed Metal texture byte size, and which
+/// placement of the pool the place is of ([`stale`]). `None`: memory of its own.
+pub(crate) fn place(memory: usize, args: &TextureArgs) -> Option<(Arc<PoolHeap>, u64, u64, u64)> {
     let range = range_of(memory)?;
     if !share() {
         return None;
@@ -457,14 +515,19 @@ pub(crate) fn place(memory: usize, args: &TextureArgs) -> Option<(Arc<PoolHeap>,
     // Only a texture of the description laid out is placed. Another resource the title made at the
     // address (another format or shape) gets memory of its own, as before; with more usage than the member had
     // when laid out (one made again for a resource that writes it) it is placed if it still fits.
+    let Some((tex_size, align)) = m.heap_texture_size(args) else {
+        COUNT[UNLIKE].fetch_add(1, Relaxed);
+        return None;
+    };
     let fits = shape(args) == place.shape
-        && m.heap_texture_size(args).is_some_and(|(size, align)| size <= place.size && place.offset.is_multiple_of(align));
+        && tex_size <= place.size
+        && place.offset.is_multiple_of(align);
     if !fits {
         COUNT[UNLIKE].fetch_add(1, Relaxed);
         return None;
     }
     COUNT[PLACED].fetch_add(1, Relaxed);
-    Some((layout.heap.clone(), place.offset, placement))
+    Some((layout.heap.clone(), place.offset, tex_size, placement))
 }
 
 /// A placement Metal refused: the caller made the texture on its own.
@@ -514,7 +577,8 @@ fn lay_out(
             // An eighth more than this layout takes, on 16 MiB: the packing of another render size's targets came
             // to 6 MiB more with 93 MiB fewer of targets (balanced after quality, 459 after 453 MiB), and a layout
             // that does not fit leaves the old heap standing beside the new one.
-            let room = (top + top / 8).next_multiple_of(16 << 20);
+            // With `WINMAC_POOLHEAP_TIGHT=1` (default `0`): reserve only `top + 16 MiB` aligned to 16 MiB.
+            let room = poolheap_room_bytes(top, poolheap_tight_on());
             let Some((handle, size)) = (top != 0).then(|| m.placement_heap(room)).flatten() else {
                 tracing::warn!(
                     bytes = top,
@@ -639,6 +703,11 @@ pub(crate) fn frame(frame: u64) {
     const CENSUS_EVERY: u64 = 1500;
     if (share() || census_on()) && frame.is_multiple_of(CENSUS_EVERY) {
         report(frame);
+    }
+    if frame.is_multiple_of(CENSUS_EVERY) {
+        crate::list::metal::report_b3c_diag_stats(frame);
+        super::texture::report_depth_twin_diag(frame);
+        super::texture::report_lazy_twins(frame);
     }
     if frame.is_multiple_of(CENSUS_EVERY) {
         let [sections, bytes, used, used_bytes] = super::memory::lazy_sections();
@@ -846,6 +915,40 @@ fn census(s: &mut State, frame: u64, placement: u64) {
                 placeable.iter().filter(|&&j| shares[i][j]).count(),
             );
         }
+    }
+}
+
+fn poolheap_tight_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_POOLHEAP_TIGHT"))
+}
+
+fn poolheap_room_bytes(top: u64, tight: bool) -> u64 {
+    if top == 0 {
+        return 0;
+    }
+    if tight {
+        (top + (16 << 20)).next_multiple_of(16 << 20)
+    } else {
+        (top + top / 8).next_multiple_of(16 << 20)
+    }
+}
+
+#[cfg(test)]
+mod poolheap_tight_tests {
+    use super::poolheap_room_bytes;
+
+    #[test]
+    fn poolheap_room_respects_tight_switch() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(poolheap_room_bytes(0, false), 0);
+        assert_eq!(poolheap_room_bytes(0, true), 0);
+        // 547 MiB packed targets: legacy +12.5% -> 624 MiB, tight +16 MiB -> 576 MiB (-48 MiB wired).
+        assert_eq!(poolheap_room_bytes(547 * MIB, false), 624 * MIB);
+        assert_eq!(poolheap_room_bytes(547 * MIB, true), 576 * MIB);
+        // 512 MiB exact multiple -> 528 MiB tight vs 576 MiB legacy.
+        assert_eq!(poolheap_room_bytes(512 * MIB, false), 576 * MIB);
+        assert_eq!(poolheap_room_bytes(512 * MIB, true), 528 * MIB);
     }
 }
 

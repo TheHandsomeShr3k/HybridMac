@@ -387,6 +387,8 @@ fn typed_gap_reads_the_gap_of_every_typed_access() {
     let on = lowered_with(lower::Mac { typed_gap: true, ..Default::default() });
     assert_eq!(off.dxil, lowered_with(lower::Mac { typed_gap: false, ..Default::default() }).dxil);
     assert_ne!(off.dxil, on.dxil, "the gap is added");
+    let table = lowered_with(lower::Mac { typed_gap: true, m5_exact: true, ..Default::default() });
+    assert_eq!(on.dxil, table.dxil, "table descriptors have no checked word to reuse");
     assert_eq!(on.root_srvs, [VIEW_STRIDES], "the gap comes from the view-stride table");
     let counts = |l: &lower::Lowered| {
         let c = &l.typed_buffer_calls;

@@ -2,6 +2,11 @@
 //! crate's sources, manifest and build script, the workspace's lock file
 //! and the compiler's version), for caches of translations
 //! (`winmac_shader::SOURCE_HASH`).
+//!
+//! `same-key.txt` lists sources that translate exactly like earlier ones,
+//! because only remarks or tests changed, and the key of those: with it a
+//! Mac keeps the shaders it has already translated. An entry is for one
+//! hash only, so every other change gets a key of its own, as before.
 
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -30,13 +35,35 @@ fn main() {
         h.write(name.as_bytes());
         h.write(&std::fs::read(f).unwrap_or_default());
     }
-    for watched in ["src", "Cargo.toml", "build.rs", "../../Cargo.lock"] {
+    for watched in [
+        "src",
+        "Cargo.toml",
+        "build.rs",
+        "same-key.txt",
+        "../../Cargo.lock",
+    ] {
         println!("cargo:rerun-if-changed={watched}");
     }
+    let hash = format!("{:016x}", h.finish());
+    // Only for reading in the build's `output`, when a new entry is due.
+    println!("cargo:source_hash={hash}");
     println!(
-        "cargo:rustc-env=WINMAC_SHADER_SOURCE_HASH={:016x}",
-        h.finish()
+        "cargo:rustc-env=WINMAC_SHADER_SOURCE_HASH={}",
+        key_of(&dir, &hash)
     );
+}
+
+/// The key `same-key.txt` names for this hash, or the hash itself.
+fn key_of(dir: &Path, hash: &str) -> String {
+    let list = std::fs::read_to_string(dir.join("same-key.txt")).unwrap_or_default();
+    list.lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.next()?))
+        })
+        .find(|(from, _)| *from == hash)
+        .map_or_else(|| hash.to_owned(), |(_, key)| key.to_owned())
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

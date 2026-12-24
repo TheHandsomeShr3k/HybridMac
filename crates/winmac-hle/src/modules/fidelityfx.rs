@@ -161,7 +161,7 @@ pub(crate) fn metalfx_status() -> String {
 /// used: it holds this module only when serving.
 pub fn use_host_dir(dir: Option<&Path>) {
     if spatial::selected() {
-        tracing::info!("FidelityFX: Apple's MetalFX upscales in its place (WINMAC_FIDELITYFX_METALFX)");
+        tracing::info!("FidelityFX: Metal provider registered, awaiting the title's upscale requests");
         return;
     }
     let Some(dir) = dir else {
@@ -185,6 +185,13 @@ pub fn use_host_dir(dir: Option<&Path>) {
 /// Whether the host's FidelityFX serves the title's.
 pub(crate) fn serving() -> bool {
     HOST.get().is_some() || spatial::selected()
+}
+
+/// True only if the HLE registered the native temporal provider and the
+/// startup settings selected that mode. A PC provider and spatial filters
+/// must not change the Series X render path.
+pub fn metal_temporal_selected() -> bool {
+    spatial::temporal_selected()
 }
 
 fn load(dir: &Path) -> Result<(Host, String), String> {

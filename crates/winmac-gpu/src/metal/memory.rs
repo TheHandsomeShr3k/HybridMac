@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use super::Handle;
 
@@ -43,9 +43,578 @@ pub(crate) struct Wrap {
     /// mac (`WINMAC_METAL_LAZY_RESIDENCY`): true while this wrap's buffer
     /// is not resident: a step of a large commit that nothing has used yet.
     pub(crate) lazy: AtomicBool,
+    /// mac (`WINMAC_METAL_LAZY_MAT=1` / `WINMAC_METAL_ALIAS_MACH_VM=1`):
+    /// on-demand `MTLBuffer` slot for a 32 MiB `LAZY_STEP` or lazy Mach-VM
+    /// physical-section slice whose `newBufferWithBytesNoCopy:` call is
+    /// deferred until first GPU lookup or page-table exposure.
+    pub(crate) backing: Option<Arc<LazyBacking>>,
+    /// One-shot flag avoiding repeated `ALIAS_POOL_CENSUS` locks on hot `find()`.
+    pub(crate) census_gpu_noted: AtomicBool,
 }
 
+static NEXT_MACH_VM_ID: AtomicU64 = AtomicU64::new(1);
+
+struct MachVmSlices {
+    retired: bool,
+    slots: Vec<Option<super::Wrapped>>,
+}
+
+/// Single-VM-object anonymous backing for `WINMAC_METAL_ALIAS_MACH_VM=1`.
+///
+/// Materializes `slice_bytes`-sized resident `MTLBuffer` slices on demand via
+/// `newBufferWithBytesNoCopy:`. Every handle backed by this section holds an
+/// `Arc<MachVmSection>` in [`MACH_VM_HANDLES`] and is removed ONLY after
+/// `m.release(handle)` returns in `reap_grave`, guaranteeing `VirtualFree`
+/// cannot run while the GPU or a pinned command list references the memory.
+pub struct MachVmSection {
+    id: u64,
+    base: usize,
+    len: usize,
+    slice_bytes: usize,
+    inner: Mutex<MachVmSlices>,
+    #[cfg(test)]
+    on_drop: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl std::fmt::Debug for MachVmSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachVmSection")
+            .field("id", &self.id)
+            .field("base", &format_args!("{:#x}", self.base))
+            .field("len", &self.len)
+            .field("slice_bytes", &self.slice_bytes)
+            .finish()
+    }
+}
+
+impl MachVmSection {
+    pub(crate) fn new(base: usize, len: usize, slice_bytes: usize) -> Self {
+        let count = len.div_ceil(slice_bytes);
+        Self {
+            id: NEXT_MACH_VM_ID.fetch_add(1, Ordering::Relaxed),
+            base,
+            len,
+            slice_bytes,
+            inner: Mutex::new(MachVmSlices {
+                retired: false,
+                slots: vec![None; count],
+            }),
+            #[cfg(test)]
+            on_drop: Mutex::new(None),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[inline]
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub(crate) fn slice_bytes(&self) -> usize {
+        self.slice_bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_on_drop_for_test(&self, flag: Arc<AtomicBool>) {
+        *self.on_drop.lock().unwrap_or_else(|e| e.into_inner()) = Some(flag);
+    }
+
+    /// Returns the resident `MTLBuffer` backing slice `idx`, wrapping it on
+    /// demand on first GPU touch and binding `Arc<MachVmSection>` to the new
+    /// handle in [`MACH_VM_HANDLES`] before releasing the lock.
+    pub(crate) fn materialize_slice(self: &Arc<Self>, idx: usize) -> Option<super::Wrapped> {
+        let (made, created) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if idx >= inner.slots.len() {
+                return None;
+            }
+            if let Some(w) = inner.slots[idx] {
+                return Some(w);
+            }
+            if inner.retired {
+                return None;
+            }
+            let off = idx * self.slice_bytes;
+            let slice_len = self.slice_bytes.min(self.len - off);
+            let m = super::metal()?;
+            let w = wrap_writable(m, self.base + off, slice_len, false)?;
+            register_mach_vm_handles(w.handle, vec![self.clone()]);
+            inner.slots[idx] = Some(w);
+            (w, true)
+        };
+        if created {
+            alias_pool_census_note_slice_wrap(self.id);
+        }
+        Some(made)
+    }
+
+    /// Retires this section on `MetalPhysicalHeap::drop`: prevents future
+    /// slice materializations and buries every materialized slice handle.
+    /// `MACH_VM_HANDLES` keeps `self.base` alive until `m.release(handle)` runs.
+    pub(crate) fn retire(&self) {
+        let to_bury: Vec<Handle> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.retired = true;
+            inner.slots.iter_mut().filter_map(|s| s.take().map(|w| w.handle)).collect()
+        };
+        for h in to_bury {
+            bury(h);
+        }
+    }
+}
+
+impl Drop for MachVmSection {
+    fn drop(&mut self) {
+        self.retire();
+        #[cfg(test)]
+        if let Some(flag) = self.on_drop.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            flag.store(true, Ordering::Release);
+        }
+        // SAFETY: final `Arc` dropped — `MetalPhysicalHeap` is gone and every
+        // materialized slice/cross-slice/span handle has been released via
+        // `m.release(handle)`.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                self.base as *mut _,
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            );
+        }
+    }
+}
+
+/// Live `MTLBuffer` handles referencing one or more `MachVmSection`s.
+/// Entries are removed ONLY immediately after `m.release(handle)` completes.
+static MACH_VM_HANDLES: Mutex<Option<std::collections::HashMap<Handle, Vec<Arc<MachVmSection>>>>> =
+    Mutex::new(None);
+
+fn register_mach_vm_handles(handle: Handle, sections: Vec<Arc<MachVmSection>>) {
+    if handle == 0 || sections.is_empty() {
+        return;
+    }
+    let mut map = MACH_VM_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    map.get_or_insert_with(Default::default).insert(handle, sections);
+}
+
+fn release_mach_vm_handles(handle: Handle) {
+    if handle == 0 {
+        return;
+    }
+    let dropped = {
+        let mut map = MACH_VM_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+        map.as_mut().and_then(|m| m.remove(&handle))
+    };
+    drop(dropped);
+}
+
+#[cfg(test)]
+pub(crate) fn is_mach_vm_handle_held_for_test(handle: Handle) -> bool {
+    let map = MACH_VM_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    map.as_ref().is_some_and(|m| m.contains_key(&handle))
+}
+
+#[cfg(test)]
+pub(crate) fn grave_frames_for_test() -> u64 {
+    GRAVE_FRAMES
+}
+
+#[derive(Debug)]
+enum LazyKind {
+    Step {
+        va: usize,
+        from_cold_reap: bool,
+    },
+    MachVmSingleSlice {
+        section: Arc<MachVmSection>,
+        slice_idx: usize,
+        slice_off: usize,
+    },
+    MachVmCrossSlice {
+        section: Arc<MachVmSection>,
+        base_offset: usize,
+    },
+}
+
+/// Shared on-demand `MTLBuffer` slot for a 32 MiB `LAZY_STEP` (`WINMAC_METAL_LAZY_MAT=1`)
+/// or a lazy Mach-VM physical-section view (`WINMAC_METAL_ALIAS_MACH_VM=1`).
+///
+/// Pure leaf synchronization (`OnceLock` + `AtomicBool`s): never acquires
+/// `BUILDING`, `WRAPS`, `SPANS`, or `pages::OWNERS`.
+#[derive(Debug)]
+pub(crate) struct LazyBacking {
+    kind: LazyKind,
+    len: usize,
+    whole: OnceLock<Option<super::Wrapped>>,
+    whole_resident: AtomicBool,
+    pair_published: AtomicBool,
+}
+
+impl LazyBacking {
+    pub(crate) fn new(va: usize, len: usize) -> Self {
+        Self {
+            kind: LazyKind::Step { va, from_cold_reap: false },
+            len,
+            whole: OnceLock::new(),
+            whole_resident: AtomicBool::new(false),
+            pair_published: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn new_cold_reaped(va: usize, len: usize) -> Self {
+        Self {
+            kind: LazyKind::Step { va, from_cold_reap: true },
+            len,
+            whole: OnceLock::new(),
+            whole_resident: AtomicBool::new(false),
+            pair_published: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn new_mach_vm_single_slice(
+        section: Arc<MachVmSection>,
+        slice_idx: usize,
+        slice_off: usize,
+        len: usize,
+    ) -> Self {
+        Self {
+            kind: LazyKind::MachVmSingleSlice { section, slice_idx, slice_off },
+            len,
+            whole: OnceLock::new(),
+            whole_resident: AtomicBool::new(false),
+            pair_published: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn new_mach_vm_cross_slice(
+        section: Arc<MachVmSection>,
+        base_offset: usize,
+        len: usize,
+    ) -> Self {
+        Self {
+            kind: LazyKind::MachVmCrossSlice { section, base_offset },
+            len,
+            whole: OnceLock::new(),
+            whole_resident: AtomicBool::new(false),
+            pair_published: AtomicBool::new(false),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_lazy_step(&self) -> bool {
+        matches!(self.kind, LazyKind::Step { .. })
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn is_from_cold_reap(&self) -> bool {
+        matches!(self.kind, LazyKind::Step { from_cold_reap: true, .. })
+    }
+
+    /// Returns `(section, slice_idx, slice_off, is_single_slice)` for Mach-VM
+    /// backings without triggering materialization.
+    #[inline]
+    fn mach_vm_info(&self) -> Option<(&Arc<MachVmSection>, usize, usize, bool)> {
+        match &self.kind {
+            LazyKind::MachVmSingleSlice { section, slice_idx, slice_off } => {
+                Some((section, *slice_idx, *slice_off, true))
+            }
+            LazyKind::MachVmCrossSlice { section, base_offset } => {
+                let sb = section.slice_bytes();
+                Some((section, *base_offset / sb, *base_offset % sb, false))
+            }
+            LazyKind::Step { .. } => None,
+        }
+    }
+
+    #[inline]
+    fn mach_vm_offset(&self) -> Option<(&Arc<MachVmSection>, usize)> {
+        match &self.kind {
+            LazyKind::MachVmSingleSlice { section, slice_idx, slice_off } => {
+                Some((section, *slice_idx * section.slice_bytes() + *slice_off))
+            }
+            LazyKind::MachVmCrossSlice { section, base_offset } => Some((section, *base_offset)),
+            LazyKind::Step { .. } => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn peek(&self) -> Option<super::Wrapped> {
+        self.whole.get().copied().flatten()
+    }
+
+    #[inline]
+    pub(crate) fn is_resident(&self) -> bool {
+        self.whole_resident.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn mark_pair_published(&self) -> bool {
+        !self.pair_published.swap(true, Ordering::AcqRel)
+    }
+
+    fn ensure_whole_resident(&self, handle: Handle) {
+        if self.whole_resident.load(Ordering::Acquire) {
+            return;
+        }
+        // Resident first, then flip `whole_resident`: any racing thread that
+        // observes `whole_resident == false` also calls `make_resident` and
+        // returns only once the buffer is in the residency set.
+        if let Some(m) = super::metal() {
+            m.make_resident(handle);
+        }
+        if !self.whole_resident.swap(true, Ordering::AcqRel) {
+            LAZY[1].fetch_add(1, Ordering::Relaxed);
+            LAZY[2].fetch_add(self.len as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Pre-materializes the 32 MiB step as an unresident `MTLBuffer`
+    /// (`wrap_deferred`, `ok == 2`) right before `alias::alias_region` calls
+    /// `mach_vm_remap` over sub-pages inside `[va, va + len)`.
+    fn materialize_deferred_pre_remap(&self) -> Option<super::Wrapped> {
+        let LazyKind::Step { va, from_cold_reap } = self.kind else {
+            return None;
+        };
+        *self.whole.get_or_init(|| {
+            let m = super::metal()?;
+            let made = wrap_writable(m, va, self.len, true)?;
+            if from_cold_reap {
+                COLD_REAP_STATS[3].fetch_add(1, Ordering::Relaxed);
+            }
+            Some(made)
+        })
+    }
+
+    /// Materializes the backing via `wrap_writable` and ensures it is resident
+    /// in the Metal residency set.
+    pub(crate) fn materialize_whole_resident(&self) -> Option<super::Wrapped> {
+        match &self.kind {
+            LazyKind::Step { va, from_cold_reap } => {
+                let va = *va;
+                let from_cold_reap = *from_cold_reap;
+                let wrapped = *self.whole.get_or_init(|| {
+                    let m = super::metal()?;
+                    let made = wrap_writable(m, va, self.len, false)?;
+                    m.make_resident(made.handle);
+                    if !self.whole_resident.swap(true, Ordering::AcqRel) {
+                        LAZY[1].fetch_add(1, Ordering::Relaxed);
+                        LAZY[2].fetch_add(self.len as u64, Ordering::Relaxed);
+                    }
+                    if from_cold_reap {
+                        let rewrapped = COLD_REAP_STATS[3].fetch_add(1, Ordering::Relaxed) + 1;
+                        if rewrapped == 1 || rewrapped % 16 == 0 {
+                            tracing::info!(
+                                rewrapped,
+                                va = format_args!("{va:#x}"),
+                                len_mib = self.len >> 20,
+                                "WINMAC_WRAP_COLD_REAP: re-wrapped previously reaped cold step on demand"
+                            );
+                        }
+                    }
+                    Some(made)
+                });
+                let w = wrapped?;
+                self.ensure_whole_resident(w.handle);
+                Some(w)
+            }
+            LazyKind::MachVmSingleSlice { section, slice_idx, slice_off } => {
+                let wrapped = *self.whole.get_or_init(|| {
+                    let slice_w = section.materialize_slice(*slice_idx)?;
+                    let mv_off = *slice_idx * section.slice_bytes() + *slice_off;
+                    alias_pool_census_note_gpu_mach_vm(section.id(), mv_off, self.len);
+                    Some(super::Wrapped {
+                        handle: slice_w.handle,
+                        gpu: slice_w.gpu + *slice_off as u64,
+                    })
+                });
+                let w = wrapped?;
+                self.whole_resident.store(true, Ordering::Release);
+                Some(w)
+            }
+            LazyKind::MachVmCrossSlice { section, base_offset } => {
+                let wrapped = *self.whole.get_or_init(|| {
+                    let m = super::metal()?;
+                    let made = wrap_writable(m, section.base() + *base_offset, self.len, false)?;
+                    register_mach_vm_handles(made.handle, vec![section.clone()]);
+                    alias_pool_census_note_slice_wrap(section.id());
+                    alias_pool_census_note_gpu_mach_vm(section.id(), *base_offset, self.len);
+                    Some(made)
+                });
+                let w = wrapped?;
+                self.whole_resident.store(true, Ordering::Release);
+                Some(w)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn new_synthetic_for_test(va: usize, len: usize, resolved: Option<super::Wrapped>, resident: bool) -> Self {
+        let whole = OnceLock::new();
+        if let Some(w) = resolved {
+            let _ = whole.set(Some(w));
+        }
+        Self {
+            kind: LazyKind::Step { va, from_cold_reap: false },
+            len,
+            whole,
+            whole_resident: AtomicBool::new(resident),
+            pair_published: AtomicBool::new(false),
+        }
+    }
+}
+
+/// `WINMAC_METAL_LAZY_MAT=1` (default OFF): defers `[device newBufferWithBytesNoCopy:]`
+/// on 32 MiB `LAZY_STEP` commits until first GPU lookup or page-table exposure,
+/// avoiding ~5.0 GiB of wired `IOGPU` `device.currentAllocatedSize` charge on
+/// unused title/pager steps.
+pub(crate) fn lazy_mat_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_LAZY_MAT");
+        if on {
+            tracing::info!(
+                "WINMAC_METAL_LAZY_MAT=1: large title-commit LazySteps defer MTLBuffer creation until first GPU touch"
+            );
+        }
+        on
+    })
+}
+
+/// First presented frame at which `WINMAC_WRAP_COLD_REAP=1` may begin reaping untouched
+/// post-boot cold 32 MiB `LAZY_STEP` buffers (strictly after boot/streaming `xmem` remaps).
+const COLD_REAP_START_FRAME: u64 = 1500;
+/// Hard upper frame bound for boot cold-step reaping (auto-stops earlier once
+/// [`COLD_REAP_MAX_EMPTY_STREAK`] consecutive sweeps reap 0 steps, guaranteeing
+/// `0` locks / `0.00 ms` overhead during driving while keeping 100% of the ~4.35 GiB VRAM win).
+/// v5.0 (#78): widened `2400 -> 3600` so slow cold boots (late 3D entry) still reap the full window.
+const COLD_REAP_END_FRAME: u64 = 3600;
+const COLD_REAP_CADENCE_FRAMES: u64 = 30;
+const COLD_REAP_BATCH_MAX: usize = 8;
+/// v5.0 (#78): `2 -> 10` consecutive empty sweeps (300 frames) before the one-way auto-stop, so a
+/// short streaming lull right after 3D entry can no longer latch `done` before the cold steps appear.
+const COLD_REAP_MAX_EMPTY_STREAK: u64 = 10;
+
+/// `WINMAC_WRAP_COLD_REAP=1` (default OFF): post-boot (`frame >= 1500`) cold-step `MTLBuffer`
+/// reaping for untouched (`!touched`), non-resident (`lazy`), non-page-table-exposed,
+/// non-`xmem`-aliased 32 MiB `LAZY_STEP` wraps verified as a single contiguous Mach VM object
+/// (`Call::Wrap ok == 3`), transitioning each to `LazyBacking` for seamless on-demand re-wrap.
+pub(crate) fn cold_reap_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_WRAP_COLD_REAP");
+        if on {
+            tracing::info!(
+                start_frame = COLD_REAP_START_FRAME,
+                end_frame = COLD_REAP_END_FRAME,
+                cadence = COLD_REAP_CADENCE_FRAMES,
+                batch_max = COLD_REAP_BATCH_MAX,
+                max_empty_streak = COLD_REAP_MAX_EMPTY_STREAK,
+                "WINMAC_WRAP_COLD_REAP=1: boot-bounded cold 32 MiB wrap-step reaping enabled (single-VM-object verified)"
+            );
+        }
+        on
+    })
+}
+
+/// `[reaped_steps, reaped_bytes, probe_rejected, rewrapped_on_demand]` telemetry.
+static COLD_REAP_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// One-way auto-stop latch once boot reaping has drained all cold steps (or reached [`COLD_REAP_END_FRAME`]).
+static COLD_REAP_DONE: AtomicBool = AtomicBool::new(false);
+/// Consecutive sweeps in `[COLD_REAP_START_FRAME, COLD_REAP_END_FRAME)` that reaped 0 steps.
+static COLD_REAP_EMPTY_STREAK: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn should_run_cold_reap(frame: u64, done: bool) -> bool {
+    !done
+        && frame >= COLD_REAP_START_FRAME
+        && frame < COLD_REAP_END_FRAME
+        && frame.is_multiple_of(COLD_REAP_CADENCE_FRAMES)
+}
+
+fn finish_cold_reap_sweep(batch_steps: usize, frame: u64, empty_streak: &AtomicU64, done: &AtomicBool) -> bool {
+    let at_end = frame.saturating_add(COLD_REAP_CADENCE_FRAMES) >= COLD_REAP_END_FRAME;
+    if batch_steps > 0 {
+        empty_streak.store(0, Ordering::Relaxed);
+        if at_end {
+            done.store(true, Ordering::Release);
+            return true;
+        }
+        return false;
+    }
+    let streak = empty_streak.fetch_add(1, Ordering::Relaxed) + 1;
+    if streak >= COLD_REAP_MAX_EMPTY_STREAK || at_end {
+        done.store(true, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+/// Owned lazy wrap handles made resident via [`resident_now`] (e.g. exposed in `pages::Table`
+/// without going through `Wrap::used()`), never eligible for cold-step reaping.
+static RESIDENT_BY_PAGES: Mutex<Option<std::collections::HashSet<Handle>>> = Mutex::new(None);
+
+/// `wrap_id`s rejected by `wrap_probe_single_vm` (e.g. `xmem`-aliased / multi-VM-object steps)
+/// so subsequent reap sweeps skip them in O(1) without re-probing.
+static COLD_REAP_SKIPPED: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
+
 impl Wrap {
+    /// Returns the currently materialized `MTLBuffer` handle (if any) without
+    /// triggering on-demand materialization.
+    #[inline]
+    fn current_handle(&self) -> Option<Handle> {
+        if let Some(b) = &self.backing {
+            b.peek().map(|w| w.handle).filter(|&h| h != 0)
+        } else {
+            (self.handle != 0).then_some(self.handle)
+        }
+    }
+
+    #[inline]
+    fn is_lazy_unresident(&self) -> bool {
+        if let Some(b) = &self.backing {
+            !b.is_resident()
+        } else {
+            self.lazy.load(Ordering::Acquire)
+        }
+    }
+
+    #[inline]
+    fn is_gpu_touched(&self) -> bool {
+        self.touched.load(Ordering::Acquire) || self.backing.as_ref().is_some_and(|b| b.is_resident())
+    }
+
+    /// Marks this wrap touched by GPU work, materializes/makes-resident any
+    /// deferred `LazyBacking`, and returns `(handle, gpu)`.
+    fn used_resolved(&self) -> Option<(Handle, u64)> {
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Release);
+        }
+        if let Some(b) = &self.backing {
+            let w = b.materialize_whole_resident()?;
+            if self.lazy.load(Ordering::Relaxed) {
+                self.lazy.store(false, Ordering::Release);
+            }
+            if b.mark_pair_published()
+                && let Some(id) = self.id
+            {
+                super::pages::publish_lazy_pair(id, w.gpu, self.len as u64);
+            }
+            return Some((w.handle, w.gpu));
+        }
+        self.used();
+        Some((self.handle, self.gpu))
+    }
+
     /// This wrap is handed to GPU work: it counts as touched, and a buffer
     /// that was left out of the residency set is resident when this
     /// returns.
@@ -92,13 +661,16 @@ pub(crate) fn lazy_residency() -> bool {
 
 /// mac (`WINMAC_METAL_ALIAS_LAZY`): the buffers of physical sections made
 /// without residency (`crate::alias::MetalPhysicalHeap::new_lazy`), each
-/// with its bytes and whether it has been made resident since.
-static LAZY_SECTIONS: RwLock<BTreeMap<Handle, (usize, bool)>> = RwLock::new(BTreeMap::new());
+/// with `(bytes, resident, section_ordinal)`.
+static LAZY_SECTIONS: RwLock<BTreeMap<Handle, (usize, bool, u64)>> = RwLock::new(BTreeMap::new());
+static LAZY_SECTION_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAZY_SECTION_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// `handle` is the buffer of a physical section of `len` bytes made without
 /// residency: a view of it is wrapped as not resident ([`wrap_slice`]).
 pub(crate) fn section_lazy(handle: Handle, len: usize) {
-    LAZY_SECTIONS.write().unwrap_or_else(|e| e.into_inner()).insert(handle, (len, false));
+    let ord = LAZY_SECTION_SEQ.fetch_add(1, Ordering::Relaxed);
+    LAZY_SECTIONS.write().unwrap_or_else(|e| e.into_inner()).insert(handle, (len, false, ord));
 }
 
 /// The section whose buffer is `handle` is gone.
@@ -121,7 +693,222 @@ fn section_waits(handle: Handle) -> bool {
 ///
 /// `why`, counted for a section: 0 a lookup handed a view of it to GPU work,
 /// 1 a page of it was named in the page tables.
+fn alias_pool_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_ALIAS_POOL_CENSUS"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CensusKey {
+    Buffer(Handle),
+    MachVm(u64),
+}
+
+#[derive(Clone, Default)]
+struct CensusEntry {
+    alloc_bytes: u64,
+    mapped_max_end: u64,
+    mapped_16m_bits: u64,
+    mapped_1m_bits: [u64; 16],
+    gpu_16m_bits: u64,
+    gpu_1m_bits: [u64; 16],
+    gpu_slice_wraps: u64,
+    cpu_res_bytes_max: u64,
+    cpu_16m_bits_max: u64,
+    mach_vm: Option<Weak<MachVmSection>>,
+}
+
+impl CensusEntry {
+    fn mark_1m(bits: &mut [u64; 16], start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        let first = (start >> 20).min(1023) as usize;
+        let last = (end.saturating_sub(1) >> 20).min(1023) as usize;
+        for mb in first..=last {
+            bits[mb >> 6] |= 1u64 << (mb & 63);
+        }
+    }
+
+    fn mark_16m(bits: &mut u64, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        let first = (start >> 24).min(63) as u32;
+        let last = (end.saturating_sub(1) >> 24).min(63) as u32;
+        for s in first..=last {
+            *bits |= 1u64 << s;
+        }
+    }
+
+    fn count_1m(bits: &[u64; 16]) -> u32 {
+        bits.iter().map(|w| w.count_ones()).sum()
+    }
+}
+
+struct AliasPoolCensus {
+    by_key: std::collections::HashMap<CensusKey, CensusEntry>,
+    last_log: Option<std::time::Instant>,
+}
+
+static ALIAS_POOL_CENSUS: Mutex<Option<AliasPoolCensus>> = Mutex::new(None);
+
+pub(crate) fn alias_pool_census_register_buffer(handle: Handle, alloc_bytes: usize) {
+    if !alias_pool_census_on() || handle == 0 {
+        return;
+    }
+    let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let st = guard.get_or_insert_with(|| AliasPoolCensus {
+        by_key: std::collections::HashMap::new(),
+        last_log: None,
+    });
+    let entry = st.by_key.entry(CensusKey::Buffer(handle)).or_default();
+    entry.alloc_bytes = entry.alloc_bytes.max(alloc_bytes as u64);
+}
+
+pub(crate) fn alias_pool_census_register_mach_vm(section: &Arc<MachVmSection>) {
+    if !alias_pool_census_on() {
+        return;
+    }
+    let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let st = guard.get_or_insert_with(|| AliasPoolCensus {
+        by_key: std::collections::HashMap::new(),
+        last_log: None,
+    });
+    let entry = st.by_key.entry(CensusKey::MachVm(section.id())).or_default();
+    entry.alloc_bytes = entry.alloc_bytes.max(section.len() as u64);
+    entry.mach_vm = Some(Arc::downgrade(section));
+}
+
+fn alias_pool_census_note_mapped(key: CensusKey, base_offset: usize, len: usize) {
+    if !alias_pool_census_on() || len == 0 {
+        return;
+    }
+    let probe_list: Option<Vec<(CensusKey, CensusEntry)>> = {
+        let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.get_or_insert_with(|| AliasPoolCensus {
+            by_key: std::collections::HashMap::new(),
+            last_log: None,
+        });
+        let start = base_offset as u64;
+        let end = start.saturating_add(len as u64);
+        let entry = st.by_key.entry(key).or_default();
+        entry.mapped_max_end = entry.mapped_max_end.max(end);
+        CensusEntry::mark_16m(&mut entry.mapped_16m_bits, start, end);
+        CensusEntry::mark_1m(&mut entry.mapped_1m_bits, start, end);
+        let due = st.last_log.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5));
+        if due {
+            st.last_log = Some(std::time::Instant::now());
+            let mut top: Vec<(CensusKey, CensusEntry)> =
+                st.by_key.iter().map(|(&k, e)| (k, e.clone())).collect();
+            top.sort_unstable_by(|a, b| {
+                (b.1.alloc_bytes, b.1.mapped_max_end, b.1.mapped_16m_bits.count_ones()).cmp(&(
+                    a.1.alloc_bytes,
+                    a.1.mapped_max_end,
+                    a.1.mapped_16m_bits.count_ones(),
+                ))
+            });
+            top.truncate(5);
+            Some(top)
+        } else {
+            None
+        }
+    };
+    if let Some(top) = probe_list {
+        alias_pool_census_log_top(top);
+    }
+}
+
+fn alias_pool_census_note_gpu_buffer(handle: Handle, base_offset: usize, len: usize) {
+    if !alias_pool_census_on() || handle == 0 || len == 0 {
+        return;
+    }
+    let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+    let entry = st.by_key.entry(CensusKey::Buffer(handle)).or_default();
+    let start = base_offset as u64;
+    let end = start.saturating_add(len as u64);
+    CensusEntry::mark_16m(&mut entry.gpu_16m_bits, start, end);
+    CensusEntry::mark_1m(&mut entry.gpu_1m_bits, start, end);
+}
+
+fn alias_pool_census_note_gpu_mach_vm(section_id: u64, base_offset: usize, len: usize) {
+    if !alias_pool_census_on() || len == 0 {
+        return;
+    }
+    let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+    let entry = st.by_key.entry(CensusKey::MachVm(section_id)).or_default();
+    let start = base_offset as u64;
+    let end = start.saturating_add(len as u64);
+    CensusEntry::mark_16m(&mut entry.gpu_16m_bits, start, end);
+    CensusEntry::mark_1m(&mut entry.gpu_1m_bits, start, end);
+}
+
+fn alias_pool_census_note_slice_wrap(section_id: u64) {
+    if !alias_pool_census_on() {
+        return;
+    }
+    let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let st = guard.get_or_insert_with(|| AliasPoolCensus {
+        by_key: std::collections::HashMap::new(),
+        last_log: None,
+    });
+    st.by_key.entry(CensusKey::MachVm(section_id)).or_default().gpu_slice_wraps += 1;
+}
+
+/// Runs read-only `mincore()` probes OUTSIDE `ALIAS_POOL_CENSUS` and every hot
+/// lock, updates high-water marks, and logs the top 5 sections.
+fn alias_pool_census_log_top(mut top: Vec<(CensusKey, CensusEntry)>) {
+    let m = super::metal();
+    for (_, entry) in &mut top {
+        if let (Some(metal), Some(weak)) = (m, entry.mach_vm.as_ref())
+            && let Some(sec) = weak.upgrade()
+            && let Some((res_bytes, cpu_bits)) = metal.probe_mincore(sec.base() as *const u8, sec.len())
+        {
+            entry.cpu_res_bytes_max = entry.cpu_res_bytes_max.max(res_bytes);
+            entry.cpu_16m_bits_max |= cpu_bits;
+        }
+    }
+    {
+        let mut guard = ALIAS_POOL_CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = guard.as_mut() {
+            for (k, snap) in &top {
+                if let Some(e) = st.by_key.get_mut(k) {
+                    e.cpu_res_bytes_max = e.cpu_res_bytes_max.max(snap.cpu_res_bytes_max);
+                    e.cpu_16m_bits_max |= snap.cpu_16m_bits_max;
+                }
+            }
+        }
+    }
+    for (k, e) in top {
+        let (kind, raw) = match k {
+            CensusKey::Buffer(h) => ("buffer", h),
+            CensusKey::MachVm(id) => ("mach_vm", id),
+        };
+        tracing::info!(
+            kind,
+            id = format_args!("{raw:#x}"),
+            alloc_mib = e.alloc_bytes >> 20,
+            mapped_mib = CensusEntry::count_1m(&e.mapped_1m_bits),
+            mapped_hi_mib = e.mapped_max_end >> 20,
+            mapped_16m = e.mapped_16m_bits.count_ones(),
+            gpu_mib = CensusEntry::count_1m(&e.gpu_1m_bits),
+            gpu_16m = e.gpu_16m_bits.count_ones(),
+            gpu_slice_wraps = e.gpu_slice_wraps,
+            cpu_res_mib = e.cpu_res_bytes_max >> 20,
+            cpu_16m = e.cpu_16m_bits_max.count_ones(),
+            slices_total = e.alloc_bytes.max(e.mapped_max_end).div_ceil(16 << 20),
+            "alias pool census"
+        );
+    }
+}
+
 pub(crate) fn resident_now(handle: Handle, why: usize) {
+    if handle != 0 {
+        let mut seen = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        seen.get_or_insert_with(std::collections::HashSet::new).insert(handle);
+    }
     let known = LAZY_SECTIONS.read().unwrap_or_else(|e| e.into_inner()).get(&handle).map(|s| s.1);
     if known == Some(true) {
         return;
@@ -134,7 +921,17 @@ pub(crate) fn resident_now(handle: Handle, why: usize) {
         && !s.1
     {
         s.1 = true;
+        let (sec_len, sec_ord) = (s.0, s.2);
         SECTION_WHY[why.min(1)].fetch_add(1, Ordering::Relaxed);
+        if sec_ord >= 1 && !LAZY_SECTION_WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                section = sec_ord + 1,
+                handle = format_args!("{handle:#x}"),
+                mib = sec_len >> 20,
+                why,
+                "WINMAC_METAL_ALIAS_LAZY: section #2/#3 became resident"
+            );
+        }
     }
 }
 
@@ -182,7 +979,7 @@ pub(crate) fn lazy_section_use() -> [u64; 5] {
 pub(crate) fn lazy_sections() -> [u64; 4] {
     let map = LAZY_SECTIONS.read().unwrap_or_else(|e| e.into_inner());
     let mut n = [0u64; 4];
-    for &(len, resident) in map.values() {
+    for &(len, resident, _) in map.values() {
         n[0] += 1;
         n[1] += len as u64;
         if resident {
@@ -230,9 +1027,119 @@ static WRAP_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// resolved addresses or root-view spans could change).
 static MOVE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// Dual-VA diagnostic switch (`WINMAC_DUAL_VA_DIAG=1`, default OFF).
+pub(crate) fn dual_va_diag_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_DUAL_VA_DIAG");
+        if on {
+            tracing::info!(
+                "WINMAC_DUAL_VA_DIAG=1: counting owned Metal spans over indirect count buffers and BLAS inputs"
+            );
+        }
+        on
+    })
+}
+
+/// Returns `true` if any span in `SPANS` with its own Metal buffer (`w.owned`)
+/// overlaps `[va, va + len)`.
+pub(crate) fn has_owned_span(va: u64, len: u64) -> bool {
+    if va == 0 || len == 0 {
+        return false;
+    }
+    let max_len = SPAN_MAX.load(Ordering::Relaxed) as usize;
+    if max_len == 0 {
+        return false;
+    }
+    let start = va as usize;
+    let end = start.saturating_add(len as usize);
+    let lowest = start.saturating_sub(max_len);
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    spans
+        .range((lowest, 0)..(end, 0))
+        .any(|(&(s, l), w)| w.owned && s.saturating_add(l) > start)
+}
+
+/// `[indirect_count, blas_build_input, blas_refit_input, indirect_records]`
+/// hit counters and first-32 log limiter for `WINMAC_DUAL_VA_DIAG=1`.
+static DUAL_VA_DIAG_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static DUAL_VA_DIAG_LOGS: AtomicU64 = AtomicU64::new(0);
+static DUAL_VA_INDIRECT_BY_PROG: Mutex<Option<std::collections::HashMap<u64, u64>>> = Mutex::new(None);
+static DUAL_VA_RECORDS_BY_PROG: Mutex<Option<std::collections::HashMap<u64, u64>>> = Mutex::new(None);
+
+/// Records a dual-VA hit for an indirect command count buffer (`kind = 0`),
+/// BLAS full-build vertex/index input (`kind = 1`), BLAS refit input (`kind = 2`),
+/// or indirect command records buffer (`kind = 3`).
+pub(crate) fn note_dual_va_hit(kind: u8, tag: u64, va: u64, len: u64) {
+    let idx = (kind as usize).min(3);
+    DUAL_VA_DIAG_COUNTS[idx].fetch_add(1, Ordering::Relaxed);
+    if kind == 0 {
+        let mut g = DUAL_VA_INDIRECT_BY_PROG.lock().unwrap_or_else(|e| e.into_inner());
+        *g.get_or_insert_with(Default::default).entry(tag).or_insert(0) += 1;
+    } else if kind == 3 {
+        let mut g = DUAL_VA_RECORDS_BY_PROG.lock().unwrap_or_else(|e| e.into_inner());
+        *g.get_or_insert_with(Default::default).entry(tag).or_insert(0) += 1;
+    }
+    let seq = DUAL_VA_DIAG_LOGS.fetch_add(1, Ordering::Relaxed);
+    if seq < 32 {
+        let label = match kind {
+            0 => "indirect_count",
+            1 => "blas_build",
+            2 => "blas_refit",
+            _ => "indirect_records",
+        };
+        tracing::warn!(
+            hit = seq + 1,
+            kind = label,
+            tag = format_args!("{tag:#x}"),
+            va = format_args!("{va:#x}"),
+            len,
+            "dual-va diag: range covered by owned Metal span"
+        );
+    }
+}
+
+/// Logs `WINMAC_DUAL_VA_DIAG=1` totals in the 5 s frame summary (no-op when OFF).
+pub(crate) fn dual_va_diag_log() {
+    if !dual_va_diag_on() {
+        return;
+    }
+    let indirect = DUAL_VA_DIAG_COUNTS[0].load(Ordering::Relaxed);
+    let blas_build = DUAL_VA_DIAG_COUNTS[1].load(Ordering::Relaxed);
+    let blas_refit = DUAL_VA_DIAG_COUNTS[2].load(Ordering::Relaxed);
+    let indirect_records = DUAL_VA_DIAG_COUNTS[3].load(Ordering::Relaxed);
+    let top_fmt = |table: &Mutex<Option<std::collections::HashMap<u64, u64>>>| -> String {
+        let mut top: Vec<(u64, u64)> = {
+            let g = table.lock().unwrap_or_else(|e| e.into_inner());
+            g.as_ref().map_or_else(Vec::new, |m| m.iter().map(|(&p, &c)| (p, c)).collect())
+        };
+        top.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        top.truncate(8);
+        top.into_iter().map(|(p, c)| format!("{p:#x}:{c}")).collect::<Vec<_>>().join(",")
+    };
+    tracing::info!(
+        indirect,
+        indirect_records,
+        blas_build,
+        blas_refit,
+        indirect_progs = %top_fmt(&DUAL_VA_INDIRECT_BY_PROG),
+        records_progs = %top_fmt(&DUAL_VA_RECORDS_BY_PROG),
+        "dual-va diag summary"
+    );
+}
+
 /// Incremented each time a new wrap is added.
 pub(crate) fn wrap_epoch() -> u64 {
     WRAP_EPOCH.load(Ordering::Acquire)
+}
+
+/// mac: the spans made so far.
+static SPAN_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// mac (`WINMAC_SLOT_LATE`): counts the wraps and spans added. While it and [`move_epoch`] stand, an address is found where
+/// it was, or is not found again (`super::again`).
+pub(crate) fn added_epoch() -> u64 {
+    wrap_epoch().wrapping_add(SPAN_EPOCH.load(Ordering::Acquire))
 }
 
 /// Epoch bumped only when an active mapping/span could change out from under a
@@ -257,20 +1164,35 @@ pub(crate) struct Place {
     pub(crate) wrap_id: u64,
 }
 
+/// `COLD_REAP` invariant: `w.used_resolved()` runs while holding `WRAPS.read()`,
+/// materializing any `LazyBacking` and setting `touched = true` before returning `(handle, gpu)`.
+/// Because `reap_cold_steps` transitions only under `BUILDING.write() -> WRAPS.write()` and re-checks
+/// `is_cold_reap_candidate` (`!touched && lazy && backing.is_none()`), a step returned here can never
+/// be cold-reaped out from under the caller.
 fn find(map: &BTreeMap<usize, Wrap>, va: usize) -> Option<Place> {
     let (&start, w) = map.range(..=va).next_back()?;
     let offset = va - start;
-    (offset < w.len).then(|| {
-        w.used();
-        Place {
-            handle: w.handle,
-            offset: (w.base_offset + offset) as u64,
-            wrap_offset: offset as u64,
-            gpu: w.gpu + offset as u64,
-            left: w.len - offset,
-            id: w.id,
-            wrap_id: w.wrap_id,
-        }
+    if offset >= w.len {
+        return None;
+    }
+    let (handle, gpu) = w.used_resolved()?;
+    if alias_pool_census_on()
+        && !w.owned
+        && w.backing.is_none()
+        && handle != 0
+        && !w.census_gpu_noted.load(Ordering::Relaxed)
+        && !w.census_gpu_noted.swap(true, Ordering::Relaxed)
+    {
+        alias_pool_census_note_gpu_buffer(handle, w.base_offset, w.len);
+    }
+    Some(Place {
+        handle,
+        offset: (w.base_offset + offset) as u64,
+        wrap_offset: offset as u64,
+        gpu: gpu + offset as u64,
+        left: w.len - offset,
+        id: w.id,
+        wrap_id: w.wrap_id,
     })
 }
 
@@ -283,6 +1205,22 @@ pub(crate) fn resolve(va: u64, len: u64) -> (super::Handle, u64, u64, u64, Optio
         Some(p) => (p.handle, p.offset, p.wrap_offset, p.gpu, p.id),
         None => super::pages::scratch().map_or((0, 0, 0, 0, None), |(handle, gpu)| (handle, 0, 0, gpu, None)),
     }
+}
+
+/// mac (`WINMAC_SLOT_LATE=check`): whether a wrap or span there is shows title address `va` as `is` asks, given where each
+/// that holds it has it ([`resolve`]).
+pub(crate) fn shown(va: u64, is: &dyn Fn(super::stream::Resolved) -> bool) -> bool {
+    let va = va as usize;
+    let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    if find(&map, va).is_some_and(|p| is((p.handle, p.offset, p.wrap_offset, p.gpu, p.id))) {
+        return true;
+    }
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    let lowest = va.saturating_sub(SPAN_MAX.load(Ordering::Relaxed) as usize);
+    spans.range((lowest, 0)..=(va, usize::MAX)).any(|(&(start, len), w)| {
+        let at = va - start;
+        at < len && is((w.handle, (w.base_offset + at) as u64, at as u64, w.gpu + at as u64, w.id))
+    })
 }
 
 /// Resolves a root SRV/UAV read through a heap pair slot (`ROOT_SRV_VIEW` /
@@ -323,6 +1261,17 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
     // hand-out runs from one step into the next: each step is a buffer of its own, and a window over two is a
     // third buffer of 64 MiB over both.
     let (lo_limit, hi_limit) = crate::pager::within_step(va_u, lo_limit, hi_limit);
+    // mac (`WINMAC_FIND_KEPT`): what an address of the same wrap, with the same window, was given; pinned, and only
+    // then known to be there still.
+    let keep = super::kept::on();
+    let epoch = if keep { move_epoch() } else { 0 };
+    let window = (lo_limit as u64, hi_limit as u64);
+    if keep && let Some(hit) = super::kept::root(va, window, epoch) {
+        collect(hit.handle);
+        if move_epoch() == epoch {
+            return Some(hit);
+        }
+    }
     let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
     let (&first, w) = match map.range(..=va_u).next_back() {
         Some((s, w)) if va_u - *s < w.len => (s, w),
@@ -379,8 +1328,80 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
     };
     if let Some(p) = found {
         collect(p.handle);
+        if keep {
+            super::kept::keep_root(va, &p, (first as u64, first_end as u64), window, epoch);
+        }
     }
     found
+}
+
+enum RunPlan {
+    Legacy,
+    MachVmSingleSlice {
+        section: Arc<MachVmSection>,
+        slice_idx: usize,
+        first_slice_off: usize,
+        notes: Vec<(u64, usize, usize)>,
+        end: usize,
+    },
+    MachVmCrossSlice {
+        sections: Vec<Arc<MachVmSection>>,
+        notes: Vec<(u64, usize, usize)>,
+        end: usize,
+    },
+}
+
+/// Inspects wraps in `[run_start, run_end)` WITHOUT materializing any
+/// `MachVmSection` slices so cross-slice / scattered spans never wire
+/// unnecessary slice `MTLBuffer`s.
+fn classify_run(map: &BTreeMap<usize, Wrap>, run_start: usize, run_end: usize) -> RunPlan {
+    let mut cur = run_start;
+    let mut any_mach_vm = false;
+    let mut all_single_same = true;
+    let mut first_mv: Option<(Arc<MachVmSection>, usize, usize)> = None;
+    let mut expected_off = 0usize;
+    let mut sections: Vec<Arc<MachVmSection>> = Vec::new();
+    let mut notes: Vec<(u64, usize, usize)> = Vec::new();
+    while cur < run_end {
+        let Some(w) = map.get(&cur) else { break };
+        if let Some(b) = w.backing.as_ref()
+            && let Some((sec, slice_idx, slice_off, is_single)) = b.mach_vm_info()
+        {
+            any_mach_vm = true;
+            let mv_off = slice_idx * sec.slice_bytes() + slice_off;
+            notes.push((sec.id(), mv_off, w.len));
+            if !sections.iter().any(|s| s.id() == sec.id()) {
+                sections.push(sec.clone());
+            }
+            if !is_single {
+                all_single_same = false;
+            } else if let Some((ref fsec, fslice, _)) = first_mv {
+                if sec.id() != fsec.id() || slice_idx != fslice || slice_off != expected_off {
+                    all_single_same = false;
+                }
+                expected_off = slice_off + w.len;
+            } else {
+                first_mv = Some((sec.clone(), slice_idx, slice_off));
+                expected_off = slice_off + w.len;
+            }
+        } else {
+            all_single_same = false;
+        }
+        cur += w.len;
+    }
+    if !any_mach_vm {
+        RunPlan::Legacy
+    } else if all_single_same && let Some((section, slice_idx, first_slice_off)) = first_mv {
+        RunPlan::MachVmSingleSlice {
+            section,
+            slice_idx,
+            first_slice_off,
+            notes,
+            end: cur,
+        }
+    } else {
+        RunPlan::MachVmCrossSlice { sections, notes, end: cur }
+    }
 }
 
 /// Finds or builds a span covering `[va, run_end)` with an allocated heap pair
@@ -440,61 +1461,135 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
         }
         run_start = prev_start;
     }
-    let first_wrap = map.get(&run_start)?;
-    first_wrap.used();
-    let (first_handle, first_base, first_gpu) = (first_wrap.handle, first_wrap.base_offset, first_wrap.gpu);
-    let mut same_section = true;
-    let mut next_base = first_base + first_wrap.len;
-    let mut cur = run_start + first_wrap.len;
-    while cur < run_end {
-        let Some(next) = map.get(&cur) else { break };
-        next.used();
-        if next.handle != first_handle || next.base_offset != next_base {
-            same_section = false;
+    let (mut wrap, new_handle, cur) = match classify_run(map, run_start, run_end) {
+        RunPlan::MachVmSingleSlice { section, slice_idx, first_slice_off, notes, end } => {
+            if end <= va {
+                return None;
+            }
+            let slice_w = section.materialize_slice(slice_idx)?;
+            for (sid, off, len) in notes {
+                alias_pool_census_note_gpu_mach_vm(sid, off, len);
+            }
+            (
+                Wrap {
+                    len: end - run_start,
+                    handle: slice_w.handle,
+                    base_offset: first_slice_off,
+                    gpu: slice_w.gpu + first_slice_off as u64,
+                    id: None,
+                    wrap_id: next_wrap_id(),
+                    owned: false,
+                    touched: AtomicBool::new(true),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(true),
+                },
+                None,
+                end,
+            )
         }
-        next_base = next.base_offset + next.len;
-        cur += next.len;
-    }
-    let run_len = cur - run_start;
-    if cur <= va {
-        return None;
-    }
-    let (mut wrap, new_handle) = if same_section {
-        (
-            Wrap {
-                len: run_len,
-                handle: first_handle,
-                base_offset: first_base,
-                gpu: first_gpu,
-                id: None,
-                wrap_id: next_wrap_id(),
-                owned: false,
-                touched: AtomicBool::new(true),
-                lazy: AtomicBool::new(false),
-            },
-            None,
-        )
-    } else {
-        let m = super::metal()?;
-        // mac (`WINMAC_PAGER_ARENA`): a span over steps, said (the first of them).
-        crate::pager::span_made(va, cur - va, run_start, run_len);
-        note_span_made(run_signature(map, run_start, cur), run_len);
-        let made = wrap_writable(m, run_start, run_len, false)?;
-        (
-            Wrap {
-                len: run_len,
-                handle: made.handle,
-                base_offset: 0,
-                gpu: made.gpu,
-                id: None,
-                wrap_id: next_wrap_id(),
-                owned: true,
-                touched: AtomicBool::new(true),
-                lazy: AtomicBool::new(false),
-            },
-            Some((m, made.handle)),
-        )
+        RunPlan::MachVmCrossSlice { sections, notes, end } => {
+            if end <= va {
+                return None;
+            }
+            let run_len = end - run_start;
+            let m = super::metal()?;
+            crate::pager::span_made(va, end - va, run_start, run_len);
+            note_span_made(run_signature(map, run_start, end), run_len);
+            let made = wrap_writable(m, run_start, run_len, false)?;
+            for sec in &sections {
+                alias_pool_census_note_slice_wrap(sec.id());
+            }
+            register_mach_vm_handles(made.handle, sections);
+            for (sid, off, len) in notes {
+                alias_pool_census_note_gpu_mach_vm(sid, off, len);
+            }
+            (
+                Wrap {
+                    len: run_len,
+                    handle: made.handle,
+                    base_offset: 0,
+                    gpu: made.gpu,
+                    id: None,
+                    wrap_id: next_wrap_id(),
+                    owned: true,
+                    touched: AtomicBool::new(true),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(true),
+                },
+                Some((m, made.handle)),
+                end,
+            )
+        }
+        RunPlan::Legacy => {
+            let first_wrap = map.get(&run_start)?;
+            let (first_handle, first_gpu) = first_wrap.used_resolved()?;
+            let first_base = first_wrap.base_offset;
+            let mut same_section = !first_wrap.owned && first_handle != 0;
+            let mut next_base = first_base + first_wrap.len;
+            let mut cur = run_start + first_wrap.len;
+            while cur < run_end {
+                let Some(next) = map.get(&cur) else { break };
+                let Some((next_handle, _)) = next.used_resolved() else { break };
+                if next.owned || next_handle != first_handle || next.base_offset != next_base {
+                    same_section = false;
+                }
+                next_base = next.base_offset + next.len;
+                cur += next.len;
+            }
+            let run_len = cur - run_start;
+            if cur <= va {
+                return None;
+            }
+            if same_section {
+                if alias_pool_census_on() {
+                    alias_pool_census_note_gpu_buffer(first_handle, first_base, run_len);
+                }
+                (
+                    Wrap {
+                        len: run_len,
+                        handle: first_handle,
+                        base_offset: first_base,
+                        gpu: first_gpu,
+                        id: None,
+                        wrap_id: next_wrap_id(),
+                        owned: false,
+                        touched: AtomicBool::new(true),
+                        lazy: AtomicBool::new(false),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(true),
+                    },
+                    None,
+                    cur,
+                )
+            } else {
+                let m = super::metal()?;
+                // mac (`WINMAC_PAGER_ARENA`): a span over steps, said (the first of them).
+                crate::pager::span_made(va, cur - va, run_start, run_len);
+                note_span_made(run_signature(map, run_start, cur), run_len);
+                let made = wrap_writable(m, run_start, run_len, false)?;
+                (
+                    Wrap {
+                        len: run_len,
+                        handle: made.handle,
+                        base_offset: 0,
+                        gpu: made.gpu,
+                        id: None,
+                        wrap_id: next_wrap_id(),
+                        owned: true,
+                        touched: AtomicBool::new(true),
+                        lazy: AtomicBool::new(false),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(true),
+                    },
+                    Some((m, made.handle)),
+                    cur,
+                )
+            }
+        }
     };
+    let run_len = cur - run_start;
     let existing = {
         let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
         if let Some(key) = find_key(&spans, cur) {
@@ -513,11 +1608,13 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
             SPAN_MAX.fetch_max(run_len as u64, Ordering::Relaxed);
             let p = place_of(run_start, &wrap);
             spans.insert((run_start, run_len), wrap);
+            SPAN_EPOCH.fetch_add(1, Ordering::Release);
             return Some(p);
         }
     };
     if let Some((m, handle)) = new_handle {
         m.release(handle);
+        release_mach_vm_handles(handle);
     }
     existing
 }
@@ -528,8 +1625,9 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
 /// same pages in the same order, wherever they are mapped.
 fn run_signature(map: &BTreeMap<usize, Wrap>, start: usize, end: usize) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for (_, w) in map.range(start..end) {
-        for word in [w.handle, w.base_offset as u64, w.len as u64] {
+    for (&at, w) in map.range(start..end) {
+        let handle = w.current_handle().unwrap_or(at as u64);
+        for word in [handle, w.base_offset as u64, w.len as u64] {
             h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3);
             h ^= h >> 29;
         }
@@ -588,10 +1686,16 @@ struct CachedWrap {
     wrap_id: u64,
 }
 
+fn persist_wrap_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_PERSIST_WRAP_CACHE"))
+}
+
 struct WrapCache {
     active: u32,
     next: usize,
-    entries: [CachedWrap; 8],
+    epoch: u64,
+    entries: [CachedWrap; 16],
 }
 
 impl WrapCache {
@@ -599,6 +1703,7 @@ impl WrapCache {
         Self {
             active: 0,
             next: 0,
+            epoch: 0,
             entries: [CachedWrap {
                 start: 0,
                 end: 0,
@@ -607,7 +1712,7 @@ impl WrapCache {
                 handle: 0,
                 id: None,
                 wrap_id: 0,
-            }; 8],
+            }; 16],
         }
     }
 }
@@ -639,12 +1744,24 @@ pub(crate) struct WrapCacheGuard;
 
 impl WrapCacheGuard {
     pub(crate) fn enter() -> Self {
+        let persist = persist_wrap_cache();
         WRAP_CACHE.with(|c| {
             let mut c = c.borrow_mut();
             if c.active == 0 {
-                c.next = 0;
-                for e in &mut c.entries {
-                    e.end = 0;
+                if persist {
+                    let now = move_epoch();
+                    if c.epoch != now {
+                        c.epoch = now;
+                        c.next = 0;
+                        for e in &mut c.entries {
+                            e.end = 0;
+                        }
+                    }
+                } else {
+                    c.next = 0;
+                    for e in &mut c.entries {
+                        e.end = 0;
+                    }
                 }
             }
             c.active += 1;
@@ -655,10 +1772,11 @@ impl WrapCacheGuard {
 
 impl Drop for WrapCacheGuard {
     fn drop(&mut self) {
+        let persist = persist_wrap_cache();
         WRAP_CACHE.with(|c| {
             let mut c = c.borrow_mut();
             c.active = c.active.saturating_sub(1);
-            if c.active == 0 {
+            if !persist && c.active == 0 {
                 for e in &mut c.entries {
                     e.end = 0;
                 }
@@ -698,18 +1816,69 @@ pub(crate) fn translate(va: u64, len: u64) -> Option<Place> {
 /// contiguous wrap (safe to range-cache for smaller sub-ranges while
 /// `move_epoch` is unchanged) rather than a multi-wrap span.
 pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
+    translate_checked_source(va, len).map(|(p, is_single, _)| (p, is_single))
+}
+
+/// mac (`WINMAC_SLOT_DIRECT`): the place of `[va, va + len)` where one of the wraps this thread found last
+/// ([`WrapCacheGuard`]) holds all of it, pinned as [`translate`] pins it; `None` for anything [`translate`] would have
+/// to look up. An object that is `pinned` already is not pinned again.
+#[inline]
+pub(crate) fn translate_held(va: u64, len: u64, pinned: super::Handle) -> Option<Place> {
+    let hit = WRAP_CACHE.with(|c| {
+        let c = c.borrow();
+        if c.active == 0 {
+            return None;
+        }
+        // mac (`WINMAC_FIND_KEPT`): the thread's wraps by page. The slot builders' lock is held: the epoch stands.
+        if super::kept::on() {
+            return super::kept::wrap(va, len, move_epoch());
+        }
+        let end_need = va.checked_add(len.max(1))?;
+        let limit = if persist_wrap_cache() { 16 } else { 8 };
+        let e = c.entries[..limit].iter().find(|e| va >= e.start && end_need <= e.end)?;
+        let d = va - e.start;
+        Some(Place {
+            handle: e.handle,
+            offset: e.base_offset + d,
+            wrap_offset: d,
+            gpu: e.base_gpu + d,
+            left: (e.end - va) as usize,
+            id: e.id,
+            wrap_id: e.wrap_id,
+        })
+    })?;
+    if hit.wrap_id == 0 || hit.handle == 0 {
+        return None;
+    }
+    if hit.handle != pinned {
+        collect(hit.handle);
+    }
+    Some(hit)
+}
+
+/// mac (`WINMAC_SLOT_RUN`): counts `n` lookups of address 0 that [`translate`] was spared.
+pub(crate) fn count_misses(n: u64) {
+    MISSES.fetch_add(n, Ordering::Relaxed);
+}
+
+/// Like [`translate_checked`], also returning `from_tls` as the 3rd tuple field:
+/// `true` on a thread-local `WRAP_CACHE` hit, `false` on a `WRAPS.read()` tree lookup.
+pub(crate) fn translate_checked_source(va: u64, len: u64) -> Option<(Place, bool, bool)> {
     if va == 0 {
         MISSES.fetch_add(1, Ordering::Relaxed);
         note_miss();
         return None;
     }
-    if let Some(hit) = WRAP_CACHE.with(|c| {
+    let persist = persist_wrap_cache();
+    let keep = super::kept::on();
+    if !keep && let Some(hit) = WRAP_CACHE.with(|c| {
         let c = c.borrow();
         if c.active == 0 {
             return None;
         }
         let end_need = va.checked_add(len.max(1))?;
-        for e in &c.entries {
+        let limit = if persist { 16 } else { 8 };
+        for e in &c.entries[..limit] {
             if e.end != 0 && va >= e.start && end_need <= e.end {
                 let d = va - e.start;
                 return Some(Place {
@@ -726,7 +1895,15 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
         None
     }) {
         collect(hit.handle);
-        return Some((hit, true));
+        return Some((hit, true, true));
+    }
+    // mac (`WINMAC_FIND_KEPT`): the thread's wraps by page instead; pinned, and only then known to be there still.
+    let epoch = if keep { move_epoch() } else { 0 };
+    if keep && let Some(hit) = super::kept::wrap(va, len, epoch) {
+        collect(hit.handle);
+        if move_epoch() == epoch {
+            return Some((hit, true, true));
+        }
     }
     let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
     let place = find(&map, va as usize);
@@ -753,6 +1930,10 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
     if let Some(p) = found {
         collect(p.handle);
         if is_single && (p.left as u64) >= len && p.wrap_offset <= va && p.wrap_offset <= p.offset && p.wrap_offset <= p.gpu {
+            if keep {
+                super::kept::keep_wrap(va, &p, epoch);
+                return Some((p, true, false));
+            }
             WRAP_CACHE.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.active > 0 {
@@ -768,12 +1949,12 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
                         id: p.id,
                         wrap_id: p.wrap_id,
                     };
-                    c.next = (idx + 1) & 7;
+                    c.next = (idx + 1) & if persist { 15 } else { 7 };
                 }
             });
         }
     }
-    found.map(|p| (p, is_single))
+    found.map(|p| (p, is_single, false))
 }
 
 /// A span holding `[va, va + len)`: one made already, else one made now
@@ -807,66 +1988,129 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
     }
     // The run: wraps each starting where the last ended, up to `end`.
     let (&first, w) = map.range(..=va).next_back()?;
-    w.used();
-    let first_handle = w.handle;
-    let first_base = w.base_offset;
-    let first_gpu = w.gpu;
-    let mut same_section = true;
-    let mut next_base = w.base_offset + w.len;
     let mut run_end = first + w.len;
     while run_end < end {
         match map.get(&run_end) {
-            Some(next) => {
-                next.used();
-                if next.handle != first_handle || next.base_offset != next_base {
-                    same_section = false;
-                }
-                next_base = next.base_offset + next.len;
-                run_end += next.len;
-            }
+            Some(next) => run_end += next.len,
             None => return None,
         }
     }
     let run_len = run_end - first;
     // Fast path: all views in the run are consecutive slices of the same
-    // physical-section MTLBuffer. Record a virtual span (zero Metal wrap, zero
-    // residency churn) so unmapping any constituent view still invalidates
-    // slots/typed views made from it.
-    let (wrap, new_handle) = if same_section {
-        (
-            Wrap {
-                len: run_len,
-                handle: first_handle,
-                base_offset: first_base,
-                gpu: first_gpu,
-                id: None,
-                wrap_id: next_wrap_id(),
-                owned: false,
-                touched: AtomicBool::new(true),
-                lazy: AtomicBool::new(false),
-            },
-            None,
-        )
-    } else {
-        let m = super::metal()?;
-        // mac (`WINMAC_PAGER_ARENA`): a span over steps of the pager's arena, said (the first of them).
-        crate::pager::span_made(va, len, first, run_len);
-        note_span_made(run_signature(map, first, run_end), run_len);
-        let made = wrap_writable(m, first, run_len, false)?;
-        (
-            Wrap {
-                len: run_len,
-                handle: made.handle,
-                base_offset: 0,
-                gpu: made.gpu,
-                id: None,
-                wrap_id: next_wrap_id(),
-                owned: true,
-                touched: AtomicBool::new(true),
-                lazy: AtomicBool::new(false),
-            },
-            Some((m, made.handle)),
-        )
+    // physical-section `MTLBuffer` (or same `MachVmSection` slice). Record a
+    // virtual span (zero extra Metal wrap, zero residency churn) so unmapping
+    // any constituent view still invalidates slots/typed views made from it.
+    let (wrap, new_handle) = match classify_run(map, first, run_end) {
+        RunPlan::MachVmSingleSlice { section, slice_idx, first_slice_off, notes, end: _ } => {
+            let slice_w = section.materialize_slice(slice_idx)?;
+            for (sid, off, l) in notes {
+                alias_pool_census_note_gpu_mach_vm(sid, off, l);
+            }
+            (
+                Wrap {
+                    len: run_len,
+                    handle: slice_w.handle,
+                    base_offset: first_slice_off,
+                    gpu: slice_w.gpu + first_slice_off as u64,
+                    id: None,
+                    wrap_id: next_wrap_id(),
+                    owned: false,
+                    touched: AtomicBool::new(true),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(true),
+                },
+                None,
+            )
+        }
+        RunPlan::MachVmCrossSlice { sections, notes, end: _ } => {
+            let m = super::metal()?;
+            crate::pager::span_made(va, len, first, run_len);
+            note_span_made(run_signature(map, first, run_end), run_len);
+            let made = wrap_writable(m, first, run_len, false)?;
+            for sec in &sections {
+                alias_pool_census_note_slice_wrap(sec.id());
+            }
+            register_mach_vm_handles(made.handle, sections);
+            for (sid, off, l) in notes {
+                alias_pool_census_note_gpu_mach_vm(sid, off, l);
+            }
+            (
+                Wrap {
+                    len: run_len,
+                    handle: made.handle,
+                    base_offset: 0,
+                    gpu: made.gpu,
+                    id: None,
+                    wrap_id: next_wrap_id(),
+                    owned: true,
+                    touched: AtomicBool::new(true),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(true),
+                },
+                Some((m, made.handle)),
+            )
+        }
+        RunPlan::Legacy => {
+            let (first_handle, first_gpu) = w.used_resolved()?;
+            let first_base = w.base_offset;
+            let mut same_section = !w.owned && first_handle != 0;
+            let mut next_base = w.base_offset + w.len;
+            let mut cur = first + w.len;
+            while cur < end {
+                let next = map.get(&cur)?;
+                let (next_handle, _) = next.used_resolved()?;
+                if next.owned || next_handle != first_handle || next.base_offset != next_base {
+                    same_section = false;
+                }
+                next_base = next.base_offset + next.len;
+                cur += next.len;
+            }
+            if same_section {
+                if alias_pool_census_on() {
+                    alias_pool_census_note_gpu_buffer(first_handle, first_base, run_len);
+                }
+                (
+                    Wrap {
+                        len: run_len,
+                        handle: first_handle,
+                        base_offset: first_base,
+                        gpu: first_gpu,
+                        id: None,
+                        wrap_id: next_wrap_id(),
+                        owned: false,
+                        touched: AtomicBool::new(true),
+                        lazy: AtomicBool::new(false),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(true),
+                    },
+                    None,
+                )
+            } else {
+                let m = super::metal()?;
+                // mac (`WINMAC_PAGER_ARENA`): a span over steps of the pager's arena, said (the first of them).
+                crate::pager::span_made(va, len, first, run_len);
+                note_span_made(run_signature(map, first, run_end), run_len);
+                let made = wrap_writable(m, first, run_len, false)?;
+                (
+                    Wrap {
+                        len: run_len,
+                        handle: made.handle,
+                        base_offset: 0,
+                        gpu: made.gpu,
+                        id: None,
+                        wrap_id: next_wrap_id(),
+                        owned: true,
+                        touched: AtomicBool::new(true),
+                        lazy: AtomicBool::new(false),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(true),
+                    },
+                    Some((m, made.handle)),
+                )
+            }
+        }
     };
     let (w_handle, w_base, w_gpu, w_len, w_wrap_id) = (wrap.handle, wrap.base_offset, wrap.gpu, wrap.len, wrap.wrap_id);
     let existing = {
@@ -887,6 +2131,7 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
         } else {
             SPAN_MAX.fetch_max(run_len as u64, Ordering::Relaxed);
             spans.insert((first, run_len), wrap);
+            SPAN_EPOCH.fetch_add(1, Ordering::Release);
             None
         }
     };
@@ -895,6 +2140,7 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
         // has seen `made.handle` yet, so release it immediately.
         if let Some((m, handle)) = new_handle {
             m.release(handle);
+            release_mach_vm_handles(handle);
         }
         return Some(p);
     }
@@ -945,6 +2191,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
     if super::metal().is_none() || len == 0 || handle == 0 {
         return;
     }
+    alias_pool_census_note_mapped(CensusKey::Buffer(handle), base_offset, len);
     let mut fast = wrap_fast();
     loop {
         // mac: without the slot builders' lock while the range overlaps no wrap ([`wrap_fast`]).
@@ -985,6 +2232,105 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
                 owned: false,
                 touched: AtomicBool::new(false),
                 lazy: AtomicBool::new(lazy),
+                backing: None,
+                census_gpu_noted: AtomicBool::new(false),
+            },
+        );
+        WRAPPED.fetch_add(len as u64, Ordering::Relaxed);
+        WRAP_EPOCH.fetch_add(1, Ordering::Release);
+        if adj_touched {
+            MOVE_EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+        WRAPS_MADE[4][0].fetch_add(1, Ordering::Relaxed);
+        WRAPS_MADE[4][1].fetch_add(len as u64, Ordering::Relaxed);
+        drop(map);
+        drop(_building);
+        crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
+        return;
+    }
+}
+
+/// Registers a mapped physical-page view `[at, at + len)` backed by a lazy
+/// `MachVmSection` (`WINMAC_METAL_ALIAS_MACH_VM=1`) at byte offset
+/// `base_offset..base_offset + len`. Zero `newBufferWithBytesNoCopy:` calls
+/// occur until the first GPU lookup or page-table exposure.
+pub(crate) fn wrap_mach_vm_slice(at: usize, len: usize, section: Arc<MachVmSection>, base_offset: usize) {
+    if super::metal().is_none() || len == 0 {
+        return;
+    }
+    let sid = section.id();
+    alias_pool_census_note_mapped(CensusKey::MachVm(sid), base_offset, len);
+    let sb = section.slice_bytes();
+    let first_slice = base_offset / sb;
+    let last_slice = (base_offset + len - 1) / sb;
+    let single_slice = first_slice == last_slice;
+    let slice_off = base_offset % sb;
+    let mut fast = wrap_fast();
+    loop {
+        let _building = (!fast).then(|| BUILDING.write().unwrap_or_else(|e| e.into_inner()));
+        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        if map.get(&at).is_some_and(|w| {
+            w.len == len
+                && w.backing
+                    .as_ref()
+                    .and_then(|b| b.mach_vm_offset())
+                    .is_some_and(|(s, off)| s.id() == sid && off == base_offset)
+        }) {
+            return;
+        }
+        if fast && has_overlap(&map, at, len) {
+            fast = false;
+            continue;
+        }
+        let removed = if fast { Removed::default() } else { remove_in(&mut map, at, len) };
+        if !removed.is_empty() {
+            drop(map);
+            drop(_building);
+            finish_removed(removed);
+            continue;
+        }
+        let adj_touched = map
+            .range(..at)
+            .next_back()
+            .is_some_and(|(&s, w)| s + w.len == at && w.is_gpu_touched())
+            || map.get(&at.saturating_add(len)).is_some_and(Wrap::is_gpu_touched);
+        let (backing, owned, wrap_base_off) = if single_slice {
+            (
+                Arc::new(LazyBacking::new_mach_vm_single_slice(
+                    section.clone(),
+                    first_slice,
+                    slice_off,
+                    len,
+                )),
+                false,
+                slice_off,
+            )
+        } else {
+            (
+                Arc::new(LazyBacking::new_mach_vm_cross_slice(
+                    section.clone(),
+                    base_offset,
+                    len,
+                )),
+                true,
+                0,
+            )
+        };
+        let id = super::pages::added_lazy(at as u64, len as u64, backing.clone());
+        map.insert(
+            at,
+            Wrap {
+                len,
+                handle: 0,
+                base_offset: wrap_base_off,
+                gpu: 0,
+                id,
+                wrap_id: next_wrap_id(),
+                owned,
+                touched: AtomicBool::new(false),
+                lazy: AtomicBool::new(true),
+                backing: Some(backing),
+                census_gpu_noted: AtomicBool::new(true),
             },
         );
         WRAPPED.fetch_add(len as u64, Ordering::Relaxed);
@@ -1057,7 +2403,7 @@ pub(crate) fn wrap_step(at: usize, len: usize, lazy: bool) {
 /// mac (`crate::pager`): whether the wrap that starts at `at` is one, and
 /// its buffer still not resident (nothing has handed it to GPU work).
 pub(crate) fn step_waits(at: usize) -> bool {
-    WRAPS.read().unwrap_or_else(|e| e.into_inner()).get(&at).is_some_and(|w| w.lazy.load(Ordering::Acquire))
+    WRAPS.read().unwrap_or_else(|e| e.into_inner()).get(&at).is_some_and(Wrap::is_lazy_unresident)
 }
 
 /// [`wrap`]'s one range; `lazy`: its buffer is not resident until used.
@@ -1084,6 +2430,44 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
             finish_removed(removed);
             continue;
         }
+        if lazy && lazy_mat_on() {
+            let adj_touched = map
+                .range(..at)
+                .next_back()
+                .is_some_and(|(&s, prev)| s + prev.len == at && prev.is_gpu_touched())
+                || map.get(&at.saturating_add(len)).is_some_and(Wrap::is_gpu_touched);
+            LAZY[0].fetch_add(1, Ordering::Relaxed);
+            LAZY[3].fetch_add(len as u64, Ordering::Relaxed);
+            let backing = Arc::new(LazyBacking::new(at, len));
+            let id = super::pages::added_lazy(at as u64, len as u64, backing.clone());
+            map.insert(
+                at,
+                Wrap {
+                    len,
+                    handle: 0,
+                    base_offset: 0,
+                    gpu: 0,
+                    id,
+                    wrap_id: next_wrap_id(),
+                    owned: true,
+                    touched: AtomicBool::new(false),
+                    lazy: AtomicBool::new(true),
+                    backing: Some(backing),
+                    census_gpu_noted: AtomicBool::new(false),
+                },
+            );
+            WRAPPED.fetch_add(len as u64, Ordering::Relaxed);
+            WRAP_EPOCH.fetch_add(1, Ordering::Release);
+            if adj_touched {
+                MOVE_EPOCH.fetch_add(1, Ordering::AcqRel);
+            }
+            WRAPS_MADE[who][0].fetch_add(1, Ordering::Relaxed);
+            WRAPS_MADE[who][1].fetch_add(len as u64, Ordering::Relaxed);
+            drop(map);
+            drop(_building);
+            crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
+            return;
+        }
         let wrapped = match wrap_writable(m, at, len, lazy) {
             Some(w) => {
                 let adj_touched = map.range(..at).next_back().is_some_and(|(&s, prev)| s + prev.len == at && prev.touched.load(Ordering::Acquire))
@@ -1105,6 +2489,8 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
                         owned: true,
                         touched: AtomicBool::new(false),
                         lazy: AtomicBool::new(lazy),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(false),
                     },
                 );
                 WRAPPED.fetch_add(len as u64, Ordering::Relaxed);
@@ -1140,12 +2526,45 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
 /// through the wrap, which the title may map elsewhere next for its own
 /// data. So everything submitted runs first. On the D3D12 path such writes
 /// land in copies of title memory instead.
-/// Wraps `[at, at + len)` of title memory for the GPU with every page
-/// temporarily writable so Metal maps the pages read-write in the GPU MMU
-/// even when the write watch currently guards them read-only.
-fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<super::Wrapped> {
+/// Materializes any unmaterialized `LazyBacking` steps overlapping `[at, at + len)`
+/// as deferred (unresident) `MTLBuffer`s right before `mach_vm_remap` overwrites
+/// sub-pages with `IOGPU` memory (`crate::alias`), so `newBufferWithBytesNoCopy:`
+/// runs while `[step_va, step_va + step_len)` is still homogeneous anonymous VM
+/// (100% identical to stock `wrap_deferred` timing, `0` refused wraps).
+pub(crate) fn pre_remap_materialize(at: usize, len: usize) {
+    if len == 0 || super::metal().is_none() {
+        return;
+    }
+    let end = at.saturating_add(len);
+    let backings: Vec<Arc<LazyBacking>> = {
+        let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        map.range(..end)
+            .rev()
+            .take_while(|&(&start, w)| start + w.len > at)
+            .filter_map(|(_, w)| {
+                let b = w.backing.as_ref()?;
+                (b.is_lazy_step() && b.whole.get().is_none()).then(|| b.clone())
+            })
+            .collect()
+    };
+    for b in backings {
+        let _ = b.materialize_deferred_pre_remap();
+    }
+}
+
+/// Runs `body` over `[at, at + len)` with every committed page temporarily writable so Metal
+/// maps the pages read-write in the GPU MMU even when the write watch currently guards them
+/// read-only. When `guard_watch` is `true`, synchronizes with `watch::keep_writable_for_wrap`
+/// first so `VirtualQuery` never captures watch's `PAGE_READONLY` and never slams
+/// `PAGE_READONLY` back onto live concurrent `watch::writing` or fault-opened pages on restore.
+pub(crate) fn with_writable_pages<T>(at: usize, len: usize, guard_watch: bool, body: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect, VirtualQuery,
+    };
+    let _keep_rw = if guard_watch {
+        Some(crate::watch::keep_writable_for_wrap(at, len))
+    } else {
+        None
     };
     let end = at.saturating_add(len);
     let mut changed = Vec::new();
@@ -1166,7 +2585,10 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
         }
         here = region_end.max(here + 1);
     }
-    let made = if lazy { m.wrap_deferred(at as *const u8, len) } else { m.wrap(at as *const u8, len) };
+    let out = body();
+    // Every `watch`-guarded page was already opened to `PAGE_READWRITE` by `_keep_rw` before
+    // `VirtualQuery` above (and held in `g.busy` so `watch::take` cannot re-protect it), so
+    // `changed` is empty for watch-managed memory and this loop only restores non-watch protections.
     for (from, bytes, old) in changed {
         let mut was = 0;
         // SAFETY: as above.
@@ -1175,7 +2597,16 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
         // did not fault into `watch`; mark trackers over the range dirty.
         crate::watch::notify_written(from, bytes);
     }
-    made
+    out
+}
+
+/// Wraps `[at, at + len)` of title memory for the GPU with every page
+/// temporarily writable so Metal maps the pages read-write in the GPU MMU
+/// even when the write watch currently guards them read-only.
+fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<super::Wrapped> {
+    with_writable_pages(at, len, true, || {
+        if lazy { m.wrap_deferred(at as *const u8, len) } else { m.wrap(at as *const u8, len) }
+    })
 }
 
 /// Taken shared while a heap slot is built from title memory (the wrap
@@ -1184,7 +2615,69 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
 /// that a release cannot fall between those steps. One did: it left a slot
 /// with a texture buffer whose buffer had left the residency set, and the
 /// GPU faulted on it (deterministic per run, never alone in a test).
-pub(crate) static BUILDING: RwLock<()> = RwLock::new(());
+pub(crate) static BUILDING: super::gate::Gate = super::gate::Gate::new();
+
+/// Whether `[at, at + len)` is wholly covered by one or more contiguous live
+/// wraps in `map`, without marking any wrap as GPU-touched (`Wrap::used`).
+fn wraps_cover(map: &BTreeMap<usize, Wrap>, at: usize, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = at.checked_add(len) else {
+        return false;
+    };
+    let Some((&first, w)) = map.range(..=at).next_back() else {
+        return false;
+    };
+    if at - first >= w.len {
+        return false;
+    }
+    let Some(mut run_end) = first.checked_add(w.len) else {
+        return false;
+    };
+    if run_end >= end {
+        return true;
+    }
+    for (&next_start, next_w) in map.range(run_end..end) {
+        if next_start != run_end {
+            return false;
+        }
+        let Some(next_end) = next_start.checked_add(next_w.len) else {
+            return false;
+        };
+        run_end = next_end;
+        if run_end >= end {
+            return true;
+        }
+    }
+    false
+}
+
+/// Runs `f` with a raw pointer to `[at, at + len)` while holding [`BUILDING`]'s
+/// read lock when `[at, at + len)` is wholly covered by one or more contiguous
+/// live wraps in [`WRAPS`].
+///
+/// Every unmap/decommit/detach path (`unwrap`, `unwrap_deferred`,
+/// `unwrap_deferred_batch`) takes `BUILDING.write()` and removes the wrap(s)
+/// from `WRAPS` before detaching or freeing the virtual pages, so `[at, at + len)`
+/// stays mapped and readable for the duration of `f` with zero kernel syscalls.
+/// Callers must access the pointer via raw unaligned/copy reads rather than
+/// creating `&[u8]` references, because title CPU threads may concurrently
+/// mutate neighboring bytes in the same wrap.
+pub(crate) fn with_wrapped_ptr<R>(at: usize, len: usize, f: impl FnOnce(*const u8, usize) -> R) -> Option<R> {
+    if len == 0 {
+        return Some(f(std::ptr::NonNull::<u8>::dangling().as_ptr(), 0));
+    }
+    at.checked_add(len)?;
+    let _building = BUILDING.read().unwrap_or_else(|e| e.into_inner());
+    {
+        let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        if !wraps_cover(&map, at, len) {
+            return None;
+        }
+    }
+    Some(f(at as *const u8, len))
+}
 
 /// Metal objects over title memory that went (wraps, spans, their texture
 /// buffers), with the frame they went in: lists the title recorded before
@@ -1205,6 +2698,9 @@ const GRAVE_FRAMES: u64 = 4;
 
 /// Releases `handle` once no list may still name it ([`GRAVE`]).
 pub(crate) fn bury(handle: super::Handle) {
+    if handle == 0 {
+        return;
+    }
     // Named by a recorded segment or in-flight submission: released once none does.
     {
         let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1224,7 +2720,9 @@ pub(crate) fn bury_view(handle: super::Handle) {
 
 /// Releases a wrap or span once no list may still name it.
 fn bury_wrap(w: &Wrap) {
-    bury(w.handle);
+    if let Some(h) = w.current_handle() {
+        bury(h);
+    }
 }
 
 /// Frees memory of ours at `at` (a `VirtualAlloc`) once no list may still
@@ -1233,13 +2731,191 @@ pub(crate) fn bury_memory(at: *mut u8) {
     GRAVE.lock().unwrap_or_else(|e| e.into_inner()).push_back((crate::frame::current(), Gone::Memory(at as usize)));
 }
 
+fn metal_fast_pins() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_FAST_PINS"))
+}
+
+#[derive(Default)]
+struct PinHandleHasher(u64);
+
+impl std::hash::Hasher for PinHandleHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (n ^ (n >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type PinBuildHasher = std::hash::BuildHasherDefault<PinHandleHasher>;
+
+enum PinCounts {
+    Std(std::collections::HashMap<super::Handle, u32>),
+    Fast(std::collections::HashMap<super::Handle, u32, PinBuildHasher>),
+}
+
+impl Default for PinCounts {
+    fn default() -> Self {
+        if metal_fast_pins() {
+            Self::Fast(std::collections::HashMap::with_hasher(Default::default()))
+        } else {
+            Self::Std(std::collections::HashMap::new())
+        }
+    }
+}
+
+impl PinCounts {
+    #[inline]
+    fn contains_key(&self, h: &super::Handle) -> bool {
+        match self {
+            Self::Std(m) => m.contains_key(h),
+            Self::Fast(m) => m.contains_key(h),
+        }
+    }
+
+    #[inline]
+    fn inc(&mut self, h: super::Handle) {
+        match self {
+            Self::Std(m) => *m.entry(h).or_default() += 1,
+            Self::Fast(m) => *m.entry(h).or_default() += 1,
+        }
+    }
+
+    #[inline]
+    fn dec_removed(&mut self, h: &super::Handle) -> bool {
+        match self {
+            Self::Std(m) => {
+                if let Some(n) = m.get_mut(h) {
+                    *n -= 1;
+                    if *n == 0 {
+                        m.remove(h);
+                        return true;
+                    }
+                }
+                false
+            }
+            Self::Fast(m) => {
+                if let Some(n) = m.get_mut(h) {
+                    *n -= 1;
+                    if *n == 0 {
+                        m.remove(h);
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Std(m) => m.len(),
+            Self::Fast(m) => m.len(),
+        }
+    }
+}
+
+enum PinSet {
+    Std(std::collections::HashSet<super::Handle>),
+    Fast(std::collections::HashSet<super::Handle, PinBuildHasher>),
+}
+
+enum PinSetDrain<'a> {
+    Std(std::collections::hash_set::Drain<'a, super::Handle>),
+    Fast(std::collections::hash_set::Drain<'a, super::Handle>),
+}
+
+impl Iterator for PinSetDrain<'_> {
+    type Item = super::Handle;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Std(d) => d.next(),
+            Self::Fast(d) => d.next(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Std(d) => d.size_hint(),
+            Self::Fast(d) => d.size_hint(),
+        }
+    }
+}
+
+impl Default for PinSet {
+    fn default() -> Self {
+        if metal_fast_pins() {
+            Self::Fast(std::collections::HashSet::with_hasher(Default::default()))
+        } else {
+            Self::Std(std::collections::HashSet::new())
+        }
+    }
+}
+
+impl PinSet {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Std(s) => s.is_empty(),
+            Self::Fast(s) => s.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, h: super::Handle) -> bool {
+        match self {
+            Self::Std(s) => s.insert(h),
+            Self::Fast(s) => s.insert(h),
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, h: &super::Handle) -> bool {
+        match self {
+            Self::Std(s) => s.remove(h),
+            Self::Fast(s) => s.remove(h),
+        }
+    }
+
+    #[inline]
+    fn drain(&mut self) -> PinSetDrain<'_> {
+        match self {
+            Self::Std(s) => PinSetDrain::Std(s.drain()),
+            Self::Fast(s) => PinSetDrain::Fast(s.drain()),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Std(s) => s.len(),
+            Self::Fast(s) => s.len(),
+        }
+    }
+}
+
 /// Objects lists or in-flight submissions still name, under one lock so
 /// `bury`, `Pins::drop` and `reap` cannot race between pin counts and the
 /// buried set.
 #[derive(Default)]
 struct PinState {
-    counts: std::collections::HashMap<super::Handle, u32>,
-    buried: std::collections::HashSet<super::Handle>,
+    counts: PinCounts,
+    buried: PinSet,
 }
 
 static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
@@ -1248,10 +2924,14 @@ static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
 /// and spans), each pinned once until dropped.
 #[derive(Default)]
 pub(crate) struct Pins {
-    handles: std::collections::HashSet<super::Handle>,
+    handles: PinSet,
     /// True if any `translate` / `translate_root_view` missed or crossed a gap
     /// during this `collecting` scope.
     pub(crate) had_miss: bool,
+    /// mac: as `had_miss`, but for what heap slots show ([`of_slots`]).
+    pub(crate) own_miss: bool,
+    /// mac: the thread makes heap slots now ([`of_slots`]).
+    slots: bool,
 }
 
 impl Pins {
@@ -1259,6 +2939,7 @@ impl Pins {
     /// duplicate pin counts.
     pub(crate) fn extend_from(&mut self, mut other: Pins) {
         self.had_miss |= other.had_miss;
+        self.own_miss |= other.own_miss;
         if other.handles.is_empty() {
             return;
         }
@@ -1280,14 +2961,8 @@ fn unpin_handles(handles: impl IntoIterator<Item = super::Handle>) {
         let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let state = state.get_or_insert_with(PinState::default);
         for h in handles {
-            if let Some(n) = state.counts.get_mut(&h) {
-                *n -= 1;
-                if *n == 0 {
-                    state.counts.remove(&h);
-                    if state.buried.remove(&h) {
-                        to_grave.push(h);
-                    }
-                }
+            if state.counts.dec_removed(&h) && state.buried.remove(&h) {
+                to_grave.push(h);
             }
         }
     }
@@ -1298,6 +2973,19 @@ fn unpin_handles(handles: impl IntoIterator<Item = super::Handle>) {
     let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
     for h in to_grave {
         grave.push_back((frame, Gone::Object(h)));
+    }
+}
+
+#[cfg(any(test, feature = "slotprobe"))]
+impl Pins {
+    /// The handles pinned, in order.
+    pub(crate) fn handles(&self) -> Vec<super::Handle> {
+        let mut all: Vec<super::Handle> = match &self.handles {
+            PinSet::Std(s) => s.iter().copied().collect(),
+            PinSet::Fast(s) => s.iter().copied().collect(),
+        };
+        all.sort_unstable();
+        all
     }
 }
 
@@ -1346,8 +3034,30 @@ fn note_miss() {
     SINK.with(|s| {
         if let Some(pins) = s.borrow_mut().as_mut() {
             pins.had_miss = true;
+            pins.own_miss |= !pins.slots;
         }
     });
+}
+
+/// mac (`WINMAC_SLOT_LATE`): runs `f`, which makes heap slots: an address it does not find is what a slot shows, not one
+/// that a command recorded meanwhile names ([`Pins::own_miss`]).
+pub(crate) fn of_slots<R>(f: impl FnOnce() -> R) -> R {
+    if crate::descriptor::metal::late_set() == crate::descriptor::metal::Late::Off {
+        return f();
+    }
+    let slots = |on: bool| SINK.with(|s| s.borrow_mut().as_mut().map(|pins| std::mem::replace(&mut pins.slots, on)));
+    let before = slots(true);
+    let r = f();
+    if let Some(before) = before {
+        slots(before);
+    }
+    r
+}
+
+/// Returns `true` if this thread is currently inside [`collecting`] / [`collecting_into`].
+#[inline]
+pub(crate) fn is_collecting() -> bool {
+    SINK.with(|s| s.borrow().is_some())
 }
 
 /// mac: pins `handle` as [`translate`] does when it finds it (a slot written from a kept buffer entry, which skips
@@ -1357,13 +3067,16 @@ pub(crate) fn pin(handle: super::Handle) {
 }
 
 fn collect(handle: super::Handle) {
+    if handle == 0 {
+        return;
+    }
     SINK.with(|s| {
         if let Some(pins) = s.borrow_mut().as_mut()
             && pins.handles.insert(handle)
         {
             let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
             let state = state.get_or_insert_with(PinState::default);
-            *state.counts.entry(handle).or_default() += 1;
+            state.counts.inc(handle);
         }
     });
 }
@@ -1427,6 +3140,9 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
     }
     let Some(finished) = finished else { return };
     FINISHED.store(finished, Ordering::Relaxed);
+    if cold_reap_on() && should_run_cold_reap(frame, COLD_REAP_DONE.load(Ordering::Acquire)) {
+        reap_cold_steps(m, frame);
+    }
     let mut popped = Vec::new();
     {
         let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1461,13 +3177,218 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
             }
         });
     }
+    if !objects.is_empty() {
+        let mut seen = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = seen.as_mut() {
+            for &handle in &objects {
+                set.remove(&handle);
+            }
+        }
+    }
     for handle in objects {
         m.release(handle);
+        release_mach_vm_handles(handle);
     }
     for at in memories {
         // SAFETY: memory of ours, no longer read.
         unsafe { windows_sys::Win32::System::Memory::VirtualFree(at as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
     }
+}
+
+/// Pure eligibility predicate for post-boot cold 32 MiB wrap-step reaping (`WINMAC_WRAP_COLD_REAP=1`).
+fn is_cold_reap_candidate(
+    w: &Wrap,
+    resident_by_pages: bool,
+    pinned: bool,
+    has_span: bool,
+    skipped: bool,
+) -> bool {
+    w.owned
+        && w.base_offset == 0
+        && w.len == LAZY_STEP
+        && w.handle != 0
+        && w.backing.is_none()
+        && !w.touched.load(Ordering::Acquire)
+        && w.lazy.load(Ordering::Acquire)
+        && !resident_by_pages
+        && !pinned
+        && !has_span
+        && !skipped
+}
+
+fn spans_overlap(spans: &BTreeMap<(usize, usize), Wrap>, at: usize, len: usize) -> bool {
+    let end = at.saturating_add(len.max(1));
+    spans.range(..(end, 0)).any(|(&(s, l), _)| s.saturating_add(l) > at)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ColdReapOutcome {
+    Skipped,
+    Reaped { old_handle: Handle },
+    RestoredExposed,
+}
+
+/// Transitions a single verified cold 32 MiB `Wrap` at `at` from an eager unresident `MTLBuffer`
+/// to an on-demand `LazyBacking` via atomic [`super::pages::replace_if_unexposed`], returning
+/// the old `MTLBuffer` handle to bury outside `WRAPS`' lock. Must be called under
+/// `BUILDING.write()` + `WRAPS.write()`.
+fn transition_cold_step_in_map(
+    map: &mut BTreeMap<usize, Wrap>,
+    at: usize,
+    expected_handle: Handle,
+    expected_wrap_id: u64,
+    has_span: bool,
+    pinned: bool,
+    resident_by_pages: bool,
+) -> ColdReapOutcome {
+    let Some(w) = map.get_mut(&at) else {
+        return ColdReapOutcome::Skipped;
+    };
+    if w.handle != expected_handle
+        || w.wrap_id != expected_wrap_id
+        || !is_cold_reap_candidate(w, resident_by_pages, pinned, has_span, false)
+    {
+        return ColdReapOutcome::Skipped;
+    }
+    let backing = Arc::new(LazyBacking::new_cold_reaped(at, w.len));
+    if let Some(id) = w.id
+        && !super::pages::replace_if_unexposed(id, backing.clone())
+    {
+        // Concurrent `pages::cover` exposed a page of this step; `pages::replace_if_unexposed`
+        // left `OWNERS` and every live view-heap table completely untouched (zero GPU zero-window).
+        w.lazy.store(false, Ordering::Release);
+        return ColdReapOutcome::RestoredExposed;
+    }
+    let old_handle = w.handle;
+    w.handle = 0;
+    w.gpu = 0;
+    w.backing = Some(backing);
+    w.lazy.store(true, Ordering::Release);
+    ColdReapOutcome::Reaped { old_handle }
+}
+
+/// Scans up to [`COLD_REAP_BATCH_MAX`] untouched, unresident 32 MiB wrap steps, verifies each
+/// outside all locks via `m.wrap_probe_single_vm` (`mach_vm_region_recurse`), and transitions
+/// verified steps to `LazyBacking` under `BUILDING.write()` -> `WRAPS.write()`, burying their
+/// old `MTLBuffer` handles outside all locks.
+fn reap_cold_steps(m: &super::Metal, frame: u64) {
+    if COLD_REAP_DONE.load(Ordering::Acquire) || frame >= COLD_REAP_END_FRAME {
+        COLD_REAP_DONE.store(true, Ordering::Release);
+        return;
+    }
+    let note_done = |batch_steps: usize| {
+        if finish_cold_reap_sweep(batch_steps, frame, &COLD_REAP_EMPTY_STREAK, &COLD_REAP_DONE) {
+            tracing::info!(
+                frame,
+                total_steps = COLD_REAP_STATS[0].load(Ordering::Relaxed),
+                reaped_mib = COLD_REAP_STATS[1].load(Ordering::Relaxed) >> 20,
+                probe_rejected = COLD_REAP_STATS[2].load(Ordering::Relaxed),
+                rewrapped = COLD_REAP_STATS[3].load(Ordering::Relaxed),
+                "WINMAC_WRAP_COLD_REAP: boot reap complete; auto-stopped (0 locks during gameplay)"
+            );
+        }
+    };
+    // Pass 1: read-only candidate scan (lock order: WRAPS -> SPANS -> PIN_STATE -> RESIDENT_BY_PAGES -> COLD_REAP_SKIPPED).
+    let mut candidates: Vec<(usize, usize, Handle, u64)> = Vec::new();
+    {
+        let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+        let pins = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let res_pages = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        let skipped = COLD_REAP_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
+        for (&at, w) in map.iter() {
+            let is_skipped = skipped.as_ref().is_some_and(|s| s.contains(&w.wrap_id));
+            let is_res_pages = res_pages.as_ref().is_some_and(|s| s.contains(&w.handle));
+            let is_pinned = pins.as_ref().is_some_and(|s| s.counts.contains_key(&w.handle));
+            let has_span = spans_overlap(&spans, at, w.len);
+            if is_cold_reap_candidate(w, is_res_pages, is_pinned, has_span, is_skipped) {
+                candidates.push((at, w.len, w.handle, w.wrap_id));
+                if candidates.len() >= COLD_REAP_BATCH_MAX {
+                    break;
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        note_done(0);
+        return;
+    }
+
+    // Pass 2: probe Mach VM object homogeneity strictly outside all Rust locks.
+    let mut verified: Vec<(usize, usize, Handle, u64)> = Vec::new();
+    let mut rejected: Vec<u64> = Vec::new();
+    for (at, len, handle, wrap_id) in candidates {
+        if m.wrap_probe_single_vm(at as *const u8, len) {
+            verified.push((at, len, handle, wrap_id));
+        } else {
+            rejected.push(wrap_id);
+        }
+    }
+    if !rejected.is_empty() {
+        COLD_REAP_STATS[2].fetch_add(rejected.len() as u64, Ordering::Relaxed);
+        let mut skipped = COLD_REAP_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
+        let set = skipped.get_or_insert_with(std::collections::HashSet::new);
+        for wid in rejected {
+            set.insert(wid);
+        }
+    }
+    if verified.is_empty() {
+        note_done(0);
+        return;
+    }
+
+    // Pass 3: commit transitions under BUILDING.write() -> WRAPS.write().
+    let mut to_bury: Vec<(Handle, usize)> = Vec::new();
+    {
+        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        for (at, len, expected_handle, expected_wrap_id) in verified {
+            let has_span = {
+                let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+                spans_overlap(&spans, at, len)
+            };
+            let pinned = {
+                let pins = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                pins.as_ref().is_some_and(|s| s.counts.contains_key(&expected_handle))
+            };
+            let resident_by_pages = {
+                let res_pages = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner());
+                res_pages.as_ref().is_some_and(|s| s.contains(&expected_handle))
+            };
+            if let ColdReapOutcome::Reaped { old_handle } = transition_cold_step_in_map(
+                &mut map,
+                at,
+                expected_handle,
+                expected_wrap_id,
+                has_span,
+                pinned,
+                resident_by_pages,
+            ) {
+                to_bury.push((old_handle, len));
+            }
+        }
+    }
+
+    // Pass 4: bury old handles strictly outside all locks.
+    if !to_bury.is_empty() {
+        let mut batch_bytes = 0u64;
+        for (h, len) in &to_bury {
+            bury(*h);
+            batch_bytes += *len as u64;
+        }
+        let total_steps = COLD_REAP_STATS[0].fetch_add(to_bury.len() as u64, Ordering::Relaxed) + to_bury.len() as u64;
+        let total_bytes = COLD_REAP_STATS[1].fetch_add(batch_bytes, Ordering::Relaxed) + batch_bytes;
+        tracing::info!(
+            frame,
+            batch_steps = to_bury.len(),
+            total_steps,
+            reaped_mib = total_bytes >> 20,
+            probe_rejected = COLD_REAP_STATS[2].load(Ordering::Relaxed),
+            rewrapped = COLD_REAP_STATS[3].load(Ordering::Relaxed),
+            "WINMAC_WRAP_COLD_REAP: reaped untouched cold 32 MiB wrap steps"
+        );
+    }
+    note_done(to_bury.len());
 }
 
 /// Waits for the GPU to finish the work submitted so far, however long it
@@ -1481,6 +3402,10 @@ fn wait_for_gpu() {
 /// Waits until the GPU has finished submission token `token` (with the same
 /// error-state bailout as [`wait_for_gpu`]).
 pub(crate) fn wait_for_serial(token: u64) {
+    if crate::rc_xmem() {
+        let _ = wait_for_page_completion(token);
+        return;
+    }
     let Some(serial) = super::queue::serial_for_token(token) else { return };
     let Some(m) = super::metal() else { return };
     if m.completed() >= serial {
@@ -1525,6 +3450,60 @@ pub(crate) fn wait_for_serial(token: u64) {
             tracing::warn!(ms = waited.as_secs_f64() * 1e3, "metal: an unmapping waited over 2 s for the GPU");
         }
     }
+}
+
+/// Call::Wait and the completion word are separate observations. A successful
+/// wait can precede publication of the CPU word. A timeout alone proves nothing.
+pub(crate) fn wait_for_page_completion(token: u64) -> bool {
+    let Some(serial) = super::queue::serial_for_token(token) else {
+        return super::queue::token_finished(token);
+    };
+    let Some(m) = super::metal() else { return false };
+    if m.completed() >= serial {
+        super::queue::advance_finished_tokens();
+        return true;
+    }
+    let mut signalled = false;
+    let (started, errors) = (std::time::Instant::now(), m.errors());
+    while m.completed() < serial {
+        if m.errors() > 0 {
+            // Once Metal enters an error state, encodeSignalEvent does not fire
+            // on ignored command buffers even though completion handlers still
+            // advance `m.completed()`. Avoid stalling 2 s per unmap.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            if m.errors() != errors || started.elapsed() > std::time::Duration::from_millis(200) {
+                break;
+            }
+            continue;
+        }
+        if m.wait(serial, std::time::Duration::from_secs(2)) >= serial {
+            signalled = true;
+            break;
+        }
+        if m.errors() != errors {
+            break;
+        }
+        // A submission that never finishes holds this thread, and with it
+        // The title, for good and without a word: say so while waiting.
+        let waited = started.elapsed().as_secs();
+        if waited >= 4 && waited % 10 < 2 {
+            tracing::warn!(
+                serial,
+                completed = m.completed(),
+                seconds = waited,
+                "metal: an unmapping is still waiting for the GPU to finish a submission"
+            );
+        }
+    }
+    super::queue::advance_finished_tokens();
+    let waited = started.elapsed();
+    if waited > std::time::Duration::from_secs(2) {
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) < 10 {
+            tracing::warn!(ms = waited.as_secs_f64() * 1e3, "metal: an unmapping waited over 2 s for the GPU");
+        }
+    }
+    signalled || m.completed() >= serial
 }
 
 #[derive(Default)]
@@ -1756,14 +3735,21 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                     exposed = was_exposed;
                 }
                 let views = crate::descriptor::metal::wrap_gone(w.wrap_id);
-                let touched = w.touched.load(Ordering::Acquire);
+                let touched = w.is_gpu_touched();
                 if touched || exposed || !views.is_empty() {
                     removed.needs_wait = true;
                 }
                 removed.views.extend(views);
                 let w_len = w.len;
+                let w_wid = w.wrap_id;
                 if w.owned {
                     removed.wraps.push(w);
+                }
+                if cold_reap_on() {
+                    let mut skipped = COLD_REAP_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(set) = skipped.as_mut() {
+                        set.remove(&w_wid);
+                    }
                 }
                 WRAPPED.fetch_sub(w_len as u64, Ordering::Relaxed);
             }
@@ -1821,12 +3807,91 @@ pub(crate) fn own_ranges() -> Vec<(usize, usize)> {
     WRAPS.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, w)| w.owned).map(|(&at, w)| (at, w.len)).collect()
 }
 
+/// mac, diagnostics (`WINMAC_METAL_ZERO_SCAN=2`): every 1500 frames from frame 2500 on, how much of the title memory that
+/// is wired for the GPU in buffers of its own is zero, most of it never written (a wired page exists, touched or not), and
+/// how much of that would not be wired in smaller steps: the zero blocks of 1, 4, 8 and 16 MiB. Only resident wraps are
+/// read, whose pages exist already, so the reading makes none.
+fn resident_zero_scan(frame: u64) {
+    static NEXT: AtomicU64 = AtomicU64::new(2500);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if frame < NEXT.load(Ordering::Relaxed) || BUSY.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    NEXT.store(frame + 1500, Ordering::Relaxed);
+    let split: Vec<(usize, usize)> =
+        SPLIT.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&at, &len)| (at, at + len)).collect();
+    // Steps resident because a page of theirs was named in the page tables, no list handed them.
+    let named = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    // Address, bytes, whether it is a step of a large commit, whether GPU work was handed it.
+    let wraps: Vec<(usize, usize, bool, bool)> = WRAPS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, w)| w.owned && w.current_handle().is_some_and(|h| !w.is_lazy_unresident() || named.contains(&h)))
+        .map(|(&at, w)| (at, w.len, split.iter().any(|&(from, to)| at >= from && at < to), w.touched.load(Ordering::Relaxed)))
+        .collect();
+    let scan = move || {
+        const HOST_PAGE: usize = 16 << 10;
+        const MIB: usize = 1 << 20;
+        let mut page = vec![0u8; HOST_PAGE];
+        let kinds = [
+            ("steps of large commits, handed to lists", true, true),
+            ("steps of large commits, named in the page tables only", true, false),
+            ("smaller commits, handed to lists", false, true),
+            ("smaller commits, handed to no list", false, false),
+        ];
+        for (name, step, used) in kinds {
+            let began = std::time::Instant::now();
+            let (mut count, mut bytes, mut zero, mut unread, mut blocks) = (0usize, 0usize, 0usize, 0usize, [0usize; 4]);
+            for &(at, len, ..) in wraps.iter().filter(|w| (w.2, w.3) == (step, used)) {
+                count += 1;
+                bytes += len;
+                let mut clear = Vec::with_capacity(len.div_ceil(MIB));
+                for from in (0..len).step_by(MIB) {
+                    let mut all = true;
+                    for offset in (from..(from + MIB).min(len)).step_by(HOST_PAGE) {
+                        let read = crate::host::read_into((at + offset) as *const u8, &mut page);
+                        if read && page.iter().all(|&b| b == 0) {
+                            zero += HOST_PAGE;
+                        } else {
+                            all = false;
+                            unread += if read { 0 } else { HOST_PAGE };
+                        }
+                    }
+                    clear.push(all);
+                }
+                for (sum, size) in blocks.iter_mut().zip([1, 4, 8, 16]) {
+                    *sum += clear.chunks_exact(size).filter(|c| c.iter().all(|&z| z)).count() * size;
+                }
+            }
+            tracing::info!(
+                frame,
+                count,
+                mib = bytes / MIB,
+                zero_mib = zero / MIB,
+                unread_mib = unread / MIB,
+                zero_mib_in_blocks_of_1_4_8_16_mib = ?blocks,
+                seconds = format_args!("{:.1}", began.elapsed().as_secs_f64()),
+                "metal zero scan (WINMAC_METAL_ZERO_SCAN=2): resident wraps of title memory, {name}"
+            );
+        }
+        BUSY.store(false, Ordering::Relaxed);
+    };
+    if std::thread::Builder::new().name("winmac zero scan".into()).spawn(scan).is_err() {
+        BUSY.store(false, Ordering::Relaxed);
+    }
+}
+
 /// mac, diagnostics (`WINMAC_METAL_ZERO_SCAN=1`, off unless set): once, late
 /// in a run, how much of the title memory that is wired for the GPU has
 /// never been written: 16 KiB pages that are all zero, in the physical
 /// sections and in the wraps that are buffers of their own. Both are wired
 /// whole, touched or not. Read through the kernel, on a thread of its own.
 pub(crate) fn zero_scan(frame: u64) {
+    static RESIDENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *RESIDENT.get_or_init(|| std::env::var("WINMAC_METAL_ZERO_SCAN").as_deref() == Ok("2")) {
+        return resident_zero_scan(frame);
+    }
     static DONE: AtomicBool = AtomicBool::new(false);
     if frame < 2500 || std::env::var_os("WINMAC_METAL_ZERO_SCAN").is_none() || DONE.swap(true, Ordering::Relaxed) {
         return;
@@ -1930,6 +3995,8 @@ mod tests {
                         owned: true,
                         touched: AtomicBool::new(false),
                         lazy: AtomicBool::new(false),
+                        backing: None,
+                        census_gpu_noted: AtomicBool::new(false),
                     },
                 )
             })
@@ -1981,6 +4048,85 @@ mod tests {
     }
 
     #[test]
+    fn wraps_cover_handles_single_and_contiguous_wraps_without_touching() {
+        let m = map(&[
+            (0x10_0000, 0x1_0000, 0),
+            (0x11_0000, 0x1_0000, 0),
+            (0x12_0000, 0x1_0000, 0),
+            (0x14_0000, 0x1_0000, 0),
+        ]);
+        assert!(wraps_cover(&m, 0x0, 0));
+        assert!(wraps_cover(&m, 0x10_0000, 0x1_0000), "exact single wrap");
+        assert!(wraps_cover(&m, 0x10_4000, 0x8000), "sub-slice inside single wrap");
+        assert!(wraps_cover(&m, 0x10_4000, 0x2_8000), "contiguous 3-wrap run");
+        assert!(!wraps_cover(&m, 0x0f_fff0, 0x20), "starts before first wrap");
+        assert!(!wraps_cover(&m, 0x12_0000, 0x2_0000), "crosses unmapped 64 KiB gap at 0x13_0000");
+        assert!(!wraps_cover(&m, 0x14_0000, 0x1_0001), "extends 1 byte past last wrap");
+        assert!(!wraps_cover(&m, usize::MAX - 7, 16), "overflow rejected");
+        for w in m.values() {
+            assert!(!w.touched.load(Ordering::Relaxed), "CPU wrap probe must not mark wrap GPU-touched");
+        }
+    }
+
+    #[test]
+    fn with_wrapped_ptr_reads_live_wrapped_bytes_and_misses_once_removed() {
+        let buf = Box::new([0x5au8; 4096]);
+        let base = buf.as_ptr() as usize;
+        {
+            let _b = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+            let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+            wraps.insert(
+                base,
+                Wrap {
+                    len: 2048,
+                    handle: 0,
+                    base_offset: 0,
+                    gpu: 0,
+                    id: None,
+                    wrap_id: 0,
+                    owned: false,
+                    touched: AtomicBool::new(false),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(false),
+                },
+            );
+            wraps.insert(
+                base + 2048,
+                Wrap {
+                    len: 2048,
+                    handle: 0,
+                    base_offset: 2048,
+                    gpu: 0,
+                    id: None,
+                    wrap_id: 0,
+                    owned: false,
+                    touched: AtomicBool::new(false),
+                    lazy: AtomicBool::new(false),
+                    backing: None,
+                    census_gpu_noted: AtomicBool::new(false),
+                },
+            );
+        }
+        let got = with_wrapped_ptr(base + 1024, 2048, |ptr, n| {
+            assert_eq!(n, 2048);
+            // SAFETY: `[base + 1024, base + 3072)` lies inside `buf`.
+            unsafe { ptr.add(1024).cast::<u64>().read_unaligned() }
+        });
+        assert_eq!(got, Some(0x5a5a_5a5a_5a5a_5a5a));
+        assert!(with_wrapped_ptr(base + 2048, 2049, |_, _| ()).is_none());
+
+        {
+            let _b = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+            let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+            wraps.remove(&base);
+            wraps.remove(&(base + 2048));
+        }
+        assert!(with_wrapped_ptr(base, 64, |_, _| ()).is_none());
+        drop(buf);
+    }
+
+    #[test]
     fn a_longer_span_from_the_same_start_does_not_orphan_the_shorter_one() {
         let name = "a_longer_span_from_the_same_start_does_not_orphan_the_shorter_one";
         if super::super::metal().is_none() {
@@ -2008,6 +4154,42 @@ mod tests {
             assert!(!spans.contains_key(&(base, 2 << 16)), "shorter span removed on unwrap");
             assert!(!spans.contains_key(&(base, 3 << 16)), "longer span removed on unwrap");
         }
+        // SAFETY: ours, no longer used.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// A list's index buffer over two wraps, drawn from an index on that lies in the second: looked up again it is in that
+    /// wrap's own buffer, and where it was recorded it is shown until the span goes. So is a root view another span has too.
+    #[test]
+    fn an_address_is_shown_where_it_was_recorded_until_that_goes() {
+        let name = "an_address_is_shown_where_it_was_recorded_until_that_goes";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge");
+            return;
+        }
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        // SAFETY: three contiguous 64 KiB pages we wrap separately.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 3 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        for k in 0..3 {
+            wrap(base + (k << 16), 1 << 16);
+        }
+        let (buffer, skip) = (base as u64 + 0x100, 0x1_0000u64);
+        let place = translate(buffer, 0x1_8000).expect("a span");
+        let mut stream = super::super::Stream::default();
+        stream.fill(place.handle, place.offset + skip, 0x8000, 0);
+        stream.fix_place(0, 1, buffer + skip, 0x8000);
+        let (words, bytes) = stream.resolved(|va, len, _| resolve(va, len)).expect("the second page's wrap has it whole");
+        assert_eq!(stream.first_gone(&words, &bytes, shown), None);
+        // (The place of a byte beside it is not its place.)
+        assert!(shown(buffer + skip, &|p| (p.0, p.1) == (place.handle, place.offset + skip)));
+        assert!(!shown(buffer + skip + 1, &|p| (p.0, p.1) == (place.handle, place.offset + skip)));
+        // The first page goes, and the span with it: the second page's wrap stands.
+        unwrap(base, 1 << 16);
+        assert!(translate(buffer + skip, 0x8000).is_some());
+        let gone = stream.first_gone(&words, &bytes, shown).expect("gone");
+        assert_eq!((gone.0, gone.1, gone.2[0]), (buffer + skip, 0x8000, [place.handle, place.offset + skip]));
+        unwrap(base + (1 << 16), 2 << 16);
         // SAFETY: ours, no longer used.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
     }
@@ -2099,5 +4281,318 @@ mod tests {
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
             VirtualFree(dst as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn lazy_backing_wrap_tracks_unmaterialized_and_materialized_state_without_burying_zero() {
+        let grave_before = GRAVE.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let unmat = Wrap {
+            len: LAZY_STEP,
+            handle: 0,
+            base_offset: 0,
+            gpu: 0,
+            id: None,
+            wrap_id: 9001,
+            owned: true,
+            touched: AtomicBool::new(false),
+            lazy: AtomicBool::new(true),
+            backing: Some(Arc::new(LazyBacking::new(0x4000_0000, LAZY_STEP))),
+            census_gpu_noted: AtomicBool::new(false),
+        };
+        assert_eq!(unmat.current_handle(), None);
+        assert!(unmat.is_lazy_unresident());
+        assert!(!unmat.is_gpu_touched());
+        // Burying an unused unmaterialized LazyStep must never enqueue `Gone::Object(0)`.
+        bury_wrap(&unmat);
+        bury(0);
+        collect(0);
+        assert_eq!(GRAVE.lock().unwrap_or_else(|e| e.into_inner()).len(), grave_before);
+
+        // Pre-remap deferred materialization sets `handle`/`gpu` while keeping `is_lazy_unresident() == true`.
+        // Use a real deferred 4 KiB wrap when the Metal bridge is live so `make_resident` never sees a fake handle.
+        let (real_va, real_wrap) = if let Some(metal) = super::super::metal() {
+            // SAFETY: standalone 4 KiB test page released at the end of this test.
+            let va = unsafe {
+                windows_sys::Win32::System::Memory::VirtualAlloc(
+                    std::ptr::null(),
+                    4096,
+                    windows_sys::Win32::System::Memory::MEM_RESERVE
+                        | windows_sys::Win32::System::Memory::MEM_COMMIT,
+                    windows_sys::Win32::System::Memory::PAGE_READWRITE,
+                )
+            } as usize;
+            let w = metal.wrap_deferred(va as *const u8, 4096).expect("wrap_deferred(4 KiB)");
+            (Some((metal, va)), w)
+        } else {
+            (None, super::super::Wrapped { handle: 0xfeed_beef, gpu: 0x8_4200_0000 })
+        };
+        let pre_remap = Wrap {
+            len: LAZY_STEP,
+            handle: 0,
+            base_offset: 0,
+            gpu: 0,
+            id: None,
+            wrap_id: 9002,
+            owned: true,
+            touched: AtomicBool::new(false),
+            lazy: AtomicBool::new(true),
+            backing: Some(Arc::new(LazyBacking::new_synthetic_for_test(
+                0x4200_0000,
+                LAZY_STEP,
+                Some(real_wrap),
+                false,
+            ))),
+            census_gpu_noted: AtomicBool::new(false),
+        };
+        assert_eq!(pre_remap.current_handle(), Some(real_wrap.handle));
+        assert!(pre_remap.is_lazy_unresident(), "deferred pre-remap buffer is still unresident");
+        assert!(!pre_remap.is_gpu_touched());
+
+        let mut m = BTreeMap::new();
+        m.insert(0x4200_0000, pre_remap);
+        let p = find(&m, 0x4200_1000).expect("resolved synthetic LazyBacking");
+        assert_eq!(p.handle, real_wrap.handle);
+        assert_eq!(p.gpu, real_wrap.gpu + 0x1000);
+        assert_eq!(p.offset, 0x1000);
+        let w_after = &m[&0x4200_0000];
+        assert!(!w_after.is_lazy_unresident(), "resident after first GPU lookup");
+        assert!(w_after.is_gpu_touched());
+        if let Some((metal, va)) = real_va {
+            metal.release(real_wrap.handle);
+            // SAFETY: paired with VirtualAlloc above after handle release.
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(
+                    va as *mut _,
+                    0,
+                    windows_sys::Win32::System::Memory::MEM_RELEASE,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_owned_or_zero_handle_wrap_never_masquerades_as_same_section_in_span_for_root_view() {
+        let mut m = BTreeMap::new();
+        m.insert(
+            0x5000_0000,
+            Wrap {
+                len: 0x1_0000,
+                handle: 0,
+                base_offset: 0,
+                gpu: 0,
+                id: None,
+                wrap_id: 9003,
+                owned: true,
+                touched: AtomicBool::new(false),
+                lazy: AtomicBool::new(true),
+                backing: Some(Arc::new(LazyBacking::new(0x5000_0000, 0x1_0000))),
+                census_gpu_noted: AtomicBool::new(false),
+            },
+        );
+        // Without a Metal bridge, unmaterialized LazyBacking returns `None` cleanly instead of
+        // forging a bogus `same_section` virtual span with `handle == 0` / `gpu == 0`.
+        if super::super::metal().is_none() {
+            assert_eq!(span_for_root_view(&m, 0x5000_1000, 0x5000_0000, 0x5001_0000, 0x5000_0000), None);
+            assert_eq!(span(&m, 0x5000_1000, 0x2000), None);
+        }
+    }
+
+    #[test]
+    fn cold_reap_candidate_policy_rejects_touched_resident_aliased_or_non_step_wraps() {
+        let make_wrap = |len: usize, handle: Handle, base_offset: usize, owned: bool, touched: bool, lazy: bool, has_backing: bool| Wrap {
+            len,
+            handle,
+            base_offset,
+            gpu: 0x9_0000_0000,
+            id: None,
+            wrap_id: 77_001,
+            owned,
+            touched: AtomicBool::new(touched),
+            lazy: AtomicBool::new(lazy),
+            backing: has_backing.then(|| Arc::new(LazyBacking::new(0x6000_0000, len))),
+            census_gpu_noted: AtomicBool::new(false),
+        };
+
+        // Untouched, unresident (`lazy`), owned, standalone 32 MiB step -> eligible.
+        let clean = make_wrap(LAZY_STEP, 0xABCD, 0, true, false, true, false);
+        assert!(is_cold_reap_candidate(&clean, false, false, false, false));
+
+        // Any violation disqualifies reaping.
+        assert!(!is_cold_reap_candidate(&clean, true, false, false, false), "resident_by_pages");
+        assert!(!is_cold_reap_candidate(&clean, false, true, false, false), "pinned");
+        assert!(!is_cold_reap_candidate(&clean, false, false, true, false), "overlapping span");
+        assert!(!is_cold_reap_candidate(&clean, false, false, false, true), "previously probe-rejected");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0xABCD, 0, true, true, true, false), false, false, false, false), "touched");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0xABCD, 0, true, false, false, false), false, false, false, false), "not lazy");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0xABCD, 0, false, false, true, false), false, false, false, false), "not owned (section slice)");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0xABCD, 4096, true, false, true, false), false, false, false, false), "non-zero base_offset");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP / 2, 0xABCD, 0, true, false, true, false), false, false, false, false), "non-32-MiB step");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0, 0, true, false, true, false), false, false, false, false), "zero handle");
+        assert!(!is_cold_reap_candidate(&make_wrap(LAZY_STEP, 0xABCD, 0, true, false, true, true), false, false, false, false), "already LazyBacking");
+    }
+
+    #[test]
+    fn cold_reap_transitions_unexposed_step_to_lazy_backing_and_preserves_exposed_step() {
+        // Use high synthetic title VAs disjoint from other tests in `pages::OWNERS`.
+        let at_cold = 0x79_0000_0000usize;
+        let at_race = 0x79_0400_0000usize;
+        let old_handle_cold = 0xCAFE_0001u64;
+        let old_handle_race = 0xCAFE_0002u64;
+
+        let id_cold = super::super::pages::added(at_cold as u64, LAZY_STEP as u64, 0xA_0000_0000, Some(old_handle_cold));
+        let id_race = super::super::pages::added(at_race as u64, LAZY_STEP as u64, 0xA_0400_0000, Some(old_handle_race));
+        let mut m = BTreeMap::new();
+        m.insert(
+            at_cold,
+            Wrap {
+                len: LAZY_STEP,
+                handle: old_handle_cold,
+                base_offset: 0,
+                gpu: 0xA_0000_0000,
+                id: id_cold,
+                wrap_id: 88_001,
+                owned: true,
+                touched: AtomicBool::new(false),
+                lazy: AtomicBool::new(true),
+                backing: None,
+                census_gpu_noted: AtomicBool::new(false),
+            },
+        );
+        m.insert(
+            at_race,
+            Wrap {
+                len: LAZY_STEP,
+                handle: old_handle_race,
+                base_offset: 0,
+                gpu: 0xA_0400_0000,
+                id: id_race,
+                wrap_id: 88_002,
+                owned: true,
+                touched: AtomicBool::new(false),
+                lazy: AtomicBool::new(true),
+                backing: None,
+                census_gpu_noted: AtomicBool::new(false),
+            },
+        );
+
+        // 1. Stale `wrap_id` or `handle` is safely skipped without mutating the map.
+        assert_eq!(
+            transition_cold_step_in_map(&mut m, at_cold, old_handle_cold, 99_999, false, false, false),
+            ColdReapOutcome::Skipped
+        );
+
+        // 2. Unexposed cold step transitions cleanly to `LazyBacking` (`from_cold_reap = true`,
+        //    `handle = 0`, `gpu = 0`, `lazy = true`) and returns `old_handle_cold` for burial.
+        assert_eq!(
+            transition_cold_step_in_map(&mut m, at_cold, old_handle_cold, 88_001, false, false, false),
+            ColdReapOutcome::Reaped { old_handle: old_handle_cold }
+        );
+        let reaped = m.get(&at_cold).expect("reaped wrap remains tracked in WRAPS");
+        assert_eq!(reaped.handle, 0);
+        assert_eq!(reaped.gpu, 0);
+        assert!(reaped.is_lazy_unresident());
+        assert!(!reaped.is_gpu_touched());
+        assert_eq!(reaped.current_handle(), None);
+        assert!(reaped.backing.as_ref().is_some_and(|b| b.is_from_cold_reap()));
+        assert_eq!(reaped.id, id_cold, "page-table id preserved in-place with zero ID churn");
+
+        // 3. Simulate the 1-in-a-million race where `pages::name_buffer` exposes a page of `at_race`
+        //    right before `transition_cold_step_in_map` runs: must leave `pages::OWNERS` and `id_race`
+        //    100% untouched (zero live GPU zero-window) and NOT reap!
+        super::super::pages::name_buffer(at_race as u64, 1 << 16);
+        let race_outcome = transition_cold_step_in_map(&mut m, at_race, old_handle_race, 88_002, false, false, false);
+        assert_eq!(race_outcome, ColdReapOutcome::RestoredExposed);
+        let kept = m.get(&at_race).expect("raced wrap stays live");
+        assert_eq!(kept.handle, old_handle_race);
+        assert_eq!(kept.id, id_race, "exposed wrap keeps original page-table id untouched");
+        assert!(!kept.is_lazy_unresident(), "raced wrap marked non-lazy");
+        assert!(kept.backing.is_none());
+
+        // Clean up synthetic `pages::OWNERS` entries so other tests see clean state.
+        super::super::pages::buffer_released(at_race as u64, 1 << 16);
+        if let Some(w) = m.remove(&at_cold)
+            && let Some(id) = w.id
+        {
+            let (live, _) = super::super::pages::unmap(id, at_cold as u64, LAZY_STEP as u64, |_, _| None);
+            if live {
+                super::super::pages::free_ids(&[id]);
+            }
+        }
+        if let Some(w) = m.remove(&at_race)
+            && let Some(id) = w.id
+        {
+            let (live, _) = super::super::pages::unmap(id, at_race as u64, LAZY_STEP as u64, |_, _| None);
+            if live {
+                super::super::pages::free_ids(&[id]);
+            }
+        }
+        if let Some(set) = RESIDENT_BY_PAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            set.remove(&old_handle_race);
+        }
+    }
+
+    #[test]
+    fn cold_reap_boot_window_and_empty_streak_auto_stop_permanently() {
+        // Window & cadence checks.
+        assert!(!should_run_cold_reap(1470, false), "before start frame");
+        assert!(!should_run_cold_reap(1501, false), "off cadence");
+        assert!(should_run_cold_reap(1500, false), "at start frame");
+        assert!(should_run_cold_reap(2370, false), "old v4.9 last tick (2370) is now well inside the window");
+        assert!(should_run_cold_reap(2400, false), "old v4.9 hard cap (2400) no longer stops reaping");
+        assert!(should_run_cold_reap(3480, false), "late boot tick inside the widened window");
+        assert!(should_run_cold_reap(3570, false), "last cadence tick inside window");
+        assert!(!should_run_cold_reap(3600, false), "hard cap at END_FRAME");
+        assert!(!should_run_cold_reap(3630, false), "never runs past END_FRAME");
+        assert!(!should_run_cold_reap(5400, false), "never runs during late driving");
+        assert!(!should_run_cold_reap(1530, true), "auto-stopped latch suppresses all further sweeps");
+
+        // 10 consecutive empty sweeps latch `done = true`, while any non-empty sweep resets streak.
+        let streak = AtomicU64::new(0);
+        let done = AtomicBool::new(false);
+        assert!(!finish_cold_reap_sweep(8, 1500, &streak, &done));
+        assert!(!done.load(Ordering::Acquire));
+        assert!(!finish_cold_reap_sweep(0, 1530, &streak, &done));
+        assert_eq!(streak.load(Ordering::Relaxed), 1);
+        assert!(!finish_cold_reap_sweep(4, 1560, &streak, &done), "non-empty sweep resets streak");
+        assert_eq!(streak.load(Ordering::Relaxed), 0);
+        let mut frame = 1590;
+        for i in 1..COLD_REAP_MAX_EMPTY_STREAK {
+            assert!(!finish_cold_reap_sweep(0, frame, &streak, &done), "empty sweep {i} of 10 must not auto-stop");
+            assert_eq!(streak.load(Ordering::Relaxed), i);
+            assert!(!done.load(Ordering::Acquire));
+            frame += COLD_REAP_CADENCE_FRAMES;
+        }
+        assert_eq!(streak.load(Ordering::Relaxed), 9, "9 consecutive empty sweeps: still reaping");
+        assert!(finish_cold_reap_sweep(0, frame, &streak, &done), "10th consecutive empty sweep auto-stops");
+        assert!(done.load(Ordering::Acquire));
+
+        // A non-empty sweep after 9 empties resets the streak (no premature stop).
+        let streak3 = AtomicU64::new(0);
+        let done3 = AtomicBool::new(false);
+        for k in 0..9u64 {
+            assert!(!finish_cold_reap_sweep(0, 1500 + k * COLD_REAP_CADENCE_FRAMES, &streak3, &done3));
+        }
+        assert!(!finish_cold_reap_sweep(2, 1770, &streak3, &done3));
+        assert_eq!(streak3.load(Ordering::Relaxed), 0);
+        assert!(!done3.load(Ordering::Acquire));
+
+        // Final cadence tick (`3570`) latches `done = true` even when `batch_steps > 0`; `3540` does not.
+        let streak2 = AtomicU64::new(0);
+        let done2 = AtomicBool::new(false);
+        assert!(!finish_cold_reap_sweep(8, 3540, &streak2, &done2));
+        assert!(!done2.load(Ordering::Acquire));
+        assert!(finish_cold_reap_sweep(8, 3570, &streak2, &done2));
+        assert!(done2.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn pin_handle_hasher_mixes_high_bits() {
+        // PinHandleHasher mixes high bits into low bits.
+        use std::hash::Hasher;
+        let mut h1 = PinHandleHasher::default();
+        h1.write_u64(0x0000_0001_0000_0010);
+        let mut h2 = PinHandleHasher::default();
+        h2.write_u64(0x0000_0002_0000_0010);
+        assert_ne!(h1.finish(), h2.finish());
     }
 }

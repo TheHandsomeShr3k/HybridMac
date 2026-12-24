@@ -12,6 +12,8 @@ use crate::structure::Map;
 /// Mac: the clean-up passes over a finished module, off
 /// unless `emit::Options::shader_clean` asks for them.
 pub(crate) mod opt;
+/// Direct 1-stage `VS+PS` `RECTANGLE_LIST` completion (`R14`).
+mod rect_direct;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
@@ -21,6 +23,7 @@ enum TypeDef {
     Void,
     Int(u32),
     Float,
+    Half,
     /// Pointee and address space.
     Ptr(Ty, u32),
     Struct(Option<String>, Vec<Ty>),
@@ -115,6 +118,7 @@ pub(crate) enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
+    FpTrunc = 7,
     Bitcast = 11,
 }
 
@@ -232,6 +236,9 @@ pub(crate) struct Module {
     /// Structures chosen between by a condition: `(cond, other)` by the
     /// one taken where `cond` holds. [`Module::extract`] chooses the field.
     pub chosen: Map<V, (V, V)>,
+    /// SRVs of the host's read-only metadata. These three bindings cannot
+    /// be reached through a title UAV, even in a program with raw stores.
+    pub host_tables: Vec<V>,
     /// Loads whose first four fields may lie on the next page of title
     /// memory: per field, the condition under which it does and the load
     /// (of that one dword, through that page's view) whose first field is
@@ -256,6 +263,9 @@ impl Module {
     }
     pub fn int(&mut self, bits: u32) -> Ty {
         self.ty(TypeDef::Int(bits))
+    }
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
     }
     pub fn float(&mut self) -> Ty {
         self.ty(TypeDef::Float)
@@ -334,6 +344,264 @@ impl Module {
         }
     }
 
+    /// Whether `v` is an `undef` constant.
+    pub(crate) fn is_undef(&self, v: V) -> bool {
+        matches!(v, V::Const(i) if matches!(self.consts[i as usize].1, Const::Undef))
+    }
+
+    /// Sound unsigned 32-bit abstract domain `(ub, kz, ko)` for `v`:
+    /// every runtime value `val: u32` of `v` satisfies `val <= ub`,
+    /// `(val & kz) == 0`, and `(val & ko) == ko`.
+    pub(crate) fn u32_bounds(&self, v: V) -> (u32, u32, u32) {
+        self.u32_bounds_rec(v, 16, &mut Vec::new(), None, false)
+    }
+
+    /// Extended sound `u32` bounds (`P10-V6.2`/`P10-V6.3`): additionally folds
+    /// `LShr(Shl(x, k), k)` (`v_mad_u32_u24`), `UDiv`/`URem`, `waveGetLaneIndex`,
+    /// `countbits`, and workgroup thread-ID upper bounds when `threads` is known.
+    pub(crate) fn u32_bounds_with_threads(
+        &self,
+        v: V,
+        threads: Option<[u32; 3]>,
+    ) -> (u32, u32, u32) {
+        self.u32_bounds_rec(v, 16, &mut Vec::new(), threads, true)
+    }
+
+    fn u32_bounds_rec(
+        &self,
+        v: V,
+        depth: u32,
+        visiting: &mut Vec<u32>,
+        threads: Option<[u32; 3]>,
+        extended: bool,
+    ) -> (u32, u32, u32) {
+        let tighten = |u: u32, kz: u32, ko: u32| -> (u32, u32, u32) {
+            debug_assert_eq!(kz & ko, 0);
+            (u.min(!kz), kz, ko)
+        };
+        let high_zero_for = |ub: u32| -> u32 {
+            if ub == 0 {
+                u32::MAX
+            } else {
+                !(u32::MAX >> ub.leading_zeros())
+            }
+        };
+        if let Some(k) = self.int_value(v) {
+            let k = k as u32;
+            return (k, !k, k);
+        }
+        if depth == 0 {
+            return (u32::MAX, 0, 0);
+        }
+        let V::Inst(idx) = v else {
+            return (u32::MAX, 0, 0);
+        };
+        if visiting.contains(&idx) {
+            return (u32::MAX, 0, 0);
+        }
+        visiting.push(idx);
+        let res = match &self.insts[idx as usize].op {
+            &Op::Bin(op, a, b) => match op {
+                Bin::And => {
+                    let (ua, za, oa) = self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                    let (ub, zb, ob) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    tighten(ua.min(ub), za | zb, oa & ob)
+                }
+                Bin::Or => {
+                    let (ua, za, oa) = self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                    let (ub, zb, ob) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    let u = if (za | zb) == u32::MAX {
+                        ua.saturating_add(ub)
+                    } else {
+                        u32::MAX
+                    };
+                    tighten(u, za & zb, oa | ob)
+                }
+                Bin::LShr => {
+                    let (_, zb, ob) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    if (zb | ob) == u32::MAX && ob < 32 {
+                        let k = ob;
+                        // Preserve exact inner bounds across `LShr(Shl(x, k), k)` (`v_mad_u32_u24`).
+                        if extended
+                            && k > 0
+                            && let V::Inst(si) = a
+                            && let Op::Bin(Bin::Shl, x, sh2) = self.insts[si as usize].op
+                            && self.int_value(sh2).map(|v| v as u32) == Some(k)
+                        {
+                            let m = (1u32 << (32 - k)) - 1;
+                            let (ux, zx, ox) =
+                                self.u32_bounds_rec(x, depth - 1, visiting, threads, extended);
+                            tighten(ux.min(m), zx | !m, ox & m)
+                        } else {
+                            let (ua, za, oa) =
+                                self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                            let hi = if k == 0 { 0 } else { !0u32 << (32 - k) };
+                            tighten(ua >> k, (za >> k) | hi, oa >> k)
+                        }
+                    } else {
+                        (u32::MAX, 0, 0)
+                    }
+                }
+                Bin::Shl => {
+                    let (_, zb, ob) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    if (zb | ob) == u32::MAX && ob < 32 {
+                        let k = ob;
+                        let (ua, za, oa) = self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                        let lo = if k == 0 { 0 } else { (1u32 << k) - 1 };
+                        let u = u32::try_from(u64::from(ua) << k).unwrap_or(u32::MAX);
+                        tighten(u, (za << k) | lo, oa << k)
+                    } else {
+                        (u32::MAX, 0, 0)
+                    }
+                }
+                Bin::Mul => {
+                    let (ua, za, _) = self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                    let (ub, zb, _) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    let tz = ((!za).trailing_zeros() + (!zb).trailing_zeros()).min(32);
+                    let z = if tz == 32 { u32::MAX } else { (1u32 << tz) - 1 };
+                    let u = ua.checked_mul(ub).unwrap_or(u32::MAX);
+                    tighten(u, z, 0)
+                }
+                Bin::Add => {
+                    let (ua, za, oa) = self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                    let (ub, zb, ob) = self.u32_bounds_rec(b, depth - 1, visiting, threads, extended);
+                    let u = ua.checked_add(ub).unwrap_or(u32::MAX);
+                    let known_both = (za | oa) & (zb | ob);
+                    let k_low = (!known_both).trailing_zeros();
+                    let (z, o) = if k_low == 0 {
+                        (0, 0)
+                    } else {
+                        let lm = if k_low == 32 { u32::MAX } else { (1u32 << k_low) - 1 };
+                        let sum = (oa & lm).wrapping_add(ob & lm) & lm;
+                        (lm & !sum, sum)
+                    };
+                    tighten(u, z, o)
+                }
+                Bin::UDiv if extended => {
+                    if let Some(d) = self.int_value(b).map(|k| k as u32).filter(|&d| d > 0) {
+                        let (ua, _, _) =
+                            self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                        let u = ua / d;
+                        tighten(u, high_zero_for(u), 0)
+                    } else {
+                        (u32::MAX, 0, 0)
+                    }
+                }
+                Bin::URem if extended => {
+                    if let Some(d) = self.int_value(b).map(|k| k as u32).filter(|&d| d > 0) {
+                        let (ua, _, _) =
+                            self.u32_bounds_rec(a, depth - 1, visiting, threads, extended);
+                        let u = ua.min(d - 1);
+                        tighten(u, high_zero_for(u), 0)
+                    } else {
+                        (u32::MAX, 0, 0)
+                    }
+                }
+                _ => (u32::MAX, 0, 0),
+            },
+            &Op::Cast(Cast::ZExt, x) => {
+                if let TypeDef::Int(bits) = self.types[self.type_of(x).0 as usize]
+                    && bits < 32
+                {
+                    let mask = (1u32 << bits) - 1;
+                    tighten(mask, !mask, 0)
+                } else {
+                    (u32::MAX, 0, 0)
+                }
+            }
+            &Op::Select(cond, t, f) => {
+                let (ut, zt, ot) = self.u32_bounds_rec(t, depth - 1, visiting, threads, extended);
+                let (uf, zf, of) = self.u32_bounds_rec(f, depth - 1, visiting, threads, extended);
+                let mut u = ut.max(uf);
+                if let V::Inst(ci) = cond
+                    && let Op::Cmp(p, ca, cb) = self.insts[ci as usize].op
+                {
+                    if matches!(p, pred::IUGT | pred::IUGE) && t == cb && f == ca {
+                        if let Some(c) = self.int_value(cb) {
+                            u = u.min(c as u32);
+                        }
+                    } else if matches!(p, pred::IULT | pred::IULE) && t == ca && f == cb {
+                        if let Some(c) = self.int_value(cb) {
+                            u = u.min(c as u32);
+                        }
+                    } else if extended && p == pred::IULT && t == ca {
+                        if let Some(c) = self.int_value(cb).map(|x| x as u32).filter(|&c| c > 0) {
+                            u = u.min((c - 1).max(uf));
+                        }
+                    } else if extended && p == pred::IULE && t == ca {
+                        if let Some(c) = self.int_value(cb).map(|x| x as u32) {
+                            u = u.min(c.max(uf));
+                        }
+                    }
+                }
+                tighten(u, zt & zf, ot & of)
+            }
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                let opcode = args.first().and_then(|&v| self.int_value(v));
+                if name == "dx.op.binary.i32" && args.len() == 3 && opcode == Some(40) {
+                    let (ua, za, oa) = self.u32_bounds_rec(args[1], depth - 1, visiting, threads, extended);
+                    let (ub, zb, ob) = self.u32_bounds_rec(args[2], depth - 1, visiting, threads, extended);
+                    tighten(ua.min(ub), za & zb, oa & ob)
+                } else if name == "dx.op.tertiary.i32" && args.len() == 4 && opcode == Some(52) {
+                    if let Some(w) = self.int_value(args[1]).map(|x| (x as u32) & 31).filter(|&w| w < 32) {
+                        let mask = (1u32 << w) - 1;
+                        tighten(mask, !mask, 0)
+                    } else {
+                        (u32::MAX, 0, 0)
+                    }
+                } else if (name == "dx.op.waveReadLaneAt.i32" && args.len() == 3 && opcode == Some(117))
+                    || (name == "dx.op.waveReadLaneFirst.i32" && args.len() == 2 && opcode == Some(118))
+                {
+                    self.u32_bounds_rec(args[1], depth - 1, visiting, threads, extended)
+                } else if extended && name == "dx.op.waveGetLaneIndex" && opcode == Some(111) {
+                    tighten(31, !31, 0)
+                } else if extended && name == "dx.op.unaryBits.i32" && opcode == Some(31) {
+                    tighten(32, high_zero_for(32), 0)
+                } else if extended
+                    && name == "dx.op.threadIdInGroup.i32"
+                    && opcode == Some(95)
+                    && let Some(t) = threads
+                    && let Some(dim) = args.get(1).and_then(|&a| self.int_value(a)).filter(|&d| (0..=2).contains(&d))
+                    && t[dim as usize] > 0
+                {
+                    let m = t[dim as usize] - 1;
+                    tighten(m, high_zero_for(m), 0)
+                } else if extended
+                    && name == "dx.op.flattenedThreadIdInGroup.i32"
+                    && opcode == Some(96)
+                    && let Some(t) = threads
+                    && let Some(prod) = t[0].checked_mul(t[1]).and_then(|p| p.checked_mul(t[2])).filter(|&p| p > 0)
+                {
+                    let m = prod - 1;
+                    tighten(m, high_zero_for(m), 0)
+                } else {
+                    (u32::MAX, 0, 0)
+                }
+            }
+            Op::Phi(inc) if !inc.is_empty() => {
+                let mut u = 0u32;
+                let mut z = u32::MAX;
+                let mut o = u32::MAX;
+                let mut any = false;
+                for &(pv, _) in inc {
+                    if self.is_undef(pv) {
+                        continue;
+                    }
+                    let (pu, pz, po) = self.u32_bounds_rec(pv, depth - 1, visiting, threads, extended);
+                    u = u.max(pu);
+                    z &= pz;
+                    o &= po;
+                    any = true;
+                }
+                if any { tighten(u, z, o) } else { (u32::MAX, 0, 0) }
+            }
+            _ => (u32::MAX, 0, 0),
+        };
+        visiting.pop();
+        res
+    }
+
     #[cfg(test)]
     pub fn has_function(&self, name: &str) -> bool {
         self.func_ids.contains_key(name)
@@ -398,6 +666,11 @@ impl Module {
     pub fn new_block(&mut self) -> usize {
         self.blocks.push(Block::default());
         self.blocks.len() - 1
+    }
+
+    /// Whether `v` is an instruction defined in the entry block (block 0).
+    pub(crate) fn in_entry_block(&self, v: V) -> bool {
+        matches!(v, V::Inst(i) if self.blocks.first().is_some_and(|b| b.body.contains(&i)))
     }
 
     pub fn type_of(&self, v: V) -> Ty {
@@ -524,6 +797,28 @@ impl Module {
         self.blocks[block].term = Some(t);
     }
 
+    #[cfg(test)]
+    pub(crate) fn constant_call_args_i64(&self, name: &str, arg: usize) -> Vec<Option<i64>> {
+        let mut out = Vec::new();
+        for blk in &self.blocks {
+            for &idx in &blk.body {
+                if let Op::Call(fid, args) = &self.insts[idx as usize].op
+                    && self.funcs[*fid as usize].name == name
+                {
+                    let val = args.get(arg).and_then(|&v| match v {
+                        V::Const(ci) => match self.consts[ci as usize].1 {
+                            Const::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                    out.push(val);
+                }
+            }
+        }
+        out
+    }
+
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
@@ -562,6 +857,7 @@ impl Module {
         for b in plan.layout.iter().map(|&b| &self.blocks[b]) {
             for &i in b.phis.iter().chain(&b.body).filter(|&&i| plan.live[i as usize]) {
                 let inst = &self.insts[i as usize];
+                u.native_half |= matches!(self.types[inst.ty.0 as usize], TypeDef::Half);
                 u.int64 |= wide(inst.ty);
                 for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
                 let Op::Call(f, args) = &inst.op else { continue };
@@ -675,6 +971,18 @@ impl Module {
             }
         }
         blocks
+    }
+
+    /// Whether any block in the module currently contains a call to `name`.
+    pub(crate) fn has_call(&self, name: &str) -> bool {
+        self.blocks.iter().any(|b| {
+            b.body.iter().any(|&i| {
+                matches!(
+                    &self.insts[i as usize].op,
+                    Op::Call(f, _) if self.funcs[*f as usize].name == name
+                )
+            })
+        })
     }
 
     /// Calls of functions named `name` that [`Module::write`] writes.
@@ -1488,6 +1796,7 @@ impl Module {
             match t {
                 TypeDef::Void => w.record(2, &[]),
                 TypeDef::Float => w.record(3, &[]),
+                TypeDef::Half => w.record(10, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
@@ -1798,6 +2107,9 @@ impl Module {
     }
 }
 
+/// Pure-Rust LLVM 3.7 DXIL bitcode parser and M5 compute re-optimizer (`WINMAC_M5_CODEX_REOPT`).
+pub mod reopt;
+
 const MODULE_BLOCK: u64 = 8;
 const PARAMATTR_BLOCK: u64 = 9;
 const PARAMATTR_GROUP_BLOCK: u64 = 10;
@@ -1819,6 +2131,7 @@ pub struct Uses {
     pub wave: bool,
     /// 64-bit integers.
     pub int64: bool,
+    pub native_half: bool,
 }
 
 /// Kept globals/functions and 0-based live instruction offsets computed in one pass.

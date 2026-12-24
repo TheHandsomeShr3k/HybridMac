@@ -47,8 +47,7 @@ fn main() {
         compile("cs_6_6", "main", std::path::Path::new(src), dst);
     }
     // A program bound as a replacement shader is (`src/shader_replace.rs`), with the flags the
-    // replacements' build gives (`apps/winmac/build.rs`) and their heap layout's include.
-    println!("cargo:rerun-if-changed=../../shaders/replace/view_heap_layout.hlsli");
+    // replacements' build gives (`apps/winmac/build.rs`) and the last slot of the 2,097,152-slot heap.
     for (src, dst) in [
         ("src/metal/replace-test.hlsl", "metal-replace.dxil"),
         ("src/metal/replace-typed-test.hlsl", "metal-replace-typed.dxil"),
@@ -58,7 +57,7 @@ fn main() {
         let status = Command::new(&compiler)
             .args(["-T", "cs_6_6", "-E", "main", "-Fo"])
             .arg(out_dir.join(dst))
-            .args([src, "-HV", "2021", "-O3", "-DWINMAC_VIEW_HEAP_SIZE=2097152u"])
+            .args([src, "-HV", "2021", "-O3", "-DNULL_SLOT=2097151u"])
             .status()
             .expect("start the configured DXC compiler");
         assert!(status.success(), "DXC failed for {src}");

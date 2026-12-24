@@ -132,10 +132,7 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
     })
 }
 
-/// A texture's layout in console memory, as the console's layout library
-/// gives it (`winmac-hle`'s `xg` serves the same): the description's
-/// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
-pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+fn texture_desc_for(desc: &ResourceDesc) -> Option<texture::TextureDesc> {
     use texture::{Dimension, Swizzle, TextureDesc};
     const TEXTURE_1D: u32 = 2;
     const TEXTURE_2D: u32 = 3;
@@ -156,7 +153,7 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         l if l & !0xff == 0x100 => Swizzle(l & 0xff),
         _ => return None,
     };
-    texture::Texture::new(&TextureDesc {
+    Some(TextureDesc {
         dimension,
         width: u32::try_from(desc.width).ok()?,
         height: desc.height,
@@ -166,7 +163,21 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         samples: desc.sample_count.max(1),
         swizzle,
     })
-    .ok()
+}
+
+/// A texture's layout in console memory, as the console's layout library
+/// gives it (`winmac-hle`'s `xg` serves the same): the description's
+/// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
+pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+    texture::Texture::new(&texture_desc_for(desc)?).ok()
+}
+
+/// Resolve the console swizzle mode for `desc` without allocating plane or
+/// mip tables (7c43b85); falls back to `desc.layout` when invalid, matching `texture_layout`.
+pub(crate) fn texture_swizzle(desc: &ResourceDesc) -> u32 {
+    texture_desc_for(desc)
+        .and_then(|td| texture::Texture::validate(&td).ok())
+        .map_or(desc.layout, |s| s.0)
 }
 
 /// Bytes and alignment a resource takes: buffers their width (64 KiB
@@ -1405,7 +1416,7 @@ pub(crate) fn memory_key(address: u64, desc: &ResourceDesc) -> Option<MemoryKey>
         depth_or_array: desc.depth_or_array_size,
         mips: mip_count(desc),
         samples: desc.sample_count.max(1),
-        swizzle: texture_layout(desc).map_or(desc.layout, |t| t.planes[0].layout.desc.swizzle.0),
+        swizzle: texture_swizzle(desc),
         element: element(desc.format)?,
         depth: desc.flags & DEPTH != 0,
     })
@@ -1457,7 +1468,7 @@ pub(crate) fn castable_metal(format: u32) -> Vec<u32> {
 /// and placed views) of one memory share one.
 #[cfg(windows)]
 static MEMORY: std::sync::Mutex<
-    Option<std::collections::HashMap<MemoryKey, std::sync::Weak<HostTexture>>>,
+    Option<crate::map_fold::FoldMap<MemoryKey, std::sync::Weak<HostTexture>>>,
 > = std::sync::Mutex::new(None);
 
 /// The host texture of the memory at `address` that `desc` describes: the
@@ -2638,7 +2649,7 @@ pub(crate) fn alias_source(placed: This) -> Option<This> {
     let map = TEXTURES_AT.read().unwrap_or_else(|e| e.into_inner());
     let bytes = |d: &ResourceDesc| {
         let (size, block) = element(d.format)?;
-        let swizzle = texture_layout(d).map_or(d.layout, |t| t.planes[0].layout.desc.swizzle.0);
+        let swizzle = texture_swizzle(d);
         let rows = u64::from(d.height).div_ceil(block);
         Some((d.dimension, d.width.div_ceil(block) * size, rows, d.depth_or_array_size, d.sample_count, swizzle))
     };
@@ -3211,7 +3222,7 @@ extern "system" fn heap_properties(
 }
 
 /// IUnknown 3, object 4, device child 1, heap 1.
-static HEAP_FUNCTIONS: Table<24> = {
+pub(crate) static HEAP_FUNCTIONS: Table<24> = {
     let mut f = object::d3d12_object(object::missing_table::<HEAP, 24>());
     f[0] = heap_query as *const ();
     f[2] = heap_release as *const ();
@@ -3222,7 +3233,7 @@ static HEAP_FUNCTIONS: Table<24> = {
 
 /// IUnknown 3, object 4, device child 1, resource 10 (7 as on PC, then 3
 /// console ones).
-static RESOURCE_FUNCTIONS: Table<32> = {
+pub(crate) static RESOURCE_FUNCTIONS: Table<32> = {
     let mut f = object::d3d12_object(object::missing_table::<RESOURCE, 32>());
     f[0] = resource_query as *const ();
     f[2] = resource_release as *const ();
@@ -3239,6 +3250,12 @@ static RESOURCE_FUNCTIONS: Table<32> = {
 /// `format`, console layout `layout` (1 linear), one mip.
 #[cfg(all(test, windows))]
 pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) -> This {
+    test_texture_for(width, height, format, layout, 0)
+}
+
+/// [`test_texture`] with D3D12's resource flags (1 a render target, 2 depth, 4 unordered access).
+#[cfg(test)]
+pub(crate) fn test_texture_for(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
     let heap = HeapProperties {
         kind: 1,
         cpu_pages: 0,
@@ -3257,7 +3274,7 @@ pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) ->
         sample_count: 1,
         sample_quality: 0,
         layout,
-        flags: 0,
+        flags,
     };
     let mut out = std::ptr::null();
     let hr = create_committed(
@@ -4786,5 +4803,20 @@ mod tests {
         // The resource keeps the heap alive.
         assert_eq!(slot::<Release>(heap, 0x10)(heap), 1);
         assert_eq!(slot::<Release>(placed, 0x10)(placed), 0);
+    }
+
+    #[test]
+    fn texture_swizzle_matches_texture_layout_without_allocating() {
+        for d in [
+            texture(64, 64, 28, 1),
+            ResourceDesc { layout: 1, ..texture(64, 64, 28, 1) },
+            ResourceDesc { layout: 0x103, ..texture(64, 64, 28, 1) },
+            ResourceDesc { width: 0, ..texture(64, 64, 28, 1) },
+        ] {
+            assert_eq!(
+                texture_swizzle(&d),
+                texture_layout(&d).map_or(d.layout, |t| t.planes[0].layout.desc.swizzle.0),
+            );
+        }
     }
 }

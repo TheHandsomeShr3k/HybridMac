@@ -67,6 +67,9 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::VIEW_TAG;
 
+#[cfg(target_arch = "x86_64")]
+mod beside;
+
 /// The switch's forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -161,6 +164,9 @@ const CHUNK: usize = 128;
 /// one of its copies did.
 pub const STORE: u8 = 1;
 const COPY: u8 = 2;
+/// Set in a slot's byte, and the byte of its chunk then, while a list that closes makes the slot ([`early`]): the next
+/// store clears it.
+const MAKING: u8 = 4;
 
 /// Where the stores' cells are, for `descriptor_sites::apply`.
 pub fn marks_address() -> usize {
@@ -199,6 +205,47 @@ struct Adopted {
 }
 
 static ADOPTED: RwLock<Option<Adopted>> = RwLock::new(None);
+
+/// The first byte of the marked heap and its slots while its told slots stand for the written pages ([`Told::Use`]), else
+/// 0.
+static USED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn set_used(start: u64, count: usize) {
+    USED[1].store(count as u64, Relaxed);
+    USED[0].store(start, Release);
+}
+
+/// Whether every slot the title writes of the heap of `count` slots at `start` is told of. No lock: asked at every table
+/// of a draw.
+#[inline]
+pub(crate) fn uses(start: u64, count: u32) -> bool {
+    start != 0 && USED[0].load(Relaxed) == start && USED[1].load(Relaxed) == u64::from(count)
+}
+
+/// The heap of `count` slots at `start` counts as one whose slots are told of ([`uses`]): for `super::metal::slotprobe`.
+#[cfg(feature = "slotprobe")]
+pub(crate) fn pretend(start: u64, count: u32) {
+    set_used(start, count as usize);
+}
+
+/// The heap of `count` slots at `start` is the marked one, for `super::metal::slotprobe`, which tells of its slots itself.
+#[cfg(feature = "slotprobe")]
+pub(crate) fn adopt_for_probe(start: u64, count: u32) -> bool {
+    adopt_as(start, count, Mode::Use, true)
+}
+
+/// Slot `index` of the marked heap is told of as a patched store of the title's does.
+#[cfg(feature = "slotprobe")]
+#[inline]
+pub(crate) fn tell(index: u32) {
+    mark_slot(index as usize, STORE);
+}
+
+/// Whether slot `index` of the marked heap at `start` is told of and not taken yet.
+pub(crate) fn marked(start: u64, index: u32) -> bool {
+    let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
+    adopted.as_ref().filter(|a| a.start == start).and_then(|a| a.slots.get(index as usize)).is_some_and(|s| s.load(Acquire) != 0)
+}
 
 /// Maps of heaps that went, by slot count: never freed (a store of the
 /// title's may be marking while its heap goes), used again by a heap of
@@ -268,6 +315,7 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
     // Last: a store that sees a length sees the rest.
     MARKS.len.store(count as u64 * 32, Release);
     *adopted = Some(Adopted { start, count, slots, chunks, writers, told });
+    set_used(if told == Told::Use && copies() { start } else { 0 }, count);
     let [patched, sites] = [2, 3].map(|i| IMAGE[i].load(Relaxed));
     match (mode, told) {
         (Mode::Use, Told::Use) => tracing::info!(
@@ -304,6 +352,7 @@ pub(crate) fn let_go(start: u64) {
     let mut adopted = ADOPTED.write().unwrap_or_else(|e| e.into_inner());
     if adopted.as_ref().is_some_and(|a| a.start == start) {
         MARKS.len.store(0, Release);
+        set_used(0, 0);
         if let Some(a) = adopted.take() {
             SPARE.lock().unwrap_or_else(|e| e.into_inner()).push((a.slots, a.chunks, a.writers));
         }
@@ -352,12 +401,49 @@ pub(crate) fn take(start: u64) -> Vec<(u32, u32)> {
             continue;
         }
         let first = c * CHUNK;
+        let slots = &a.slots[first..(first + CHUNK).min(a.count)];
+        if by_eights() {
+            take_eights(slots, first as u32, &mut runs, &mut by);
+            continue;
+        }
+        for (i, slot) in slots.iter().enumerate() {
+            take_one(slot, (first + i) as u32, &mut runs, &mut by);
+        }
+    }
+    COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
+    COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
+    COUNTS[TAKINGS].fetch_add(1, Relaxed);
+    runs
+}
+
+/// The slots told of that no closing list has looked at, as [`take`]'s runs, for one that closes now. Their marks stay
+/// until [`made_early`]: a submission that comes before looks at them itself and waits for nobody.
+pub(crate) fn early(start: u64) -> Vec<(u32, u32)> {
+    let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
+    let Some(a) = adopted.as_ref().filter(|a| a.start == start) else {
+        return Vec::new();
+    };
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut by = [0u64; 2];
+    // Eight chunks looked at together where nothing is told: every list that closes goes through all of them.
+    // SAFETY: eight `AtomicU8` in a row have the size and layout of an `AtomicU64`; `align_to` sees to its alignment.
+    let (head, words, _) = unsafe { a.chunks.align_to::<AtomicU64>() };
+    let mut c = 0;
+    while c < a.chunks.len() {
+        let (word, rest) = (c.wrapping_sub(head.len()) / 8, c.wrapping_sub(head.len()) % 8);
+        if c >= head.len() && rest == 0 && words.get(word).is_some_and(|w| w.load(Relaxed) == 0) {
+            c += 8;
+            continue;
+        }
+        let (chunk, first) = (&a.chunks[c], c * CHUNK);
+        c += 1;
+        // Set before its slots are read: a store meanwhile sets it back.
+        if chunk.load(Relaxed) != 1 || chunk.compare_exchange(1, MAKING, AcqRel, Relaxed).is_err() {
+            continue;
+        }
         for (i, slot) in a.slots[first..(first + CHUNK).min(a.count)].iter().enumerate() {
-            if slot.load(Relaxed) == 0 {
-                continue;
-            }
-            let mark = slot.swap(0, AcqRel);
-            if mark == 0 {
+            let mark = slot.load(Relaxed);
+            if mark == 0 || mark & MAKING != 0 || slot.compare_exchange(mark, mark | MAKING, AcqRel, Relaxed).is_err() {
                 continue;
             }
             by[usize::from(mark != STORE)] += 1;
@@ -370,8 +456,88 @@ pub(crate) fn take(start: u64) -> Vec<(u32, u32)> {
     }
     COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
     COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
-    COUNTS[TAKINGS].fetch_add(1, Relaxed);
     runs
+}
+
+/// A closing list made the slots of `runs`: the marks go of those that are `made` and that no store told of since.
+pub(crate) fn made_early(start: u64, runs: &[(u32, u32)], made: impl Fn(u32) -> bool) {
+    let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
+    let Some(a) = adopted.as_ref().filter(|a| a.start == start) else {
+        return;
+    };
+    for index in runs.iter().flat_map(|&(first, n)| first..first + n) {
+        let Some(slot) = a.slots.get(index as usize) else { break };
+        let mark = slot.load(Relaxed);
+        if mark & MAKING != 0 && made(index) {
+            let _ = slot.compare_exchange(mark, 0, AcqRel, Relaxed);
+        }
+    }
+}
+
+/// Slot `index`'s mark taken: the slot joins `runs`, counted in `by` as told by a store or a copy.
+#[inline(always)]
+fn take_one(slot: &AtomicU8, index: u32, runs: &mut Vec<(u32, u32)>, by: &mut [u64; 2]) {
+    if slot.load(Relaxed) == 0 {
+        return;
+    }
+    let mark = slot.swap(0, AcqRel);
+    if mark == 0 {
+        return;
+    }
+    // (One that a closing list looked at is counted.)
+    if mark & MAKING == 0 {
+        by[usize::from(mark != STORE)] += 1;
+    }
+    match runs.last_mut() {
+        Some((at, len)) if *at + *len == index => *len += 1,
+        _ => runs.push((index, 1)),
+    }
+}
+
+/// `WINMAC_SUBMIT_HELPERS`: the marks are taken eight at a time ([`take_eights`]). The submitting thread does this
+/// alone, and the locked exchange is most of it.
+fn by_eights() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_SUBMIT_HELPERS"))
+}
+
+/// [`take_one`] of every slot of `slots`, the first of them slot `first`: one exchange takes the marks of eight
+/// slots, whole as one of each would. A mark set meanwhile is taken with them or stays for the next taking.
+fn take_eights(slots: &[AtomicU8], first: u32, runs: &mut Vec<(u32, u32)>, by: &mut [u64; 2]) {
+    const STORES: u64 = u64::from_ne_bytes([STORE; 8]);
+    // SAFETY: eight `AtomicU8` in a row have the size and layout of an `AtomicU64`; `align_to` sees to its alignment.
+    let (head, words, tail) = unsafe { slots.align_to::<AtomicU64>() };
+    let mut index = first;
+    for slot in head {
+        take_one(slot, index, runs, by);
+        index += 1;
+    }
+    for word in words {
+        let marks = if word.load(Relaxed) == 0 { 0 } else { word.swap(0, AcqRel) };
+        if marks == STORES {
+            by[0] += 8;
+            match runs.last_mut() {
+                Some((at, len)) if *at + *len == index => *len += 8,
+                _ => runs.push((index, 8)),
+            }
+        } else if marks != 0 {
+            for (i, mark) in marks.to_ne_bytes().into_iter().enumerate().filter(|&(_, mark)| mark != 0) {
+                if mark & MAKING == 0 {
+                    by[usize::from(mark != STORE)] += 1;
+                }
+                let index = index + i as u32;
+                match runs.last_mut() {
+                    Some((at, len)) if *at + *len == index => *len += 1,
+                    _ => runs.push((index, 1)),
+                }
+            }
+        }
+        index += 8;
+    }
+    for slot in tail {
+        take_one(slot, index, runs, by);
+        index += 1;
+    }
 }
 
 /// Slots `first..first + count` of the heap at `start` are told again: a
@@ -539,10 +705,12 @@ pub fn import(name: &str, address: usize) -> usize {
         _ => return address,
     };
     if mode() == Mode::Off || !copies() {
-        return address;
+        return if crate::copy::on() { crate::copy::fast as *const () as usize } else { address };
     }
     REAL[which].store(address, Relaxed);
     IMPORTS.fetch_add(1, Relaxed);
+    #[cfg(target_arch = "x86_64")]
+    let ours = beside::bound(ours);
     ours
 }
 
@@ -558,6 +726,11 @@ unsafe extern "system-unwind" fn shift(to: *mut u8, from: *const u8, n: usize) -
     unsafe { copied(to, from, n, REAL[1].load(Relaxed)) }
 }
 
+fn misc_diag_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_MISC_DIAG_FAST"))
+}
+
 /// The copy, then the marks: each slot of the marked heap the copy wrote
 /// into that now holds a view record's tag.
 ///
@@ -565,16 +738,44 @@ unsafe extern "system-unwind" fn shift(to: *mut u8, from: *const u8, n: usize) -
 /// `real` copies as `memcpy` does; the rest are the title's arguments.
 #[inline]
 unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8 {
-    // SAFETY: the host's function, noted by `import` before the title ran.
-    let real: Copy = unsafe { std::mem::transmute(real) };
-    // SAFETY: by the caller.
-    let out = unsafe { real(to, from, n) };
+    let out = if crate::copy::on() {
+        // SAFETY: by the caller.
+        #[cfg(not(target_arch = "arm64ec"))]
+        unsafe {
+            crate::copy::fast(to, from, n)
+        }
+        // SAFETY: by the caller. `fast` is x86-64 code there, and this is not.
+        #[cfg(target_arch = "arm64ec")]
+        unsafe {
+            std::ptr::copy(from, to, n);
+            to
+        }
+    } else {
+        // SAFETY: the host's function, noted by `import` before the title ran.
+        let real: Copy = unsafe { std::mem::transmute(real) };
+        // SAFETY: by the caller.
+        unsafe { real(to, from, n) }
+    };
+    // SAFETY: the copy is done.
+    unsafe { tell_copy(to, n) };
+    out
+}
+
+/// Marks each slot of the marked heap that `n` bytes copied to `to` wrote
+/// into and that now holds a view record's tag; whether they met the heap.
+///
+/// # Safety
+/// The bytes are written.
+#[inline]
+unsafe fn tell_copy(to: *mut u8, n: usize) -> bool {
     let len = MARKS.len.load(Acquire);
     if len != 0 && n >= 4 {
         let start = MARKS.start.load(Relaxed);
         let (lo, hi) = ((to as u64).max(start), (to as u64).saturating_add(n as u64).min(start + len));
         if lo < hi {
-            COUNTS[COPIES].fetch_add(1, Relaxed);
+            if !misc_diag_fast() || mode() == Mode::Check {
+                COUNTS[COPIES].fetch_add(1, Relaxed);
+            }
             // Every slot the copy wrote a byte of (not only
             // those whose first word it wrote: a copy that starts inside a
             // record's first word and writes the rest of it would go
@@ -586,9 +787,10 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
                     mark_slot(slot as usize, COPY);
                 }
             }
+            return true;
         }
     }
-    out
+    false
 }
 
 /// The counts of the frame line, since the last one.
@@ -649,9 +851,13 @@ pub(crate) fn log(frames: f64) {
         c[FOUND_OTHER_TOLD],
         c[TOLD_SAME],
     );
+    #[cfg(target_arch = "x86_64")]
+    let checked = beside::checked();
+    #[cfg(not(target_arch = "x86_64"))]
+    let checked = "";
     let since = format!(
         "since the start {} view records told by nothing, the last write faults on their blocks from: {writers}; \
-         {patched} of {sites} stores patched, {} memcpy/memmove imports bound, {:.0} copies/frame into the heap",
+         {patched} of {sites} stores patched, {} memcpy/memmove imports bound, {:.0} copies/frame into the heap{checked}",
         MISSED_ALL.load(Relaxed),
         IMPORTS.load(Relaxed),
         c[COPIES],
@@ -709,7 +915,7 @@ pub(crate) mod tests {
     /// What a patched store does after its store, as the loader's code
     /// does it: the address against the heap's start and length, then the
     /// slot's and the chunk's byte.
-    fn store_marks(address: u64) {
+    pub(crate) fn store_marks(address: u64) {
         let at = address.wrapping_sub(MARKS.start.load(Relaxed));
         if at < MARKS.len.load(Relaxed) {
             mark_slot((at >> 5) as usize, STORE);
@@ -723,6 +929,73 @@ pub(crate) mod tests {
     impl Drop for AdoptedGuard {
         fn drop(&mut self) {
             let_go_now(self.0);
+        }
+    }
+
+    /// The marked heap of a test elsewhere, and that no other test has one meanwhile (let go of in this order).
+    pub(crate) struct OnlyHeap(#[allow(dead_code)] AdoptedGuard, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    /// The heap of `count` slots at `start` is the marked one until this goes.
+    pub(crate) fn adopted(start: u64, count: u32) -> OnlyHeap {
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(adopt_as(start, count, Mode::Use, true));
+        OnlyHeap(AdoptedGuard(start), one)
+    }
+
+    /// Marks taken eight at a time come out as those taken one at a time, wherever the slots start and end.
+    #[test]
+    fn eight_marks_at_once_are_the_same_runs() {
+        let mut state = 5u64;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 33) as usize % n
+        };
+        for case in 0..3_000 {
+            let dense = below(4);
+            let marks: Vec<u8> = (0..200)
+                .map(|_| match dense {
+                    0 => 0,
+                    1 => STORE,
+                    2 => [0, 0, 0, STORE, COPY][below(5)],
+                    _ => [STORE, STORE, STORE, STORE, STORE, STORE, STORE, STORE, STORE, COPY, 0][below(11)],
+                })
+                .collect();
+            let (from, to) = (below(20), 200 - below(20));
+            let set = || marks.iter().map(|&m| AtomicU8::new(m)).collect::<Vec<_>>();
+            let (one, eight) = (set(), set());
+            let (mut a, mut b) = ((vec![(3u32, 4u32)], [0u64; 2]), (vec![(3u32, 4u32)], [0u64; 2]));
+            for (i, slot) in one[from..to].iter().enumerate() {
+                take_one(slot, 7 + i as u32, &mut a.0, &mut a.1);
+            }
+            take_eights(&eight[from..to], 7, &mut b.0, &mut b.1);
+            assert_eq!(a, b, "case {case}");
+            let left = |v: &[AtomicU8]| v.iter().map(|m| m.load(Relaxed)).collect::<Vec<_>>();
+            assert_eq!(left(&one), left(&eight), "case {case}: what is left");
+        }
+    }
+
+    /// What taking 8,000 marks costs, one at a time and eight at a time (the measured frame: 9 takings, 72,000 marks).
+    #[test]
+    #[ignore = "a timing"]
+    fn taking_timing() {
+        for (name, every) in [("every slot told", 1usize), ("one slot in three told", 3)] {
+            let slots: Vec<AtomicU8> = (0..8_000 * every).map(|_| AtomicU8::new(0)).collect();
+            let mut best = [u128::MAX; 2];
+            let mut runs = Vec::with_capacity(8_000);
+            for round in 0..400 {
+                slots.iter().step_by(every).for_each(|s| s.store(STORE, Relaxed));
+                runs.clear();
+                let mut by = [0u64; 2];
+                let started = std::time::Instant::now();
+                if round % 2 == 0 {
+                    slots.iter().enumerate().for_each(|(i, s)| take_one(s, i as u32, &mut runs, &mut by));
+                } else {
+                    take_eights(&slots, 0, &mut runs, &mut by);
+                }
+                best[round % 2] = best[round % 2].min(started.elapsed().as_nanos());
+                assert_eq!(by, [8_000, 0]);
+            }
+            eprintln!("taking 8,000 marks, {name}: one at a time {} ns, eight at a time {} ns", best[0], best[1]);
         }
     }
 
@@ -766,6 +1039,86 @@ pub(crate) mod tests {
         assert_eq!(take(start + 0x20_0000), [], "the mark of slot 5 went with the heap");
     }
 
+    /// A list that closes looks at each told slot once; a submission finds those it has not finished and those told of
+    /// again meanwhile, whatever the closing list does after.
+    #[test]
+    fn a_closing_list_leaves_the_submission_what_it_has_not_made() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x3000_0000u64;
+        assert!(adopt_as(start, 1000, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let tell = |slots: &[u64]| slots.iter().for_each(|s| store_marks(start + s * 32));
+        tell(&[3, 4, 5, 200]);
+        mark_slot(6, COPY);
+        let runs = early(start);
+        assert_eq!(runs, [(3, 4), (200, 1)]);
+        assert_eq!(early(start), [], "another closing list");
+        // Told of again before it is made, and one that could not be made: the submission's.
+        tell(&[4]);
+        made_early(start, &runs, |index| index != 200);
+        assert_eq!(take(start), [(4, 1), (200, 1)]);
+        assert_eq!(take(start), []);
+        // A submission between the look and the end of it takes them all; the end changes nothing then, and a mark set
+        // since stays.
+        tell(&[7, 8]);
+        let runs = early(start);
+        assert_eq!((runs.as_slice(), take(start).as_slice()), ([(7, 2)].as_slice(), [(7, 2)].as_slice()));
+        tell(&[8]);
+        made_early(start, &runs, |_| true);
+        assert_eq!(early(start), [(8, 1)], "told of again: the next closing list's");
+        assert_eq!(take(start), [(8, 1)]);
+    }
+
+    /// The same with a thread that tells, one that closes and one that submits: a value a thread told of is in the "made"
+    /// copy at every submission after it.
+    #[test]
+    fn nothing_told_of_is_lost_between_closing_lists_and_submissions() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOTS: usize = 1000;
+        let start = 0x4000_0000u64;
+        assert!(adopt_as(start, SLOTS as u32, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let cells = || (0..SLOTS).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
+        let (records, made, done) = (cells(), cells(), std::sync::atomic::AtomicBool::new(false));
+        // As the twin does: one lock (it has 256) for looking and making.
+        let lock = Mutex::new(());
+        let make = |runs: &[(u32, u32)]| {
+            for index in runs.iter().flat_map(|&(first, n)| first as usize..(first + n) as usize) {
+                let _held = lock.lock().unwrap();
+                made[index].store(records[index].load(Acquire), Release);
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let runs = early(start);
+                        make(&runs);
+                        made_early(start, &runs, |i| made[i as usize].load(Acquire) == records[i as usize].load(Acquire));
+                    }
+                });
+            }
+            let (mut x, mut lost) = (1u64, None);
+            for round in 1..4000u64 {
+                for _ in 0..40 {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let slot = (x >> 33) as usize % SLOTS;
+                    records[slot].store(round, Release);
+                    store_marks(start + slot as u64 * 32);
+                }
+                make(&take(start));
+                let old = records.iter().zip(&made).position(|(record, made)| made.load(Acquire) != record.load(Relaxed));
+                if let Some(slot) = old {
+                    lost = Some((round, slot));
+                    break;
+                }
+            }
+            // (Before the check: the closing threads go on until then.)
+            done.store(true, Relaxed);
+            assert_eq!(lost, None, "the round and the slot");
+        });
+    }
+
     use super::let_go as let_go_now;
 
     #[test]
@@ -785,6 +1138,83 @@ pub(crate) mod tests {
         // SAFETY: by the caller, as `memmove`.
         unsafe { std::ptr::copy(from, to, n) };
         to
+    }
+
+    /// Wherever a copy lies to the heap, `copy_beside` copies and marks as `copied` does, and hands on the copies that
+    /// meet the heap and no others.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_copy_beside_the_heap_is_the_copy_alone() {
+        use beside::{Beside, CHECKED, beside_of, copy_beside, copy_beside_only, copy_checked};
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOTS: usize = 64;
+        let record = [VIEW_TAG, 1, 2, 3, 4, 5, 6, 7];
+        let source = [record; SLOTS + 8];
+        let from = source.as_ptr().cast::<u8>();
+        // The heap in the middle of a room: 16 slots before and after it.
+        let mut room = vec![[0u32; 8]; SLOTS + 32];
+        let base = room.as_mut_ptr().cast::<u8>();
+        let start = base as u64 + 16 * 32;
+        let taken = |to: usize, n: usize, f: Copy| {
+            // SAFETY: inside the room and the source.
+            unsafe {
+                std::ptr::write_bytes(base, 0, (SLOTS + 32) * 32);
+                assert_eq!(f(base.add(to), from, n), base.add(to));
+                assert_eq!(std::slice::from_raw_parts(base.add(to), n), std::slice::from_raw_parts(from, n), "{n} bytes to {to}");
+            }
+            take(start)
+        };
+        for marked in [false, true] {
+            let _guard = marked.then(|| {
+                assert!(adopt_as(start, SLOTS as u32, Mode::Use, true));
+                AdoptedGuard(start)
+            });
+            let mut met = 0;
+            for to in (0..(16 + SLOTS + 8) * 32).step_by(28) {
+                for n in [0, 1, 3, 4, 20, 32, 64, 100, 200, 256] {
+                    let (told, plain) = (taken(to, n, copy_beside), taken(to, n, copy));
+                    assert_eq!(told, plain, "{n} bytes to {to}, marked: {marked}");
+                    met += told.len();
+                }
+            }
+            assert_eq!(met != 0, marked);
+        }
+        assert!(adopt_as(start, SLOTS as u32, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let heap = 16 * 32..(16 + SLOTS) * 32;
+        for to in (0..(16 + SLOTS + 8) * 32).step_by(4) {
+            for n in [1, 4, 32, 256] {
+                // SAFETY: inside the room and the source.
+                let back = unsafe { copy_beside_only(base.add(to), from, n) };
+                assert_eq!(back.is_null(), to < heap.end && to + n > heap.start, "{n} bytes to {to}");
+            }
+        }
+        // The check copies and marks as they do and finds none that met the heap.
+        let before = [0, 1].map(|i| CHECKED[i].load(Relaxed));
+        for (to, n) in [(0, 200), (16 * 32 - 8, 40), (17 * 32, 64), ((16 + SLOTS) * 32, 32)] {
+            assert_eq!(taken(to, n, copy_checked), taken(to, n, copy), "{n} bytes to {to}");
+        }
+        assert_eq!([0, 1].map(|i| CHECKED[i].load(Relaxed) - before[i]), [2, 0]);
+        assert_eq!([None, Some("0"), Some("1"), Some("check")].map(|v| beside_of(v, true)), [Beside::Off, Beside::Off, Beside::Use, Beside::Check]);
+        assert_eq!(beside_of(Some("1"), false), Beside::Off, "not without the program's own copy");
+    }
+
+    /// Overlapping memory is copied as `memmove` does, both ways: Wine's `memcpy` is its `memmove`, so the title may count on it.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_copy_beside_the_heap_may_overlap() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes: Vec<u8> = (0..1600u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for n in (0..=700usize).step_by(7) {
+            for to in 200..=400usize {
+                let (mut got, mut want) = (bytes.clone(), bytes.clone());
+                // SAFETY: inside the 1600 bytes.
+                let back = unsafe { beside::copy_beside(got.as_mut_ptr().add(to), got.as_ptr().add(300), n) };
+                assert_eq!(back as usize, got.as_ptr() as usize + to);
+                want.copy_within(300..300 + n, to);
+                assert!(got == want, "{n} bytes from 300 to {to}");
+            }
+        }
     }
 
     /// The model of a title heap for the test below: its records, and the

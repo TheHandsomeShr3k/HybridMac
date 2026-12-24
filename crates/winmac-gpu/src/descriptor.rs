@@ -28,6 +28,8 @@ pub(crate) mod reports;
 pub(crate) mod slots;
 // mac: views named whole in their records (`WINMAC_VIEW_INLINE`).
 mod inline;
+#[cfg(windows)]
+mod spans;
 
 const HEAP_IIDS: [Iid; 4] = [
     guid(
@@ -271,6 +273,10 @@ fn heap_at(heaps: &[Registration], handle: u64) -> Option<usize> {
 /// so `Heap::drop` cannot free the heap concurrently.
 #[cfg(windows)]
 fn mirror(handle: u64) {
+    // mac (`WINMAC_VIEW_QUICK`): a slot in no heap, as nearly every one is, without the lock.
+    if spans::on() && !spans::HEAPS.may_hold(handle) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     let waited = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::MirrorWaitUs);
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -319,6 +325,41 @@ fn mirror(handle: u64) {
 #[cfg(windows)]
 pub(crate) fn sync_heaps() {
     sync(None);
+}
+
+/// mac (`WINMAC_SLOT_LATE=close`): makes the slots told of so far, on the thread of a list that closes. The submission
+/// ([`sync`]) finds what is told of after, and looks itself at what a closing list has not finished: it waits for none.
+#[cfg(windows)]
+pub(crate) fn sync_closing() {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(start, _, at) in heaps.iter() {
+        // SAFETY: registered heaps are live (removed when dropped).
+        let heap = unsafe { &*(at as *const Heap) };
+        if !reports::uses(start, heap.desc.count) {
+            continue;
+        }
+        let (Some(twin), Some(step)) = (heap.metal_made(), increment(heap.desc.kind)) else {
+            continue;
+        };
+        let (step, mut runs) = (u64::from(step), reports::early(start));
+        // Slots in memory that cannot be read are the submission's to pass by.
+        let mut readable = 0u64;
+        runs.retain(|&(first, n)| {
+            let (from, to) = (start + u64::from(first) * step, start + u64::from(first + n) * step);
+            if to > readable {
+                let (end, ok) = crate::host::source_region(from as usize);
+                readable = if ok { end as u64 } else { 0 };
+            }
+            first + n <= heap.desc.count && to <= readable
+        });
+        if runs.is_empty() {
+            continue;
+        }
+        let ranges: Vec<(u32, u32)> = runs.iter().map(|&(first, n)| (first, first + n)).collect();
+        twin.sync_ranges(&ranges, start, step);
+        reports::made_early(start, &runs, |index| !twin.needs_mirror(index, start + u64::from(index) * step));
+        metal::closed(&runs);
+    }
 }
 
 /// A round of [`sync_heaps`] while the host GPU runs a submission left to
@@ -385,6 +426,11 @@ pub(crate) fn exclusive_sync() -> ExclusiveSync {
     ExclusiveSync(guard)
 }
 
+/// `WINMAC_SUBMIT_HELPERS`: the slots from which a sync asks for help, about 40 us of it; waking a helper and its
+/// sleep after cost about 5.
+#[cfg(windows)]
+const HELPED_SLOTS: u64 = 1_024;
+
 #[cfg(windows)]
 fn sync(ran: Option<&dyn Fn() -> bool>) {
     #[cfg(test)]
@@ -404,7 +450,16 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                 let step = u64::from(step);
                 let told = reports::told(start, heap.desc.count);
                 if told == reports::Told::Use {
-                    let reported = reports::take(start);
+                    // mac (`WINMAC_SLOT_LATE`): draws leave slots to this, so no other submission may run between.
+                    // (Those null since their wrap went: `sync_forgotten`, below, likewise.)
+                    let _taking = (metal::late_set() != metal::Late::Off).then(|| metal::TAKING.lock().unwrap_or_else(|e| e.into_inner()));
+                    let whole = _taking.is_some() && metal::judge(twin, start, step);
+                    let mut reported = reports::take(start);
+                    if whole {
+                        reported = vec![(0, heap.desc.count)];
+                    }
+                    // (`WINMAC_SLOT_LATE=close`: the slots of marks a closing list cleared are made, `reports::made_early`.)
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
                     if !reported.is_empty() {
                         let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(reported.len());
                         let mut reg_end = 0u64;
@@ -430,11 +485,19 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                                 cur = next;
                             }
                         }
-                        if slots_n >= 4096 && ranges.len() >= 4 {
+                        // `WINMAC_SUBMIT_HELPERS`: this thread works along instead of sleeping until rayon's
+                        // workers are done. (`WINMAC_SLOT_BULK=1`: a slot takes a fraction of the time, so help and
+                        // pool are asked later: a submission's few thousand are done before a pool's worker is awake.)
+                        let (for_help, for_pool) = if metal::bulk_on() { (4 * HELPED_SLOTS, 1 << 16) } else { (HELPED_SLOTS, 4096) };
+                        if crate::helpers::on() && slots_n >= for_help {
+                            let pieces = crate::helpers::slot_pieces(&ranges);
+                            crate::helpers::run(pieces.len(), &|k| twin.sync_ranges(&pieces[k], start, step));
+                        } else if slots_n >= for_pool && ranges.len() >= 4 && !crate::helpers::on() {
                             use rayon::prelude::*;
                             let workers = rayon::current_num_threads().clamp(1, 6);
                             let chunk = ranges.len().div_ceil(workers);
                             ranges.par_chunks(chunk).for_each(|slice| {
+                                crate::thread_class::enter(crate::thread_class::Group::Helper);
                                 twin.sync_ranges(slice, start, step);
                             });
                         } else if !ranges.is_empty() {
@@ -476,11 +539,17 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                             at = seg_end.max(at + 1);
                         }
                     }
-                    if ranges.len() >= 4 {
+                    if crate::helpers::on()
+                        && ranges.iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() >= HELPED_SLOTS
+                    {
+                        let pieces = crate::helpers::slot_pieces(&ranges);
+                        crate::helpers::run(pieces.len(), &|k| twin.sync_ranges(&pieces[k], start, step));
+                    } else if ranges.len() >= 4 && !crate::helpers::on() {
                         use rayon::prelude::*;
                         let workers = rayon::current_num_threads().clamp(1, 6);
                         let chunk = ranges.len().div_ceil(workers);
                         ranges.par_chunks(chunk).for_each(|slice| {
+                            crate::thread_class::enter(crate::thread_class::Group::Helper);
                             twin.sync_ranges(slice, start, step);
                         });
                     } else if !ranges.is_empty() {
@@ -967,6 +1036,7 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         unregister_heap(&mut heaps, at);
+        spans::HEAPS.set(&heaps);
         // mac: its slots are told no more (`WINMAC_HEAP_REPORTS`).
         reports::let_go(self.start);
         // Nothing can find the heap by now. The table's lock is taken
@@ -1290,7 +1360,13 @@ fn record_as(handle: u64, view: View, inline: crate::mac_switches::ViewInline) {
     {
         // SAFETY: the handle is a descriptor slot, at least 16 bytes.
         unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) };
-        meter(NAMED_WHOLE, 1);
+        #[cfg(windows)]
+        let named = if spans::on() { spans::counted() } else { 1 };
+        #[cfg(not(windows))]
+        let named = 1;
+        if named != 0 {
+            meter(NAMED_WHOLE, named);
+        }
         #[cfg(windows)]
         mirror(handle);
         return;
@@ -1832,6 +1908,7 @@ pub(crate) extern "system" fn create_heap(
     if visible && result == crate::object::S_OK {
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         register_heap(&mut heaps, (start, start + size), at);
+        spans::HEAPS.set(&heaps);
     }
     result
 }
@@ -1855,7 +1932,7 @@ extern "system" fn start(this: This) -> u64 {
 }
 
 /// IUnknown 3, object 4, device child 1, heap 3.
-static FUNCTIONS: Table<24> = {
+pub(crate) static FUNCTIONS: Table<24> = {
     let mut f = object::d3d12_object(object::missing_table::<DESCRIPTOR_HEAP, 24>());
     f[0] = query as *const ();
     f[2] = release as *const ();

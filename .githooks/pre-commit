@@ -1,2 +1,5 @@
 #!/bin/sh
-# Enforces the asset policy on every commit. Install with: cargo xtask install-hooks
+# Refuses a commit that holds something that does not belong here. See tools/sauber.py and docs/asset-policy.md.
+# Switch the hooks on once per copy of the repository:  git config core.hooksPath .githooks
+root=$(git rev-parse --show-toplevel) || exit 1
+exec /usr/bin/python3 -I -B -S "$root/tools/sauber.py" --staged

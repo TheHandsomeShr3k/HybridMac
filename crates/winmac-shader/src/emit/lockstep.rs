@@ -43,10 +43,20 @@
 //! off) fails, [`exact`] returns `None` and the shader translates as before.
 
 use super::*;
+
+/// Maximum reachable console IR instructions for spill-guarded
+/// `WINMAC_LOCKSTEP_RO=3` (`srv`). Larger 64-thread shaders (such as
+/// `CS_IrradianceCache_Shade`, 14,473 IR insts) suffer live-range stretching
+/// and AGX stack-spill regressions (+48 B spill) when `LaneZero` barriers are
+/// removed, while medium culling shaders (trees 6,095 IR insts,
+/// props 5,167) drop >1,000 AGX instructions and >165 TG barrier
+/// pairs with 0 B spill. Mode 4 (`srv-all`) bypasses this threshold for A/B.
+const LOCKSTEP_RO_MAX_INSTS: usize = 8000;
 use crate::gfx10::{Fields, Operand};
 use crate::ir::walk::Skip;
 use crate::ir::{Exit, Reg, VCC, Value};
-use crate::native::StageIo;
+use crate::native::{NativeProgram, ResourceType, RootType, StageIo, UsedResource};
+use crate::resource::{Address, CODE, MEMORY, Role, Site, Source, USER_DATA};
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
 /// How a group-lockstep branch decides whether the group takes `stay` or
@@ -163,7 +173,7 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
     for &b in &wanted {
         around[b] = true;
     }
-    let (q, skips) = ir::walk::walked(input.p, &around)?;
+    let (q, skips) = ir::walk::walked_with(input.p, &around, &input.st.restored)?;
     let n = q.blocks.len();
 
     // Identify outermost opened skips: each must have a join and must not
@@ -201,6 +211,7 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
     };
     let mut branch_specs: Vec<(usize, usize, usize)> = Vec::new();
     let mut lockstep_branch_flags = vec![false; n];
+    let mut traced_lds: Vec<TracedSkip> = Vec::new();
     for &s in &outer {
         let traced = trace_spine(&q, s, &around, &rpo)?;
         for b in 0..n {
@@ -212,14 +223,18 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
             branch_specs.push((b, stay, exit));
         }
         if traced.has_lds_write {
-            for j in traced.diamond_lds_joins {
+            for &j in &traced.diamond_lds_joins {
                 plan.barriers.insert((j, 0));
             }
-            for (b, block) in q.blocks.iter().enumerate().filter(|(b, _)| traced.spine[*b]) {
-                for (i, inst) in block.insts.iter().enumerate() {
-                    if inst_writes_lds(inst) {
-                        plan.barriers.insert((b, i));
-                        plan.barriers.insert((b, i + 1));
+            if options.m5_lockstep_lds {
+                traced_lds.push(traced);
+            } else {
+                for (b, block) in q.blocks.iter().enumerate().filter(|(b, _)| traced.spine[*b]) {
+                    for (i, inst) in block.insts.iter().enumerate() {
+                        if inst_writes_lds(inst) {
+                            plan.barriers.insert((b, i));
+                            plan.barriers.insert((b, i + 1));
+                        }
                     }
                 }
             }
@@ -234,6 +249,19 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
     let st = structure::structure_lockstep(&q, &lockstep_branch_flags).ok()?;
     if !walk::idle(&q, &st, &skips, true) {
         return None;
+    }
+    if options.m5_lockstep_lds && !traced_lds.is_empty() {
+        let mut q_defs: Map<Value, (usize, usize)> = Map::default();
+        for (b, block) in q.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                for &(_, v) in &inst.writes {
+                    q_defs.insert(v, (b, i));
+                }
+            }
+        }
+        for traced in &traced_lds {
+            place_exact_lds_barriers_spine(&q, &st, &q_defs, traced, &mut plan.barriers);
+        }
     }
     for &s in &outer {
         if !one_console_wave(&q, &st, cs.threads, s.exec) {
@@ -371,11 +399,39 @@ fn one_wave_exact(
     let mut per_lane_scalar: Set<Value> = res.waterfall.reads.iter().copied().collect();
     let mut mask_scc: Set<Value> = Set::default();
     let mut mem_scalar: Set<Value> = Set::default();
+    let reachable_insts: usize = p
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|&(b, _)| reachable[b])
+        .map(|(_, blk)| blk.insts.len())
+        .sum();
+    let ro_mode = effective_ro_mode(options.halves_lockstep_ro, reachable_insts);
+    let scalar_map: Map<Site, Address> = if ro_mode != 0 {
+        res.scalar.iter().copied().collect()
+    } else {
+        Map::default()
+    };
+    let desc_map: Map<Site, &Source> = if ro_mode != 0 {
+        res.descriptors
+            .iter()
+            .filter(|d| d.role == Role::Resource)
+            .map(|d| (d.site, &d.source))
+            .collect()
+    } else {
+        Map::default()
+    };
+    let write_info = if ro_mode >= 2 {
+        collect_writes(p, &reachable, input.native, &scalar_map, &desc_map)
+    } else {
+        WriteInfo::default()
+    };
     for (b, block) in p.blocks.iter().enumerate() {
         if !reachable[b] {
             continue;
         }
-        for inst in &block.insts {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let site = (b, i);
             if matches!(
                 inst.fields,
                 Fields::Smem { .. }
@@ -383,6 +439,15 @@ fn one_wave_exact(
                     | Fields::Flat { .. }
                     | Fields::Image { .. }
                     | Fields::Ds { .. }
+            ) && !smem_is_read_only(
+                ro_mode,
+                options.descriptor_as_data,
+                site,
+                inst,
+                input.native,
+                &scalar_map,
+                &desc_map,
+                &write_info,
             ) {
                 for &(_, w) in &inst.writes {
                     mem_scalar.insert(w);
@@ -600,21 +665,26 @@ fn one_wave_exact(
         );
     }
 
-    // Order intra-wave LDS across the two 32-lane host waves: placing a group
-    // barrier before and after every LDS write/atomic orders every RAW, WAR
-    // and WAW pair across all paths and loop iterations.
+    // Order intra-wave LDS across the two 32-lane host waves.
+    // Under `WINMAC_M5_LOCKSTEP_LDS=1`, use exact CFG forward-dataflow hazard
+    // analysis (RAW/WAR/WAW/StrictAtomic) instead of unconditional before+after
+    // barriers around every `ds_write` / `ds_atomic`.
     if cs.lds_bytes() > 0 {
-        for (b, block) in p.blocks.iter().enumerate() {
-            if !reachable[b] {
-                continue;
-            }
-            for (i, inst) in block.insts.iter().enumerate() {
-                if inst_writes_lds(inst) {
-                    if i == 0 || block.insts[i - 1].name() != "s_barrier" {
-                        plan.barriers.insert((b, i));
-                    }
-                    if block.insts.get(i + 1).is_none_or(|n| n.name() != "s_barrier") {
-                        plan.barriers.insert((b, i + 1));
+        if options.m5_lockstep_lds {
+            place_exact_lds_barriers_one_wave(p, &st, &reachable, &defs, &mut plan.barriers);
+        } else {
+            for (b, block) in p.blocks.iter().enumerate() {
+                if !reachable[b] {
+                    continue;
+                }
+                for (i, inst) in block.insts.iter().enumerate() {
+                    if inst_writes_lds(inst) {
+                        if i == 0 || block.insts[i - 1].name() != "s_barrier" {
+                            plan.barriers.insert((b, i));
+                        }
+                        if block.insts.get(i + 1).is_none_or(|n| n.name() != "s_barrier") {
+                            plan.barriers.insert((b, i + 1));
+                        }
                     }
                 }
             }
@@ -639,6 +709,185 @@ fn one_wave_exact(
         res: &res,
     };
     emit_form_with(&form, strict, None, Some(&plan)).ok()
+}
+
+#[derive(Default)]
+struct WriteInfo<'a> {
+    has_raw_write: bool,
+    written_sources: Vec<&'a Source>,
+    written_table_slots: Set<(u8, u32)>,
+}
+
+fn is_write_or_atomic(name: &str) -> bool {
+    name.contains("store") || name.contains("atomic")
+}
+
+fn used_kind_for<'a>(
+    native: &'a NativeProgram,
+    scalar: &Map<Site, Address>,
+    src: &Source,
+) -> Option<&'a UsedResource> {
+    match src {
+        Source::Built { address, .. } => {
+            let rp = native.layout.get(address.param)?;
+            native
+                .used
+                .iter()
+                .find(|u| u.root == RootType::Descriptor && u.user_data == rp.user_data)
+        }
+        Source::Loaded { load, first } => {
+            let a = scalar.get(load)?;
+            let rp = native.layout.get(a.param)?;
+            if rp.root != RootType::Table {
+                return None;
+            }
+            let dword = (a.offset / 4) + u32::from(*first);
+            native
+                .used
+                .iter()
+                .filter(|u| {
+                    u.root == RootType::Table
+                        && u.user_data == rp.user_data
+                        && u.table_offset_dwords <= dword
+                })
+                .max_by_key(|u| u.table_offset_dwords)
+        }
+        _ => None,
+    }
+}
+
+fn is_heap_direct_leaf(native: &NativeProgram, scalar: &Map<Site, Address>, leaf: &Source) -> bool {
+    matches!(leaf, Source::Loaded { load, .. }
+        if scalar
+            .get(load)
+            .and_then(|a| native.layout.get(a.param))
+            .is_some_and(|p| p.root == RootType::ResourceHeap))
+}
+
+fn has_per_lane_source(src: &Source) -> bool {
+    match src {
+        Source::Fetched { .. } | Source::Lanes { .. } | Source::LanePhi { .. } => true,
+        Source::Phi { args, .. } | Source::Select { args, .. } => {
+            args.iter().any(has_per_lane_source)
+        }
+        _ => false,
+    }
+}
+
+fn collect_writes<'a>(
+    p: &ir::Program,
+    reachable: &[bool],
+    native: &'a NativeProgram,
+    scalar: &Map<Site, Address>,
+    descs: &Map<Site, &'a Source>,
+) -> WriteInfo<'a> {
+    let mut info = WriteInfo::default();
+    for (b, block) in p.blocks.iter().enumerate() {
+        if !reachable[b] {
+            continue;
+        }
+        for (i, inst) in block.insts.iter().enumerate() {
+            let name = inst.name();
+            if !is_write_or_atomic(name) {
+                continue;
+            }
+            match &inst.fields {
+                Fields::Smem { .. } | Fields::Flat { .. } => {
+                    info.has_raw_write = true;
+                }
+                Fields::Buffer { .. } | Fields::Image { .. } => {
+                    if let Some(&src) = descs.get(&(b, i)) {
+                        for leaf in src.leaves() {
+                            info.written_sources.push(leaf);
+                            if let Some(u) = used_kind_for(native, scalar, leaf)
+                                && u.root == RootType::Table
+                            {
+                                info.written_table_slots
+                                    .insert((u.user_data, u.table_offset_dwords));
+                            }
+                        }
+                    } else {
+                        info.has_raw_write = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    info
+}
+
+#[allow(clippy::too_many_arguments)]
+fn smem_is_read_only(
+    mode: u8,
+    descriptor_as_data: bool,
+    site: Site,
+    inst: &ir::Inst,
+    native: &NativeProgram,
+    scalar: &Map<Site, Address>,
+    descs: &Map<Site, &Source>,
+    writes: &WriteInfo<'_>,
+) -> bool {
+    if mode == 0 {
+        return false;
+    }
+    let Fields::Smem { cache, .. } = &inst.fields else {
+        return false;
+    };
+    if cache.glc || cache.dlc {
+        return false;
+    }
+    let name = inst.name();
+    if name.starts_with("s_load_dword") {
+        let Some(a) = scalar.get(&site) else {
+            return false;
+        };
+        if a.param == CODE || a.param == USER_DATA {
+            return true;
+        }
+        if a.param == MEMORY {
+            return false;
+        }
+        let root_mem = descriptor_as_data
+            && native
+                .layout
+                .get(a.param)
+                .is_some_and(|p| p.root == RootType::Descriptor);
+        return !root_mem;
+    }
+    if !name.starts_with("s_buffer_load_dword") {
+        return false;
+    }
+    let Some(&src) = descs.get(&site) else {
+        return false;
+    };
+    if has_per_lane_source(src) {
+        return false;
+    }
+    let leaves = src.leaves();
+    if leaves.is_empty() {
+        return false;
+    }
+    let allow_srv = mode >= 3 || (mode == 2 && !writes.has_raw_write);
+    leaves.iter().all(|&leaf| {
+        if matches!(leaf, Source::Built { address, .. } if address.param == CODE) {
+            return true;
+        }
+        match used_kind_for(native, scalar, leaf) {
+            Some(u) if u.kind == ResourceType::Cbv => true,
+            Some(u) if u.kind == ResourceType::Srv && allow_srv => {
+                let table_written = u.root == RootType::Table
+                    && writes
+                        .written_table_slots
+                        .contains(&(u.user_data, u.table_offset_dwords));
+                !table_written && !writes.written_sources.contains(&leaf)
+            }
+            None if allow_srv && is_heap_direct_leaf(native, scalar, leaf) => {
+                !writes.written_sources.contains(&leaf)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Reverse-postorder index per block (`usize::MAX` if unreachable).
@@ -731,9 +980,13 @@ fn outer_every(p: &ir::Program, outer: &[&Skip]) -> bool {
 }
 
 struct TracedSkip {
+    start: usize,
+    join: usize,
     spine: Vec<bool>,
+    spine_succs: Vec<Vec<usize>>,
     looped: Vec<bool>,
     branches: Vec<(usize, usize, usize)>,
+    diamond_lds_entries: Set<usize>,
     diamond_lds_joins: Vec<usize>,
     has_lds_write: bool,
 }
@@ -763,6 +1016,7 @@ fn trace_spine(p: &ir::Program, s: &Skip, wanted: &[bool], rpo: &[usize]) -> Opt
     let mut in_diamond = vec![false; n];
     let mut spine_succs: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut branches = Vec::new();
+    let mut diamond_lds_entries = Set::default();
     let mut diamond_lds_joins = Vec::new();
     let mut work = vec![start];
 
@@ -816,6 +1070,7 @@ fn trace_spine(p: &ir::Program, s: &Skip, wanted: &[bool], rpo: &[usize]) -> Opt
                         }
                     }
                     if has_lds {
+                        diamond_lds_entries.insert(b);
                         diamond_lds_joins.push(d_join);
                     }
                     if d_join != join {
@@ -879,9 +1134,13 @@ fn trace_spine(p: &ir::Program, s: &Skip, wanted: &[bool], rpo: &[usize]) -> Opt
         .any(|x| p.blocks[x].insts.iter().any(inst_writes_lds));
 
     Some(TracedSkip {
+        start,
+        join,
         spine,
+        spine_succs,
         looped,
         branches,
+        diamond_lds_entries,
         diamond_lds_joins,
         has_lds_write,
     })
@@ -1164,10 +1423,710 @@ fn eval_cmp(cmp: Cmp, a: u32, b: u32) -> bool {
     }
 }
 
+fn effective_ro_mode(requested: u8, reachable_insts: usize) -> u8 {
+    if requested == 3 && reachable_insts > LOCKSTEP_RO_MAX_INSTS {
+        0
+    } else {
+        requested
+    }
+}
+
 fn const_u32(op: Operand) -> Option<u32> {
     match op {
         Operand::Const(c @ 128..=192) => Some(u32::from(c - 128)),
         Operand::Literal(k) => Some(k),
         _ => None,
+    }
+}
+
+/// Classification of an intra-wave LDS access for `WINMAC_M5_LOCKSTEP_LDS=1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LdsKind {
+    Read,
+    Write,
+    /// Commutative non-returning atomic (`ds_add/sub/and/or/xor/min/max`).
+    CommAtomic(u8),
+    /// Returning atomic, `cmpswap`/`wrxchg`, float/64-bit atomic, GDS, or wildcard.
+    StrictAtomic,
+}
+
+#[derive(Debug)]
+struct LdsAccess {
+    kind: LdsKind,
+    /// Known touched dword indices (with optional constant value stored), or
+    /// `None` when the address is dynamic/unaligned (may touch any dword).
+    dwords: Option<Vec<(u32, Option<u32>)>>,
+    /// Constant value stored to every touched dword, if uniform.
+    fill: Option<u32>,
+}
+
+impl LdsAccess {
+    fn dword(&self, d: u32) -> Option<Option<u32>> {
+        let ds = self.dwords.as_ref()?;
+        ds.iter().find(|x| x.0 == d).map(|x| x.1)
+    }
+
+    fn commutes(&self, other: &LdsAccess, dword: Option<u32>) -> bool {
+        match (self.kind, other.kind) {
+            (LdsKind::StrictAtomic, _) | (_, LdsKind::StrictAtomic) => false,
+            (LdsKind::Read, LdsKind::Read) => true,
+            (LdsKind::CommAtomic(a), LdsKind::CommAtomic(b)) => a == b,
+            (LdsKind::Write, LdsKind::Write) => {
+                (self.fill.is_some() && self.fill == other.fill)
+                    || dword.is_some_and(|d| {
+                        matches!(
+                            (self.dword(d), other.dword(d)),
+                            (Some(Some(x)), Some(Some(y))) if x == y
+                        )
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn clashes(&self, other: &LdsAccess) -> bool {
+        if matches!(self.kind, LdsKind::StrictAtomic) || matches!(other.kind, LdsKind::StrictAtomic) {
+            return true;
+        }
+        let (Some(a), Some(b)) = (&self.dwords, &other.dwords) else {
+            return !self.commutes(other, None);
+        };
+        a.iter()
+            .any(|&(d, _)| b.iter().any(|x| x.0 == d) && !self.commutes(other, Some(d)))
+    }
+}
+
+fn const_vgpr_at(
+    p: &ir::Program,
+    st: &Structured,
+    defs: &Map<Value, (usize, usize)>,
+    v: Value,
+    at: (usize, usize),
+) -> Option<u32> {
+    let &(b, i) = defs.get(&v)?;
+    let inst = &p.blocks[b].insts[i];
+    let Fields::Valu(f) = &inst.fields else {
+        return None;
+    };
+    if inst.name() != "v_mov_b32" || f.dpp.is_some() || f.sdwa.is_some() {
+        return None;
+    }
+    let k = match *f.src.first()? {
+        Operand::Const(c) => crate::resource::inline(c)?,
+        Operand::Literal(x) => x,
+        _ => return None,
+    };
+    let (made, used) = (st.guards[b][i], st.guards[at.0][at.1]);
+    (made.is_none() || made == used).then_some(k)
+}
+
+fn classify_lds_access(
+    p: &ir::Program,
+    st: &Structured,
+    defs: &Map<Value, (usize, usize)>,
+    at: (usize, usize),
+) -> Option<LdsAccess> {
+    let inst = &p.blocks[at.0].insts[at.1];
+    let Fields::Ds {
+        dst,
+        addr,
+        data,
+        offset0,
+        offset1,
+        gds,
+    } = &inst.fields
+    else {
+        return None;
+    };
+    let name = inst.name();
+    if name.starts_with("ds_swizzle") || name.contains("permute") {
+        return None;
+    }
+    if *gds {
+        return Some(LdsAccess {
+            kind: LdsKind::StrictAtomic,
+            dwords: None,
+            fill: None,
+        });
+    }
+    let offset = u32::from(*offset0) | (u32::from(*offset1) << 8);
+    let width = match name.rsplit('_').next() {
+        Some("b64") => 2u32,
+        Some("b96") => 3u32,
+        Some("b128") => 4u32,
+        _ => 1u32,
+    };
+    let elements = |rest: &str| -> Vec<(u32, u32)> {
+        if rest.starts_with('2') {
+            let scale = 4 * width * if name.contains("st64") { 64 } else { 1 };
+            vec![
+                (u32::from(*offset0) * scale, width),
+                (u32::from(*offset1) * scale, width),
+            ]
+        } else if matches!(rest, "_b32" | "_b64" | "_b96" | "_b128") {
+            vec![(offset, width)]
+        } else {
+            // Sub-dword (8-bit or 16-bit) access.
+            vec![(offset, 0)]
+        }
+    };
+    let (kind, elems) = if let Some(rest) = name.strip_prefix("ds_read") {
+        (LdsKind::Read, elements(rest))
+    } else if let Some(rest) = name.strip_prefix("ds_write") {
+        (LdsKind::Write, elements(rest))
+    } else {
+        let comm_op = match name.strip_prefix("ds_") {
+            Some("add_u32" | "sub_u32") => Some(0u8),
+            Some("and_b32") => Some(1),
+            Some("or_b32") => Some(2),
+            Some("xor_b32") => Some(3),
+            Some("min_i32") => Some(4),
+            Some("max_i32") => Some(5),
+            Some("min_u32") => Some(6),
+            Some("max_u32") => Some(7),
+            _ => None,
+        };
+        match comm_op {
+            Some(op) if dst.is_none() => (LdsKind::CommAtomic(op), vec![(offset, 1)]),
+            _ => {
+                return Some(LdsAccess {
+                    kind: LdsKind::StrictAtomic,
+                    dwords: None,
+                    fill: None,
+                });
+            }
+        }
+    };
+    let base = match addr {
+        Some(Operand::Vector { reg, .. }) => inst
+            .read(Reg::V(*reg))
+            .and_then(|v| const_vgpr_at(p, st, defs, v, at)),
+        _ => None,
+    };
+    let is_16bit_sub = elems.iter().any(|&(_, w)| w == 0)
+        && (name.contains("16") || name.ends_with("d16_hi"));
+    let mut touched: Vec<(u32, Option<u32>)> = Vec::new();
+    let mut all_aligned = true;
+    for (e, &(off, w)) in elems.iter().enumerate() {
+        if w == 0 {
+            touched.push((off, None));
+        } else {
+            for k in 0..w {
+                let stored = match (kind, data.get(e)) {
+                    (LdsKind::Write, Some(Operand::Vector { reg, .. })) => inst
+                        .read(Reg::V(*reg + k as u8))
+                        .and_then(|v| const_vgpr_at(p, st, defs, v, at)),
+                    _ => None,
+                };
+                touched.push((off.wrapping_add(4 * k), stored));
+            }
+        }
+    }
+    let fill = touched
+        .first()
+        .and_then(|t| t.1)
+        .filter(|&k| touched.iter().all(|t| t.1 == Some(k)));
+    let dwords = base.and_then(|b| {
+        let mut ds: Vec<(u32, Option<u32>)> = Vec::with_capacity(touched.len());
+        for &(off, stored) in &touched {
+            let byte_addr = b.wrapping_add(off);
+            let sub_dword = elems.iter().any(|&(_, w)| w == 0);
+            if !sub_dword && (byte_addr & 3) != 0 {
+                all_aligned = false;
+                break;
+            }
+            ds.push((byte_addr >> 2, stored));
+            if is_16bit_sub && (byte_addr & 3) == 3 {
+                ds.push((byte_addr.wrapping_add(1) >> 2, None));
+            }
+        }
+        all_aligned.then_some(ds)
+    });
+    Some(LdsAccess { kind, dwords, fill })
+}
+
+fn bitset_any_overlap(a: &[u64], b: &[u64]) -> bool {
+    a.iter().zip(b).any(|(&x, &y)| (x & y) != 0)
+}
+
+fn bitset_or_assign(dst: &mut [u64], src: &[u64]) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d |= s;
+    }
+}
+
+fn bitset_set(bits: &mut [u64], idx: usize) {
+    bits[idx / 64] |= 1u64 << (idx % 64);
+}
+
+fn bitset_clear(bits: &mut [u64]) {
+    bits.fill(0);
+}
+
+fn bitset_is_empty(bits: &[u64]) -> bool {
+    bits.iter().all(|&w| w == 0)
+}
+
+/// Core fixed-point forward-dataflow LDS hazard solver used by
+/// [`place_exact_lds_barriers_one_wave`]. Resets open LDS state ONLY at
+/// `s_barriers` and `barriers` (NEVER at `plan.branches`, preserving 100%
+/// soundness when `WINMAC_M5_LOCKSTEP_PP=1` elides uniform branch barriers).
+#[allow(clippy::too_many_arguments)]
+fn solve_lds_barriers(
+    n_blocks: usize,
+    order: &[usize],
+    preds: &[Vec<usize>],
+    block_lens: &[usize],
+    s_barriers: &Set<(usize, usize)>,
+    accesses: &[LdsAccess],
+    by_site: &Map<(usize, usize), usize>,
+    barriers: &mut Set<(usize, usize)>,
+) {
+    if accesses.is_empty() || accesses.iter().all(|a| a.kind == LdsKind::Read) {
+        return;
+    }
+
+    let m = accesses.len();
+    let words = m.div_ceil(64);
+    let mut clashes_row: Vec<Vec<u64>> = vec![vec![0u64; words]; m];
+    for x in 0..m {
+        for y in 0..m {
+            if accesses[x].clashes(&accesses[y]) {
+                bitset_set(&mut clashes_row[x], y);
+            }
+        }
+    }
+
+    let mut out_open: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blocks];
+    let mut cur = vec![0u64; words];
+    loop {
+        let mut changed = false;
+        for &b in order {
+            bitset_clear(&mut cur);
+            for &pred in &preds[b] {
+                bitset_or_assign(&mut cur, &out_open[pred]);
+            }
+            let len = block_lens[b];
+            for i in 0..len {
+                if s_barriers.contains(&(b, i)) {
+                    bitset_clear(&mut cur);
+                    continue;
+                }
+                if barriers.contains(&(b, i)) {
+                    bitset_clear(&mut cur);
+                }
+                if let Some(&x) = by_site.get(&(b, i)) {
+                    if bitset_any_overlap(&cur, &clashes_row[x]) {
+                        if barriers.insert((b, i)) {
+                            changed = true;
+                        }
+                        bitset_clear(&mut cur);
+                    }
+                    bitset_set(&mut cur, x);
+                }
+            }
+            if barriers.contains(&(b, len)) {
+                bitset_clear(&mut cur);
+            }
+            if cur != out_open[b] {
+                out_open[b].copy_from_slice(&cur);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Exact CFG forward-dataflow hazard-driven intra-wave LDS barrier placement for
+/// `one_wave_exact` (`32 < threads <= 64`, `WINMAC_M5_LOCKSTEP_LDS=1`).
+fn place_exact_lds_barriers_one_wave(
+    p: &ir::Program,
+    st: &Structured,
+    reachable: &[bool],
+    defs: &Map<Value, (usize, usize)>,
+    barriers: &mut Set<(usize, usize)>,
+) {
+    let n = p.blocks.len();
+    let mut accesses: Vec<LdsAccess> = Vec::new();
+    let mut by_site: Map<(usize, usize), usize> = Map::default();
+    let mut s_barriers: Set<(usize, usize)> = Set::default();
+    let mut block_lens = vec![0usize; n];
+    for (b, block) in p.blocks.iter().enumerate() {
+        if !reachable[b] {
+            continue;
+        }
+        block_lens[b] = block.insts.len();
+        for (i, inst) in block.insts.iter().enumerate() {
+            if inst.name() == "s_barrier" {
+                s_barriers.insert((b, i));
+                continue;
+            }
+            if let Some(acc) = classify_lds_access(p, st, defs, (b, i)) {
+                by_site.insert((b, i), accesses.len());
+                accesses.push(acc);
+            }
+        }
+    }
+    if accesses.is_empty() || accesses.iter().all(|a| a.kind == LdsKind::Read) {
+        return;
+    }
+
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for b in 0..n {
+        if !reachable[b] {
+            continue;
+        }
+        for s in p.blocks[b].exit.successors() {
+            if reachable[s] {
+                preds[s].push(b);
+            }
+        }
+    }
+    let order: Vec<usize> = crate::ir::reverse_postorder(&p.blocks)
+        .into_iter()
+        .filter(|&b| reachable[b])
+        .collect();
+
+    solve_lds_barriers(
+        n,
+        &order,
+        &preds,
+        &block_lens,
+        &s_barriers,
+        &accesses,
+        &by_site,
+        barriers,
+    );
+}
+
+/// Core fixed-point forward-dataflow LDS hazard solver for a multi-wave lockstep
+/// skip's spine (`exact()`, `WINMAC_M5_LOCKSTEP_LDS=1`).
+///
+/// Unconditionally seeds a synthetic `StrictAtomic` wildcard at `start` and
+/// flushes any non-empty open LDS state on exit edges to `join`, closing BOTH
+/// outside-LDS hazards (including read -> outside-write WAR) AND outer-loop
+/// re-entry hazards (`for (..) { if (tid < 64) { .. } }`, which `outer_every`
+/// allows).
+#[allow(clippy::too_many_arguments)]
+fn solve_lds_barriers_spine(
+    n_blocks: usize,
+    start: usize,
+    order: &[usize],
+    preds: &[Vec<usize>],
+    block_lens: &[usize],
+    s_barriers: &Set<(usize, usize)>,
+    diamond_lds_entries: &Set<usize>,
+    exits_to_join: &[bool],
+    mut accesses: Vec<LdsAccess>,
+    by_site: &Map<(usize, usize), usize>,
+    barriers: &mut Set<(usize, usize)>,
+) {
+    if accesses.is_empty() {
+        return;
+    }
+
+    // Unconditionally reserve a synthetic StrictAtomic wildcard seeded at `start`.
+    let wild_idx = accesses.len();
+    accesses.push(LdsAccess {
+        kind: LdsKind::StrictAtomic,
+        dwords: None,
+        fill: None,
+    });
+
+    let m = accesses.len();
+    let words = m.div_ceil(64);
+    let mut clashes_row: Vec<Vec<u64>> = vec![vec![0u64; words]; m];
+    for x in 0..m {
+        for y in 0..m {
+            if accesses[x].clashes(&accesses[y]) {
+                bitset_set(&mut clashes_row[x], y);
+            }
+        }
+    }
+
+    let mut out_open: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blocks];
+    let mut cur = vec![0u64; words];
+    loop {
+        let mut changed = false;
+        for &b in order {
+            bitset_clear(&mut cur);
+            if b == start {
+                bitset_set(&mut cur, wild_idx);
+            }
+            for &pred in &preds[b] {
+                bitset_or_assign(&mut cur, &out_open[pred]);
+            }
+            let len = block_lens[b];
+            for i in 0..len {
+                if s_barriers.contains(&(b, i)) {
+                    bitset_clear(&mut cur);
+                    continue;
+                }
+                if barriers.contains(&(b, i)) {
+                    bitset_clear(&mut cur);
+                }
+                if let Some(&x) = by_site.get(&(b, i)) {
+                    if bitset_any_overlap(&cur, &clashes_row[x]) {
+                        if barriers.insert((b, i)) {
+                            changed = true;
+                        }
+                        bitset_clear(&mut cur);
+                    }
+                    bitset_set(&mut cur, x);
+                }
+            }
+            // Before entering an inner per-lane diamond that touches LDS, drain any open
+            // spine LDS accesses so the diamond cannot race with prior spine ops.
+            if diamond_lds_entries.contains(&b) && !bitset_is_empty(&cur) {
+                if barriers.insert((b, len)) {
+                    changed = true;
+                }
+                bitset_clear(&mut cur);
+            }
+            // Before exiting the skip to `join`, flush any open LDS state (writes OR
+            // reads) to close outer-loop re-entry RAW/WAR and read -> outside-write WAR.
+            if exits_to_join[b] && !bitset_is_empty(&cur) {
+                if barriers.insert((b, len)) {
+                    changed = true;
+                }
+                bitset_clear(&mut cur);
+            }
+            if barriers.contains(&(b, len)) {
+                bitset_clear(&mut cur);
+            }
+            if cur != out_open[b] {
+                out_open[b].copy_from_slice(&cur);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Exact CFG forward-dataflow hazard-driven intra-wave LDS barrier placement on a
+/// multi-wave lockstep skip's spine (`exact()`, `WINMAC_M5_LOCKSTEP_LDS=1`).
+fn place_exact_lds_barriers_spine(
+    p: &ir::Program,
+    st: &Structured,
+    defs: &Map<Value, (usize, usize)>,
+    traced: &TracedSkip,
+    barriers: &mut Set<(usize, usize)>,
+) {
+    let n = p.blocks.len();
+    let mut accesses: Vec<LdsAccess> = Vec::new();
+    let mut by_site: Map<(usize, usize), usize> = Map::default();
+    let mut s_barriers: Set<(usize, usize)> = Set::default();
+    let mut block_lens = vec![0usize; n];
+    let mut exits_to_join = vec![false; n];
+    for (b, block) in p.blocks.iter().enumerate() {
+        if !traced.spine[b] {
+            continue;
+        }
+        block_lens[b] = block.insts.len();
+        exits_to_join[b] = block.exit.successors().contains(&traced.join);
+        for (i, inst) in block.insts.iter().enumerate() {
+            if inst.name() == "s_barrier" {
+                s_barriers.insert((b, i));
+                continue;
+            }
+            if let Some(acc) = classify_lds_access(p, st, defs, (b, i)) {
+                by_site.insert((b, i), accesses.len());
+                accesses.push(acc);
+            }
+        }
+    }
+    if accesses.is_empty() {
+        return;
+    }
+
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for b in 0..n {
+        if !traced.spine[b] {
+            continue;
+        }
+        for &s in &traced.spine_succs[b] {
+            if traced.spine[s] {
+                preds[s].push(b);
+            }
+        }
+    }
+    let order: Vec<usize> = crate::ir::reverse_postorder(&p.blocks)
+        .into_iter()
+        .filter(|&b| traced.spine[b])
+        .collect();
+
+    solve_lds_barriers_spine(
+        n,
+        traced.start,
+        &order,
+        &preds,
+        &block_lens,
+        &s_barriers,
+        &traced.diamond_lds_entries,
+        &exits_to_join,
+        accesses,
+        &by_site,
+        barriers,
+    );
+}
+
+#[cfg(test)]
+mod lds_opt_tests {
+    use super::*;
+
+    fn acc(kind: LdsKind, dwords: Option<Vec<(u32, Option<u32>)>>, fill: Option<u32>) -> LdsAccess {
+        LdsAccess { kind, dwords, fill }
+    }
+
+    #[test]
+    fn disjoint_const_writes_then_read_need_only_one_barrier() {
+        let accesses = vec![
+            acc(LdsKind::Write, Some(vec![(0, None)]), None),
+            acc(LdsKind::Write, Some(vec![(1, None)]), None),
+            acc(LdsKind::Write, Some(vec![(2, None)]), None),
+            acc(LdsKind::Write, Some(vec![(3, None)]), None),
+            acc(LdsKind::Read, Some(vec![(0, None)]), None),
+        ];
+        let mut by_site = Map::default();
+        for i in 0..5 {
+            by_site.insert((0, i), i);
+        }
+        let mut barriers = Set::default();
+        solve_lds_barriers(1, &[0], &[vec![]], &[5], &Set::default(), &accesses, &by_site, &mut barriers);
+        assert_eq!(barriers.len(), 1, "expected 1 barrier before read, got {barriers:?}");
+        assert!(barriers.contains(&(0, 4)));
+    }
+
+    #[test]
+    fn same_constant_fill_writes_need_zero_barriers() {
+        let accesses = vec![
+            acc(LdsKind::Write, None, Some(0)),
+            acc(LdsKind::Write, None, Some(0)),
+        ];
+        let mut by_site = Map::default();
+        by_site.insert((0, 0), 0);
+        by_site.insert((0, 1), 1);
+        let mut barriers = Set::default();
+        solve_lds_barriers(1, &[0], &[vec![]], &[2], &Set::default(), &accesses, &by_site, &mut barriers);
+        assert!(barriers.is_empty(), "idempotent const-0 fills need 0 barriers, got {barriers:?}");
+    }
+
+    #[test]
+    fn commutative_non_returning_atomics_coalesce_strict_atomics_do_not() {
+        let comm = vec![
+            acc(LdsKind::CommAtomic(0), None, None),
+            acc(LdsKind::CommAtomic(0), None, None),
+            acc(LdsKind::Read, None, None),
+        ];
+        let mut by_site = Map::default();
+        for i in 0..3 {
+            by_site.insert((0, i), i);
+        }
+        let mut b_comm = Set::default();
+        solve_lds_barriers(1, &[0], &[vec![]], &[3], &Set::default(), &comm, &by_site, &mut b_comm);
+        assert_eq!(b_comm.len(), 1);
+        assert!(b_comm.contains(&(0, 2)));
+
+        let strict = vec![
+            acc(LdsKind::StrictAtomic, None, None),
+            acc(LdsKind::StrictAtomic, None, None),
+        ];
+        let mut by_site2 = Map::default();
+        by_site2.insert((0, 0), 0);
+        by_site2.insert((0, 1), 1);
+        let mut b_strict = Set::default();
+        solve_lds_barriers(1, &[0], &[vec![]], &[2], &Set::default(), &strict, &by_site2, &mut b_strict);
+        assert!(b_strict.contains(&(0, 1)), "returning/strict atomic must clash: {b_strict:?}");
+    }
+
+    #[test]
+    fn loop_backedge_read_then_write_orders_both_war_and_raw() {
+        // b0 -> b1 -> (b1 | b2); b1 has [Read, Write].
+        let accesses = vec![
+            acc(LdsKind::Read, None, None),
+            acc(LdsKind::Write, None, None),
+        ];
+        let mut by_site = Map::default();
+        by_site.insert((1, 0), 0);
+        by_site.insert((1, 1), 1);
+        let preds = vec![vec![], vec![0, 1], vec![1]];
+        let mut barriers = Set::default();
+        solve_lds_barriers(3, &[0, 1, 2], &preds, &[0, 2, 0], &Set::default(), &accesses, &by_site, &mut barriers);
+        assert!(barriers.contains(&(1, 1)), "missing WAR barrier before write: {barriers:?}");
+        assert!(barriers.contains(&(1, 0)), "missing back-edge RAW barrier before read: {barriers:?}");
+    }
+
+    #[test]
+    fn existing_s_barrier_clears_open_lds_state() {
+        let accesses = vec![
+            acc(LdsKind::Write, None, None),
+            acc(LdsKind::Read, None, None),
+        ];
+        let mut by_site = Map::default();
+        by_site.insert((0, 0), 0);
+        by_site.insert((0, 2), 1);
+        let mut s_barriers = Set::default();
+        s_barriers.insert((0, 1));
+        let mut barriers = Set::default();
+        solve_lds_barriers(1, &[0], &[vec![]], &[3], &s_barriers, &accesses, &by_site, &mut barriers);
+        assert!(barriers.is_empty(), "s_barrier already orders write -> read, got {barriers:?}");
+    }
+
+    #[test]
+    fn spine_skip_reentry_unconditionally_guards_entry_and_flushes_exit() {
+        // Outer loop around a single-wave skip (`for (..) { if (tid < 64) { write0; write1; read0; } }`)
+        // with NO LDS outside the skip:
+        // - entry must fence before `write0` (wildcard seeded at `start`),
+        // - disjoint `write0`/`write1` need NO barrier between them,
+        // - `read0` needs 1 barrier before it (RAW),
+        // - exit to `join` must flush open `read0` (WAR against next outer-loop iteration / outside write).
+        let accesses = vec![
+            acc(LdsKind::Write, Some(vec![(0, None)]), None),
+            acc(LdsKind::Write, Some(vec![(1, None)]), None),
+            acc(LdsKind::Read, Some(vec![(0, None)]), None),
+        ];
+        let mut by_site = Map::default();
+        by_site.insert((0, 0), 0);
+        by_site.insert((0, 1), 1);
+        by_site.insert((0, 2), 2);
+        let mut barriers = Set::default();
+        solve_lds_barriers_spine(
+            1,
+            0,
+            &[0],
+            &[vec![]],
+            &[3],
+            &Set::default(),
+            &Set::default(),
+            &[true],
+            accesses,
+            &by_site,
+            &mut barriers,
+        );
+        assert!(barriers.contains(&(0, 0)), "missing entry barrier before first skip LDS op: {barriers:?}");
+        assert!(!barriers.contains(&(0, 1)), "disjoint writes must not emit redundant mid-barrier: {barriers:?}");
+        assert!(barriers.contains(&(0, 2)), "missing RAW barrier before read: {barriers:?}");
+        assert!(barriers.contains(&(0, 3)), "missing exit flush barrier for outer-loop re-entry / WAR: {barriers:?}");
+    }
+}
+
+#[cfg(test)]
+mod lockstep_ro_guard_tests {
+    use super::{LOCKSTEP_RO_MAX_INSTS, effective_ro_mode};
+
+    #[test]
+    fn mode_3_skips_giant_shaders_while_mode_4_runs_unguarded() {
+        assert_eq!(effective_ro_mode(0, 100), 0);
+        assert_eq!(effective_ro_mode(1, 20_000), 1);
+        assert_eq!(effective_ro_mode(2, 20_000), 2);
+        assert_eq!(effective_ro_mode(3, 6_095), 3);
+        assert_eq!(effective_ro_mode(3, LOCKSTEP_RO_MAX_INSTS), 3);
+        assert_eq!(effective_ro_mode(3, LOCKSTEP_RO_MAX_INSTS + 1), 0);
+        assert_eq!(effective_ro_mode(3, 14_473), 0);
+        assert_eq!(effective_ro_mode(4, 14_473), 4);
     }
 }

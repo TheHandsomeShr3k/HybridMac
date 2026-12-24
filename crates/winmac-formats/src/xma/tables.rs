@@ -915,6 +915,7 @@ mod tests {
             data: &bytes,
             pos: 0,
             end: 32,
+            fast: false,
         };
         (vlc.read(&mut bits), bits.consumed())
     }

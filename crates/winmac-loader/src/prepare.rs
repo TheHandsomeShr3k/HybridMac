@@ -116,12 +116,55 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
     })
 }
 
+/// Gives the copy the preferred base `base`: every address its base
+/// relocations name gets the difference, as the OS would add it, and
+/// `DYNAMIC_BASE` and `HIGH_ENTROPY_VA` go, with which Wine maps an image
+/// where it likes. The relocations stay, so with the range taken the OS maps
+/// the copy elsewhere, as it would have. `prepared.info` keeps the base of the
+/// original, whose addresses it was read from. Returns how many addresses
+/// changed; on an error the copy is as it was.
+///
+/// Where an image lies is what its instructions cost under Rosetta: the
+/// translation of a RIP-relative operand, of a call and of a jump out of a
+/// page carries the full address in one ARM instruction for every 16 bits
+/// of it that are not 0, so three from 4 GiB up and two below.
+pub fn rebase(prepared: &mut PreparedImage, base: u64) -> Result<usize, PrepareError> {
+    const OPT_IMAGE_BASE: usize = 24;
+    let (info, bytes) = (&prepared.info, &mut prepared.bytes);
+    let opt = layout::optional_header_offset(bytes).ok_or(PrepareError::Patch("no optional header"))?;
+    let from = layout::read_u64(bytes, opt + OPT_IMAGE_BASE).ok_or(PrepareError::Patch("no image base"))?;
+    if !info.has_relocations {
+        return Err(PrepareError::Patch("the image has no relocations"));
+    }
+    if !base.is_multiple_of(0x1_0000) || base.checked_add(u64::from(info.size_of_image)).is_none() {
+        return Err(PrepareError::Patch("not a base an image can have"));
+    }
+    // All of them first: nothing is written unless each lies in the file and holds an address of the image.
+    let mut fields = Vec::new();
+    for (_, rva) in dir64_relocations(bytes, info) {
+        let at = info.rva_to_file_offset(rva).ok_or(PrepareError::Patch("a relocation outside the file"))? as usize;
+        let value = layout::read_u64(bytes, at).ok_or(PrepareError::Patch("a relocation outside the file"))?;
+        if value.checked_sub(from).is_none_or(|rva| rva > u64::from(info.size_of_image)) {
+            return Err(PrepareError::Patch("a relocation of something that is no address of the image"));
+        }
+        fields.push((at, value - from + base));
+    }
+    for &(at, value) in &fields {
+        write_u64(bytes, at, value)?;
+    }
+    write_u64(bytes, opt + OPT_IMAGE_BASE, base)?;
+    let flags = opt + layout::OPT_DLL_CHARACTERISTICS;
+    let old = bytes.get(flags..flags + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or(PrepareError::Patch("no characteristics"))?;
+    write_u16(bytes, flags, old & !(dll_flags::DYNAMIC_BASE | dll_flags::HIGH_ENTROPY_VA))?;
+    Ok(fields.len())
+}
+
 /// Size of an IMAGE_IMPORT_DESCRIPTOR in the PE file.
 const IMPORT_DESCRIPTOR_SIZE: u32 = 20;
 
 /// Every `IMAGE_REL_BASED_DIR64` base relocation: (file offset of its entry,
 /// RVA it patches). Empty if the image has no readable relocation table.
-fn dir64_relocations(bytes: &[u8], info: &ImageInfo) -> Vec<(usize, u32)> {
+pub(crate) fn dir64_relocations(bytes: &[u8], info: &ImageInfo) -> Vec<(usize, u32)> {
     const DIR64: u16 = 10;
     let mut out = Vec::new();
     let Some(d) = layout::data_directory_offset(bytes, dir::BASERELOC) else {

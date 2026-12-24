@@ -17,12 +17,17 @@ mod run;
 mod shader;
 #[cfg(windows)]
 mod pager;
+// The profile counters of the instrumented build, written while the title runs.
+#[cfg(winmac_pgo)]
+mod pgo;
 #[cfg(windows)]
 mod subrender;
 // Where each patch of the title's code takes its table from: the profile, else built in.
 mod tables;
 #[cfg(windows)]
 mod translate;
+// Two races of the title's own, fixed where the title profile knows the places.
+mod title_fixes;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -173,7 +178,13 @@ static ALLOC: winmac_gpu::CountingAlloc = winmac_gpu::CountingAlloc;
 static ALLOC: winmac_gpu::heapprof::HeapProfile = winmac_gpu::heapprof::HeapProfile;
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    winmac_gpu::copy::choose();
+    #[cfg(all(windows, feature = "mimalloc"))]
+    winmac_gpu::heap_arenas::start();
     winmac_core::logging::init("info");
+    #[cfg(winmac_pgo)]
+    pgo::start();
     winmac_gpu::heapprof::init();
     // The audio recorder `run` starts for `WINMAC_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
@@ -186,11 +197,12 @@ fn main() -> Result<()> {
     // programs from the profile named, else the built-in ones, so that a
     // cache warmed by `translate` keys as a run's.
     if !matches!(cli.command, Command::Run { .. }) {
-        let defaults = match winmac_core::Config::load() {
+        let (defaults, programs) = match winmac_core::Config::load() {
             Ok(cfg) => crate::tables::shaders_for_tools(&cfg),
-            Err(_) => winmac_gpu::title_defaults::built_in(),
+            Err(_) => (winmac_gpu::title_defaults::built_in(), Default::default()),
         };
         winmac_gpu::title_defaults::give(defaults);
+        winmac_gpu::title_programs::give(programs);
     }
     match cli.command {
         Command::Inspect {
