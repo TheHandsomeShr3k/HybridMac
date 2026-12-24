@@ -38,10 +38,11 @@ TON = re.compile(rb'audio watch: [\d.]+ s; mixer [\d.]+ blocks/s, (\d+) missing,
 
 class Auftraege:
     """Rechnet aus den GPUCLOCK-Zeilen je Bild: Abstand zum vorigen, wie lange die Grafikkarte dabei gerechnet und wie lange sie
-    auf neue Arbeit gewartet hat. Die Zeilen kommen fast in der Reihenfolge ihres Endes, darum rechnet es drei Bilder verzoegert."""
+    auf neue Arbeit gewartet hat. Die Zeilen kommen fast in der Reihenfolge ihres Endes, darum rechnet es drei Bilder verzoegert.
+    Ein Bild ist nur ein echtes (p). Erzeugte (g, Frame generation) zaehlt es daneben, ihre Rechenzeit gehoert zum naechsten echten."""
 
     def __init__(self):
-        self.offen, self.enden, self.bilder = [], collections.deque(), []
+        self.offen, self.enden, self.bilder, self.erzeugt = [], collections.deque(), [], []
         self.erste, self.letzte = {}, collections.deque(maxlen=5000)
         self.vorher, self.luecken = None, []        # Luecken: [letztes Bild davor, erstes danach]
         self.fehler = 0         # Auftraege, die die Grafikkarte mit einem Fehler beendet hat
@@ -59,6 +60,8 @@ class Auftraege:
         self.offen.append((an, aus))
         e = self.erste.setdefault(bild, [gab, an, 0])
         e[0], e[1], e[2] = min(e[0], gab), min(e[1], an), e[2]+1
+        if art == b'g':
+            self.erzeugt.append(aus)
         if art == b'p':
             self.enden.append((bild, aus))
             if len(self.enden) > 3:
@@ -73,11 +76,13 @@ class Auftraege:
                 if b > a:
                     voll, bis = voll+b-a, b
             weite = ende-self.vorher
-            self.bilder.append((bild, ende, weite/1e6, voll/1e6, (weite-voll)/1e6, max(an-gab, 0)/1e6, menge))
+            dazu = sum(self.vorher < x <= ende for x in self.erzeugt)
+            self.bilder.append((bild, ende, weite/1e6, voll/1e6, (weite-voll)/1e6, max(an-gab, 0)/1e6, menge, dazu))
         elif not self.vorher and self.luecken:
             self.luecken[-1][1] = ende
         self.vorher = ende
         self.offen = [x for x in self.offen if x[1] > ende]
+        self.erzeugt = [x for x in self.erzeugt if x > ende]
         if len(self.erste) > 64:
             for alt in sorted(self.erste)[:-32]:
                 del self.erste[alt]
@@ -91,7 +96,7 @@ class Auftraege:
         """Hier fehlt ein Stueck des Protokolls. Das naechste Bild hat keinen Vorgaenger."""
         self.schluss()
         self.luecken.append([self.vorher or 0, float('inf')])
-        self.offen, self.erste, self.vorher = [], {}, None
+        self.offen, self.erste, self.erzeugt, self.vorher = [], {}, [], None
 
 
 def ursache(ms, gpu, hoch, neu, uebersetzt):
@@ -210,13 +215,14 @@ def sekunden(run, bilder, anfang, luecken=()):
                     round(100*sum(b[3] for b in hier)/weite, 1) if weite and da else '', zahl(z, 'fp_B', 2**30), zahl(z, 'swap_B', 2**30),
                     zahl(z, 'compressor_B', 2**30), z['pressure'], z['thermal'], zahl(z, 'game_cores'), zahl(z, 'background_cores'),
                     zahl(z, 'busy_pct', 1, 1), *(k.get(n, '') for n in ('game_cpu_mhz', 'game_fast_core_pct', 'game_cpu_W', 'gpu_mhz',
-                                                                    'gpu_active_pct', 'gpu_W'))])
+                                                                    'gpu_active_pct', 'gpu_W')),
+                    round(sum(b[7] for b in hier)/dauer, 1) if da else ''])
     return aus
 
 
 SEKUNDEN = ('t_s fps worst_ms gpu_busy_pct memory_GB swap_GB compressed_GB pressure thermal game_cores other_cores cpu_busy_pct '
-            'game_cpu_mhz game_fast_core_pct game_cpu_W gpu_mhz gpu_active_pct gpu_W').split()
-BILDER = 'frame t_s interval_ms gpu_busy_ms gpu_idle_ms queue_ms buffers cause'.split()
+            'game_cpu_mhz game_fast_core_pct game_cpu_W gpu_mhz gpu_active_pct gpu_W generated_fps').split()
+BILDER = 'frame t_s interval_ms gpu_busy_ms gpu_idle_ms queue_ms buffers cause generated'.split()
 
 
 def kennzahlen(bilder, fuenfer=()):
@@ -240,7 +246,8 @@ def werte(b):
     fps, last = 1000*len(b)/summe, 100*voll/summe
     # Das Spiel verlangt selbst hoechstens 30 Bilder je Sekunde. Wer sie alle macht, den bremst nichts anderes, auch wenn die Karte fast voll ist
     grenze = GRENZE_SPIEL if stelle(.5) < 34 and (29.5 if last >= 88 else 28) < fps < 31 else 'graphics chip' if last >= 88 else 'processor'
-    return dict(frames=len(b), seconds=round(summe/1000), average_fps=round(fps, 2), slowest_1pct_fps=round(1000*len(langsam)/sum(langsam), 2),
+    dazu = sum(x[7] for x in b)
+    return dict(dict(generated_frames=dazu, generated_fps=round(1000*dazu/summe, 2)) if dazu else {}, frames=len(b), seconds=round(summe/1000), average_fps=round(fps, 2), slowest_1pct_fps=round(1000*len(langsam)/sum(langsam), 2),
                 median_ms=round(stelle(.5), 1), p95_ms=round(stelle(.95), 1), p99_ms=round(stelle(.99), 1), worst_ms=round(ms[-1], 1),
                 gpu_busy_pct=round(last, 1), limited_by=grenze)
 
@@ -328,6 +335,8 @@ def als_text(s):
               '  %.1f FPS on average, the slowest 1 %% at %.1f FPS' % (p['average_fps'], p['slowest_1pct_fps']),
               '  half of all frames within %s ms, 95 %% within %s ms, 99 %% within %s ms, longest %s ms' % (p['median_ms'], p['p95_ms'], p['p99_ms'], p['worst_ms']),
               '  graphics chip busy %s %%, limited by: %s' % (p['gpu_busy_pct'], p['limited_by'])]
+        if p.get('generated_fps'):
+            z.append('  These are real frames. Frame generation showed %.1f more per second in between.' % p['generated_fps'])
     else:
         z.append('Speed: the game did not run long enough after loading.')
     if s.get('left_out_MB'):
@@ -381,8 +390,8 @@ def packen(run, orte, notiz=''):
             teile = {'summary.txt': als_text(s), 'summary.json': json.dumps(s, ensure_ascii=False, indent=1)+'\n',
                      'seconds.csv': tabelle(SEKUNDEN, sekunden(run, d['bilder'], anfang, d['luecken']))}
             if mehr_als_low:
-                teile['frames.csv'] = tabelle(BILDER, ([b, round((t-anfang)/1e9, 3)]+[round(x, 2) for x in werte]+[menge, d['hitch'].get(b, ('', '', ''))[2]]
-                                                       for b, t, *werte, menge in d['bilder']))
+                teile['frames.csv'] = tabelle(BILDER, ([b, round((t-anfang)/1e9, 3)]+[round(x, 2) for x in werte]+[menge, d['hitch'].get(b, ('', '', ''))[2], dazu]
+                                                       for b, t, *werte, menge, dazu in d['bilder']))
             if wahl['log'] == 'on' and wahl['log_level'] == 'high':
                 teile['threads.csv'] = faeden(run)
                 teile['buffers.csv'] = tabelle('kind frame submit_s start_s end_s ok'.split(),

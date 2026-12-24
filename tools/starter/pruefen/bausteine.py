@@ -100,7 +100,7 @@ def programm_bauen(ziel, laedt=('d3d12_xs.dll', 'kernel32.dll'), dll=False, masc
     ziel.write_bytes((b'MZ'.ljust(0x3c, b'\0')+struct.pack('<I', 0x40)+kopf+wahl.ljust(240, b'\0')+abschnitt).ljust(0x400, b'\0')+inhalt)
 
 
-def bruecke_bauen(ziel, prozessor='x86_64', namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT')):
+def bruecke_bauen(ziel, prozessor='x86_64', namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame')):
     """Eine winzige echte Bibliothek, die nur die Namen der Schutzschalter und von FSR 4 enthaelt, fuer einen oder mehrere Prozessoren."""
     quelle = ziel.with_suffix('.c')
     quelle.write_text('const char *namen[] = {%s, "GPUCLOCK %%c"};\n' % ', '.join('"%s"' % n for n in namen))

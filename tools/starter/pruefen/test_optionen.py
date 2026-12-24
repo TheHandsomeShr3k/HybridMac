@@ -62,10 +62,15 @@ def werte(x):
 
 
 def kombinationen(fassungen=('hybrid', 'classic')):
-    """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte."""
+    """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
+    Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht."""
     haupt = [x for x in o.OPTIONEN if x.id not in REGLER]
+    egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
     for i, kombi in enumerate(itertools.product(*(fassungen if x.id == 'version' else werte(x) for x in haupt))):
         wahl = dict(o.STANDARD, **{x.id: w for x, w in zip(haupt, kombi)})
+        an = wahl['frame_generation'] == 'on'
+        if an and any(wahl[n] != o.STANDARD[n] for n in egal) or not an and wahl['frame_generation_cleanup'] == 'off':
+            continue
         for n, (name, stufen) in enumerate(REGLER.items()):
             wahl[name] = stufen[(i >> n) % len(stufen)]
         yield wahl
@@ -84,18 +89,24 @@ class Alle(unittest.TestCase):
                 e, a = u.bauen(wahl, lage)          # prueft Schutz, Zwischenbilder und die kleinste innere Groesse selbst
                 self.pruefen(wahl, e, a, lage)
                 self.assertTrue(privat is not False or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
+                self.assertTrue(privat is not False or wahl['frame_generation'] == 'off' or wahl['console'] == 's', wahl)
         print('allowed combinations: %s' % gesamt)
         # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 2 Fassungen, 3 Controller, 3 Bildschirme,
         # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides.
-        # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle
-        rest = 2*3*3*2*3*2*3
-        self.assertEqual(gesamt, {'M5 Pro 24': 4*rest*2*2, 'M4 Max 48': 4*rest*2, 'M1 16': rest, 'M5 Pro 24 alone': 3*rest*2, 'M5 Pro 24 with notes from Setup': 4*rest*2*2})
+        # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle.
+        # Dazu die mit Zwischenbildern, je Fassung mit und ohne Bewegungspflege; nicht, wo das Spiel selbst hochrechnet (1440p nach seiner Wahl, Series X
+        # ohne den Ordner)
+        rest, mit = 2*3*3*2*3*2*3, 2*2
+        self.assertEqual(gesamt, {'M5 Pro 24': (4*rest+3*mit)*2*2, 'M4 Max 48': (4*rest+3*mit)*2, 'M1 16': rest+mit, 'M5 Pro 24 alone': (3*rest+mit)*2,
+                                  'M5 Pro 24 with notes from Setup': (4*rest+3*mit)*2*2})
 
     def pruefen(self, wahl, e, a, lage):
         b, h = a['innen']
         self.assertTrue(b >= 1280 and h >= 720, (wahl, a))
         self.assertEqual((e['WINMAC_M4_RESID_WARTEN'], e['WINMAC_M4_FLUG'], e['WINMAC_M4_NOTBREMSE']), ('5', '1', '6'))
-        self.assertEqual((e['WINMAC_METALFX_FG'], e['WINMAC_SHADER_HINWEIS']), ('0', '1'))
+        self.assertEqual(e['WINMAC_SHADER_HINWEIS'], '1')
+        self.assertEqual((e['WINMAC_METALFX_FG'], e['WINMAC_METALFX_FG_CLEAN']), tuple(str(int(wahl[n] == 'on')) for n in ('frame_generation', 'frame_generation_cleanup')))
+        self.assertEqual((e['WINMAC_METALFX_FG_EXPLICIT'], e['WINMAC_METALFX_FG_CLEAN_EXPLICIT']), ('1', '1'))      # die Wahl hier vor settings.ini
         self.assertEqual((e['LANG'], [n for n in e if n.startswith('LC_')]), ('C', []))      # die Sprache des Macs, Zahlen mit Punkt
         for nie in ('WINMAC_M4_PASS_PROFILE', 'WINMAC_METAL_GPU_TIMES'):
             self.assertEqual(e.get(nie, '0'), '0')
@@ -145,10 +156,12 @@ class Alle(unittest.TestCase):
         gut = u.bauen(o.STANDARD, mac())[0]
         for falsch in (dict(WINMAC_UPSCALER_MODE='balanced', WINMAC_OUTPUT='1920x1080', WINMAC_SERIES_X_TEMPORAL='0'),
                        dict(WINMAC_UPSCALER_MODE='58%', WINMAC_SERIES_X_TEMPORAL='0'), dict(WINMAC_M4_NOTBREMSE='0'),
-                       dict(WINMAC_M4_FLUG='0'), dict(WINMAC_M4_RESID_WARTEN='0'), dict(WINMAC_METALFX_FG='1'),
+                       dict(WINMAC_M4_FLUG='0'), dict(WINMAC_M4_RESID_WARTEN='0'), dict(WINMAC_METALFX_FG='1'), dict(WINMAC_METALFX_FG_EXPLICIT='0'),
                        dict(WINMAC_KEYS='menu:Enter'), dict(DYLD_INSERT_LIBRARIES='x')):
             with self.assertRaises(ValueError, msg=falsch):
                 u.pruefen({**gut, **falsch}, 'series-x')
+        with self.assertRaises(ValueError):         # und umgekehrt: gewaehlt, aber nicht an
+            u.pruefen(gut, 'series-x', True)
 
 
 def texte(datei):
@@ -184,6 +197,37 @@ class Regeln(unittest.TestCase):
             self.assertTrue(werte_[paar]['blocked'] and not werte_[paar]['rule'])
         z = fenster.aufbauen(m5, dict(o.STANDARD, console='s', output='1440p'))
         self.assertTrue(z['notes'][0].startswith('Output: 1080p. Series S stops at 1080p'))
+
+    def test_zwischenbilder(self):
+        """Von sich aus aus, in jedem Profil. An gehen sie nur, wo MetalFX sie anbietet und einer unserer Skalierer Tiefe und Bewegung bekommt. Sonst ist der
+        Schalter grau, mit dem Grund. Der zweite ist nur zu bedienen, wenn der erste an ist."""
+        self.assertEqual((o.STANDARD['frame_generation'], o.STANDARD['frame_generation_cleanup']), ('off', 'on'))
+        self.assertEqual({p['settings']['frame_generation'] for p in profile.PROFILE.values()}, {'off'})
+        an, voll, allein = dict(o.STANDARD, frame_generation='on'), mac(), mac(privat=False)
+        grund = lambda wahl, lage: o.sperre('frame_generation', 'on', wahl, lage)
+        self.assertEqual([grund(dict(o.STANDARD, fsr4=x), voll) for x in ('on', 'off')], ['', ''])
+        self.assertIn('needs the title notes', grund(o.STANDARD, allein))
+        self.assertIn('gets no motion', grund(o.STANDARD, allein))
+        self.assertEqual(grund(dict(o.STANDARD, console='s', fsr4='off'), allein), '')
+        gross = dict(o.STANDARD, output='1440p')
+        self.assertEqual(grund(dict(gross, inner='1472x828'), voll), '')
+        self.assertTrue(grund(dict(gross, inner='game'), voll).startswith('At 1440p only when rendered at 1472 × 828.'))
+        self.assertIn('needs the title notes', grund(dict(gross, inner='game'), allein))        # der Weg, der hier wirklich hilft
+        alt = mac(pruefung={'frame_generation': dict(geht='nein', grund='Needs macOS 26.')})
+        self.assertEqual((grund(o.STANDARD, alt), o.angepasst(an, alt)[0]['frame_generation']), ('Needs macOS 26.', 'off'))
+        self.assertIn(('Frame generation', 'Needs macOS 26.'), alt.fehlliste())
+        for wahl, lage in ((an, voll), (o.STANDARD, voll), (an, alt), (dict(gross, inner='game', frame_generation='on'), voll)):
+            z = {x['id']: x for x in fenster.aufbauen(lage, wahl)['options']}
+            fg, pflege = z['frame_generation'], z['frame_generation_cleanup']
+            self.assertEqual((fg['card'], pflege['card'], fg['applies']), ('picture', 'picture', True))
+            self.assertEqual((fg['value'], pflege['applies']), ('on', True) if wahl is an and lage is voll else ('off', False))
+            self.assertEqual(next(w for w in fg['values'] if w['id'] == 'on')['blocked'], grund(wahl, lage))
+        for x in ('frame_generation', 'frame_generation_cleanup'):
+            self.assertNotRegex(o.NACH_ID[x].text, r'(?i)double|twice|faster fps|more fps|boost')
+        self.assertIn('the game gets no faster', o.NACH_ID['frame_generation'].text)
+        # Gefahren ist es bisher nur im Hybrid mit Series X.
+        self.assertEqual([o.stand('frame_generation', 'on', dict(an, **x))[0] for x in ({}, dict(console='s'), dict(version='classic'))],
+                         [o.TESTED, o.UNTESTED, o.UNTESTED])
 
     def test_eigene_programme_fehlen(self):
         """Passen die eigenen Metal-Programme nicht zur Fassung, steht das im Fenster, mit dem Ausweg. Sind sie nur noch nicht eingebaut, steht das da."""
@@ -241,7 +285,8 @@ class Regeln(unittest.TestCase):
         for x in o.OPTIONEN:
             for w in werte(x):
                 wahl = o.angepasst(dict(o.STANDARD, **{x.id: w}))[0]
-                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('version', 'classic'), ('hud', 'off'), ('log', 'on'), ('log_level', 'high')):
+                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('version', 'classic'), ('frame_generation', 'on'), ('hud', 'off'), ('log', 'on'),
+                                                                                   ('log_level', 'high')):
                     stand, satz = o.stand(x.id, w, wahl)
                     self.assertNotEqual(stand, o.TESTED, (x.id, w))
                     self.assertTrue(satz.endswith('.'), (x.id, w))

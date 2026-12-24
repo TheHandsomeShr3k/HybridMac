@@ -74,6 +74,10 @@
    "sum": "819d30b82bea",
    "why": "a colour copy of the layer around the FSR 4 runtime (winmac_color), from the public WinMac v0.1.4 and later"
   },
+  "tools/metal/bridge/fg-guard.h": {
+   "sum": "d2c590a598b2",
+   "why": "the guard of a made picture for frame generation, from the public WinMac, 667c877"
+  },
   "tools/metal/bridge/wire-overlay.h": {
    "sum": "68c10470a7db",
    "why": "drawing of thin wires, from the public WinMac v0.1.15"

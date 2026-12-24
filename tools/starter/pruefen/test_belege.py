@@ -4,6 +4,7 @@
 Schalter, den der Starter setzt, im Quelltext vor?   /usr/bin/python3 -I -B test_belege.py"""
 import json
 import re
+import subprocess as sp
 import sys
 import unittest
 from pathlib import Path
@@ -59,13 +60,19 @@ class Belege(unittest.TestCase):
         text = lesen('tools/macos', endung='metal-bridge.sh')
         self.assertEqual([n for n in (*SCHUTZ, 'WINMAC_SHADER_HINWEIS') if n not in text], [])
 
-    def test_das_menue_im_spiel_bietet_keine_zwischenbilder_an(self):
-        """Dasselbe prueft options.rs selbst, aber sein Test laeuft nur unter Wine (tools/macos/test-wine.sh). Hier faellt es jedes Mal auf, auch wenn
-        jemand das Menue des Originals wieder hereinholt."""
+    def test_zwischenbilder_nur_auf_wunsch(self):
+        """Das Menue im Spiel (F10) bietet beide Schalter an, aber von sich aus sind Zwischenbilder ueberall aus: im Startskript, in der Bruecke und im Starter.
+        Die Tests in options.rs und settings.rs laufen nur unter Wine (tools/macos/test-wine.sh), dieser jedes Mal."""
         text = (REPO/'crates/winmac-hle/src/settings/options.rs').read_text(encoding='utf-8')
         menue = text[text.index('pub const SETTINGS'):text.index('#[cfg(test)]')]
-        self.assertIn('key: "frame_counter"', menue)
-        self.assertNotRegex(menue, r'(?i)frame[ _]gen|interpolation|\bfg\b')
+        for schluessel in ('frame_counter', 'frame_generation', 'frame_generation_cleanup'):
+            self.assertIn('key: "%s"' % schluessel, menue)
+        self.assertIn('not faster', menue)
+        self.assertNotRegex(menue, r'(?i)double|twice the')
+        start = (REPO/'tools/macos/play-main-mac.sh').read_text(encoding='utf-8')
+        self.assertRegex(start, r'(?m)^ +d WINMAC_METALFX_FG 0$')
+        r = sp.run(['/bin/sh', REPO/'tools/macos/tests/frame-generation-defaults.sh'], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'frame generation defaults: ok'), r.stderr)
 
 
 class Texte(unittest.TestCase):
@@ -94,6 +101,18 @@ class Texte(unittest.TestCase):
         self.assertIn('click **Make native** once', guide[guide.index('## Updates'):])
         self.assertIn('needed once per Mac, and after an update once more', guide)
         self.assertIn('After an update click it once more', ' '.join((REPO/'README.md').read_text(encoding='utf-8').split()))
+
+    def test_zwischenbilder_nicht_versprochen(self):
+        """Solange der Starter sie ungeprueft nennt, sagen es README und GUIDE auch, und kein Text verspricht ein ruhigeres Bild"""
+        guide, readme = ((REPO/n).read_text(encoding='utf-8') for n in ('GUIDE.md', 'README.md'))
+        zeile = next(z for z in guide.splitlines() if z.startswith('| **Frame generation** |'))
+        absatz = next(x for x in readme.split('\n\n') if x.startswith('Frame generation '))
+        ungeprueft = o.stand('frame_generation', 'on', dict(o.STANDARD, frame_generation='on'))[0] == o.UNTESTED
+        for text in (zeile, absatz):
+            self.assertIn('no faster', text)
+            self.assertEqual('has not been tested in the game yet' in ' '.join(text.split()), ungeprueft, text)
+        for text in (zeile, absatz, o.NACH_ID['frame_generation'].text):
+            self.assertNotIn('it looks smoother', text.lower())
 
 
 if __name__ == '__main__':

@@ -277,12 +277,16 @@ def abschluss(run, wahl, end):
         elif r:
             wache.sagen('%d minutes played, %.1f frames per second on average. 99 of 100 frames were there within %s ms.' % (
                 round(r['sekunden']/60), r['fps'], r['p99_ms']), 'note')
+            if r.get('erzeugt'):
+                wache.sagen('Frame generation showed %.1f more per second in between. They are not in this number.' % r['erzeugt_fps'], 'note')
         ja, p = end.get('belege') or {}, end.get('protokoll') or {}
         fehlt = [o.NACH_ID[n].titel for n, ok in ja.items() if not ok]
         if fehlt:
             wache.sagen("The game's log does not show these settings the way you chose them: %s." % ', '.join(fehlt), 'note')
         elif ja:
             wache.sagen("The game's log confirms the settings (%s)." % ', '.join(o.NACH_ID[n].titel for n in ja), 'note')
+        if p.get('keine_zwischenbilder'):
+            wache.sagen('Frame generation made no frame. The log says: '+p['keine_zwischenbilder'], 'note')
         if p.get('zu_klein'):
             wache.sagen('Careful, the game rendered below 1280 × 720 (%d × %d).' % tuple(p['innen']), 'note')
         if p.get('metalfx_ohne_signatur'):

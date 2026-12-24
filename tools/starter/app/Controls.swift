@@ -44,7 +44,8 @@ struct OptionRow: View {
     @Environment(Starter.self) private var starter
     let option: Status.Option
 
-    private var blocked: [Status.Value] { option.values.filter { !$0.blocked.isEmpty && !$0.rule } }
+    /// Of a choice between sizes only what this Mac lacks: the rest follows from the other settings. A grey switch always says why.
+    private var blocked: [Status.Value] { option.values.filter { !$0.blocked.isEmpty && (!$0.rule || option.isSwitch) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

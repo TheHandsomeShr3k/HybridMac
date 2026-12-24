@@ -25,7 +25,7 @@ RAM_X = 24     # GB, kleiner ist die Series X nie gelaufen
 FAMILIE = {1: 1007, 2: 1008, 3: 1009, 4: 1009, 5: 1010}     # nur Ersatz, wenn die Geraetepruefung fehlt
 # Option und Wert -> Kennung in der Geraetepruefung
 KENNUNG = {('version', 'hybrid'): 'hybrid', ('version', 'classic'): 'klassisch', ('fsr4', 'on'): 'fsr4',
-           ('fsr4', 'off'): 'metalfx', ('raytracing', 'on'): 'hw_raytracing', ('console', 'x'): 'series_x',
+           ('fsr4', 'off'): 'metalfx', ('frame_generation', 'on'): 'frame_generation', ('raytracing', 'on'): 'hw_raytracing', ('console', 'x'): 'series_x',
            ('console', 's'): 'series_s', ('controller', 'dualsense'): 'dualsense',
            ('display', 'gamemode'): 'vollbild_spielmodus', ('prewarmed', 'on'): 'vorwaermen'}
 
@@ -126,6 +126,8 @@ class Lage:
             return ''
         if (name, wert) == ('fsr4', 'on'):
             return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, HOLEN)
+        if (name, wert) == ('frame_generation', 'on'):
+            return 'With Series X this needs the %s. %s%s' % (NOTIZEN, o.EIGENER_SKALIERER, HOLEN)
         if (name, wert) == ('inner', '1472x828'):
             return 'Needs the %s.%s' % (NOTIZEN, HOLEN)
         if (name, wert) == ('output', '1440p') and wahl['inner'] == '1472x828':
@@ -140,11 +142,13 @@ class Lage:
         """Was auf diesem Mac noch nicht da ist."""
         teile = self.orte
         if (name, wert) == ('version', 'hybrid') and self.hybrid_dazu:
-            return 'Not built on this Mac yet. "Add the Hybrid" builds it, or ./Start.command setup in Terminal.'
+            return 'Not built on this Mac yet. "Add the Hybrid" builds it.'
         if name == 'version':
             return self.einmal('version '+wert, teile.fassung(wert).fehlt)
         if (name, wert) == ('fsr4', 'on'):
             return self._fsr4(wahl['version'])[0]
+        if (name, wert) == ('frame_generation', 'on'):
+            return self.einmal('zwischenbilder '+wahl['version'], teile.fassung(wahl['version']).ohne_zwischenbilder)
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
         if (name, wert) == ('controller', 'xbox'):

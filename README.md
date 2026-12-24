@@ -42,6 +42,9 @@ On top of that: less work per frame for processor and graphics chip, a guard tha
 whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; every other change
 has a switch.
 
+Frame generation is there too, and off until you choose it: MetalFX then makes one picture between every two real ones. The game gets no faster by it.
+In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. Fast pans showed streaks.
+
 ## How it goes
 
 1. **Setup** checks this Mac, shows one list of what it would download (what, from where, how big) and asks once. It builds everything else here.

@@ -44,8 +44,20 @@ Each change takes effect at once and is written at once to `settings.ini`. `defa
 | Option | Values | Notes |
 |---|---|---|
 | Upscaler (MetalFX) | temporal, spatial, bilinear | What stands in for the title's FidelityFX upscaler; temporal is the sharpest |
+| Frame generation | off, on | MetalFX frame interpolation, macOS 26 or newer. Off unless you turn it on. Shows one made picture between every two real ones; fast pans show streaks at the edges |
+| FG motion clean-up | off, on | Mended motion vectors for frame generation: less flicker behind fast-moving things |
 | Window scaling | nearest, linear, metalfx | How the picture is scaled to the window |
-| Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, shader progress |
+| Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, shader progress. With frame generation the fps stay the real ones, and the pictures made in addition stand next to them, marked `FG` |
+
+What frame generation costs: it makes motion look smoother, not the game faster. The author of the original measured
+about 2.4 ms of GPU time for each real frame on a 24 GB M5 Pro standing in the city at 1920×1080 (WinMac v0.1.15); with
+the GPU already busy the whole time the real frame rate went from 29.8 to about 28. With this fork, on such a Mac too,
+the same road driven twice in one session (Series X, FSR 4, 25 December 2026) gave 27.3 real frames per second without
+it and 25.1 with it, 49 pictures per second on the screen; a picture took 2.9 ms of GPU time to put out instead of 0.6.
+Steady driving looked clean, very fast pans tore thin things and signs apart. A real picture is also shown up to half a
+frame later, which you can feel as input delay. It works with FSR 4 and with MetalFX temporal, and only while the title
+hands the upscaler depth and motion: not in menus, and not where the title uses its own upscaler. When it is on and
+makes no picture, the log says why once, in a line starting `winmac_metal: frame generation makes no frame:`.
 
 ### Controls page
 
@@ -188,8 +200,12 @@ If memory is tight or textures turn to coloured noise:
 | Variable | Default | Effect |
 |---|---|---|
 | `WINMAC_FIDELITYFX_METALFX` | `temporal` | `spatial`, `bilinear`, or `0` for the title's own upscaler |
-| `WINMAC_METALFX_FG` | `0` | MetalFX frame generation, off in this fork: it shows only frames the title drew. The switch is left for tests |
-| `WINMAC_METALFX_FG_CLEAN` | `0` | Motion-vector clean-up for frame generation |
+| `WINMAC_METALFX_FG` | `0` | `1`: MetalFX frame generation. Off in this fork unless you ask for it |
+| `WINMAC_METALFX_FG_CLEAN` | `1` | Motion-vector clean-up for frame generation; without that it does nothing |
+| `WINMAC_METALFX_FG_PRESERVE` | `1` | The clean-up mends only the motion vectors the title left out and keeps the valid ones as they are. `0`: it spreads the nearest surface's over its edges too, which drags the road along behind a car |
+| `WINMAC_METALFX_FG_GUARD` | `1` | Where the two real pictures agree and the made one differs from both, their middle is shown. Keeps still things (signs, wires, the map) still; faint fine detail that moves can look softer in the made pictures for it. `0` shows them as MetalFX left them |
+| `WINMAC_METALFX_FG_SPACING` | on for the M5 family | Below about 22 real frames a second: the real picture waits half the time between two of them behind the made one, corrected with the times at which the window showed them. Above that, and with `0`, the wait is a third of it, 14 ms at most |
+| `WINMAC_METALFX_FG_SHOTS` | off | A folder. Of every 200th made picture, 12 at most, it gets four files in the size of the title's picture: the real one before, the made one with and without the guard, the real one after. For judging frame generation; costs time when it writes |
 | `WINMAC_METAL_AMBIENT_RECIP` | on for estimated lighting | `1` computes the estimated lighting weights with reciprocals. Keeps all samples, with small rounding changes. Applies only to `WINMAC_AMBIENT=estimate`. |
 | `WINMAC_METAL_AMBIENT_SHADE` | on for estimated lighting | `1` reuses reciprocals in the full-resolution estimated light pass. Keeps all 12 occlusion samples. Can be combined with `WINMAC_METAL_AMBIENT_RECIP`. |
 | `WINMAC_METAL_AMBIENT_LARGE_GROUPS` | on for estimated lighting | `0` restores 8×8 groups. The launcher uses 32×32 groups for native estimated shading when the pipeline supports 1,024 threads. Falls back to 8×8. |
@@ -231,6 +247,11 @@ frame_counter = on
 [controls]
 mouse_speed = 1x
 ```
+
+With the native Metal launcher, an explicit `WINMAC_METALFX_FG=0` or `WINMAC_METALFX_FG=1` overrides `frame_generation`
+for that launch. `WINMAC_METALFX_FG_CLEAN` works the same way for `frame_generation_cleanup`. Omit either switch to use its
+saved setting. The starter of HybridMac always gives both, so its choice holds at every start. Launching leaves the file
+unchanged, and you can still change either option in F10 while you play.
 
 A value the option does not take is reported in the log and ignored. Keys from older versions are left in the file and not used.
 

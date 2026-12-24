@@ -91,8 +91,9 @@ class MitLauf(unittest.TestCase):
         self.pfade = mac_bauen(self.w)
         self.orte = Orte.lesen(self.pfade)
 
-    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0, menge=1):
-        """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %, in `menge` Auftraegen je Bild."""
+    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0, menge=1, zwischen=10**9):
+        """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %, in `menge` Auftraegen je
+        Bild. Ab dem Bild `zwischen` steht vor jedem echten Bild ein erzeugtes (Frame generation)."""
         run = self.w/'Laeufe.noindex'/name
         run.mkdir(parents=True)
         t, start = 10**12, 10**12
@@ -102,6 +103,8 @@ class MitLauf(unittest.TestCase):
                 ms = 80 if i % 100 == 0 else 50
                 log.write(menge*('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*.1e6), t+int(ms*1e6)-1000, t+int(ms*1e6))))
                 t += int(ms*1e6)
+                if i >= zwischen:
+                    log.write('GPUCLOCK g %d %d %d %d %d 1\n' % (i, t-9000, t-5000, t-3000, t))
                 log.write('GPUCLOCK p %d %d %d %d %d 1\n' % (i, t-2000, t-900, t, t+10))
                 if ms == 80:
                     log.write('2026-12-24T10:00:00Z  WARN \x1b[2mm\x1b[0m: metal hitch: lange frame=%d ms=80 guard_wait_ms=1 submit_ms=2 gpu_ms=70 upload_ms=1 '
@@ -160,6 +163,45 @@ class Paket(MitLauf):
         self.assertIn('log_level                        high -> low', v)
         daten = json.loads(self.auswerten('--json', a['path']))[0]
         self.assertEqual(daten['notable'], [])
+
+    def test_echte_und_erzeugte_bilder_getrennt(self):
+        """Mit Frame generation bleibt jede Bildrate die der echten Bilder. Die erzeugten stehen daneben, nie darin."""
+        ohne = protokoll.packen(self.lauf(name='20261224-120000-000001_Hybrid_1'), self.orte)
+        run = self.lauf(zwischen=3001)
+        mit = protokoll.packen(run, self.orte)
+        zahlen = []
+        for a in (ohne, mit):
+            with zipfile.ZipFile(a['path']) as z:
+                zahlen.append((json.loads(z.read('summary.json'))['performance'], list(csv.DictReader(io.StringIO(z.read('frames.csv').decode()))),
+                               list(csv.DictReader(io.StringIO(z.read('seconds.csv').decode())))))
+        (p, _, sek), (q, bilder, sek_mit) = zahlen
+        gleich = ('frames', 'average_fps', 'slowest_1pct_fps', 'median_ms', 'p99_ms', 'limited_by')
+        self.assertEqual([q[n] for n in gleich], [p[n] for n in gleich])
+        self.assertNotIn('generated_fps', p)
+        self.assertEqual(q['generated_frames'], 3000)                                   # von 4500 gezaehlten echten
+        self.assertAlmostEqual(q['generated_fps'], 3000/4500*1000/50.3, 1)
+        self.assertEqual([x['generated'] for x in bilder[2990:3010]], ['0']*9+['1']*11)      # das erste Bild hat keinen Abstand
+        self.assertEqual([z['fps'] for z in sek], [z['fps'] for z in sek_mit])
+        self.assertEqual({z['generated_fps'] for z in sek}, {'0.0'})
+        self.assertGreater(float(sek_mit[-3]['generated_fps']), 15)
+        self.assertNotIn('Frame generation showed', ohne['summary'])
+        self.assertIn('These are real frames. Frame generation showed 13.3 more per second in between.', mit['summary'])
+        r = nachher.bildrate(run/'Spiel.log')
+        self.assertEqual((r['fps'], r['erzeugt']), (nachher.bildrate(self.w/'Laeufe.noindex/20261224-120000-000001_Hybrid_1/Spiel.log')['fps'], 3000))
+        self.assertIn('Generated on top, not real (FPS)', self.auswerten(mit['path']))
+        self.assertNotIn('Generated on top', self.auswerten(ohne['path']))
+
+    def test_belege_fuer_zwischenbilder(self):
+        """Dass sie gewaehlt waren, beweist nichts. Ist kein erzeugtes Bild fertig geworden, sagt der Starter das, mit dem Grund aus dem Protokoll."""
+        p, an = self.w/'x.log', dict(o.STANDARD, frame_generation='on')
+        p.write_text('GPUCLOCK p 1 1 1 1 1 1\nwinmac_metal: frame generation makes no frame: no depth and motion\n')
+        ja, mehr = nachher.belege(p, an)
+        self.assertEqual((ja['frame_generation'], mehr['keine_zwischenbilder']), (False, 'no depth and motion'))
+        self.assertNotIn('frame_generation', nachher.belege(p, o.STANDARD)[0])          # aus gewaehlt, mit F10 angeschaltet: kein Fehler
+        with p.open('a') as h:
+            h.write('GPUCLOCK g 2 1 1 1 1 1\n')
+        ja, mehr = nachher.belege(p, an)
+        self.assertEqual((ja['frame_generation'], mehr['keine_zwischenbilder']), (True, ''))
 
     def test_notiz_bleibt_sauber(self):
         a = protokoll.packen(self.lauf(bilder=400), self.orte)

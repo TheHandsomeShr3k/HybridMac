@@ -67,7 +67,7 @@ def ioreg(*worte):
 
 
 def metal():
-    """GPU name, architecture and families, asked from Metal itself. No compiler needed."""
+    """GPU name, architecture and families, and whether MetalFX makes frames for it, asked from Metal itself. No compiler needed."""
     try:
         ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')     # default device needs it
         objc = ctypes.CDLL('/usr/lib/libobjc.dylib')
@@ -86,10 +86,14 @@ def metal():
             return {}
         text = lambda o: (call(o, 'UTF8String', ctypes.c_char_p) or b'').decode('utf-8', 'replace')
         family = lambda f: bool(call(dev, 'supportsFamily:', ctypes.c_bool, (ctypes.c_long, f)))
+        ctypes.CDLL('/System/Library/Frameworks/MetalFX.framework/MetalFX')
+        objc.objc_getClass.restype, objc.objc_getClass.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+        frames = objc.objc_getClass(b'MTLFXFrameInterpolatorDescriptor')                  # not there before macOS 26
         return dict(gpu=text(call(dev, 'name', ctypes.c_void_p)),
                     architektur=text(call(call(dev, 'architecture', ctypes.c_void_p), 'name', ctypes.c_void_p)),
                     familie=next((f for f in range(1015, 1000, -1) if family(f)), None), metal4=family(5002),
-                    raytracing_api=bool(call(dev, 'supportsRaytracing', ctypes.c_bool)))
+                    raytracing_api=bool(call(dev, 'supportsRaytracing', ctypes.c_bool)),
+                    zwischenbilder=bool(frames and call(frames, 'supportsDevice:', ctypes.c_bool, (ctypes.c_void_p, dev))))
     except (OSError, AttributeError, ValueError):
         return {}
 
@@ -131,6 +135,7 @@ def lesen():
                          ram_gib=round(int(s['hw.memsize'])/2**30) if s['hw.memsize'].isdigit() else None,
                          macos=s['kern.osproductversion'], build=s['kern.osversion'], modell=modell[1] if modell else '',
                          modell_id=s['hw.model'], metal4=bool(m.get('metal4')), raytracing_api=m.get('raytracing_api'),
+                         zwischenbilder=m.get('zwischenbilder'),
                          seite_4k=seite, cross_arch=cross_arch(), rosetta=ROSETTA.exists()))
 
 
@@ -145,7 +150,7 @@ def angenommen(text):
     v = version(macos)
     return ergaenzt(dict(chip=chip, generation=generation, klasse=klasse, familie=FAMILY.get(generation, 1005+generation),
                          architektur=None, gpu_kerne=None, cpu_kerne={}, ram_gib=int(t[1]), macos=macos, build='', modell='Mac',
-                         modell_id='', metal4=v >= (26,), raytracing_api=True, seite_4k=v >= (26,), cross_arch=v >= (27,),
+                         modell_id='', metal4=v >= (26,), raytracing_api=True, zwischenbilder=None, seite_4k=v >= (26,), cross_arch=v >= (27,),
                          rosetta=True))
 
 
@@ -210,6 +215,14 @@ def optionen(g):
     dazu('metalfx', 'MetalFX upscaling', apple_silicon or ('Needs macOS 15.' if mac < (15,) else ''), 'any Apple chip',
          [table('MetalFX temporal upscaling from Apple7 (M1)'), code(BRIDGE, 'MTLFXTemporalScaler')],
          'Works according to the source, but every run so far used FSR 4.', geprueft=False)
+    dazu('frame_generation', 'Frame generation',
+         apple_silicon or ('Needs macOS 26.' if mac < (26,) else '') or
+         ('MetalFX does not offer it for this graphics chip.' if g['zwischenbilder'] is False else ''),
+         'macOS 26 and a graphics chip MetalFX offers it for',
+         [apple('macOS SDK, MetalFX/MTLFXFrameInterpolator.h', 'https://developer.apple.com/documentation/metalfx/mtlfxframeinterpolatordescriptor',
+                'MTLFXFrameInterpolatorDescriptor supportsDevice:, macOS 26.0: this check asks it'),
+          code(BRIDGE, 'MTLFXFrameInterpolator')],
+         'Works according to the source, but every run so far showed real frames only.', geprueft=False)
     dazu('hw_raytracing', 'Ray tracing',
          apple_silicon or ('Needs an M3 chip or newer.' if fam < 1009 else '') or
          ('Metal says this GPU has no ray tracing.' if g['raytracing_api'] is False else ''),

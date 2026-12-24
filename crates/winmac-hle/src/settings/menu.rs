@@ -359,6 +359,15 @@ fn show(s: &State) {
 mod page_tests {
     use super::*;
 
+    /// What frame generation costs is said on the panel itself, not cut off.
+    #[test]
+    fn the_text_on_frame_generation_fits_the_panel() {
+        for s in super::super::SETTINGS.iter().filter(|s| s.key.starts_with("frame_generation")) {
+            let lines = wrap(s.about, (COLUMNS - 2) as usize);
+            assert!(lines.len() <= ABOUT_ROWS && lines.iter().all(|l| l.len() <= (COLUMNS - 2) as usize), "{}: {lines:?}", s.key);
+        }
+    }
+
     #[test]
     fn every_page_has_its_tab_and_its_slots() {
         let menu = Menu::default();

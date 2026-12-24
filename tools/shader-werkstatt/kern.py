@@ -33,15 +33,15 @@ SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 
 # Schalter der Umgebung, die nur fuer eine Spielfahrt gelten. Sie aendern keinen uebersetzten Shader.
 NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG_FILE|DATA_DIR|CACHE_DIR|METAL_CACHE|METAL_DLL|'
-                       r'METAL_FRAME_\w+|METAL_FPS_OVERLAY|RC_PTS|DXIL_PACK|FSR4\w*|FULLSCREEN|SAVE\w*|\w*SPLASH\w*|'
+                       r'METAL_FRAME_\w+|METAL_FPS_OVERLAY|METALFX_FG\w*_EXPLICIT|RC_PTS|DXIL_PACK|FSR4\w*|FULLSCREEN|SAVE\w*|\w*SPLASH\w*|'
                        r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|TON_\w+|NATIVE_MSL\w*|'
                        r'PIPELINE_LOG|PREWARM|PREBUILD\w*|WARM_\w+|METAL_IR_ONLY|METAL_COMPILE_MAX|M4_IR_CACHE_CAP|'
                        r'FENCE_SLEEP|OWN_EVENTS|METAL_LAZY_STEP_MB|VIEWED_ROLL|DRAW_LEAN|STREAM_ROOM|'      # weniger Arbeit fuer den Prozessor
                        r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND)')
 
-# Die Maus aendert keinen Shader. In den ersten Fassungen stand ihr Schalter fest auf 0 und zaehlte so mit. So zaehlt er weiter, gleich was der Starter heute
-# dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
-WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0'}
+# Die Maus und die Zwischenbilder aendern keinen Shader. In den ersten Fassungen standen ihre Schalter fest auf 0 und zaehlten so mit. So zaehlen sie weiter,
+# gleich was der Starter heute dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
+WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0', 'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
 
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet

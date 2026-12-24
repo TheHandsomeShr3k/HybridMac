@@ -2,12 +2,12 @@
 //! offer (`crate::settings`): the native Metal backend's picture options
 //! and the mouse. Each left at default is as its environment variable
 //! says, which the launcher sets (`WINMAC_FIDELITYFX_METALFX`,
+//! `WINMAC_METALFX_FG`, `WINMAC_METALFX_FG_CLEAN`,
 //! `WINMAC_METAL_PRESENT_FILTER`, `WINMAC_METAL_FPS_OVERLAY`,
 //! `WINMAC_MOUSE_SENS`). None of them is a setting of the title's.
 //!
-//! Frame generation is not among them: this fork shows only pictures the
-//! title drew. Its switches (`WINMAC_METALFX_FG`,
-//! `WINMAC_METALFX_FG_CLEAN`) stay for tests, and are off.
+//! Frame generation is off in this fork until someone turns it on: here,
+//! or in the starter, whose choice holds at every start.
 
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,12 @@ pub enum Target {
     /// Metal backend (`crate::modules::fidelityfx`): 0 MetalFX temporal,
     /// 1 MetalFX spatial, 2 bilinear.
     Upscaler,
+    /// MetalFX frame interpolation at the present (`winmac_gpu::live`):
+    /// 0 off, 1 a picture made between every two of the title's.
+    FrameGeneration,
+    /// Frame interpolation's motion vectors mended (`winmac_gpu::live`):
+    /// 0 off, 1 on.
+    FrameGenerationClean,
     /// How the title's output is scaled to the window (`winmac_gpu::live`):
     /// 0 nearest, 1 linear, 2 MetalFX spatial.
     PresentFilter,
@@ -90,6 +96,24 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
     },
     Setting {
+        key: "frame_generation",
+        page: Page::Picture,
+        label: "Frame generation",
+        about: "One made picture between every two real ones: smoother, not faster. Costs graphics time and a little input delay; fast pans can show streaks.",
+        target: Target::FrameGeneration,
+        choices: SWITCH,
+        when: When::Now,
+    },
+    Setting {
+        key: "frame_generation_cleanup",
+        page: Page::Picture,
+        label: "FG motion clean-up",
+        about: "Only with frame generation: mended motion vectors and the title's real camera, for less flicker around moving things.",
+        target: Target::FrameGenerationClean,
+        choices: SWITCH,
+        when: When::Now,
+    },
+    Setting {
         key: "present_filter",
         page: Page::Picture,
         label: "Window scaling",
@@ -102,7 +126,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_counter",
         page: Page::Picture,
         label: "Frame-rate counter",
-        about: "The counter in the window's top left corner, all of it: the frame rate and frame time, the Mac's CPU and the program's memory, and while shaders are being made, how many are left and done.",
+        about: "The counter in the window's top left corner, all of it: the frame rate and frame time (with frame generation the made pictures next to it, marked FG), the Mac's CPU and the program's memory, and while shaders are being made, how many are left and done.",
         target: Target::FrameCounter,
         choices: SWITCH,
         when: When::Now,
@@ -122,15 +146,23 @@ pub const SETTINGS: &[Setting] = &[
 mod tests {
     use super::*;
 
-    /// Nobody is offered made-up frames, not even by a later merge with
-    /// the original, whose menu has them.
+    /// The two lines are there, each a plain switch, and the text says
+    /// what they cost and promises no higher frame rate.
     #[test]
-    fn the_menu_offers_no_frame_generation() {
+    fn frame_generation_says_what_it_does_and_costs() {
+        let find = |key| SETTINGS.iter().find(|s| s.key == key).unwrap();
+        let (fg, clean) = (find("frame_generation"), find("frame_generation_cleanup"));
+        assert_eq!((fg.target, clean.target), (Target::FrameGeneration, Target::FrameGenerationClean));
+        for s in [fg, clean] {
+            assert_eq!(s.choices, SWITCH);
+            assert_eq!(s.page, Page::Picture);
+        }
+        for word in ["not faster", "graphics time", "input delay", "streaks"] {
+            assert!(fg.about.contains(word), "{word}");
+        }
         for s in SETTINGS {
-            for text in [s.key, s.label, s.about] {
-                let text = text.to_ascii_lowercase().replace('_', " ");
-                assert!(!text.contains("frame gen") && !text.contains("interpolation") && !text.contains("fg "), "{}", s.key);
-            }
+            let text = s.about.to_ascii_lowercase();
+            assert!(!text.contains("twice") && !text.contains("double"), "{}", s.key);
         }
     }
 }

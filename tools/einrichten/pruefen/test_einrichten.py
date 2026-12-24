@@ -56,7 +56,7 @@ class Geraete(unittest.TestCase):
         'Apple M5 Max,64,27.2.1': set(),
         'Apple M6 Max,64,28.0': {'klassisch'},                       # Rosetta gibt es nur bis macOS 27
         'Apple M5 Max,36,26.4': {'hybrid'},
-        'Apple M3 Max,36,15.5': {'hybrid', 'fsr4', 'metal4'},
+        'Apple M3 Max,36,15.5': {'hybrid', 'fsr4', 'metal4', 'frame_generation'},
     }
 
     def test_liste(self):
@@ -71,6 +71,13 @@ class Geraete(unittest.TestCase):
         for mac in self.LISTE:
             ja = [x['id'] for x in geraet.optionen(geraet.angenommen(mac)) if x['geht'] == 'ja']
             self.assertEqual(bool(ja), mac.startswith('Apple M5 Pro'), mac)
+
+    def test_zwischenbilder_fragt_metalfx(self):
+        neu, nein = (dict(geraet.angenommen('Apple M5 Pro,24,27.2.1'), zwischenbilder=x) for x in (True, False))
+        grund = lambda g: next(x['grund'] for x in geraet.optionen(g) if x['id'] == 'frame_generation' and x['geht'] == 'nein')
+        self.assertEqual(grund(nein), 'MetalFX does not offer it for this graphics chip.')
+        self.assertEqual(grund(geraet.angenommen('Apple M3 Max,36,15.5')), 'Needs macOS 26.')
+        self.assertRaises(StopIteration, grund, neu)
 
     def test_klasse_und_familie(self):
         for mac, klasse, familie in (('Apple M1', 'base', 1007), ('Apple M2 Ultra', 'ultra', 1008), ('Apple M4 Pro', 'pro', 1009), ('Apple M5 Max', 'max', 1010), ('Apple M6', 'base', 1011), ('Apple M7 Max', 'max', 1012)):

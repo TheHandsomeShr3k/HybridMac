@@ -16,8 +16,8 @@ from .orte import kennt
 GRUND = json.loads((Path(__file__).resolve().parent/'grundschalter.json').read_text(encoding='utf-8'))
 # Gegen Haenger der Grafikkarte. Immer an, in keiner Oberflaeche abwaehlbar, vor jedem Start noch einmal geprueft.
 SCHUTZ = {'WINMAC_M4_RESID_WARTEN': '5', 'WINMAC_M4_FLUG': '1', 'WINMAC_M4_NOTBREMSE': '6'}
-# Nie Zwischenbilder, nur echte
-NIE = {'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
+# Von sich aus nur echte Bilder. Das Original haette Zwischenbilder an, bei ihm bleiben sie immer aus (original.py)
+NUR_ECHTE = {'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
 LOG = ('warn,winmac::hooks=info,winmac_gpu::pipeline=info,winmac_gpu::metal=info,winmac_gpu::pipeline::make=info,'
        'winmac_hle::modules::fidelityfx=info,winmac_hle::modules::gameinput=info,winmac_gpu::mac_switches=info,'
        'winmac_gpu::shader_replace=info,winmac_gpu::corrections=info,winmac_gpu::metal::rt=info,winmac_hle::modules::dstorage=info,'
@@ -69,6 +69,13 @@ def bild(wahl):
         e.update(WINMAC_SERIES_X_TEMPORAL='1', WINMAC_TEST_SERIES_X_1440=str(int(wahl['inner'] == '1472x828')),
                  WINMAC_UPSCALER_MODE='quality' if wahl['inner'] == 'game' else 'balanced', WINMAC_HUD_1080P='1')
     return e
+
+
+def zwischenbilder(wahl):
+    """Beide Schalter stehen immer da, dazu, dass sie so gewollt sind (_EXPLICIT): Dann gilt die Wahl im Fenster vor einer alten Zeile in
+    settings.ini (settings.rs, launch_pick). F10 im Spiel geht trotzdem, bis zum naechsten Start."""
+    e = dict(WINMAC_METALFX_FG=str(int(wahl['frame_generation'] == 'on')), WINMAC_METALFX_FG_CLEAN=str(int(wahl['frame_generation_cleanup'] == 'on')))
+    return dict(e, **{k+'_EXPLICIT': '1' for k in e})
 
 
 def gerechnet(e, konsole):
@@ -220,22 +227,23 @@ def bauen(wahl, lage, lauf=None):
         if familie(lage) < 1010:            # Apple 7 bis 9 brauchen die Grenzpruefung in den Shadern
             e['WINMAC_METAL_BOUNDS'] = '1'
     orte_eintragen(e, wahl, lage, lauf, bruecke)
-    e.update(NIE)
+    e.update(zwischenbilder(wahl))
     e.update(SCHUTZ)
-    pruefen(e, konsole)
+    pruefen(e, konsole, wahl['frame_generation'] == 'on')
     return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
                    korrekturen='WINMAC_CODE_FIXES' in e)
 
 
-def pruefen(e, konsole):
+def pruefen(e, konsole, zwischenbilder_gewollt=False):
     """Letzte Pruefung vor dem Start, unabhaengig davon, wie die Umgebung entstanden ist."""
     def muss(ok, was):
         if not ok:
             raise ValueError(was)
     muss(all(isinstance(k, str) and isinstance(v, str) and '\0' not in v for k, v in e.items()), 'The environment is not valid.')
     muss(all(e.get(k) == v for k, v in SCHUTZ.items()), 'The hang protection is not on.')
-    muss(all(e.get(k) == v for k, v in NIE.items()), 'Generated frames are switched on.')
+    muss(e.get('WINMAC_METALFX_FG') == str(int(zwischenbilder_gewollt)) and e.get('WINMAC_METALFX_FG_EXPLICIT') == '1',
+         'Generated frames are not switched the way you chose.')
     b, h = gerechnet(e, konsole)
     muss(b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
     fremd = sorted(k for k in e if k.startswith(('WINMAC_OFFSCREEN', 'WINMAC_CODEX_', 'WINMAC_LOCAL_REPLAY', 'DYLD_', 'MTL_CAPTURE',

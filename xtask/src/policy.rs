@@ -233,7 +233,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     // The native Mac launcher, its build script and its test are text sources.
     let launcher_source = matches!(
         path,
-        "tools/macos/tests/Launcher.swift" | "tools/macos/launcher/Info.plist"
+        "tools/macos/tests/Launcher.swift" | "tools/macos/tests/FrameMotion.swift" | "tools/macos/launcher/Info.plist"
     ) || (path.starts_with("tools/macos/launcher/") && ext.as_deref() == Some("swift"));
     let our_source = OUR_SOURCES.iter().any(|(place, kinds)| {
         path.starts_with(place) && ext.as_deref().is_some_and(|e| kinds.contains(&e))

@@ -154,10 +154,17 @@ struct LauncherTests {
         settings.extra = ["WINMAC_FSR4": "0", "WINMAC_SERIES_X_TEMPORAL": "0"]
         settings = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
         precondition(settings.fixedLabel(for: renderQuality) == "1280 × 720")
-        precondition(settings.active.allSatisfy { !$0.id.hasPrefix("WINMAC_METALFX_FG") })
+        // Frame generation stays selectable with FSR 4, and is off unless it was chosen. Its clean-up shows only with it.
+        let offered = { settings.active.map(\.id).filter { $0.hasPrefix("WINMAC_METALFX_FG") } }
+        precondition(offered() == ["WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN"])
         precondition(!settings.command.contains("fsr4-lite"))
+        settings.values["WINMAC_METALFX_FG_CLEAN"] = "0"
         let fsr = try run(settings.process(root: repo))
-        precondition(fsr == "temporal\n412\n1\n0\n0\n")
+        precondition(fsr == "temporal\n412\n1\n1\n0\n")
+        settings.values["WINMAC_METALFX_FG"] = nil
+        precondition(offered() == ["WINMAC_METALFX_FG"] && settings.environment["WINMAC_METALFX_FG_CLEAN"] == nil)
+        let noFrames = try run(settings.process(root: repo))
+        precondition(noFrames == "temporal\n412\n1\n0\n1\n")
         settings.values["WINMAC_OUTPUT"] = "2560x1440"
         precondition(settings.environment["WINMAC_FSR4"] == "0")
         precondition(settings.environment[renderQuality.id] == "60%")

@@ -94,6 +94,14 @@ OPTIONEN = (
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
            'Sharpening after upscaling, with FSR 4 and with MetalFX. Any value above 0 adds a pass over the whole picture.',
            (Beleg('WINMAC_METALFX_SHARPNESS', BRUECKE, 'WINMAC_METALFX_SHARPNESS'),), Regler(0, 100, 5)),
+    Option('frame_generation', 'Frame generation', 'picture', AN_AUS,
+           'MetalFX makes one picture between every two real ones. It is meant to look smoother, but the game gets no faster: it costs graphics time and a little '
+           'input delay, and fast pans can show streaks. Needs macOS 26. F10 switches it in the game.',
+           (Beleg('WINMAC_METALFX_FG', BRUECKE, 'static void mfx_fg_init_once'),
+            Beleg('WINMAC_METALFX_FG_EXPLICIT', 'crates/winmac-hle/src/settings.rs', 'fn launch_pick'))),
+    Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS,
+           'Only with frame generation. Mends the motion the game hands over, for less flicker around moving things.',
+           (Beleg('WINMAC_METALFX_FG_CLEAN', BRUECKE, 'static int fg_clean_env'),)),
     Option('raytracing', 'Ray tracing', 'picture', AN_AUS,
            'Rays on the graphics chip, from M3 on. It needs the ray tracing programs that Setup builds on your Mac. '
            'Off uses estimated light instead.',
@@ -115,7 +123,7 @@ OPTIONEN = (
            (Beleg('', 'crates/winmac-gpu/src/pipeline/library.rs', 'early-pipelines.txt'),
             Beleg('', 'tools/starter/kern/lauf.py', 'def bereiten'))),
     Option('hud', 'Performance display', 'footer', (Wert('off', 'Off'), Wert('apple', 'macOS'), Wert('bridge', 'WinMac')),
-           "macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge.",
+           "macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge. It counts real frames, generated ones stand next to them.",
            (Beleg('', 'tools/starter/kern/umgebung.py', 'MTL_HUD_ENABLED'),
             Beleg('WINMAC_METAL_FPS_OVERLAY', BRUECKE, 'WINMAC_METAL_FPS_OVERLAY'))),
     Option('log', 'Session log', 'log', AN_AUS,
@@ -133,14 +141,14 @@ OPTIONEN = (
 NACH_ID = {o.id: o for o in OPTIONEN}
 # Nur das hier macht ein Profil aus. Fassung, Controller, Anzeige und Aufzeichnung sind Sache des Menschen und des Macs:
 # Wer einen anderen Controller nimmt, faehrt immer noch "Standard".
-IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
+IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'frame_generation', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
 STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off'}      # so ruft die Shader-Werkstatt den Starter noch auf
 
 # So lief der Hybrid am 24.12.2026 ab 11:27, um 10:57 dieselbe Einstellung mit der bisherigen Fassung ("classic"). Dort
 # lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
-                fsr4='on', sharpness='game', raytracing='on', draw_distance=0.7, pedestrians=0.5, traffic=0.5, prewarmed='on',
-                hud='apple', log='off', log_level='medium')
+                fsr4='on', sharpness='game', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
+                pedestrians=0.5, traffic=0.5, prewarmed='on', hud='apple', log='off', log_level='medium')
 
 
 def fertig(wahl, grund=STANDARD):
@@ -176,7 +184,8 @@ def wert_lesen(name, wert):
 
 def gilt(id, wahl):
     """Wirkt diese Option bei dieser Wahl ueberhaupt? Das Original stellt fast alles selbst ein."""
-    return (wahl['version'] != 'original' or id in ('version', 'console', 'log', 'log_level')) and (id != 'log_level' or wahl['log'] == 'on')
+    return (wahl['version'] != 'original' or id in ('version', 'console', 'log', 'log_level')) and (
+        id != 'log_level' or wahl['log'] == 'on') and (id != 'frame_generation_cleanup' or wahl['frame_generation'] == 'on')
 
 
 def marke(name, wert, wahl, lage=None):
@@ -205,6 +214,10 @@ def groesse(wahl):
     return aus, (int(b), int(h))
 
 
+# Zwischenbilder rechnet MetalFX aus Tiefe und Bewegung. Die gibt das Spiel nur einem Skalierer von uns (fidelityfx/spatial.rs)
+EIGENER_SKALIERER = 'Otherwise the game uses its own upscaler, and MetalFX gets no motion to work with.'
+
+
 def sperre(name, wert, wahl, lage=None):
     """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
     s, x1440 = wahl['console'] == 's', wahl['output'] == '1440p' and wahl['console'] == 'x'
@@ -215,7 +228,10 @@ def sperre(name, wert, wahl, lage=None):
             return "At 1440p the game renders at 1472 × 828 or at its own choice."
         if wert != '1280x720' and not x1440:
             return 'Only at 1440p with Series X.'
-    return lage.sperre(name, wert, wahl) if lage else ''
+    hier = lage.sperre(name, wert, wahl) if lage else ''
+    if (name, wert) == ('frame_generation', 'on') and x1440 and wahl['inner'] == 'game' and not hier:
+        return 'At 1440p only when rendered at 1472 × 828. ' + EIGENER_SKALIERER
+    return hier
 
 
 def mitziehen(wunsch, klar, lage=None):
@@ -232,8 +248,8 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
-REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'raytracing', 'sharpness', 'controller', 'display', 'prewarmed',
-         'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
+REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_generation', 'frame_generation_cleanup', 'raytracing', 'sharpness', 'controller',
+         'display', 'prewarmed', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
 def angepasst(wahl, lage=None):
@@ -289,6 +305,10 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, "It does nothing here: it sharpens after FSR 4 and MetalFX, and the game uses its own upscaler."
     if name == 'sharpness' and wert != 'game':
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
+    if (name, wert) == ('frame_generation', 'on') and (s or not hybrid):
+        return UNTESTED, 'Only the Hybrid was driven with it, with Series X.'
+    if (name, wert) == ('frame_generation_cleanup', 'off'):
+        return UNTESTED, 'Nobody has turned it off yet.'
     if name == 'raytracing' and wert == 'off':
         return UNTESTED, ('Every run used ray tracing. Some shaders are only needed without it. If they are not prepared yet, the game '
                           'builds them while you play.')

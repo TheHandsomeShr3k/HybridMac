@@ -11,8 +11,8 @@ requires the matching graph revision: v3 for the first, v5 for the others.
 in ROOT is one of them.
 AMD describes the upstream algorithm in
 [FSR Upscaling](https://gpuopen.com/amd-fsr-upscaling/).
-This is an experimental Apple Silicon integration. Frame generation, optional
-lossy models and image sharpening are outside the adapter.
+This is an experimental Apple Silicon integration. Optional lossy models and
+image sharpening are outside the adapter; frame generation stays MetalFX's.
 
 ## Local build
 
@@ -83,8 +83,9 @@ unset WINMAC_FSR4_ROOT
 Select **Play → Console profile → Series X** and **Output size → 1920 × 1080**.
 On **Graphics → Upscaler**, select **FSR 4 Lite** or **MetalFX Temporal**.
 The launcher remembers the selection for the next start. Both choices request
-1280 × 720 input and 1920 × 1080 output on the supported build. FSR disables
-frame generation. With other profiles or sizes the FSR selection uses the
+1280 × 720 input and 1920 × 1080 output on the supported build. Frame
+generation, if you turn it on, takes the same depth and motion with either
+choice. With other profiles or sizes the FSR selection uses the
 standard temporal path. The optional bridge and the local model are required
 for FSR. The scaling filter further down the page controls the final display
 pass independently.
@@ -102,7 +103,7 @@ build, a 1920×1080 display target and the Metal temporal provider.
 ```sh
 export WINMAC_GPU=metal WINMAC_OUTPUT=1920x1080 WINMAC_CONSOLE=series-x
 export WINMAC_FIDELITYFX_METALFX=temporal WINMAC_SERIES_X_TEMPORAL=1
-export WINMAC_METALFX_FG=0 WINMAC_METALFX_FG_CLEAN=0
+export WINMAC_METALFX_FG=0
 ```
 
 In this mode the render size is 1280×720, matching TAA2. It takes

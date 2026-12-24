@@ -93,7 +93,7 @@ class Log:
         minuten = (p.get('seconds') or 0)/60
         je_minute = lambda n: round(n/minuten, 1) if n is not None and minuten else None
         takt = {n: st.mean(w) for n in ('gpu_mhz', 'game_cpu_mhz') for w in [[x for z in self.spiel() for x in [zahl(z.get(n))] if x]] if w}
-        return dict(fps=p.get('average_fps'), slowest_1pct=p.get('slowest_1pct_fps'), p99_ms=p.get('p99_ms'), minutes=round(minuten, 1),
+        return dict(fps=p.get('average_fps'), generated_fps=p.get('generated_fps'), slowest_1pct=p.get('slowest_1pct_fps'), p99_ms=p.get('p99_ms'), minutes=round(minuten, 1),
                     limited_by=p.get('limited_by', ''), gpu_busy_pct=p.get('gpu_busy_pct'),
                     stutters_per_minute=je_minute(st_.get('count')), stutters=st_.get('by_cause') or {},
                     missing_audio_per_minute=je_minute(s['audio'].get('missing')), memory_GB=k['peak_GB'], graphics_GB=k['device_GB'], swap_GB=k['swap_GB'],
@@ -107,7 +107,7 @@ class Log:
             m['gpu_cores'], m['memory_GB'], m['macos'], s['level'])
 
 
-ZEILEN = (('fps', 'Average FPS', '%.1f'), ('slowest_1pct', 'Slowest 1 % (FPS)', '%.1f'), ('p99_ms', '99 % within (ms)', '%.1f'),
+ZEILEN = (('fps', 'Average FPS', '%.1f'), ('generated_fps', 'Generated on top, not real (FPS)', '%.1f'), ('slowest_1pct', 'Slowest 1 % (FPS)', '%.1f'), ('p99_ms', '99 % within (ms)', '%.1f'),
           ('gpu_busy_pct', 'Graphics chip busy (%)', '%.0f'), ('stutters_per_minute', 'Stutters over 50 ms per minute', '%.1f'),
           ('missing_audio_per_minute', 'Missing sound blocks per minute', '%.1f'), ('memory_GB', 'Memory of the game (GB)', '%.1f'), ('graphics_GB', 'Memory of the graphics (GB)', '%.1f'),
           ('swap_GB', 'Swap (GB)', '%.1f'), ('short_of_memory_pct', 'Time short of memory (%)', '%d'), ('gpu_mhz', 'Graphics clock (MHz)', '%d'),

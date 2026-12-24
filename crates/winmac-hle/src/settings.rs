@@ -20,9 +20,34 @@ pub use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, U
 /// environment variable says).
 type Pick = Option<usize>;
 
+/// A switch the starter or the caller of the launcher gave by name holds
+/// for this start over an old line in the file (WinMac e81d90f).
+fn launch_pick(target: Target, saved: Pick, explicit: impl Fn(&str) -> bool) -> Pick {
+    match target {
+        Target::FrameGeneration if explicit("WINMAC_METALFX_FG_EXPLICIT") => None,
+        Target::FrameGenerationClean if explicit("WINMAC_METALFX_FG_CLEAN_EXPLICIT") => None,
+        _ => saved,
+    }
+}
+
+#[test]
+fn explicit_frame_options_override_only_their_own_saved_choice() {
+    use Target::{FrameCounter, FrameGeneration, FrameGenerationClean};
+    let fg = |key: &str| key == "WINMAC_METALFX_FG_EXPLICIT";
+    let clean = |key: &str| key == "WINMAC_METALFX_FG_CLEAN_EXPLICIT";
+    for saved in [None, Some(0), Some(1)] {
+        assert_eq!(launch_pick(FrameGeneration, saved, fg), None);
+        assert_eq!(launch_pick(FrameGeneration, saved, clean), saved);
+        assert_eq!(launch_pick(FrameGenerationClean, saved, clean), None);
+        assert_eq!(launch_pick(FrameGenerationClean, saved, fg), saved);
+        assert_eq!(launch_pick(FrameCounter, saved, |_| true), saved);
+        assert_eq!(launch_pick(FrameGeneration, saved, |_| false), saved);
+    }
+}
+
 struct Opt {
     def: &'static Setting,
-    /// The file's value, which is also this run's.
+    /// The choice for this run. `None` is the launcher's.
     wanted: Pick,
 }
 
@@ -102,6 +127,8 @@ fn ours(target: Target, value: Option<f64>) {
     let number = value.map(|v| v as u32);
     match target {
         Target::Upscaler => UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed),
+        Target::FrameGeneration => live::ask(Live::FrameGeneration, number),
+        Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
         Target::FrameCounter => live::ask(Live::FrameCounter, number),
         Target::Control(control) => crate::modules::gameinput::controls::set(control, value),
@@ -114,6 +141,17 @@ fn ours_status(target: Target) -> String {
     use winmac_gpu::live::{self, Live};
     match target {
         Target::Upscaler => upscaler_status(),
+        Target::FrameGeneration => match live::state(Live::FrameGeneration) {
+            Some((_, false)) => "Not on this Mac: needs macOS 26 and a graphics chip MetalFX offers it for.".to_owned(),
+            Some((1, true)) => "On: needs the temporal upscaler, and shows while the world is drawn.".to_owned(),
+            Some((_, true)) => "Off.".to_owned(),
+            None => String::new(),
+        },
+        Target::FrameGenerationClean => match live::state(Live::FrameGenerationClean) {
+            Some((1, _)) => "On.".to_owned(),
+            Some(_) => "Off: the title's motion vectors as they are, and a fixed camera.".to_owned(),
+            None => String::new(),
+        },
         Target::PresentFilter => match live::state(Live::PresentFilter) {
             Some((0, _)) => "Nearest texel.".to_owned(),
             Some((1, _)) => "Linear.".to_owned(),
@@ -177,7 +215,10 @@ pub fn load(path: PathBuf, drawn: bool) {
             ),
         }
     }
-    for o in &opts {
+    // The launcher also sets defaults: only a switch it was given by name
+    // holds over the file. The file and the menu stay as they are.
+    for o in &mut opts {
+        o.wanted = launch_pick(o.def.target, o.wanted, |key| std::env::var(key).as_deref() == Ok("1"));
         ours(o.def.target, o.written());
     }
     let set: Vec<String> = opts

@@ -214,11 +214,13 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
 | **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above). Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |
+| **Frame generation** | Off in every profile. On, MetalFX makes one picture between every two real ones. That is meant to look smoother, but the game gets no faster. It costs graphics time and a little input delay, and fast pans can show streaks. In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. It needs macOS 26 and an upscaler that knows depth and motion (FSR 4 or MetalFX), so with Series X the title notes. F10 switches it in the game, until the next start. |
+| **FG motion clean-up** | Only with frame generation: less flicker around moving things. |
 | **Ray tracing** | Rays on the graphics chip, from M3 on. Off uses estimated light instead. |
 | **Draw distance** | How far away the world keeps its detail. 100 % is the game's own setting. |
 | **Pedestrians**, **Traffic** | How many are out. 100 % is the game's own setting. Costs CPU time above all. |
 | **Start prewarmed** | Starts with the shaders this Mac has already prepared. Leave it on. |
-| **Performance display** | macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge. |
+| **Performance display** | macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge, which counts real frames and names generated ones separately. |
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
 | **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. |
 

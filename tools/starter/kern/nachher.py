@@ -10,22 +10,27 @@ from . import haengt, optionen as o, rohlog, wache
 
 FARBE = re.compile(rb'\x1b\[[0-9;]*m')
 FERTIG = re.compile(rb'(?m)^(?:GPUCLOCK p \d+ \d+ \d+ (\d+) |'+b'|'.join(map(re.escape, rohlog.LUECKEN))+rb')')
+ERZEUGT = re.compile(rb'(?m)^GPUCLOCK g ')      # Zwischenbilder (Frame generation), nie Teil der Bildrate
+KEINES = re.compile(rb'(?m)^winmac_metal: frame generation makes no frame: (.+)$')
 
 
 def bildrate(protokoll, ab=wache.GELADEN):
     """Bilder je Sekunde aus den Zeilen, die die Brücke zu jedem Bild schreibt, ab dem Bild, an dem die Welt geladen ist.
-    Gemessen am 24.12.2026 an zwei Fahrten: gleicher Mittelwert wie die echten Anzeigezeiten (26,53 und 26,31)."""
+    Gemessen am 24.12.2026 an zwei Fahrten: gleicher Mittelwert wie die echten Anzeigezeiten (26,53 und 26,31).
+    Erzeugte Bilder zaehlen nicht mit, `erzeugt` sagt, wie viele in derselben Zeit dazukamen."""
     with protokoll.open('rb') as h:
         if not h.seek(0, 2):
             return {}
         with mmap.mmap(h.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            fertig = [int(x[1] or 0) for x in FERTIG.finditer(m)][ab:]      # 0 = hier fehlt ein Stueck
+            stellen = [(int(x[1] or 0), x.start()) for x in FERTIG.finditer(m)][ab:]      # 0 = hier fehlt ein Stueck
+            fertig = [zeit for zeit, _ in stellen]
+            erzeugt = sum(1 for _ in ERZEUGT.finditer(m, stellen[0][1])) if stellen else 0
     abstand = sorted(b-a for a, b in zip(fertig, fertig[1:]) if b > a > 0)
     if len(abstand) < 300:
         return {}
     ms = lambda anteil: round(abstand[int((len(abstand)-1)*anteil)]/1e6, 1)
     return dict(bilder=len(abstand), sekunden=round(sum(abstand)/1e9), fps=round(len(abstand)/(sum(abstand)/1e9), 2),
-                median_ms=ms(.5), p95_ms=ms(.95), p99_ms=ms(.99))
+                median_ms=ms(.5), p95_ms=ms(.95), p99_ms=ms(.99), erzeugt=erzeugt, erzeugt_fps=round(erzeugt/(sum(abstand)/1e9), 2))
 
 
 def belege(protokoll, wahl):
@@ -51,6 +56,10 @@ def belege(protokoll, wahl):
                 mehr['innen'] = [b, h_]
                 mehr['zu_klein'] = b < o.KLEINSTES_BILD[0] or h_ < o.KLEINSTES_BILD[1]
                 ja['inner'] = not mehr['zu_klein'] if wahl['inner'] == 'game' else wahl['inner'] == '%dx%d' % (b, h_)
+            if wahl['frame_generation'] == 'on':        # aus gewaehlt und mit F10 angeschaltet ist kein Fehler
+                ja['frame_generation'] = bool(ERZEUGT.search(m))
+                keines = KEINES.search(m)
+                mehr['keine_zwischenbilder'] = keines[1].decode('utf-8', 'replace').strip()[:200] if keines and not ja['frame_generation'] else ''
             mehr['metalfx_ohne_signatur'] = da(b'MetalFX temporal upscaling is off and spatial is used')
             strahlen = da(b'WINMAC_METAL_RT=only: Metal acceleration structures are built') and da(b'metal rt: builds: bottom ')
             ja['raytracing'] = strahlen if wahl['raytracing'] == 'on' else not strahlen

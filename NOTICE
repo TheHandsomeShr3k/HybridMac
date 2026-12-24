@@ -110,7 +110,10 @@ the same licence) and changed: tools/macos/fsr4/, tools/metal/bridge/
 wire-overlay.h with crates/winmac-gpu/src/metal/wire_overlay.rs, and parts of
 apps/winmac/src/title_fixes.rs, crates/winmac-hle/src/modules/
 gameinput_dualsense.rs and sleep_direct.rs. Single changes follow its commits
-c248491, 39d48def and 852a73c6; the source names them where that is so.
+c248491, 39d48def, 852a73c6, 2d891d0, e81d90f, 778106b, 47ee61d, 667c877 (with
+tools/metal/bridge/fg-guard.h and tools/macos/tests/FrameMotion.swift), fee008b
+and f847f49 (with tools/metal/bridge/fg-spacing.h and
+tools/macos/tests/fg-spacing.sh); the source names them where that is so.
 How the fixes for water and fog change a program is taken from v0.1.15, too
 (neighbour_counts in crates/winmac-shader/src/emit/lower.rs; TibixDev's fix).
 New is that they come from a data file and that every number in it is checked

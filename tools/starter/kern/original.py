@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die dritte Fassung: das unveraenderte WinMac seines Autors, daneben installiert (tools/update). Es laeuft mit seinen eigenen
-Vorgaben (nur Zwischenbilder sind aus, dieser Starter zeigt nur echte), eigenem Wine-Profil, eigenem Shader-Speicher und eigenem Ort
+Vorgaben (nur Zwischenbilder sind aus, wie hier von sich aus), eigenem Wine-Profil, eigenem Shader-Speicher und eigenem Ort
 fuer Spielstaende (eine Kopie, nie der echte). Nur das Netz ist zu, wie bei unseren Fassungen (zaun.py sagt, warum).
 Es hat keinen Schutz gegen eine haengende Grafikkarte: Der Starter beendet es nur, wenn es selbst einen Grafikfehler meldet."""
 import json
@@ -46,11 +46,11 @@ def fehlt(orte):
 
 def umgebung(orte, wahl):
     """Nur das System, die Konsole und keine Zwischenbilder. Alles andere stellt das Original selbst ein."""
-    from .umgebung import NIE, win
+    from .umgebung import NUR_ECHTE, win
     ich = pwd.getpwuid(os.getuid())
     return dict(PATH='/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', LANG='en_US.UTF-8', HOME=ich.pw_dir,
                 USER=ich.pw_name, LOGNAME=ich.pw_name, TMPDIR=os.environ.get('TMPDIR', '/tmp/'),
-                WINMAC_CONSOLE='series-s' if wahl['console'] == 's' else 'series-x', WINMAC_DATA_DIR=win(ordner(orte)/'data'), **NIE)
+                WINMAC_CONSOLE='series-s' if wahl['console'] == 's' else 'series-x', WINMAC_DATA_DIR=win(ordner(orte)/'data'), **NUR_ECHTE)
 
 
 def befehl(orte):
