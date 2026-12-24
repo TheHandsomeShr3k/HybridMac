@@ -507,6 +507,12 @@ enum Put {
 }
 
 impl MetalHeap {
+    /// Every slot is made again by the next command that names it.
+    #[cfg(test)]
+    pub(crate) fn forget_slots_for_test(&self) {
+        self.keys.iter().for_each(|key| key.store(0, Ordering::Release));
+    }
+
     /// Whether slot `idx` shows a depth texture or a texback view.
     #[inline(always)]
     fn special(&self, idx: usize) -> bool {

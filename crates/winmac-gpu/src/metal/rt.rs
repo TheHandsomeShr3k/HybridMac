@@ -64,6 +64,8 @@ mod top;
 pub(crate) mod late;
 #[path = "rt_tidy.rs"]
 pub(crate) mod tidy;
+#[path = "rt_sound.rs"]
+mod sound;
 
 /// Bytes of the Metal structures alive, and how many there are.
 static BYTES: AtomicU64 = AtomicU64::new(0);
@@ -106,7 +108,7 @@ impl Object {
         BYTES.fetch_add(size, Ordering::Relaxed);
         LIVE.fetch_add(1, Ordering::Relaxed);
         count(C_MADE, 1);
-        Some(Arc::new(Object {
+        let object = Arc::new(Object {
             handle: made.handle,
             id: made.resource_id,
             size,
@@ -114,7 +116,9 @@ impl Object {
             submitted_frame: AtomicU64::new(0),
             content_epoch: AtomicU64::new(0),
             heap,
-        }))
+        });
+        sound::made(&object);
+        Some(object)
     }
 }
 
@@ -122,6 +126,7 @@ impl Drop for Object {
     fn drop(&mut self) {
         BYTES.fetch_sub(self.size, Ordering::Relaxed);
         LIVE.fetch_sub(1, Ordering::Relaxed);
+        sound::sent(self);
         super::memory::bury(self.handle);
     }
 }
@@ -2562,10 +2567,30 @@ fn rt_tf_diag_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("WINMAC_METAL_RT_TF_DIAG").is_some_and(|v| v == "1"))
 }
 
+/// `WINMAC_RT_TF_SKIP=1` (default: off): a transform is not looked at when nobody asks how it is. What
+/// [`record_tf_diag_local`] answers is read only with `WINMAC_METAL_RT_SANITIZE_TRANSFORM=1`, and counted only with
+/// `WINMAC_METAL_RT_TF_DIAG=1`; without both it was worked out for each matrix and thrown away.
+fn tf_skipped() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = skips_tf(crate::switch::on("WINMAC_RT_TF_SKIP"), sanitize_transform_on(), rt_tf_diag_on());
+        if on {
+            tracing::info!("WINMAC_RT_TF_SKIP=1: the matrices of ray tracing geometry are not checked, nothing asks for the answer");
+        }
+        on
+    })
+}
+
+/// [`tf_skipped`]'s rule: asked for, and nobody reads the answer.
+fn skips_tf(asked: bool, sanitizes: bool, counts: bool) -> bool {
+    asked && !sanitizes && !counts
+}
+
+/// Whether the transform `t` is a sound one, counted where [`rt_tf_diag_on`]; true unlooked at with [`tf_skipped`].
 #[inline]
 fn record_tf_diag_local(acc: &mut [u64; 13], t: &[u32; 12]) -> bool {
     if !rt_tf_diag_on() {
-        return is_valid_rt_transform_3x4(t);
+        return tf_skipped() || is_valid_rt_transform_3x4(t);
     }
     let c = classify_rt_transform_detailed(t);
     acc[0] += 1;
@@ -2881,6 +2906,13 @@ impl SizeSlot {
 
     fn take() -> Option<Arc<SizeSlot>> {
         let s = sizes()?;
+        if copy_safe() {
+            let ready = SLOTS_RESTING.lock().unwrap_or_else(|e| e.into_inner()).ready(super::memory::finished_frame());
+            let mut free = s.free.lock().unwrap_or_else(|e| e.into_inner());
+            for at in ready {
+                free.give(at, Self::STRIDE);
+            }
+        }
         let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(Self::STRIDE)?;
         // SAFETY: the slot's own 8-byte aligned qword; no build writes it until this one's is recorded.
         unsafe { s.buffer.at.add(at as usize).cast::<u64>().write_volatile(0) };
@@ -2896,9 +2928,59 @@ impl SizeSlot {
 
 impl Drop for SizeSlot {
     fn drop(&mut self) {
-        if let Some(s) = sizes() {
+        if copy_safe() && rests() {
+            SLOTS_RESTING.lock().unwrap_or_else(|e| e.into_inner()).put(crate::frame::current(), self.0);
+        } else if let Some(s) = sizes() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, Self::STRIDE);
         }
+    }
+}
+
+/// `WINMAC_RT_COPY_SAFE=1` (default: off): two safeties around compacting copies. (1) The compacted size is taken only while
+/// nothing has refitted the structure since the full build it was written after ([`compacts`]): a refit writes none, and Metal
+/// asks for a target of the compacted size or more (`copyAndCompactAccelerationStructure`), so a refitted source is copied at
+/// its full size. (2) A [`SizeSlot`] is handed out again only [`RESTING_FRAMES`] frames the GPU has run after its record went,
+/// as the positions' ranges are ([`RESTING`]).
+fn copy_safe() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    test_switch(64)
+        || *ON.get_or_init(|| {
+            let on = crate::switch::on("WINMAC_RT_COPY_SAFE");
+            if on {
+                tracing::info!(
+                    "WINMAC_RT_COPY_SAFE=1: a bottom level refitted since its build is copied at its full size, and the compacted sizes' slots rest {RESTING_FRAMES} frames"
+                );
+            }
+            on
+        })
+}
+
+/// Whether a copy can take the compacted size the library wrote after the source's full build: it is there, it is smaller
+/// than the source's object, and with `safe` ([`copy_safe`]) no update came since (`updates`: refits, and full builds in their place).
+fn compacts(written: u64, object: u64, updates: u32, safe: bool) -> bool {
+    written > 0 && written < object && (!safe || updates == 0)
+}
+
+/// Compacting copies made at full size because the source had been refitted ([`copy_safe`]), since the start.
+static COPIES_REFITTED: AtomicU64 = AtomicU64::new(0);
+
+/// The [`SizeSlot`]s nothing holds any more, each with the frame it was let go in, the oldest first ([`copy_safe`]).
+struct SlotsResting(VecDeque<(u64, u64)>);
+
+static SLOTS_RESTING: Mutex<SlotsResting> = Mutex::new(SlotsResting(VecDeque::new()));
+
+impl SlotsResting {
+    fn put(&mut self, frame: u64, at: u64) {
+        self.0.push_back((frame, at));
+    }
+
+    /// Those let go [`RESTING_FRAMES`] frames or more before `finished`, the newest frame the GPU has run whole.
+    fn ready(&mut self, finished: u64) -> Vec<u64> {
+        let mut out = Vec::new();
+        while self.0.front().is_some_and(|&(frame, _)| frame + RESTING_FRAMES <= finished) {
+            out.extend(self.0.pop_front().map(|(_, at)| at));
+        }
+        out
     }
 }
 
@@ -2913,7 +2995,13 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         return Vec::new();
     }
     let size = from.compacted.as_ref().map_or(0, |s| s.read());
-    let compacting = compact && compact_on() && size > 0 && size < from.object.size;
+    let compacting = compact && compact_on() && compacts(size, from.object.size, from.updates, copy_safe());
+    if !compacting && compact && compact_on() && compacts(size, from.object.size, 0, true) {
+        let n = COPIES_REFITTED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(copies = n, "metal rt: compacting copies made at full size, their source was refitted after its build (WINMAC_RT_COPY_SAFE)");
+        }
+    }
     if compact && compact_on() && !compacting {
         STAGE3[4].fetch_add(1, Ordering::Relaxed);
     }
@@ -3187,6 +3275,7 @@ fn stand_in(m: &Metal) -> Option<&'static StandIn> {
             return None;
         }
         object.submitted.store(true, Ordering::Relaxed);
+        sound::sent(&object);
         tidy::stays(&object);
         Some(StandIn { object, vertices })
     })
@@ -6143,6 +6232,7 @@ fn empty(m: &Metal) -> Option<&'static Empty> {
             return None;
         }
         object.submitted.store(true, Ordering::Relaxed);
+        sound::sent(&object);
         tidy::stays(&object);
         Some(Empty { object, data })
     })
@@ -6180,6 +6270,7 @@ pub(crate) fn handed_over(kept: &[Kept]) {
             b.handed.store(submit_frame, Ordering::Release);
         }
     }
+    sound::handed_over(kept);
     if diag_fast {
         return;
     }
@@ -6699,6 +6790,68 @@ mod tests {
         runs.give(a, SizeSlot::STRIDE);
         runs.give(b, SizeSlot::STRIDE);
         assert_eq!(runs.take(SIZES_BYTES), Some(0));
+    }
+
+    /// `WINMAC_RT_COPY_SAFE`: off, the old rule whatever happened to the source; on, no size from before a refit.
+    #[test]
+    fn a_compacted_size_from_before_a_refit_is_not_taken() {
+        for written in [0, 1, 4096, 8191, 8192, 8193] {
+            for updates in [0, 1, 2, 63, u32::MAX] {
+                let before = written > 0 && written < 8192;
+                assert_eq!(compacts(written, 8192, updates, false), before, "off: {written} {updates}");
+                assert_eq!(compacts(written, 8192, updates, true), before && updates == 0, "on: {written} {updates}");
+            }
+        }
+    }
+
+    /// `WINMAC_RT_COPY_SAFE`: a slot comes back once, in the order it went, and never before the GPU has run
+    /// [`RESTING_FRAMES`] frames more, over 100,000 random steps.
+    #[test]
+    fn a_compacted_sizes_slot_rests_four_finished_frames() {
+        let mut r = SlotsResting(VecDeque::new());
+        r.put(10, 0);
+        r.put(10, 8);
+        r.put(11, 16);
+        assert!(r.ready(0).is_empty() && r.ready(13).is_empty());
+        assert_eq!(r.ready(14), [0, 8]);
+        assert_eq!(r.ready(15), [16]);
+        assert!(r.ready(u64::MAX - 8).is_empty());
+        let (mut seed, mut frame, mut finished) = (0x9E37_79B9_7F4A_7C15u64, 1u64, 0u64);
+        let (mut runs, mut held, mut let_go) = (Runs(BTreeMap::from([(0, 1 << 12)])), Vec::new(), HashMap::new());
+        let mut again = 0;
+        for _ in 0..100_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            match seed % 8 {
+                0 => frame += 1,
+                1 => finished = (finished + 1 + seed / 8 % 3).min(frame - 1),
+                2..=4 => {
+                    for at in r.ready(finished) {
+                        runs.give(at, SizeSlot::STRIDE);
+                    }
+                    if let Some(at) = runs.take(SizeSlot::STRIDE) {
+                        assert!(!held.contains(&at));
+                        if let Some(gone) = let_go.remove(&at) {
+                            assert!(gone + RESTING_FRAMES <= finished, "slot {at} let go in {gone}, {finished} finished");
+                            again += 1;
+                        }
+                        held.push(at);
+                    }
+                }
+                _ if !held.is_empty() => {
+                    let at = held.swap_remove((seed / 8) as usize % held.len());
+                    r.put(frame, at);
+                    let_go.insert(at, frame);
+                }
+                _ => {}
+            }
+        }
+        assert!(again > 10_000, "{again}");
+        for at in r.ready(frame + RESTING_FRAMES).into_iter().chain(held) {
+            runs.give(at, SizeSlot::STRIDE);
+        }
+        assert_eq!(runs.take(1 << 12), Some(0));
     }
 
     /// The positions' pool in parts: whatever is taken and given back, a range lies in one part
@@ -7263,6 +7416,15 @@ mod tests {
         assert_ne!(fp_unbuilt, fp_null);
         assert_eq!(fp_null.entries[0].bottom_id, 0xDEAD);
         assert_eq!(fp_null.entries[0].mask, 0);
+    }
+
+    /// `WINMAC_RT_TF_SKIP`: the matrices are looked at as soon as somebody asks how they are.
+    #[test]
+    fn transforms_are_skipped_only_when_nobody_asks() {
+        for bits in 0..8 {
+            let [asked, sanitizes, counts] = [1, 2, 4].map(|bit| bits & bit != 0);
+            assert_eq!(skips_tf(asked, sanitizes, counts), bits == 1, "{bits}");
+        }
     }
 
     #[test]

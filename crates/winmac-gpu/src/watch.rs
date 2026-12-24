@@ -225,6 +225,23 @@ fn set_dirty(bit: Option<u32>, dirty: bool) {
     }
 }
 
+/// Bits of [`DIRTY`] with no tracker, for tests: one of its own, given back, and set or cleared.
+#[cfg(test)]
+pub(crate) mod bits {
+    pub(crate) fn new() -> u32 {
+        super::dirty_bit().expect("a bit")
+    }
+
+    pub(crate) fn free(bit: u32) {
+        super::set_dirty(Some(bit), false);
+        super::FREE_BITS.lock().unwrap_or_else(|e| e.into_inner()).0.push(bit);
+    }
+
+    pub(crate) fn set(bit: u32, dirty: bool) {
+        super::set_dirty(Some(bit), dirty);
+    }
+}
+
 /// Whether the tracker with bit `bit` holds no changed page (see
 /// [`Tracked::clean`]).
 pub(crate) fn clean_bit(bit: Option<u32>) -> bool {

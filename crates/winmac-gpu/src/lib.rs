@@ -104,6 +104,9 @@ mod exposure_rate;
 pub mod title_defaults;
 // The title's programs some switches apply to, and the console syncs that only renew caches: the title profile's.
 pub mod title_programs;
+// mac: `WINMAC_OWN_EVENTS`: the title's events kept here, slept on with the process's own wait instead of Wine's shared one.
+#[cfg(windows)]
+pub mod title_events;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;

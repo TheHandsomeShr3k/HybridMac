@@ -96,6 +96,7 @@ const OUR_SOURCES: &[(&str, &[&str])] = &[
     ("crates/winmac-gpu/src/copy.s", &["s"]),
     ("crates/winmac-hle/src/modules/crt_direct/", &["s"]),
     ("crates/winmac-hle/tests/title_draw/", &["c"]),
+    ("crates/winmac-hle/tests/title_events/", &["c"]),
     ("crates/winmac-loader/tests/title_seh/", &["c"]),
     ("tools/hybrid/", &["c"]),
     ("tools/macos/dualsense.m", &["m"]),

@@ -86,6 +86,26 @@ pub(crate) enum Item<S> {
     Signal(usize, u64),
     /// A fence Wait: until the fence reaches the value.
     FenceWait(usize, u64),
+    /// mac (`WINMAC_ECL_BARRIER=1`, [`borders`]): the queue still holds work of one ExecuteCommandLists where the next one
+    /// begins. D3D12 has finished and flushed the first before the second starts: what follows runs behind a barrier.
+    Border,
+}
+
+/// `WINMAC_ECL_BARRIER=1` (off unless set): work of two ExecuteCommandLists of one queue that was held and runs in one
+/// piece gets a barrier between them, and a barrier owed for a fence Wait is kept while the queue's next segment waits.
+pub(crate) fn borders() -> bool {
+    #[cfg(test)]
+    if let Some(on) = BORDERS_FORCED.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_ECL_BARRIER").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`borders`] says on this thread.
+    pub(crate) static BORDERS_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// What a pump did, for the frame's accounting.
@@ -108,6 +128,10 @@ pub(crate) struct Pumped {
     pub(crate) met_by_piece: u32,
     pub(crate) fences_by_piece: u32,
     pub(crate) splits: u32,
+    /// `WINMAC_ECL_BARRIER=1` ([`borders`], else 0): ExecuteCommandLists that began while their queue still held work, and
+    /// the barriers that came into a piece for them, or for a fence Wait met before the segment was ready.
+    pub(crate) borders: u32,
+    pub(crate) barriers: u32,
 }
 
 /// Every queue's held work.
@@ -270,6 +294,14 @@ impl<S> Held<S> {
                             }
                             ok
                         }
+                        // The piece before it runs first.
+                        Some((Item::Border, ..)) => {
+                            if !piece.is_empty() {
+                                (w.run)(*queue, std::mem::take(&mut piece));
+                                done.pieces += 1;
+                            }
+                            true
+                        }
                     };
                     if !ready {
                         break;
@@ -281,7 +313,7 @@ impl<S> Held<S> {
                             done.segments += 1;
                         }
                         Some(Item::Signal(fence, value)) => (w.signal)(fence, value),
-                        Some(Item::FenceWait(..)) | None => {}
+                        Some(Item::FenceWait(..) | Item::Border) | None => {}
                     }
                 }
                 if !piece.is_empty() {
@@ -409,6 +441,21 @@ mod tests {
             met_ahead: &|_| false,
             joining: None,
         })
+    }
+
+    /// What stands before an [`Item::Border`] is a piece of its own.
+    #[test]
+    fn a_border_ends_the_piece() {
+        let fake = RefCell::new(Fake::default());
+        let mut held = Held::default();
+        held.push(1, Item::Border);
+        held.push(1, Item::Segment("a", vec![]));
+        held.push(1, Item::Segment("b", vec![]));
+        held.push(1, Item::Border);
+        held.push(1, Item::Segment("c", vec![]));
+        assert_eq!(pump(&mut held, &fake).pieces, 2);
+        assert_eq!(fake.borrow().log, ["q1: a b", "q1: c"]);
+        assert!(held.is_empty());
     }
 
     #[test]

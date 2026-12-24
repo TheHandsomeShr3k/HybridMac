@@ -35,6 +35,8 @@ pub mod frame_waits;
 #[cfg(windows)]
 pub mod job_waits;
 #[cfg(windows)]
+pub mod own_events;
+#[cfg(windows)]
 pub mod clock_direct;
 #[cfg(windows)]
 pub mod fmodf_direct;
@@ -128,6 +130,12 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if crt_direct::on() {
         all.push(crt_direct::module());
+    }
+    // mac: the title's events kept in the process (off unless asked for), but not while the diagnostics have the waits.
+    // Before `job_waits`, which has some of the same waits: this one meets the job threads for it.
+    #[cfg(windows)]
+    if own_events::on() && !frame_waits::any_on() {
+        all.push(own_events::module());
     }
     // mac: the title's job threads at a priority of the switch's
     // (`WINMAC_THREAD_CLASS` with `job=`), but not while the diagnostics have the waits.

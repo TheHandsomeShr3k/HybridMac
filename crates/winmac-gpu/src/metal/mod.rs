@@ -1076,6 +1076,7 @@ impl Metal {
             crate::descriptor::metal::buffer_cache_log(frames);
             again::log(frames);
             crate::list::metal::bind::check_log();
+            crate::list::metal::lean::log(frames);
             memory::dual_va_diag_log();
             tracing::info!(
                 frame,
@@ -1181,6 +1182,14 @@ impl Metal {
             crate::memory_kinds::log(frames);
             // mac: pages left open for the title's every-frame writes (`WINMAC_HOT_OPEN`; nothing without it).
             crate::hot_pages::log(frames);
+            // mac: how the viewed textures are looked through (`WINMAC_VIEWED_ROLL`; nothing without it).
+            if let Some(line) = texture::roll_line(now) {
+                tracing::info!("{line}");
+            }
+            // mac: what kept indirect calls from wrong counts (`WINMAC_ECL_BARRIER`, `WINMAC_IND_ZEROS`; nothing without them).
+            for line in queue::counts_lines(now) {
+                tracing::info!("{line}");
+            }
             memory::zero_scan(frame);
             {
                 let [calls, read, textures, buffers] = crate::list::metal::barrier_group_counts();

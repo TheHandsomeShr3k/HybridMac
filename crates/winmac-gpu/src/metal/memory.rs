@@ -992,6 +992,40 @@ pub(crate) fn lazy_sections() -> [u64; 4] {
 
 const LAZY_STEP: usize = 32 << 20;
 const LAZY_MIN: usize = 64 << 20;
+
+/// mac: `WINMAC_METAL_LAZY_STEP_MB=<n>` (32 unless set; a power of two below it): the length of the steps a large commit is
+/// wrapped as ([`lazy_residency`]). A step is wired whole once something uses a byte of it, and a range that runs over a
+/// step's edge wires both, so shorter steps hold less memory. The bytes a shader finds are the same, only where a buffer
+/// ends is another place.
+fn lazy_step() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let asked = std::env::var("WINMAC_METAL_LAZY_STEP_MB").ok();
+        let bytes = lazy_step_of(asked.as_deref());
+        if bytes != LAZY_STEP {
+            tracing::info!(
+                "WINMAC_METAL_LAZY_STEP_MB={}: the title's commits of {} MiB or more are wrapped in steps of {} MiB instead of {}",
+                asked.unwrap_or_default(),
+                LAZY_MIN >> 20,
+                bytes >> 20,
+                LAZY_STEP >> 20
+            );
+        }
+        bytes
+    })
+}
+
+fn lazy_step_of(asked: Option<&str>) -> usize {
+    match asked.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) if n.is_power_of_two() && n <= LAZY_STEP >> 20 => n << 20,
+        _ => LAZY_STEP,
+    }
+}
+
+/// The pieces `(start, length)` a commit of `len` bytes at `at` is wrapped as, in steps of `step`.
+fn steps_of_commit(at: usize, len: usize, step: usize) -> impl Iterator<Item = (usize, usize)> {
+    (at..at + len).step_by(step).map(move |from| (from, (at + len - from).min(step)))
+}
 /// Steps wrapped without residency (count), those made resident since
 /// (count, bytes), and the bytes of all steps.
 static LAZY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -1861,6 +1895,19 @@ pub(crate) fn count_misses(n: u64) {
     MISSES.fetch_add(n, Ordering::Relaxed);
 }
 
+/// The wraps and spans that are `handle` now: start and length, and whether it is a span.
+#[cfg(test)]
+pub(crate) fn where_for_test(handle: super::Handle) -> Vec<(usize, usize, bool)> {
+    let wraps = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    wraps
+        .iter()
+        .filter(|(_, w)| w.handle == handle)
+        .map(|(&at, w)| (at, w.len, false))
+        .chain(spans.iter().filter(|(_, w)| w.handle == handle).map(|(&(at, _), w)| (at, w.len, true)))
+        .collect()
+}
+
 /// Like [`translate_checked`], also returning `from_tls` as the 3rd tuple field:
 /// `true` on a thread-local `WRAP_CACHE` hit, `false` on a `WRAPS.read()` tree lookup.
 pub(crate) fn translate_checked_source(va: u64, len: u64) -> Option<(Place, bool, bool)> {
@@ -2384,8 +2431,8 @@ pub(crate) fn wrap(at: usize, len: usize) {
     // used (`lazy_residency`).
     if who == 0 && len >= LAZY_MIN && lazy_residency() {
         SPLIT.lock().unwrap_or_else(|e| e.into_inner()).insert(at, len);
-        for from in (at..at + len).step_by(LAZY_STEP) {
-            wrap_range(m, from, (at + len - from).min(LAZY_STEP), who, true);
+        for (from, bytes) in steps_of_commit(at, len, lazy_step()) {
+            wrap_range(m, from, bytes, who, true);
         }
         return;
     }
@@ -3205,7 +3252,7 @@ fn is_cold_reap_candidate(
 ) -> bool {
     w.owned
         && w.base_offset == 0
-        && w.len == LAZY_STEP
+        && (w.len == LAZY_STEP || w.len == lazy_step())
         && w.handle != 0
         && w.backing.is_none()
         && !w.touched.load(Ordering::Acquire)
@@ -3300,10 +3347,10 @@ fn reap_cold_steps(m: &super::Metal, frame: u64) {
             let is_skipped = skipped.as_ref().is_some_and(|s| s.contains(&w.wrap_id));
             let is_res_pages = res_pages.as_ref().is_some_and(|s| s.contains(&w.handle));
             let is_pinned = pins.as_ref().is_some_and(|s| s.counts.contains_key(&w.handle));
-            let has_span = spans_overlap(&spans, at, w.len);
-            if is_cold_reap_candidate(w, is_res_pages, is_pinned, has_span, is_skipped) {
+            // The spans are looked through only for a step that is one otherwise.
+            if is_cold_reap_candidate(w, is_res_pages, is_pinned, false, is_skipped) && !spans_overlap(&spans, at, w.len) {
                 candidates.push((at, w.len, w.handle, w.wrap_id));
-                if candidates.len() >= COLD_REAP_BATCH_MAX {
+                if candidates.len() >= COLD_REAP_BATCH_MAX * (LAZY_STEP / lazy_step()) {
                     break;
                 }
             }
@@ -3978,6 +4025,28 @@ pub(crate) fn counts() -> (u64, usize, u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `WINMAC_METAL_LAZY_STEP_MB`: powers of two up to 32, anything else the 32 there always were; the steps cover a commit
+    /// without a gap, and as many bytes lie in the ones a range touches as the range needs, rounded to their length.
+    #[test]
+    fn the_steps_of_a_large_commit_cover_it_whatever_their_length() {
+        for (asked, mib) in [(None, 32), (Some("4"), 4), (Some(" 1 "), 1), (Some("32"), 32), (Some("0"), 32), (Some("3"), 32), (Some("64"), 32), (Some("x"), 32)] {
+            assert_eq!(lazy_step_of(asked), mib << 20, "{asked:?}");
+        }
+        let (at, len) = (0x40_0001_0000usize, (201 << 20) + 0x1_0000);
+        let old: Vec<(usize, usize)> =
+            (at..at + len).step_by(LAZY_STEP).map(|from| (from, (at + len - from).min(LAZY_STEP))).collect();
+        assert_eq!(steps_of_commit(at, len, LAZY_STEP).collect::<Vec<_>>(), old);
+        for mib in [1usize, 2, 4, 8, 16, 32] {
+            let steps: Vec<(usize, usize)> = steps_of_commit(at, len, mib << 20).collect();
+            assert_eq!((steps[0].0, steps.iter().map(|s| s.1).sum::<usize>()), (at, len));
+            assert!(steps.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0));
+            // 1.75 MiB across an edge of 32 MiB: two steps, 64 MiB with the old length.
+            let (from, bytes) = (at + LAZY_STEP - (1 << 20), 0x1c_0000);
+            let held: usize = steps.iter().filter(|s| s.0 < from + bytes && s.0 + s.1 > from).map(|s| s.1).sum();
+            assert_eq!(held, if mib == 1 { 2 << 20 } else { 2 * mib << 20 }, "{mib}");
+        }
+    }
 
     fn map(wraps: &[(usize, usize, u64)]) -> BTreeMap<usize, Wrap> {
         wraps

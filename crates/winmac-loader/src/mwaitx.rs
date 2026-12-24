@@ -101,6 +101,16 @@ fn wait_us() -> u32 {
     })
 }
 
+/// Sleeps until the watched address no longer holds the value given, if whoever writes there wakes sleepers
+/// (`winmac_gpu::fence::sleep`, `WINMAC_FENCE_SLEEP=1`). `false`: nothing was done, look every 50 us as before.
+pub type Sleeper = fn(usize, u64) -> bool;
+static SLEEPER: OnceLock<Sleeper> = OnceLock::new();
+
+/// Sets who sleeps on watched addresses, before the title starts.
+pub fn sleep_with(sleeper: Sleeper) {
+    let _ = SLEEPER.set(sleeper);
+}
+
 /// Resolves `ntdll!NtDelayExecution` once for sub-millisecond relative waits.
 fn nt_delay_execution() -> Option<NtDelayExecutionFn> {
     static FN: OnceLock<Option<NtDelayExecutionFn>> = OnceLock::new();
@@ -138,6 +148,10 @@ extern "system" fn winmac_mwaitx_monitor(addr: usize) {
 /// Called from the generated `mwaitx` trampoline with all volatile registers and flags saved.
 extern "system" fn winmac_mwaitx_wait(ext: u32, timer_ticks: u32) {
     let (addr, initial) = MONITOR.with(|cell| cell.replace((0, 0)));
+
+    if addr != 0 && SLEEPER.get().is_some_and(|sleep| sleep(addr, initial)) {
+        return;
+    }
 
     // Phase 1: short user-mode spin (~1-2 us) so fast GPU fence flips wake with zero syscalls.
     for _ in 0..SPIN_ITERS {

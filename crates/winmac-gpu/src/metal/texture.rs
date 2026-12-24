@@ -1130,6 +1130,10 @@ fn mip_census(frame: u64) {
     );
 }
 
+/// mac: `WINMAC_VIEWED_ROLL`.
+mod roll;
+pub(super) use roll::line as roll_line;
+
 /// A texture in [`VIEWED`], with a copy of its tracker's bit (`u32::MAX`:
 /// none known) so that a clean texture is passed over without reading the
 /// texture itself (`WINMAC_METAL_VIEWED_SCAN`).
@@ -1362,7 +1366,9 @@ pub(crate) fn remove_slot(t: &MetalTexture) {
         if t.last_used.load(Ordering::Relaxed) != f {
             t.last_used.store(f, Ordering::Relaxed);
         }
-        t.live_slots.fetch_sub(1, Ordering::Relaxed);
+        if t.live_slots.fetch_sub(1, Ordering::Relaxed) == 1 {
+            roll::unshown(t);
+        }
     }
 }
 
@@ -1507,7 +1513,8 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
 }
 
 pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
-    let compact = viewed_scan();
+    let mut clock = roll::Clock::start();
+    let compact = viewed_scan() || roll::on();
     let queued: Vec<Arc<MetalTexture>> = if !HAS_UNTRIED.swap(false, Ordering::AcqRel) {
         Vec::new()
     } else if compact {
@@ -1521,7 +1528,9 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     // Its own retirements can force one extra sweep on the next frame.
     let taken_at_entry = if compact { TRACKERS_TAKEN.load(Ordering::Acquire) } else { 0 };
     let sweep = !compact || frame.is_multiple_of(8) || taken_at_entry != TRACKERS_SWEPT.load(Ordering::Relaxed);
-    let (todo, to_detach): (Vec<Arc<MetalTexture>>, Vec<Arc<MetalTexture>>) = if sweep {
+    let (todo, to_detach): (Vec<Arc<MetalTexture>>, Vec<Arc<MetalTexture>>) = if roll::on() {
+        roll::pass(queued, sweep)
+    } else if sweep {
         let mut viewed = VIEWED.write().unwrap_or_else(|e| e.into_inner());
         if viewed.is_empty() && queued.is_empty() {
             return Vec::new();
@@ -1642,6 +1651,8 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         }
         (out, Vec::new())
     };
+    clock.plain(sweep, todo.len(), to_detach.len());
+    clock.step(0);
     // Drop write-watch trackers for textures no longer viewed or now GPU-written
     // outside all descriptor/VIEWED locks so dead textures leave `GUARDS`.
     // `WINMAC_WATCH_BATCHES`: in one hold of the
@@ -1677,6 +1688,7 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
             }
         }
     }
+    clock.step(1);
     // Phase 2 (parallel): read memory, hash/detile dirty subresources/rows with
     // zero `watch` locks held.
     let stagings: Vec<Staging> = if work.is_empty() {
@@ -1739,6 +1751,7 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         }
         batch.finish().into_iter().collect()
     };
+    clock.step(2);
     stagings
 }
 
@@ -1986,6 +1999,65 @@ pub(crate) fn for_test() -> Option<Arc<MetalTexture>> {
     let texture = Arc::new(make(texels.next_multiple_of(0x1_0000), &desc, 0, None)?);
     std::mem::forget(texture.clone());
     Some(texture)
+}
+
+/// A texture with no Metal texture and no memory behind it; for tests of what goes through lists of them.
+#[cfg(test)]
+fn bare() -> MetalTexture {
+    MetalTexture {
+        handle: 0,
+        resource_id: 0,
+        format: 0,
+        console_format: 0,
+        kind: kind::TWO,
+        width: 1,
+        height: 1,
+        depth_or_layers: 1,
+        mips: 1,
+        samples: 1,
+        target: false,
+        card: false,
+        gpu_written: AtomicBool::new(false),
+        usage: 0,
+        memory: 0,
+        layout: None,
+        spans: Vec::new(),
+        state: Mutex::new(RefreshState::default()),
+        tracked: Mutex::new(None),
+        tracked_state: AtomicU8::new(0),
+        tracked_bit: AtomicU32::new(u32::MAX),
+        tracked_len: std::sync::atomic::AtomicUsize::new(0),
+        final_gen: AtomicU64::new(0),
+        tried: AtomicBool::new(false),
+        min_viewed_mip: AtomicU8::new(u8::MAX),
+        needs_mip_upload: AtomicBool::new(false),
+        detached_unverified: AtomicBool::new(false),
+        last_clamp: AtomicU8::new(u8::MAX),
+        least_clamp: AtomicU8::new(u8::MAX),
+        last_view: Default::default(),
+        views_made: Default::default(),
+        slot_levels: Default::default(),
+        checked: AtomicU64::new(u64::MAX),
+        sum: AtomicU64::new(0),
+        uploading: AtomicBool::new(false),
+        listed: AtomicBool::new(false),
+        live_slots: AtomicUsize::new(0),
+        last_used: AtomicU64::new(0),
+        est_bytes: 0,
+        first_view: OnceLock::new(),
+        views: RwLock::new(HashMap::new()),
+        drop: 0,
+        floor: 0,
+        finer_since: AtomicU64::new(u64::MAX),
+        next: Mutex::new(None),
+        ready_since: AtomicU64::new(u64::MAX),
+        twin: OnceLock::new(),
+        written: AtomicU64::new(u64::MAX),
+        evicted: AtomicBool::new(false),
+        reset_orphan: AtomicBool::new(false),
+        pool: None,
+        twin_diag_flags: AtomicU8::new(0),
+    }
 }
 
 #[cfg(test)]
@@ -4067,7 +4139,8 @@ impl MetalTexture {
                 self.tracked_state.store(FINAL, Ordering::Release);
                 g.take()
             };
-            if old.is_some() {
+            if let Some(old) = &old {
+                roll::gone(old);
                 TRACKERS_TAKEN.fetch_add(1, Ordering::Release);
                 FINAL_COUNTS[FINAL_TRACKERS_GONE].fetch_add(1, Ordering::Relaxed);
             }
@@ -4127,7 +4200,8 @@ impl MetalTexture {
             self.tracked_state.store(0, Ordering::Release);
         }
         let taken = g.take();
-        if taken.is_some() {
+        if let Some(tracker) = &taken {
+            roll::gone(tracker);
             if tex_reverify_on_rebind_on() && self.live_slots.load(Ordering::Acquire) == 0 {
                 self.detached_unverified.store(true, Ordering::Release);
             }

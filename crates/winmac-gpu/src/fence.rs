@@ -40,6 +40,13 @@ struct Fence {
     waiters: Mutex<Vec<(u64, usize, std::time::Instant)>>,
 }
 
+#[cfg(windows)]
+impl Drop for Fence {
+    fn drop(&mut self) {
+        sleep::gone(&raw const self.value as usize);
+    }
+}
+
 fn fence<'a>(this: This) -> &'a Fence {
     // SAFETY: called from fence methods only.
     unsafe { &*this.cast::<Fence>() }
@@ -59,15 +66,19 @@ pub(crate) extern "system" fn create(
         flags,
         waiters: Mutex::new(Vec::new()),
     });
+    #[cfg(windows)]
+    sleep::made(&raw const fence.value as usize);
     object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
 }
 
 fn set_event(event: usize) {
     #[cfg(windows)]
-    // SAFETY: the title passed an event handle.
-    unsafe {
-        windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void)
-    };
+    if crate::title_events::on() {
+        crate::title_events::set(event as *mut c_void);
+    } else {
+        // SAFETY: the title passed an event handle.
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void) };
+    }
     #[cfg(not(windows))]
     let _ = event;
 }
@@ -129,6 +140,8 @@ pub(crate) fn set(this: This, value: u64) -> HRESULT {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     fence.value.store(value, Ordering::Release);
+    #[cfg(windows)]
+    let at = &raw const fence.value as usize;
     waiters.retain(|&(wanted, event, since)| {
         let reached = wanted <= value;
         if reached {
@@ -138,7 +151,127 @@ pub(crate) fn set(this: This, value: u64) -> HRESULT {
         }
         !reached
     });
+    drop(waiters);
+    #[cfg(windows)]
+    sleep::moved(at);
     S_OK
+}
+
+/// macOS port: `WINMAC_FENCE_SLEEP=1` (off unless set): a title thread that watches a fence's value in memory
+/// (`monitorx`/`mwaitx`, translated by `winmac_loader::mwaitx`) sleeps on that address until [`set`] moves the fence.
+/// Without it the thread looks every 50 us for as long as the GPU works: 64 pauses, a timer and two thread switches each.
+///
+/// [`set`] is the only place that moves a fence, so whoever watches a live fence is woken. For any other address
+/// [`sleep::on_address`] says no, and the loader looks every 50 us as before. A sleep ends after 1 ms at the latest;
+/// the title then looks again itself, as it does after every `mwaitx`.
+///
+/// `WINMAC_FENCE_SLEEP_WECHSEL=N`, for measuring: off, on, on, off, ... for N seconds each (-N: on first); every change
+/// is told, with the host's clock in nanoseconds (what `rdtsc` counts under Rosetta).
+#[cfg(windows)]
+pub mod sleep {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Relaxed, SeqCst}, fence};
+    use windows_sys::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
+
+    /// The addresses of live fences' values (0: free), and up to where they stand. A fence that finds no place is
+    /// watched as before.
+    static LIVE: [AtomicUsize; 1024] = [const { AtomicUsize::new(0) }; 1024];
+    static UP_TO: AtomicUsize = AtomicUsize::new(0);
+    static SLEEPERS: AtomicU32 = AtomicU32::new(0);
+    /// Waits, those on something that is no fence, sleeps that ended with the fence moved, and those that ran out.
+    static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    const LONGEST_MS: u32 = 1;
+    const TELL_EVERY: u64 = 20_000;
+
+    pub fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("WINMAC_FENCE_SLEEP"))
+    }
+
+    pub(super) fn made(at: usize) {
+        if !on() {
+            return;
+        }
+        for (i, place) in LIVE.iter().enumerate() {
+            if place.compare_exchange(0, at, SeqCst, Relaxed).is_ok() {
+                UP_TO.fetch_max(i + 1, SeqCst);
+                return;
+            }
+        }
+    }
+
+    pub(super) fn gone(at: usize) {
+        if on() && let Some(place) = LIVE[..UP_TO.load(SeqCst)].iter().find(|p| p.load(Relaxed) == at) {
+            place.store(0, SeqCst);
+            moved(at);
+        }
+    }
+
+    /// The fence whose value is at `at` has moved. Paired with [`on_address`]: here the value is written, then the
+    /// sleepers are looked for; there the sleeper counts itself, then looks at the value. One of the two sees the other.
+    pub(super) fn moved(at: usize) {
+        if !on() {
+            return;
+        }
+        fence(SeqCst);
+        if SLEEPERS.load(SeqCst) != 0 {
+            // SAFETY: only compares the address, never reads there.
+            unsafe { WakeByAddressAll(at as *const _) };
+        }
+    }
+
+    fn resting() -> bool {
+        static EVERY: OnceLock<i64> = OnceLock::new();
+        static START: OnceLock<u64> = OnceLock::new();
+        static LAST: AtomicU32 = AtomicU32::new(2);
+        let every = *EVERY.get_or_init(|| std::env::var("WINMAC_FENCE_SLEEP_WECHSEL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+        if every == 0 {
+            return false;
+        }
+        // SAFETY: reads the time stamp counter.
+        let now = unsafe { std::arch::x86_64::_rdtsc() };
+        let on = turn(now.saturating_sub(*START.get_or_init(|| now)), every);
+        if LAST.swap(u32::from(on), SeqCst) != u32::from(on) {
+            println!("winmac fence: pid {} wechsel an={} uptime {now} ns", std::process::id(), u32::from(on));
+        }
+        !on
+    }
+
+    /// Whether the switch works `ns` after the start: off, on, on, off, ... `every` seconds each, the other way round if negative.
+    pub(crate) fn turn(ns: u64, every: i64) -> bool {
+        (((ns / 1_000_000_000 / every.unsigned_abs() + 1) >> 1) & 1 == 1) != (every < 0)
+    }
+
+    /// Sleeps while the fence's value at `at` is still `old`. `false`: not a live fence's value (or resting), nothing was done.
+    pub fn on_address(at: usize, old: u64) -> bool {
+        up_to(at, old, LONGEST_MS)
+    }
+
+    pub(super) fn up_to(at: usize, old: u64, ms: u32) -> bool {
+        if !on() || resting() {
+            return false;
+        }
+        let n = COUNTS[0].fetch_add(1, Relaxed) + 1;
+        if n % TELL_EVERY == 0 {
+            let [_, other, moved, out] = COUNTS.each_ref().map(|c| c.load(Relaxed));
+            // Not `println!`: on a full disk that would end the game, from inside one of its own threads.
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stdout(),
+                format_args!("winmac fence: {n} waits by address, {moved} ended by the fence, {out} ran out after {LONGEST_MS} ms, {other} watched something else\n"),
+            );
+        }
+        if !LIVE[..UP_TO.load(SeqCst)].iter().any(|p| p.load(Relaxed) == at) {
+            COUNTS[1].fetch_add(1, Relaxed);
+            return false;
+        }
+        SLEEPERS.fetch_add(1, SeqCst);
+        // SAFETY: the title watches this address itself and reads it right after; `old` is as long as the value.
+        let moved = unsafe { WaitOnAddress(at as *const _, (&raw const old).cast(), size_of::<u64>(), ms) } != 0;
+        SLEEPERS.fetch_sub(1, SeqCst);
+        COUNTS[if moved { 2 } else { 3 }].fetch_add(1, Relaxed);
+        true
+    }
 }
 
 /// Events the title waited on for a fence value, and their summed waits in
@@ -251,6 +384,59 @@ mod tests {
         // SAFETY: ours.
         unsafe { CloseHandle(event) };
         assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
+    }
+
+    /// `WINMAC_FENCE_SLEEP`: every move of a fence reaches a thread that watches its value, at once and never lost.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "alone, with --ignored: the switch is read once"]
+    fn a_thread_that_watches_a_fence_sleeps_until_it_moves() {
+        use std::time::{Duration, Instant};
+        // SAFETY: before any other thread of this test asks; the switch is read once.
+        unsafe { std::env::set_var("WINMAC_FENCE_SLEEP", "1") };
+        assert!(sleep::on(), "run this test alone: the switch is read once");
+        let mut f = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 0, 0, &FENCE_IIDS[0], &mut f), S_OK);
+        let (at, this) = (address(f) as usize, f as usize);
+        assert!(!sleep::on_address(at + 4096, 0), "no fence there");
+        assert!(sleep::on_address(at, 77), "moved already: returns at once");
+        let t = Instant::now();
+        assert!(sleep::on_address(at, 0), "runs out");
+        assert!(t.elapsed() >= Duration::from_micros(500) && t.elapsed() < Duration::from_millis(500));
+        // Every round moves the fence once, 0 to 60 us after the sleeper set out: before it looks, while it goes to sleep,
+        // and when it has long been asleep. A lost wake would sleep all five seconds.
+        const ROUNDS: u64 = 100_000;
+        let seen = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 1..=ROUNDS {
+                    while seen.load(Ordering::Acquire) != n - 1 {
+                        std::hint::spin_loop();
+                    }
+                    let due = Instant::now() + Duration::from_nanos((n * 7919) % 60_000);
+                    while Instant::now() < due {
+                        std::hint::spin_loop();
+                    }
+                    set(this as This, n);
+                }
+            });
+            let (mut old, mut slept) = (0, 0);
+            while old < ROUNDS {
+                let t = Instant::now();
+                assert!(sleep::up_to(at, old, 5_000));
+                assert!(t.elapsed() < Duration::from_secs(3), "round {old}: the wake was lost");
+                slept += u64::from(t.elapsed() > Duration::from_micros(20));
+                old = value(this as This);
+                seen.store(old, Ordering::Release);
+            }
+            println!("{ROUNDS} moves, {slept} of them after more than 20 us of sleep");
+            assert!(slept > ROUNDS / 3);
+        });
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
+        assert!(!sleep::on_address(at, ROUNDS), "the fence is gone");
+        let pattern = |every| (0..8).map(|s| sleep::turn(s * 10_000_000_000, every)).collect::<Vec<_>>();
+        assert_eq!(pattern(10), [false, true, true, false, false, true, true, false]);
+        assert_eq!(pattern(-10), [true, false, false, true, true, false, false, true]);
     }
 
     #[test]

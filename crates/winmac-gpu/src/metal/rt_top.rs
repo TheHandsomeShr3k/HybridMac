@@ -108,7 +108,9 @@ pub(super) fn fill(
             std::slice::from_raw_parts_mut(base.add(array).cast::<u32>(), n),
         )
     };
-    let check = sanitize_transform_on();
+    let sound = sound::on();
+    let check = sound || sanitize_transform_on();
+    let mut broken = 0u64;
     let mut holds: Vec<Arc<Object>> = Vec::with_capacity(n.min(ROWS) + 1);
     holds.push(stand.object.clone());
     let mut ranges: Vec<Arc<Range>> = Vec::with_capacity(n.min(ROWS));
@@ -131,6 +133,7 @@ pub(super) fn fill(
             let mut found = (stand.object.id, NONE, false);
             if check && !in_range(transform) {
                 // The stand-in, and not counted.
+                broken += 1;
             } else if at == 0 {
                 null += 1;
             } else {
@@ -169,7 +172,13 @@ pub(super) fn fill(
             }
             let (bottom, of, traced) = found;
             *record = Record {
-                transform: if check && !traced { [0; 12] } else { *transform },
+                transform: if traced || !check {
+                    *transform
+                } else if sound {
+                    sound::still(transform)
+                } else {
+                    [0; 12]
+                },
                 options: (d[13] >> 24) & 0xF,
                 mask: if traced { d[12] >> 24 } else { 0 },
                 table: 0,
@@ -185,6 +194,7 @@ pub(super) fn fill(
             shared.fetch_add(n, Ordering::Relaxed);
         }
     }
+    sound::broken(job.dest, n, broken);
     seen_top_bounds(job.dest, n as u64, named, low, high);
     count(C_INSTANCES, n as u64);
     count(C_UNBUILT, unbuilt);

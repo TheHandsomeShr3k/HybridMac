@@ -31,7 +31,7 @@
 
 use std::sync::OnceLock;
 
-use super::{Held, Item, Pumped, ValueWait, World};
+use super::{Held, Item, Pumped, ValueWait, World, borders};
 
 /// Whether the pump joins pieces across queues (`WINMAC_COALESCE_PIECES=1`;
 /// off unless set, read once).
@@ -166,6 +166,8 @@ enum Decision {
     Signal,
     /// The fence Wait holds, by a Signal behind the piece or not.
     FenceWait { by_piece: bool },
+    /// Another ExecuteCommandLists begins ([`Item::Border`]).
+    Border,
 }
 
 /// The piece being gathered.
@@ -177,9 +179,18 @@ struct Piece<S> {
     of: Option<usize>,
     /// The queue of its last segment.
     last: Option<usize>,
+    /// `WINMAC_ECL_BARRIER=1`: queues whose next segment goes behind a barrier, however long it still waits.
+    borders: Vec<usize>,
 }
 
 impl<S> Piece<S> {
+    /// What `queue` runs next in this piece goes behind a barrier.
+    fn border(&mut self, queue: usize) {
+        if borders() && !self.segments.is_empty() && !self.borders.contains(&queue) {
+            self.borders.push(queue);
+        }
+    }
+
     /// Gives it to the host GPU, then its Signals.
     fn give(&mut self, w: &mut World<S>, done: &mut Pumped) {
         if !self.segments.is_empty() {
@@ -188,6 +199,7 @@ impl<S> Piece<S> {
             done.pieces += 1;
         }
         self.last = None;
+        self.borders.clear();
         for (fence, value) in self.signals.drain(..) {
             (w.signal)(fence, value);
         }
@@ -198,7 +210,7 @@ impl<S> Held<S> {
     /// [`Held::pump`] with pieces joined across queues.
     pub(super) fn pump_joined(&mut self, w: &mut World<S>) -> Pumped {
         let mut done = Pumped::default();
-        let mut piece = Piece { segments: Vec::new(), signals: Vec::new(), of: None, last: None };
+        let mut piece = Piece { segments: Vec::new(), signals: Vec::new(), of: None, last: None, borders: Vec::new() };
         loop {
             let mut moved = false;
             for (queue, items) in &mut self.queues {
@@ -241,6 +253,7 @@ impl<S> Held<S> {
                                     Decision::Blocked
                                 }
                                 Verdict::Ready { via, unknown } => {
+                                    let fenced = fenced || piece.borders.contains(&queue);
                                     let crosses = !piece.segments.is_empty()
                                         && (piece.last != Some(queue) || via > 0 || fenced);
                                     if crosses && !can_join(&piece.segments, head) {
@@ -256,6 +269,7 @@ impl<S> Held<S> {
                             }
                         }
                         Some((Item::Signal(..), ..)) => Decision::Signal,
+                        Some((Item::Border, ..)) => Decision::Border,
                         Some((Item::FenceWait(fence, value), _, fresh)) => {
                             if (w.fence)(*fence) >= *value {
                                 Decision::FenceWait { by_piece: false }
@@ -289,6 +303,9 @@ impl<S> Held<S> {
                                     }
                                 }
                                 piece.segments.push((s, barrier));
+                                // Nothing but a border asked for it.
+                                done.barriers += u32::from(via == 0 && !fenced && piece.borders.contains(&queue));
+                                piece.borders.retain(|&q| q != queue);
                                 piece.last = Some(queue);
                                 done.segments += 1;
                                 done.met_by_piece += via;
@@ -305,11 +322,18 @@ impl<S> Held<S> {
                                 }
                             }
                         }
+                        Decision::Border => {
+                            moved = true;
+                            items.pop_front();
+                            done.borders += 1;
+                            piece.border(queue);
+                        }
                         Decision::FenceWait { by_piece } => {
                             moved = true;
                             items.pop_front();
                             if by_piece {
                                 done.fences_by_piece += 1;
+                                piece.border(queue);
                                 fenced = true;
                             }
                         }
@@ -444,6 +468,33 @@ mod tests {
             met_ahead: &|_| false,
             joining: Some(Joining { leaves: &leaves, pending_leaves: None, can_join: &can_join, run: &mut run }),
         })
+    }
+
+    /// A call behind one whose work is still held: its work goes behind a barrier when both run in one piece, as D3D12 has it
+    /// (`WINMAC_ECL_BARRIER=1`). Without the switch as before, and the lists of one call get none either way.
+    #[test]
+    fn a_call_behind_held_work_starts_behind_a_barrier() {
+        let run = |on: bool| {
+            crate::hold::BORDERS_FORCED.set(Some(on));
+            let fake = RefCell::new(Fake::default());
+            fake.borrow_mut().writes.insert("lets go", vec![(0x100, 1)]);
+            let mut held = Held::default();
+            held.push(1, Item::Segment("writes counts", vec![ge(0x100, 1)]));
+            assert_eq!(pump(&mut held, &fake, 64).pieces, 0);
+            // As `crate::metal::queue::execute` does.
+            if crate::hold::borders() && held.holds_work(1) {
+                held.push(1, Item::Border);
+            }
+            held.push(1, Item::Segment("reads them", vec![]));
+            held.push(1, Item::Segment("another list", vec![]));
+            held.push(2, Item::Segment("lets go", vec![]));
+            let p = pump(&mut held, &fake, 64);
+            crate::hold::BORDERS_FORCED.set(None);
+            assert!(held.is_empty() && p.pieces == 1);
+            (fake.into_inner().log.concat(), p.borders, p.barriers)
+        };
+        assert_eq!(run(true), ("q*: lets go |writes counts |reads them another list".to_owned(), 1, 1));
+        assert_eq!(run(false), ("q*: lets go |writes counts reads them another list".to_owned(), 0, 0));
     }
 
     /// The chain of `hold`'s `chained_waits_across_two_queues` (five pieces

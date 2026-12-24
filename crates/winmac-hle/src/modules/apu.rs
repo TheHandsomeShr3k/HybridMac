@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use opus_pure::OpusDecoder;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows_sys::Win32::System::Threading::CreateEventW;
 
 use super::audio::short_locks;
 use super::audio_watch::{self, Ours, Shared};
@@ -795,8 +795,8 @@ fn spawn_workers(
                     }
                     audio_watch::opus_done(job.queued, bad);
                     if job.id.options & SIGNAL != 0 && event_addr != 0 {
-                        // SAFETY: event handle stays valid until `XApuDisconnect` joins workers.
-                        unsafe { SetEvent(event_addr as HANDLE) };
+                        // The event handle stays valid until `XApuDisconnect` joins workers.
+                        super::own_events::signal(event_addr as HANDLE);
                     }
                 }
             })
@@ -901,6 +901,7 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
         let _ = worker.join();
     }
     if !connection.event.is_null() {
+        super::own_events::forget(connection.event);
         // SAFETY: our event.
         unsafe { CloseHandle(connection.event) };
     }
@@ -978,8 +979,7 @@ pub extern "system" fn XApuEnqueueCommand(
             state.results.push_back(result);
         }
         if id.options & SIGNAL != 0 && !connection.event.is_null() {
-            // SAFETY: our event.
-            unsafe { SetEvent(connection.event) };
+            super::own_events::signal(connection.event);
         }
     }
 

@@ -1739,6 +1739,23 @@ const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
 
+/// A title pipeline whose Metal pipeline is `metal`, for tests of what lists record; never freed.
+#[cfg(all(test, windows))]
+pub(crate) fn for_test(metal: metal::MetalPipeline) -> This {
+    Box::into_raw(Box::new(Pipeline {
+        object: Object::new(&FUNCTIONS),
+        packet: [0; 8],
+        shaders: Vec::new(),
+        bound: true.into(),
+        host: Arc::new(make::Pending::for_test(metal)),
+        builder: false,
+        threads: None,
+        ambient: 0,
+        ray_pass: 0,
+        alpha_light: false,
+    })) as This
+}
+
 fn pipeline<'a>(this: This) -> &'a Pipeline {
     // SAFETY: the title passes one of our pipelines.
     unsafe { &*this.cast::<Pipeline>() }
@@ -2390,6 +2407,12 @@ mod make;
 #[cfg(windows)]
 pub(crate) fn take_pending_skips() -> u64 {
     make::take_pending_skips()
+}
+
+/// The same since the start: compute calls, and draws.
+#[cfg(windows)]
+pub(crate) fn left_out() -> [u64; 2] {
+    make::left_out()
 }
 #[cfg(windows)]
 pub(crate) mod no_depth_write;

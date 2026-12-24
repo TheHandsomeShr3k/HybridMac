@@ -97,6 +97,15 @@ impl Pending {
         }
     }
 
+    /// One whose Metal pipeline is `metal`, for tests of what lists record.
+    #[cfg(test)]
+    pub(crate) fn for_test(metal: super::metal::MetalPipeline) -> Pending {
+        let p = Pending::new(Vec::new(), None, &[]);
+        let _ = p.made.set(None);
+        let _ = p.metal.set(Some(metal));
+        p
+    }
+
     fn make(&self) {
         self.made.get_or_init(|| {
             let (started, cpu) = (Instant::now(), super::thread_cpu());
@@ -285,6 +294,13 @@ pub(crate) fn made_so_far() -> u64 {
 /// Uses skipped because the pipeline was still being made when the frame's wait budget ran out.
 static PENDING_SKIPS: AtomicU64 = AtomicU64::new(0);
 
+/// The same since the start: compute calls, and draws.
+static LEFT_OUT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+pub(crate) fn left_out() -> [u64; 2] {
+    LEFT_OUT.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
 /// Such skips since the last call (for the frame summary).
 pub(crate) fn take_pending_skips() -> u64 {
     PENDING_SKIPS.swap(0, Ordering::Relaxed)
@@ -310,6 +326,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         wait(p, crate::frame::current());
         if p.made.get().is_none() {
             PENDING_SKIPS.fetch_add(1, Ordering::Relaxed);
+            LEFT_OUT[usize::from(p.graphics.is_some())].fetch_add(1, Ordering::Relaxed);
         }
     }
     p.made.get()?.as_ref()

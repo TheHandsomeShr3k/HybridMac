@@ -230,6 +230,10 @@ pub fn run(
     if std::env::var("WINMAC_NATIVE_MWAITX").as_deref() == Ok("1") {
         let (count, found) = winmac_loader::translate_mwaitx_found(image.base() as usize, image.info());
         println!("mwaitx         {count} of {} found translated to native wait trampolines {}", found.len(), sites(&found));
+        if winmac_gpu::fence::sleep::on() {
+            winmac_loader::sleep_with(winmac_gpu::fence::sleep::on_address);
+            println!("fence sleep    a thread that watches a fence sleeps until it moves (WINMAC_FENCE_SLEEP=1)");
+        }
     }
     // The title's hang watchdog off, for world loads from slow storage.
     #[cfg(windows)]

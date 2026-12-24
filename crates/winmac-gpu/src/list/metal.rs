@@ -41,6 +41,8 @@ use winmac_shader::native::RootType;
 
 #[path = "bind.rs"]
 pub(crate) mod bind;
+#[path = "lean.rs"]
+pub(crate) mod lean;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
@@ -486,6 +488,11 @@ pub(crate) struct Recording {
     stencil: u32,
     index: Option<(u64, u32, u32)>,
     pass: Option<PassKey>,
+    /// `WINMAC_DRAW_LEAN`: `pass` is the targets' key ([`Recording::pass_key`]); false wherever either could change.
+    pass_stands: bool,
+    /// `WINMAC_DRAW_LEAN`: root views' places, good while `wrap_cache` is.
+    root_rows: lean::Rows,
+    lean: lean::Counts,
     /// Thread counts of the dispatch being bound (`DispatchX` counted in threads).
     thread_counts: [u32; 3],
     /// The title's vertex buffers by slot (pipelines with input layouts).
@@ -593,6 +600,7 @@ fn with(this: This, f: impl FnOnce(&mut Recording)) {
     } else if r.cache_epoch != epoch {
         r.wrap_cache = [None; 8];
         r.root_cache = [None; 16];
+        r.root_rows.forget();
         r.cache_epoch = epoch;
     }
     // Pin directly into `r.current.pins` so wraps already pinned by this
@@ -1127,6 +1135,12 @@ impl Recording {
     }
 
     fn translate_cached(&mut self, va: u64, len: u64) -> Option<crate::metal::memory::Place> {
+        self.translate_in_one(va, len).map(|(place, _)| place)
+    }
+
+    /// [`Recording::translate_cached`], and whether one wrap holds it, which `wrap_cache` has now.
+    #[inline]
+    fn translate_in_one(&mut self, va: u64, len: u64) -> Option<(crate::metal::memory::Place, bool)> {
         if va != 0
             && let Some(end_need) = va.checked_add(len.max(1))
         {
@@ -1136,7 +1150,7 @@ impl Recording {
                     && end_need <= end
                 {
                     let d = va - start;
-                    return Some(crate::metal::memory::Place {
+                    let place = crate::metal::memory::Place {
                         handle: base.handle,
                         offset: base.offset + d,
                         wrap_offset: d,
@@ -1144,11 +1158,13 @@ impl Recording {
                         left: (end - va) as usize,
                         id: base.id,
                         wrap_id: base.wrap_id,
-                    });
+                    };
+                    return Some((place, true));
                 }
             }
         }
         let (p, is_single) = crate::metal::memory::translate_checked(va, len)?;
+        let mut kept = false;
         if is_single && va != 0 && (p.left as u64) >= len && p.offset >= p.wrap_offset && p.gpu >= p.wrap_offset {
             let start = va - p.wrap_offset;
             let end = va + p.left as u64;
@@ -1164,8 +1180,9 @@ impl Recording {
             let slot = self.wrap_cache_next & 7;
             self.wrap_cache[slot] = Some((start, end, base));
             self.wrap_cache_next = self.wrap_cache_next.wrapping_add(1);
+            kept = true;
         }
-        Some(p)
+        Some((p, kept))
     }
 
     fn translate_root_view_cached(&mut self, va: u64) -> Option<crate::metal::memory::Place> {
@@ -1187,6 +1204,7 @@ impl Recording {
     }
 
     fn end_pass(&mut self) {
+        self.pass_stands = false;
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
             self.reset_pass_state();
@@ -1881,6 +1899,8 @@ impl Recording {
         }
         self.wrap_cache = [None; 8];
         self.root_cache = [None; 16];
+        self.root_rows.forget();
+        self.lean.flush();
         self.cache_epoch = 0;
         let mut segment = std::mem::take(&mut self.current);
         segment.twin_uses = self.twin_uses.drain().map(|(_, u)| u).collect();
@@ -2583,7 +2603,41 @@ impl Recording {
     }
 
     /// Opens the render pass the targets need, unless it is open.
+    #[inline]
     fn pass(&mut self) -> bool {
+        let mode = lean::mode();
+        if mode == lean::Lean::Off {
+            return self.pass_looked();
+        }
+        if self.pass_stands {
+            self.lean.stood += 1;
+            if !self.lean.probes(mode) {
+                return true;
+            }
+            self.pass_checked();
+        }
+        self.lean.looked += 1;
+        let open = self.pass_looked();
+        self.pass_stands = open;
+        open
+    }
+
+    /// The pass that is said to stand is the targets' (`WINMAC_DRAW_LEAN=check`, or one looked at again).
+    #[cold]
+    #[inline(never)]
+    fn pass_checked(&mut self) {
+        if self.pass != Some(self.pass_key()) {
+            self.lean.wrong += 1;
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            if SAID.fetch_add(1, Ordering::Relaxed) < 20 {
+                tracing::warn!("WINMAC_DRAW_LEAN: the open pass is not the targets' any more");
+            }
+        }
+    }
+
+    /// What tells the targets' render pass from others.
+    #[inline(always)]
+    fn pass_key(&self) -> PassKey {
         let mut no_target_size = (0, 0);
         if self.colors.iter().all(|c| c.is_none()) && self.depth.is_none() {
             no_target_size = self
@@ -2599,11 +2653,16 @@ impl Recording {
                 })
                 .unwrap_or((0, 0));
         }
-        let key = PassKey {
+        PassKey {
             colors: std::array::from_fn(|i| self.colors.get(i).copied().flatten().map(|r| r.key())),
             depth: self.depth.map(|r| r.key()),
             no_target_size,
-        };
+        }
+    }
+
+    fn pass_looked(&mut self) -> bool {
+        let key = self.pass_key();
+        let no_target_size = key.no_target_size;
         if self.pass == Some(key) {
             return true;
         }
@@ -3361,6 +3420,8 @@ extern "system" fn viewports(this: This, count: u32, viewports: *const D3D12_VIE
     with_state(this, |r| {
         r.viewports.clear();
         r.viewports.extend(v.iter().map(|v| [v.TopLeftX, v.TopLeftY, v.Width, v.Height, v.MinDepth, v.MaxDepth]));
+        // (A pass without targets has their size.)
+        r.pass_stands = false;
         r.pass_vp_dirty = true;
     });
 }
@@ -3378,6 +3439,7 @@ extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
             [left, top, (s.right.max(0) as u32).saturating_sub(left), (s.bottom.max(0) as u32).saturating_sub(top)]
         }));
         r.pass_sc_dirty = true;
+        r.pass_stands = false;
     });
 }
 
@@ -3537,6 +3599,7 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
     with_state(this, |r| {
         r.colors = colors;
         r.depth = depth;
+        r.pass_stands = false;
     });
 }
 
@@ -3683,6 +3746,13 @@ extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, _indirect: u
 /// memory), and ray passes with nothing to trace.
 fn held_back(pipeline: This) -> bool {
     crate::pipeline::held_back(pipeline) || crate::pipeline::ray_pass_left_out(pipeline, false)
+}
+
+/// `WINMAC_IND_ZEROS=1` (off unless set): an indirect call whose counts' memory is gone at submission runs nothing
+/// ([`crate::metal::stream::Fix::Counts`]).
+pub(crate) fn ind_zeros() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_IND_ZEROS"))
 }
 
 /// Whether the command buffer is committed before the indirect dispatch of
@@ -5462,6 +5532,13 @@ impl Recording {
         // Resolved again at submission: the records (operands 1 and 2) and
         // the count (5 and 6).
         let fix_indirect = |s: &mut crate::metal::Stream| {
+            if ind_zeros() {
+                s.fix_counts(1, 2, records_va, len);
+                if let Some(va) = count_va {
+                    s.fix_counts(5, 6, va, 4);
+                }
+                return;
+            }
             s.fix_place(1, 2, records_va, len);
             if let Some(va) = count_va {
                 s.fix_place(5, 6, va, 4);

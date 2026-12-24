@@ -1476,7 +1476,74 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
     if changed && holding && held_poll() {
         OWING.notify_one();
     }
+    if (pumped.borders | pumped.barriers) != 0 {
+        note_borders(pumped.borders, pumped.barriers);
+    }
     pumped.pieces
+}
+
+/// `WINMAC_ECL_BARRIER=1`: [`crate::hold::Pumped::borders`] and [`crate::hold::Pumped::barriers`] of the run.
+static BORDERS: AtomicU64 = AtomicU64::new(0);
+static BORDER_BARRIERS: AtomicU64 = AtomicU64::new(0);
+
+/// The first barriers are told at once, then each time their number has doubled: a run that ends early never comes to its line.
+fn note_borders(borders: u32, barriers: u32) {
+    BORDERS.fetch_add(borders.into(), Ordering::Relaxed);
+    if barriers != 0 {
+        let before = BORDER_BARRIERS.fetch_add(barriers.into(), Ordering::Relaxed);
+        let n = before + u64::from(barriers);
+        if before == 0 || n.ilog2() != before.ilog2() {
+            tracing::info!(
+                n,
+                frame = crate::frame::current(),
+                "ecl barrier: put between two ExecuteCommandLists of a held queue (WINMAC_ECL_BARRIER)"
+            );
+        }
+    }
+}
+
+/// What the switches for indirect calls' counts came to, every 30 seconds, also when it is nothing: `WINMAC_ECL_BARRIER=1`,
+/// `WINMAC_IND_ZEROS=1`, and with either the calls left out because their pipeline was still being made (a compute call left
+/// out leaves the counts it would have written as they were). None without them.
+pub(crate) fn counts_lines(now: std::time::Instant) -> Vec<String> {
+    /// When the last lines were, and what they told.
+    static TOLD: Mutex<Option<(std::time::Instant, [u64; 4])>> = Mutex::new(None);
+    let (barrier, zeros) = (crate::hold::borders(), crate::list::metal::ind_zeros());
+    if !barrier && !zeros {
+        return Vec::new();
+    }
+    let ([anew, to_zeros], [compute, graphics]) = (super::stream::counts_again(), crate::pipeline::left_out());
+    let all = [BORDER_BARRIERS.load(Ordering::Relaxed), to_zeros, compute, graphics];
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, before) = *told.get_or_insert((now, [0; 4]));
+    let s = now.saturating_duration_since(since).as_secs();
+    if s < 30 {
+        return Vec::new();
+    }
+    *told = Some((now, all));
+    let new: [u64; 4] = std::array::from_fn(|i| all[i] - before[i]);
+    let mut lines = Vec::new();
+    if barrier {
+        lines.push(format!(
+            "ecl barrier: {} barriers put between two ExecuteCommandLists in {s} s, {} since the start; {} began while their queue \
+             still held work (WINMAC_ECL_BARRIER)",
+            new[0],
+            all[0],
+            BORDERS.load(Ordering::Relaxed)
+        ));
+    }
+    if zeros {
+        lines.push(format!(
+            "indirect counts: {} reads sent to zeros in {s} s, {} since the start, of {anew} looked up again at submission \
+             (WINMAC_IND_ZEROS)",
+            new[1], all[1]
+        ));
+    }
+    lines.push(format!(
+        "left out, pipeline still being made: {} compute calls and {} draws in {s} s, {} and {} since the start",
+        new[2], new[3], all[2], all[3]
+    ));
+    lines
 }
 
 /// Adds `o` to what `serial` owes (after what it owes already).
@@ -1522,6 +1589,10 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
         steps.step();
         let mut s = state_from(StateCaller::Execute);
         steps.step();
+        // What this queue still holds is of an earlier call (`WINMAC_ECL_BARRIER=1`, `crate::hold::Item::Border`).
+        if crate::hold::borders() && s.held.holds_work(queue as usize) {
+            s.held.push(queue as usize, Item::Border);
+        }
         for &list in lists {
             for segment in crate::list::metal::segments(list) {
                 let waits = segment.waits.clone();
@@ -1553,6 +1624,10 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
     let t5 = std::time::Instant::now();
     let mut s = state_from(StateCaller::Execute);
     let t6 = std::time::Instant::now();
+    // What this queue still holds is of an earlier call (`WINMAC_ECL_BARRIER=1`, `crate::hold::Item::Border`).
+    if crate::hold::borders() && s.held.holds_work(queue as usize) {
+        s.held.push(queue as usize, Item::Border);
+    }
     let mut seg_count = 0u64;
     for &list in lists {
         for segment in crate::list::metal::segments(list) {

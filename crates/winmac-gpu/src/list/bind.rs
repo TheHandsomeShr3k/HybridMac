@@ -4,6 +4,7 @@
 use winmac_shader::emit::root::ParamKind;
 use winmac_shader::emit::{ROOT_SRV_VIEW, ROOT_UAV_VIEW, ROOT_VIEW_OFFSET};
 
+use super::lean::Lean;
 use super::*;
 use crate::descriptor::metal::run::{self, Run, Span};
 use crate::metal::stream::ArgFix;
@@ -199,26 +200,72 @@ impl Recording {
 
     /// The GPU address of root view `address` of kind `kind`, at byte `at` of the arguments (looked up again at
     /// submission: `arg_fixes`); ours for none.
+    #[inline]
     fn root_view_gpu(&mut self, hash: &str, address: u64, kind: ParamKind, at: u32, arg_fixes: &mut ArgFixes) -> u64 {
+        let mode = lean::mode();
+        if mode == Lean::Off || address == 0 {
+            return self.root_view_sought(hash, address, kind, at, arg_fixes).0;
+        }
+        let buffers = crate::shadow::lookup_epoch();
+        let kept = self.root_rows.get(address, kind, buffers);
+        if let Some((len, gpu)) = kept
+            && !self.lean.probes(mode)
+        {
+            self.lean.kept += 1;
+            arg_fixes.push(ArgFix::Gpu { byte: at as usize, va: address, len });
+            return gpu;
+        }
+        let (gpu, found) = self.root_view_sought(hash, address, kind, at, arg_fixes);
+        if let Some(kept) = kept {
+            self.lean.kept += 1;
+            // (Another thread may have changed the title's buffers since.)
+            if found != Some(kept.0) || kept.1 != gpu {
+                self.root_view_differs(address, kind, buffers, kept, (found, gpu));
+            }
+        } else {
+            self.lean.sought += 1;
+        }
+        if let Some(len) = found {
+            self.root_rows.keep(address, kind, buffers, len, gpu);
+        }
+        gpu
+    }
+
+    /// A kept root view is not where it is found now (`WINMAC_DRAW_LEAN=check`, or one looked at again).
+    #[cold]
+    #[inline(never)]
+    fn root_view_differs(&mut self, address: u64, kind: ParamKind, buffers: u64, kept: (u64, u64), found: (Option<u64>, u64)) {
+        if crate::shadow::lookup_epoch() != buffers {
+            return;
+        }
+        self.lean.wrong += 1;
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) < 20 {
+            tracing::warn!(address = format_args!("{address:#x}"), ?kind, ?kept, ?found, "WINMAC_DRAW_LEAN: a kept root view is elsewhere");
+        }
+    }
+
+    /// [`Recording::root_view_gpu`] by looking everything up; with it the view's length, where one wrap has all of it.
+    fn root_view_sought(&mut self, hash: &str, address: u64, kind: ParamKind, at: u32, arg_fixes: &mut ArgFixes) -> (u64, Option<u64>) {
         let ours = || crate::metal::pages::no_memory(kind == ParamKind::Uav).unwrap_or(0);
         if address == 0 {
             root_view_note(hash, 2, 0, 0, 0);
-            return ours();
+            return (ours(), None);
         }
         let (fallback, cap): (u64, u64) = if kind == ParamKind::Cbv { (1 << 16, 1 << 16) } else { (1 << 20, 256 << 20) };
         let len = crate::shadow::buffer_holding(address, 1).map_or(fallback, |(start, len)| (start + len - address).clamp(4, cap));
         crate::metal::pages::name_covered(address, len);
         arg_fixes.push(ArgFix::Gpu { byte: at as usize, va: address, len });
-        match self.translate_cached(address, len) {
-            Some(p) => {
+        match self.translate_in_one(address, len) {
+            Some((p, in_one)) => {
                 if (p.left as u64) < len {
                     root_view_note(hash, 1, address, len, p.left as u64);
                 }
-                p.gpu
+                (p.gpu, (in_one && p.left as u64 >= len).then_some(len))
             }
             None => {
                 root_view_note(hash, 0, address, len, 0);
-                ours()
+                (ours(), None)
             }
         }
     }
@@ -227,6 +274,14 @@ impl Recording {
     /// and `crate::texback` views they show.
     pub(super) fn tables_into(&mut self, p: &MetalPipeline, stage: usize, compute: bool, plan: Option<&StagePlan>) {
         let (shader, visibility) = &p.stages[stage];
+        if let Some(plan) = plan
+            && lean::mode() != Lean::Off
+            && run::on()
+            && self.pending_uav_discards.is_empty()
+        {
+            // (A stage with a plan is translated.)
+            return self.tables_run(plan, compute);
+        }
         let Some(translated) = shader.translated() else { return };
         // Discards waiting for a use are looked for slot by slot.
         if !run::on() || !self.pending_uav_discards.is_empty() {
@@ -249,6 +304,23 @@ impl Recording {
                         run.table(span, handle, &[u.table_offset_dwords * 4]);
                     }
                 }
+            }
+        }
+        let texback = run.finish();
+        self.pending_twin_uses = depth;
+        for resource in texback {
+            self.note_texback(resource);
+        }
+    }
+
+    /// [`Recording::tables_into`] by `plan` in one run.
+    #[inline]
+    fn tables_run(&mut self, plan: &StagePlan, compute: bool) {
+        let mut depth = std::mem::take(&mut self.pending_twin_uses);
+        let mut run = Run::new(&mut depth);
+        for table in &plan.tables {
+            if let Some((span, handle)) = table_at(&self.roots[usize::from(compute)], &self.heap_spans, table.slot) {
+                run.table(span, handle, &plan.offsets[table.from as usize..table.to as usize]);
             }
         }
         let texback = run.finish();
@@ -524,7 +596,7 @@ mod tests {
             let p = MetalPipeline::for_test(compute, stages, vec![0x55_0000_0100 + case, 0x66_0000_0200 + case]);
             let mut roots: Vec<Root> = (0..rng.below(21)).map(|_| world.root(rng)).collect();
             let threads = std::array::from_fn(|_| rng.below(100) as u32);
-            let [mut old, mut new] = [(); 2].map(|()| world.recording(compute, &roots, threads));
+            let [mut old, mut new, mut lean] = [(); 3].map(|()| world.recording(compute, &roots, threads));
             for _ in 0..3 {
                 for k in 0..p.stages.len() {
                     let t = p.stages[k].0.translated().unwrap();
@@ -551,6 +623,14 @@ mod tests {
                         assert_eq!(a.3.handles(), b.3.handles(), "case {case} stage {k}: other pins");
                         assert_eq!((a.3.had_miss, a.3.own_miss), (b.3.had_miss, b.3.own_miss), "case {case} stage {k}: other misses");
                     }
+                    // `WINMAC_DRAW_LEAN` gives the same as well.
+                    let before = lean::FORCED.replace(Some(if case & 1 == 0 { Lean::On } else { Lean::Check }));
+                    let c = go(&mut lean, true, rng);
+                    lean::FORCED.set(before);
+                    assert_eq!((&a.0, &a.1, &a.2), (&c.0, &c.1, &c.2), "case {case} stage {k}: other arguments by the lean way");
+                    if slots_free(t, &roots) {
+                        assert_eq!((b.3.handles(), b.3.had_miss, b.3.own_miss), (c.3.handles(), c.3.had_miss, c.3.own_miss), "case {case} stage {k}: other pins by the lean way");
+                    }
                     if p.plan(k).is_some() { planned += 1 } else { walked += 1 }
                     (words, fixes_n, deep_n) = (words + a.0.len() / 4, fixes_n + a.1.len(), deep_n + a.2.len());
                 }
@@ -561,7 +641,7 @@ mod tests {
                         roots[k] = world.root(rng);
                     }
                 }
-                for r in [&mut old, &mut new] {
+                for r in [&mut old, &mut new, &mut lean] {
                     r.roots[usize::from(compute)] = roots.iter().map(copied).collect();
                 }
             }
@@ -685,4 +765,6 @@ mod tests {
         run::FORCED.set(None);
         crate::metal::kept::FORCED.set(None);
     }
+
+    include!("bank.rs");
 }

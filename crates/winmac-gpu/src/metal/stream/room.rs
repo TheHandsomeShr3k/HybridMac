@@ -61,7 +61,8 @@ fn closed_as(how: How, given: Room, stream: &Stream) -> Room {
             copied >> 20
         );
     }
-    if how == How::On { used.and_an_eighth() } else { Room::default() }
+    // (`WINMAC_DRAW_LEAN_WECHSEL`, for measuring: in turns.)
+    if how == How::On && !crate::list::metal::lean::rests() { used.and_an_eighth() } else { Room::default() }
 }
 
 impl Room {

@@ -439,7 +439,7 @@ thread_local! {
 /// Opt-in count-only multi-page coverage audit in [`name_holding`] (`WINMAC_PAGES_NAME_RANGE_DIAG=1`,
 /// default 0): uses 64-bit word scans (`1` atomic load per `4 MiB`) to count early-return misses
 /// where page 0 is covered but a later 64 KiB page in `[address, address + len)` is uncovered.
-fn pages_range_diag_on() -> bool {
+pub(crate) fn pages_range_diag_on() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_PAGES_RANGE_DIAG.with(std::cell::Cell::get) {
         return on;

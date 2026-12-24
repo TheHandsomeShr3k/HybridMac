@@ -210,6 +210,10 @@ pub(crate) type Handle = u64;
 pub(crate) enum Fix {
     /// `words[handle]` a buffer, `words[offset]` the byte offset in it.
     Place { handle: usize, offset: usize },
+    /// mac (`WINMAC_IND_ZEROS=1`): as `Place`, of what an indirect call reads its counts from. Where no wrap holds that
+    /// memory any more it reads `pages::zeros`, so nothing runs: `pages::scratch` holds what earlier writes to memory that was
+    /// gone left, and the GPU would take that for a number of groups.
+    Counts { handle: usize, offset: usize },
     /// `words[word]` a GPU address.
     Gpu { word: usize },
     /// The 8 bytes at byte `byte` of argument unit `unit`: a GPU address.
@@ -220,6 +224,41 @@ pub(crate) enum Fix {
     /// The 4 bytes at byte `byte` of argument unit `unit`: a root view's
     /// byte offset in its wrap.
     WrapOffset { unit: usize, byte: usize },
+}
+
+/// Where an indirect call reads `len` bytes of counts that are at `offset` of `handle` now ([`Fix::Counts`]).
+fn counts_place(handle: Handle, offset: u64, len: u64) -> (Handle, u64) {
+    if len <= 1 << 16
+        && super::pages::scratch().is_some_and(|(scratch, _)| scratch == handle)
+        && let Some(zeros) = super::pages::zeros()
+    {
+        return (zeros, 0);
+    }
+    (handle, offset)
+}
+
+/// `WINMAC_IND_ZEROS=1`: the counts of indirect calls written anew at a submission, and those of them sent to `pages::zeros`.
+static COUNTS_ANEW: AtomicU64 = AtomicU64::new(0);
+static COUNTS_TO_ZEROS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn counts_again() -> [u64; 2] {
+    [COUNTS_ANEW.load(Ordering::Relaxed), COUNTS_TO_ZEROS.load(Ordering::Relaxed)]
+}
+
+/// Notes one of them; the first that go to zeros are told at once, then each time their number has doubled.
+fn note_counts(va: u64, to_zeros: bool) {
+    COUNTS_ANEW.fetch_add(1, Ordering::Relaxed);
+    if to_zeros {
+        let n = COUNTS_TO_ZEROS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::warn!(
+                n,
+                va = format_args!("{va:#x}"),
+                frame = crate::frame::current(),
+                "indirect counts: a read sent to zeros, no wrap holds its memory at submission (WINMAC_IND_ZEROS)"
+            );
+        }
+    }
 }
 
 /// One argument-buffer fixup collected while building a stage's arguments.
@@ -310,6 +349,13 @@ impl Stream {
     fn push(&mut self, kind: Kind, operands: &[u64]) {
         self.flush_epoch_dispatches();
         self.push_raw(kind, operands);
+    }
+
+    /// All it holds, for tests that two ways record the same.
+    #[cfg(test)]
+    pub(crate) fn all_for_test(&self) -> (Vec<u64>, Vec<u128>, Vec<(usize, usize)>, usize, Vec<(u64, u64, Fix)>, [usize; 2], bool) {
+        let fixups = self.fixups.iter().map(|f| (f.va, f.len, f.fix)).collect();
+        (self.words.clone(), self.bytes.clone(), self.patches.clone(), self.commands, fixups, [self.last_op, self.last_kept], self.last_barrier)
     }
 
     #[cfg(test)]
@@ -971,6 +1017,7 @@ impl Stream {
         self.fixups.extend(other.fixups.iter().map(|f| Fixup {
             fix: match f.fix {
                 Fix::Place { handle, offset } => Fix::Place { handle: handle + w, offset: offset + w },
+                Fix::Counts { handle, offset } => Fix::Counts { handle: handle + w, offset: offset + w },
                 Fix::Gpu { word } => Fix::Gpu { word: word + w },
                 Fix::Bytes { unit, byte } => Fix::Bytes { unit: unit + u, byte },
                 Fix::PairIndex { unit, byte, first, uav } => Fix::PairIndex { unit: unit + u, byte, first, uav },
@@ -1217,6 +1264,12 @@ impl Stream {
         self.fixups.push(Fixup { va, len, fix });
     }
 
+    /// [`Stream::fix_place`] for the counts of an indirect call ([`Fix::Counts`]).
+    pub(crate) fn fix_counts(&mut self, handle: usize, offset: usize, va: u64, len: u64) {
+        let fix = Fix::Counts { handle: self.last_op + handle, offset: self.last_op + offset };
+        self.fixups.push(Fixup { va, len, fix });
+    }
+
     /// The last command's operand `operand` holds title address `va`'s GPU
     /// address.
     pub(crate) fn fix_gpu(&mut self, operand: usize, va: u64, len: u64) {
@@ -1282,6 +1335,10 @@ impl Stream {
         for (f, &(handle, offset, wrap_offset, gpu, id)) in self.fixups.iter().zip(&now) {
             match f.fix {
                 Fix::Place { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
+                Fix::Counts { handle: h, offset: o } => {
+                    (words[h], words[o]) = counts_place(handle, offset, f.len);
+                    note_counts(f.va, words[h] != handle);
+                }
                 Fix::Gpu { word } => words[word] = gpu,
                 // SAFETY: inside the unit run the command kept (8 bytes at a root parameter's offset).
                 Fix::Bytes { unit, byte } => unsafe {
@@ -1312,6 +1369,7 @@ impl Stream {
         let at = |unit: usize, byte: usize| unsafe { self.bytes.as_ptr().cast::<u8>().add(unit * 16 + byte) };
         match f.fix {
             Fix::Place { handle: h, offset: o } => self.words[h] == handle && self.words[o] == offset,
+            Fix::Counts { handle: h, offset: o } => (self.words[h], self.words[o]) == counts_place(handle, offset, f.len),
             Fix::Gpu { word } => self.words[word] == gpu,
             // SAFETY: as above.
             Fix::Bytes { unit, byte } => unsafe { at(unit, byte).cast::<u64>().read_unaligned() == gpu },
@@ -1342,7 +1400,7 @@ impl Stream {
         };
         self.fixups.iter().find_map(|f| {
             let both = [(&self.words[..], &self.bytes[..]), (words, bytes)].map(|(words, bytes)| match f.fix {
-                Fix::Place { handle, offset } => [words[handle], words[offset]],
+                Fix::Place { handle, offset } | Fix::Counts { handle, offset } => [words[handle], words[offset]],
                 Fix::Gpu { word } => [words[word], 0],
                 Fix::Bytes { unit, byte } => [part(bytes, unit * 16 + byte, 8), 0],
                 Fix::PairIndex { unit, byte, .. } | Fix::WrapOffset { unit, byte } => [part(bytes, unit * 16 + byte, 4), 0],
@@ -1491,6 +1549,25 @@ mod tests {
         // SAFETY: the first unit's 8 bytes at byte 8.
         let gpu = unsafe { bytes.as_ptr().cast::<u8>().add(8).cast::<u64>().read_unaligned() };
         assert_eq!(gpu, 0xbbbb_0000, "the root view's GPU address");
+    }
+
+    /// An indirect call whose counts' memory is gone at submission reads zeros, not what is left in the scratch memory
+    /// ([`Stream::fix_counts`]); counts that are somewhere are read there. Another operand of the command keeps the scratch.
+    #[test]
+    fn counts_whose_memory_is_gone_are_zeros() {
+        let (Some((scratch, gpu)), Some(zeros)) = (super::super::pages::scratch(), super::super::pages::zeros()) else { return };
+        assert_ne!(scratch, zeros);
+        let mut s = Stream::default();
+        s.indirect(Indirect::Mesh { threads: [1; 3] }, (7, 0x40), 12, 4, Some((7, 0x80)), 16);
+        s.fix_counts(1, 2, 0x5040, 48);
+        s.fix_place(5, 6, 0x5080, 4);
+        let at = s.last_op;
+        let read = |there: Resolved| {
+            let (w, _) = s.resolved(|_, _, _| there).expect("elsewhere");
+            [w[at + 1], w[at + 2], w[at + 5], w[at + 6]]
+        };
+        assert_eq!(read((scratch, 0, 0, gpu, None)), [zeros, 0, scratch, 0]);
+        assert_eq!(read((9, 0x100, 0, 0x900, None)), [9, 0x100, 9, 0x100]);
     }
 
     #[test]

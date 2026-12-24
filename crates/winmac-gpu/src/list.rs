@@ -2411,6 +2411,15 @@ fn metal_lists() -> bool {
 #[cfg(windows)]
 pub(crate) mod metal;
 
+/// An open direct list, for tests of what its calls record; never freed.
+#[cfg(all(test, windows))]
+pub(crate) fn for_test() -> This {
+    let (mut allocator, mut list) = (std::ptr::null(), std::ptr::null());
+    assert_eq!(create_allocator(std::ptr::null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+    assert_eq!(create_list(std::ptr::null(), 0, 0, allocator, std::ptr::null(), &LIST_IIDS[0], &mut list), S_OK);
+    list
+}
+
 #[cfg(all(test, windows))]
 pub(crate) fn has_newer_table(list: This) -> bool {
     // SAFETY: one of our lists; its first field is the table. The device

@@ -66,7 +66,7 @@ pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
 #[cfg(windows)]
-pub use mwaitx::translate_mwaitx_found;
+pub use mwaitx::{sleep_with, translate_mwaitx_found};
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]
