@@ -8,6 +8,26 @@ holder.
 **There is no game in here:** no files, no shaders, no code of one. You need your own copy. What the source knows about the game's program
 are positions in it, the layout of some of its data, a few bytes to compare and the names of some of its shaders, all as in the published original.
 
+## Install
+
+You bring what only you can get:
+
+- your own copy of the game: the folder with its `.exe` and `shaders.rpf`
+- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. Leave the `.dmg` in Downloads
+- for the Hybrid: macOS 27, and CrossOver Preview in **Applications**. Without them you get the Classic version
+
+Then open **Terminal**, paste this line and press Return:
+
+```sh
+/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
+```
+
+It checks this Mac and asks before every step: Homebrew with Apple's Command Line Tools, Rosetta 2, and this repository in `~/WinMac-Hybrid`.
+Setup then builds the program (about 15 minutes on an M5 Pro, plus the downloads) and opens the window. There: **Choose game…**, **Make native**
+(once per Mac, 27 minutes on an M5 Pro), **Start game**.
+
+You can read the script first: [install.sh](install.sh). The same by hand, step by step: [GUIDE.md](GUIDE.md).
+
 ## What is different
 
 | Version | What runs how |
@@ -24,7 +44,7 @@ has a switch.
 
 **New here? [GUIDE.md](GUIDE.md) goes from an empty Mac to the running game, step by step.** In short:
 
-1. Get this repository with `git clone` or GitHub Desktop and double-click **`Start.command`**. A downloaded ZIP does not work: Setup names
+1. Get this repository with the line above, with `git clone` or with GitHub Desktop, and double-click **`Start.command`**. A downloaded ZIP does not work: Setup names
    every version after its commit, and updates need the history.
 2. **Setup** checks this Mac and builds what is missing. It asks before every download and says what, from where and how big. Some things
    only you can get, with your own account: Apple's Game Porting Toolkit, and CrossOver Preview for the Hybrid.

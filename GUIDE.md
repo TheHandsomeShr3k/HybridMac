@@ -13,6 +13,17 @@ This text is in the app too: click **Guide** at the top right. Until everything 
 
 Times were measured on one MacBook Pro with M5 Pro. No other Mac was tried yet.
 
+## The short way
+
+Do step 1, and step 4 if you have a private folder. Then paste this line into **Terminal** and press Return. It does steps 2, 3 and 5 and asks before
+each of them:
+
+```sh
+/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
+```
+
+Go on with step 6. The steps below do the same by hand.
+
 ## What you need
 
 - A Mac with Apple Silicon. **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing an M3 or newer.

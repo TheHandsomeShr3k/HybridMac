@@ -120,4 +120,5 @@ other chip the answers follow from the source and from Apple's documents and are
 
 ```sh
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py
+/usr/bin/python3 -I -B tools/einrichten/pruefen/test_install.py        # the line in the README, with stand-ins for everything it would install
 ```
