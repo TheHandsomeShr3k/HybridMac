@@ -114,6 +114,49 @@ class Eigenes(Basis):
         self.assertEqual((self.repo/'baustoff').read_text(), 'von Hand')
         self.assertFalse((self.w/'heim/fassungen').exists())
 
+    def neu_geschrieben(self, dateien):
+        """Der Zweig auf GitHub hat eine neue Geschichte, die mit der alten nicht mehr zusammenhaengt."""
+        git(self.w/'fern', 'checkout', '-q', '--orphan', 'neu')
+        self.schreiben(self.w/'fern', dateien, 'First public version')
+        git(self.w/'fern', 'branch', '-M', 'neu', 'main')
+        return git(self.w/'fern', 'rev-parse', 'HEAD')
+
+    def test_neu_geschriebene_geschichte(self):
+        """Wer selbst nichts eingecheckt hat, kommt trotzdem mit: beim ersten Nachsehen, beim zweiten und wenn schon jemand anders geholt hat."""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        erste = self.fassung()
+        commit = self.neu_geschrieben({'a': '2', 'neu': 'x'})
+        for _ in range(2):
+            z = update.nachsehen(self.repo)
+            self.assertEqual((z['state'], z['rewritten'], z['subjects']), ('new', True, ['First public version']))
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), git(self.repo, 'status', '--porcelain'), (self.repo/'a').read_text()), (commit, '', '2'))
+        self.assertEqual((self.fassung(), git(self.repo, 'symbolic-ref', '--short', 'HEAD')), (commit[:12], 'main'))
+        self.assertEqual(update.nachsehen(self.repo)['state'], 'current')
+        self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, erste))
+        self.neu_geschrieben({'a': '3'})
+        git(self.repo, 'fetch', '-q', 'origin')         # zum Beispiel GitHub Desktop
+        self.assertEqual(update.nachsehen(self.repo)['state'], 'new')
+
+    def test_neu_geschriebene_geschichte_und_eigenes(self):
+        """Eigene Commits, geaenderte und dazugelegte Dateien bleiben auch dann, wie sie sind."""
+        (self.repo/'neu').write_text('von Hand dazugelegt')
+        vorher = git(self.repo, 'rev-parse', 'HEAD')
+        self.neu_geschrieben({'neu': 'x'})
+        self.assertEqual(update.nachsehen(self.repo)['state'], 'new')
+        with self.assertRaises(update.Kein):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), (self.repo/'neu').read_text(), self.fassung()), (vorher, 'von Hand dazugelegt', ''))
+        (self.repo/'baustoff').write_text('von Hand')
+        self.assertRegex(update.nachsehen(self.repo)['text'], 'files in this copy were changed')
+        git(self.repo, 'commit', '-q', '-am', 'Mein Commit')
+        z = update.nachsehen(self.repo)
+        self.assertEqual((z['state'], z['rewritten']), ('local', False))
+        self.assertRegex(z['text'], 'commits of its own')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 1)
+        self.assertEqual(git(self.repo, 'log', '-1', '--format=%s'), 'Mein Commit')
+
     def test_einbauen_und_zurueck(self):
         self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)

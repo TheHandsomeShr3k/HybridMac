@@ -150,6 +150,20 @@ def holen(repo):
     return git('-c', helfer, '-c', helfer+'!%s auth git-credential' % GH, *was, ort=repo, zeit=300)
 
 
+def nichts_eigenes(repo, neu):
+    """War der heutige Stand schon einmal der veroeffentlichte? Dann hat hier niemand selbst etwas eingecheckt, und wenn er in der neuen
+    Geschichte nicht mehr vorkommt, wurde sie auf GitHub neu geschrieben. Die frueheren Staende stehen in gits Merkbuch dieses Zweigs."""
+    try:
+        buch = (repo/git('rev-parse', '--git-path', 'logs/'+neu, ort=repo)).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    for stand in {w for z in buch.splitlines() for w in z.split(' ', 2)[:2] if re.fullmatch('[0-9a-f]{40,64}', w) and set(w) != {'0'}}:
+        with contextlib.suppress(Kein):         # ein Stand, den git schon weggeraeumt hat
+            if git('rev-list', '--count', stand+'..HEAD', ort=repo) == '0':
+                return True
+    return False
+
+
 def nachsehen(repo=REPO):
     """Gibt es Neues im eigenen Repo? Laedt nur die Aenderungen in den versteckten Ordner .git, veraendert nichts am Stand."""
     unser_repo(repo)
@@ -158,11 +172,14 @@ def nachsehen(repo=REPO):
     voraus, zurueck = (int(git('rev-list', '--count', r, ort=repo)) for r in (neu+'..HEAD', 'HEAD..'+neu))
     commit = git('rev-parse', neu, ort=repo)
     texte = [fremd(z) for z in git('log', '--no-merges', '--format=%s', '-50', 'HEAD..'+neu, ort=repo).splitlines()]
-    aus = dict(state='new' if zurueck else 'current', count=zurueck, subjects=texte, commit=commit)
-    if zurueck and (voraus or eigene_aenderungen(repo)):
-        return dict(aus, state='local', text='There are %d new changes, but this copy has changes of its own. They are not overwritten. '
-                    'Save them first (git stash or git commit), then try again.' % zurueck)
-    return dict(aus, text='%d new changes.' % zurueck if zurueck > 1 else 'One new change.' if zurueck else 'You have the newest version.')
+    umgeschrieben = bool(voraus) and nichts_eigenes(repo, neu)
+    aus = dict(state='new' if zurueck else 'current', count=zurueck, subjects=texte, commit=commit, rewritten=umgeschrieben)
+    satz = '%d new changes.' % zurueck if zurueck > 1 else 'One new change.' if zurueck else 'You have the newest version.'
+    if zurueck and eigene_aenderungen(repo):
+        return dict(aus, state='local', text=satz+' But files in this copy were changed. They are not overwritten. Save them first (git stash), then try again.')
+    if zurueck and voraus and not umgeschrieben:
+        return dict(aus, state='local', text=satz+' But this copy has commits of its own. Bring both together yourself (git pull --rebase), then click Setup.')
+    return dict(aus, text=satz+(' The history on GitHub was written anew, your copy will follow it.' if umgeschrieben else ''))
 
 
 def fassungen(orte):
@@ -317,7 +334,8 @@ def einbauen(orte, ja=False, repo=REPO):
             with contextlib.suppress(Kein, sp.SubprocessError, OSError):
                 git('worktree', 'remove', '--force', str(ort), ort=repo, zeit=120)
             shutil.rmtree(ort, ignore_errors=True)
-        git('merge', '--ff-only', '--quiet', z['commit'], ort=repo, zeit=120)       # erst jetzt der eigene Quelltext
+        # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
+        git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
         app = repo/'tools/starter/app/build.sh'
         if app.is_file():
             code, letzte = rufen(['/bin/zsh', str(app)], ort=repo, zeit=600)
