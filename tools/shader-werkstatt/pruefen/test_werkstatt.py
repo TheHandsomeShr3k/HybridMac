@@ -330,20 +330,26 @@ class Ablauf(unittest.TestCase):
         self.assertIn('Permission denied', z[-1]['text'])
 
     def test_ohne_spiel_ein_klarer_satz(self):
-        """Der Satz kommt sofort, nicht erst nach zwei Minuten Pruefung der Grafikkarte"""
+        """Der Satz kommt sofort, nicht erst nach zwei Minuten Pruefung der Grafikkarte. Dasselbe gilt fuer unser Programm."""
         (self.speicher/'beweis.json').unlink()
-        paket, zustand = self.o/'spiel/shaders.rpf', self.o/'zustand/pfade.json'
-        paket.unlink()
-        for noch in (False, True):
-            if noch:                                                   # und dasselbe, wenn noch gar kein Spiel gewaehlt ist
-                paket.write_bytes(b'paket')
-                zustand.write_text(json.dumps(dict(json.loads(zustand.read_text()), spiel=None)))
+        paket, zustand, exe = self.o/'spiel/shaders.rpf', self.o/'zustand/pfade.json', self.o/'fassung/winmac.exe'
+        gewaehlt = zustand.read_text()
+
+        def nicht_gewaehlt():
+            paket.write_bytes(b'paket')
+            zustand.write_text(json.dumps(dict(json.loads(gewaehlt), spiel=None)))
+
+        def nicht_gebaut():
+            zustand.write_text(gewaehlt)
+            exe.unlink()
+        for fehlt, satz in ((paket.unlink, 'Choose the game'), (nicht_gewaehlt, 'Choose the game'), (nicht_gebaut, 'Run Setup first')):
+            fehlt()
             for was in ('all', 'warm', 'trial'):
                 code, z = self.ruf(was)
                 self.assertEqual((code, z[-1]['art']), (1, 'error'))
-                self.assertIn('Choose the game', z[-1]['text'])
+                self.assertIn(satz, z[-1]['text'])
                 self.assertFalse([x for x in z if 'graphics chip' in x['text']], z)
-            self.assertIn('Choose the game', self.stand()['text'])
+            self.assertIn(satz, self.stand()['text'])
         self.assertFalse((self.speicher/'beweis.json').exists())
 
 

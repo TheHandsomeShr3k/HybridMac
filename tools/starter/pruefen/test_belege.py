@@ -58,6 +58,14 @@ class Belege(unittest.TestCase):
         text = lesen('tools/macos', endung='metal-bridge.sh')
         self.assertEqual([n for n in (*SCHUTZ, 'WINMAC_SHADER_HINWEIS') if n not in text], [])
 
+    def test_das_menue_im_spiel_bietet_keine_zwischenbilder_an(self):
+        """Dasselbe prueft options.rs selbst, aber sein Test laeuft nur unter Wine (tools/macos/test-wine.sh). Hier faellt es jedes Mal auf, auch wenn
+        jemand das Menue des Originals wieder hereinholt."""
+        text = (REPO/'crates/winmac-hle/src/settings/options.rs').read_text(encoding='utf-8')
+        menue = text[text.index('pub const SETTINGS'):text.index('#[cfg(test)]')]
+        self.assertIn('key: "frame_counter"', menue)
+        self.assertNotRegex(menue, r'(?i)frame[ _]gen|interpolation|\bfg\b')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)
