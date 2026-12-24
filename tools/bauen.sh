@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the programs of WinMac Hybrid from this source tree. It downloads nothing and installs nothing: what is
+# Builds the programs of HybridMac from this source tree. It downloads nothing and installs nothing: what is
 # missing is named, and Setup (Start.command) asks before it fetches anything.
 #
 #   tools/bauen.sh exe           aus/winmac.exe      the program itself, the same file for Hybrid and Classic

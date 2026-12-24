@@ -15,13 +15,13 @@ struct MainWindow: View {
                 Divider()
                 Footer(status: status)
             } else if starter.core == nil {
-                ContentUnavailableView("WinMac Hybrid cannot find its files", systemImage: "folder.badge.questionmark",
+                ContentUnavailableView("HybridMac cannot find its files", systemImage: "folder.badge.questionmark",
                                        description: Text("The folder WinMac-Hybrid was moved or deleted. Open Start.command in it once, then this app finds it again."))
             } else {
                 ProgressView("Looking at this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task { await starter.load() }
+        .task { await starter.open() }
         .task { await starter.loadShaders() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if starter.status != nil, !starter.busy { Task { await starter.load() } }

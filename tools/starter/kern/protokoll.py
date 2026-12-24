@@ -258,7 +258,7 @@ def zusammenfassung(run, orte, d, notiz):
     hitch = sorted(((ms, bild, gpu, warum, neu) for bild, (ms, gpu, warum, neu) in d['hitch'].items() if ms >= RUCKELER_MS), reverse=True)
     geladen = [x for x in hitch if x[1] > wache.GELADEN]
     return dict(
-        format=FORMAT, app='WinMac Hybrid', note=notiz, level=wahl['log_level'] if wahl['log'] == 'on' else 'off',
+        format=FORMAT, app='HybridMac', note=notiz, level=wahl['log_level'] if wahl['log'] == 'on' else 'off',
         version=fassung_text(orte, wahl['version']), started_utc=start.get('start_utc', ''), ended_utc=end.get('exit_utc', ''),
         ended=wie, exit_code=code, hang=w.get('haenger') or '',
         mac=dict(chip=g.get('chip'), model=g.get('modell_kurz') or g.get('modell'), gpu_cores=g.get('gpu_kerne'), cpu_cores=g.get('cpu_kerne'),
@@ -280,7 +280,7 @@ def zusammenfassung(run, orte, d, notiz):
 def als_text(s):
     """Das Wichtigste fuer Menschen, ganz oben die eigene Notiz."""
     p, m, st = s['performance'], s['mac'], s['stutters']
-    z = ['WinMac Hybrid session log', '']
+    z = ['HybridMac session log', '']
     if s['note']:
         z += ['What happened: '+s['note'], '']
     dauer = p.get('seconds')

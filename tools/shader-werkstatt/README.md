@@ -29,7 +29,7 @@ its own.
 Ctrl+C stops at any time. The next call goes on where it stopped; only the block it was working on is done again. A finished step runs again
 only if something it depends on changed: the game's pack, our translator, Apple's converter, the optimizers, macOS or the chip.
 After a macOS update only the last three steps are needed.
-A new version of WinMac Hybrid reads the list of pipelines again, about 15 seconds, and makes only what is new in it.
+A new version of HybridMac reads the list of pipelines again, about 15 seconds, and makes only what is new in it.
 
 ## How long it takes
 

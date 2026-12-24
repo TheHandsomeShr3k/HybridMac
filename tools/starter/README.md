@@ -3,7 +3,7 @@
 `Start.command` in the top folder builds the window once on your Mac, in less than a minute, puts the app into your Applications folder and opens it.
 From then on you open it there. Apple's Command Line Tools are enough, Xcode is not needed. It never asks for a password: where Applications needs
 one, the folder Applications in your home folder is used. Only its own app is ever replaced. The window only shows things: every setting, check and start goes through `starter.py`, so the terminal can do exactly
-the same. Until everything is ready it shows the steps that are left, and **Guide** (or **Help > WinMac Hybrid Guide**) opens [GUIDE.md](../../GUIDE.md) in
+the same. Until everything is ready it shows the steps that are left, and **Guide** (or **Help > HybridMac Guide**) opens [GUIDE.md](../../GUIDE.md) in
 a window of its own.
 
 ```sh

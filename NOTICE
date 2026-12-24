@@ -1,4 +1,4 @@
-WinMac Hybrid
+HybridMac
 A modified version (fork) of WinMac v0.1.1, https://github.com/sahib453/WinMac
 Copyright (C) 2026 WinMac contributors
 Copyright (C) 2026 bobaknabe (https://github.com/TheHandsomeShr3k), for the changes
@@ -20,18 +20,17 @@ put what you pass on under the same licence, with its complete source. Nothing
 from here may go into a closed program.
 
 Additional terms under section 7 of the GNU General Public License, version 3,
-for everything WinMac Hybrid added or changed after the first commit of this
+for everything HybridMac added or changed after the first commit of this
 repository. They do not cover the parts of others named further down, nor the
 patches for Wine, which are under Wine's licence.
 - 7 b) Keep the author. The line that names bobaknabe stays at the top of every
-  file that has it. This line stands in the NOTICE of what you pass on, or in a
-  place as easy to find, and in the legal notices your program displays, if it
-  displays any:
-    Contains parts of WinMac Hybrid by bobaknabe,
-    https://github.com/TheHandsomeShr3k/WinMac-Hybrid
+  file that has it. This line stands in the NOTICE of what you pass on, in a
+  place as easy to find, or in the legal notices your program displays:
+    Contains parts of HybridMac by bobaknabe,
+    https://github.com/TheHandsomeShr3k/HybridMac
 - 7 c) Do not misrepresent where it comes from. Nobody else's name goes on it as
   its author, and a changed version says that it was changed.
-- 7 d), e) The names bobaknabe, TheHandsomeShr3k and WinMac Hybrid say where a
+- 7 d), e) The names bobaknabe, TheHandsomeShr3k and HybridMac say where a
   part comes from. They may not be used to advertise another program or to
   suggest that it comes from us.
 
@@ -157,7 +156,7 @@ Hybrid's Wine from there.
 No game files
 -------------
 This repository contains no game executables, data, assets, shaders or saves.
-You need your own legally obtained copy. WinMac Hybrid is not affiliated with,
+You need your own legally obtained copy. HybridMac is not affiliated with,
 endorsed by or sponsored by any game developer, publisher or platform holder,
 nor by the authors of the original WinMac. All trademarks belong to their
 owners.

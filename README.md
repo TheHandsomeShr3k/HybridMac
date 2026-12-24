@@ -1,9 +1,9 @@
-# WinMac Hybrid
+# HybridMac
 
-**WinMac Hybrid is a modified fork of [WinMac](https://github.com/sahib453/WinMac) v0.1.1 (GPL-3.0-or-later)**, a compatibility layer that
+**HybridMac is a modified fork of [WinMac](https://github.com/sahib453/WinMac) v0.1.1 (GPL-3.0-or-later)**, a compatibility layer that
 runs an Xbox Series title on Apple Silicon Macs from files you supply. The original is the work of its authors; the changes here were made in
 December 2026 and are listed in [NOTICE](NOTICE). This fork is not affiliated with them, nor with any game developer, publisher or platform
-holder.
+holder. Until 24 December 2026 it was called WinMac Hybrid; its folders keep that name.
 
 **There is no game in here:** no files, no shaders, no code of one. You need your own copy. What the source knows about the game's program
 are positions in it, the layout of some of its data, a few bytes to compare and the names of some of its shaders, all as in the published original.
@@ -13,11 +13,11 @@ are positions in it, the layout of some of its data, a few bytes to compare and 
 Open **Terminal**, paste this line and press Enter:
 
 ```sh
-/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
+/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/HybridMac/main/install.sh)"
 ```
 
 It names what is missing on this Mac and asks before it installs or downloads something. Then it builds the program (about 15 minutes on an M5 Pro,
-plus about 4 GB of downloads on a new Mac), puts the app **WinMac Hybrid** into your Applications folder and opens it. There: **Choose game…**,
+plus about 4 GB of downloads on a new Mac), puts the app **HybridMac** into your Applications folder and opens it. There: **Choose game…**,
 **Make native** (once per Mac, 27 minutes on an M5 Pro), **Start game**.
 
 Two things only you can bring:
@@ -50,7 +50,7 @@ has a switch.
    M5 Pro; you can stop it and go on later. The result stays on that Mac.
 4. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
 
-Later, open **WinMac Hybrid** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:
+Later, open **HybridMac** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:
 `./Start.command --help`.
 
 `git clone`, GitHub Desktop and a downloaded ZIP work too: double-click **`Start.command`** in the folder. With a ZIP, macOS may refuse to open it that
@@ -119,6 +119,6 @@ Made by **bobaknabe** ([TheHandsomeShr3k](https://github.com/TheHandsomeShr3k)),
 sahib453 and contributors.
 
 GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). You may use, change and share it. If you take something from
-here, name WinMac Hybrid by bobaknabe as its source, keep the notices, and pass your version on under the same licence with its complete source.
+here, name HybridMac by bobaknabe as its source, keep the notices, and pass your version on under the same licence with its complete source.
 [NOTICE](NOTICE) has the exact terms and the line to copy. The patches in `tools/macos/patches` and
 `tools/macos/patches-arm64` are under Wine's licence, LGPL-2.1-or-later.

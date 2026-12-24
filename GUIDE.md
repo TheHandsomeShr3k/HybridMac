@@ -7,7 +7,7 @@ Five steps. Everything after them is for looking things up. This text is in the 
 The line for step 2:
 
 ```sh
-/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
+/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/HybridMac/main/install.sh)"
 ```
 
 1. Open **Terminal**: press Command and Space together, type `Terminal`, press Enter.
@@ -15,11 +15,11 @@ The line for step 2:
    asked for the password of this Mac, type it and press Enter; nothing appears while you type.
 3. Apple's page opens in your browser. Sign in with any Apple account, download the **Game Porting Toolkit** and leave the file in Downloads.
    You do not have to open it. If the file is there already, the page stays closed.
-4. Wait until the window of WinMac Hybrid opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
+4. Wait until the window of HybridMac opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
    **Make native**.
 5. When that is done, click **Start game**.
 
-From then on open **WinMac Hybrid** in your **Applications** folder, like any other app. You do not need Terminal again.
+From then on open **HybridMac** in your **Applications** folder, like any other app. You do not need Terminal again.
 
 | | How long on an M5 Pro |
 |---|---|
@@ -42,7 +42,7 @@ only gives to certain developers.
 ## What the line does
 
 1. It names what this Mac still needs and asks once: Homebrew with Apple's Command Line Tools, and Rosetta 2.
-2. It loads WinMac Hybrid into the folder `WinMac-Hybrid` in your home folder.
+2. It loads HybridMac into the folder `WinMac-Hybrid` in your home folder.
 3. Setup shows one list of everything it downloads: what, from where, how big. Together that is about 4 GB on a new Mac. It asks once.
 4. Setup takes Apple's toolkit out of Downloads. If it is not there yet, Setup waits and goes on by itself.
 5. It builds WinMac here. You do not have to be there for that. Then it puts the app into Applications and opens it.
@@ -62,7 +62,7 @@ macOS may ask you something on the way:
 
 | What | Where |
 |---|---|
-| The app you open | **WinMac Hybrid** in **Applications**. Where that folder needs a password, in the folder Applications in your home folder |
+| The app you open | **HybridMac** in **Applications**. Where that folder needs a password, in the folder Applications in your home folder |
 | What Setup built, your settings, the prepared shaders, and in `Saves` your progress | `~/Library/Application Support/WinMac-Hybrid` |
 | This project with its source code and `Start.command`. The app works with it, so keep it | `~/WinMac-Hybrid` |
 
@@ -77,7 +77,7 @@ copy of the game was never changed.
 
 ## A private folder from another Mac
 
-Most people have none and need none. If you already use WinMac Hybrid on another Mac of yours and have parts of your own there, send its folder
+Most people have none and need none. If you already use HybridMac on another Mac of yours and have parts of your own there, send its folder
 `nur-lokal`, or the folder around it, to this Mac by AirDrop. It lands in Downloads. Setup finds it there and asks whether to use it.
 
 Later it goes like this: click **Private folder…** in the window and choose the folder, wherever it lies, or drag it onto the window. It is copied.
@@ -99,7 +99,7 @@ softwareupdate --install-rosetta
 Install Homebrew as [brew.sh](https://brew.sh) says. Then load this repository:
 
 ```sh
-git clone https://github.com/TheHandsomeShr3k/WinMac-Hybrid ~/WinMac-Hybrid
+git clone https://github.com/TheHandsomeShr3k/HybridMac ~/WinMac-Hybrid
 ```
 
 Then double-click **`Start.command`** in that folder.
@@ -188,7 +188,7 @@ More about each part: [Setup](tools/einrichten/README.md), [Starter](tools/start
 
 ## About
 
-WinMac Hybrid is made by bobaknabe, [github.com/TheHandsomeShr3k/WinMac-Hybrid](https://github.com/TheHandsomeShr3k/WinMac-Hybrid). It is a changed
+HybridMac is made by bobaknabe, [github.com/TheHandsomeShr3k/HybridMac](https://github.com/TheHandsomeShr3k/HybridMac). It is a changed
 version of [WinMac](https://github.com/sahib453/WinMac) by sahib453 and contributors.
 
 It is free software and comes without any warranty. You may share and change it under the [GPL-3.0-or-later](LICENSE). What you have to keep when

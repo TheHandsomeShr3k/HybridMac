@@ -1,5 +1,5 @@
 #!/bin/zsh
-# WinMac Hybrid is set up by Start.command, or in a terminal by
+# HybridMac is set up by Start.command, or in a terminal by
 #
 #   ./setup.sh            the same as ./Start.command setup
 #

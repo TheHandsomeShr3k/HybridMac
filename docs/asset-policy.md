@@ -1,6 +1,6 @@
 # Asset policy
 
-WinMac Hybrid is a compatibility layer. It does not contain the title it
+HybridMac is a compatibility layer. It does not contain the title it
 runs, and the repository never carries the title's files.
 
 ## Never committed

@@ -62,12 +62,22 @@ final class Starter {
 
     func use(profile: String) { Task { await load(["--profile", profile, "--save"]) } }
 
+    /// The first thing the window does.
+    func open() async {
+        if let app = await core?.settled() {
+            let how = NSWorkspace.OpenConfiguration()
+            how.createsNewApplicationInstance = true        // the same app from another place, not this window again
+            if (try? await NSWorkspace.shared.openApplication(at: app, configuration: how)) != nil { return NSApp.terminate(nil) }
+        }
+        await load()
+    }
+
     func load(_ more: [String] = []) async {
         guard let core else { return }
         do {
             status = try await core.ask(["state", "--json"] + more, as: Status.self)
         } catch {
-            show("WinMac Hybrid cannot read its settings", error)
+            show("HybridMac cannot read its settings", error)
         }
     }
 

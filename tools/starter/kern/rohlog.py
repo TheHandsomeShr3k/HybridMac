@@ -14,7 +14,7 @@ HOECHSTENS, KOPF, ENDE = 180*2**20, 16*2**20, 80*2**20      # Bytes; der Rest bi
 TAKT = 30               # s
 BLOCK = 2**16
 F_PUNCHHOLE = 99        # <sys/fcntl.h>; Python 3.9 kennt den Namen noch nicht
-LUECKE = b'[cut by WinMac Hybrid]'
+LUECKE = b'[cut by HybridMac]'
 EINER = threading.Lock()        # am Spielende darf `kuerzen` nicht in die Datei greifen, die `glaetten` gerade liest
 
 

@@ -159,7 +159,7 @@ class Werkstatt:
             exe, br = Path(f['exe']).expanduser(), Path(f['bruecke']).expanduser()
             if wine.is_file() and exe.is_file() and (br/'x86_64-windows/winmac_metal.dll').is_file():
                 return wine, exe, br, name
-        raise Abbruch('WinMac Hybrid is not built on this Mac yet. Run Setup first (tools/einrichten/einrichten.py).')
+        raise Abbruch('HybridMac is not built on this Mac yet. Run Setup first (tools/einrichten/einrichten.py).')
 
     def paket(self):
         """Das Shader-Paket der eigenen Spielkopie. Es wird nur gelesen."""

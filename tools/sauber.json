@@ -249,7 +249,7 @@
    "rule": "copyright",
    "words": ["Copyright © 2026 bobaknabe, github.com/TheHandsomeShr3k. Based on WinMac by sahib453 and contributors. Fre"],
    "in": "tools/starter/app/Info.plist",
-   "why": "our own line, which macOS shows under About WinMac Hybrid"
+   "why": "our own line, which macOS shows under About HybridMac"
   },
   {
    "rule": "copyright",

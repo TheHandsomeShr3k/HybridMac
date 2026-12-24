@@ -173,7 +173,7 @@ struct UpdateCard: View {
         let isNew = starter.update?.state == "new", unused = updates.versions.first.flatMap { [updates.version, updates.previous].contains($0.id) ? nil : $0 }
         Card(title: "Updates", symbol: "arrow.down.circle") {
             HStack {
-                Text("WinMac Hybrid")
+                Text("HybridMac")
                 if !updates.commit.isEmpty { Text("\(updates.commit) · \(updates.date)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer(minLength: 12)
                 Button("Check for updates", action: starter.checkForUpdates).disabled(starter.busy)

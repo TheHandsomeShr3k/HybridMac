@@ -1,6 +1,6 @@
 # Developing
 
-How WinMac Hybrid is worked on, on the base of the original's rules. Mac details are in [docs/macos.md](docs/macos.md); the design is in [docs/architecture.md](docs/architecture.md).
+How HybridMac is worked on, on the base of the original's rules. Mac details are in [docs/macos.md](docs/macos.md); the design is in [docs/architecture.md](docs/architecture.md).
 
 ## Rules the code follows
 

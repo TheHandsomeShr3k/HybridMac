@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""WinMac Hybrid shader workshop: makes the shaders of YOUR OWN copy of the game native for the graphics chip of THIS Mac.
+"""HybridMac shader workshop: makes the shaders of YOUR OWN copy of the game native for the graphics chip of THIS Mac.
 
   werkstatt.py status [--json]    how far it is; builds nothing
   werkstatt.py all    [--json]    everything that is still open, step by step

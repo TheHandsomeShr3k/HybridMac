@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Reads a session log of WinMac Hybrid and says in a few lines how the session ran.
+"""Reads a session log of HybridMac and says in a few lines how the session ran.
 
   analyze.py LOG.zip              one session
   analyze.py LOG.zip OTHER.zip    two sessions side by side, and which settings differ
@@ -34,7 +34,7 @@ class Log:
                 self.bilder = self.tafel(z, 'frames.csv')
                 self.faeden = self.tafel(z, 'threads.csv')
         except (OSError, KeyError, ValueError, zipfile.BadZipFile) as err:
-            raise ValueError('%s is not a session log of WinMac Hybrid (%s).' % (datei, err)) from None
+            raise ValueError('%s is not a session log of HybridMac (%s).' % (datei, err)) from None
         if self.s.get('format') != FORMAT:
             raise ValueError('%s was written by another version (format %s, this tool knows %d).' % (datei, self.s.get('format'), FORMAT))
 

@@ -1,6 +1,6 @@
 # Setup
 
-`einrichten.py` checks this Mac, builds both versions of WinMac Hybrid and remembers where everything is.
+`einrichten.py` checks this Mac, builds both versions of HybridMac and remembers where everything is.
 In the starter it is the **Setup…** button. In a terminal:
 
 ```sh

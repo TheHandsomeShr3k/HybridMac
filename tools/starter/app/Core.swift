@@ -67,6 +67,30 @@ struct Core: Sendable {
         return places.first { FileManager.default.fileExists(atPath: $0.appending(path: Script.starter.rawValue).path) }.map { Core(repo: $0) }
     }
 
+    /// An app in aus/ puts itself into Applications, as Start.command does: the updater of the first version leaves it in aus/.
+    /// Returns the app that should run instead of this one, nil if this one stays.
+    func settled(_ app: URL = Bundle.main.bundleURL) async -> URL? {
+        guard paths == nil, ProcessInfo.processInfo.environment["WINMAC_HYBRID_PFADE"] == nil,
+              app.deletingLastPathComponent().path == repo.appending(path: "aus").path else { return nil }
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process(), pipe = Pipe()
+                p.executableURL = URL(filePath: "/bin/zsh")
+                p.arguments = [repo.appending(path: "tools/starter/app/applications.sh").path]
+                p.currentDirectoryURL = repo
+                p.standardInput = FileHandle.nullDevice
+                p.standardOutput = pipe
+                p.standardError = FileHandle.nullDevice
+                guard (try? p.run()) != nil else { return done.resume(returning: nil) }
+                let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                p.waitUntilExit()
+                guard p.terminationStatus == 0, let path = said.split(separator: "\n").last.map(String.init), path.hasPrefix("/"),
+                      path != app.path, FileManager.default.fileExists(atPath: path) else { return done.resume(returning: nil) }
+                done.resume(returning: URL(filePath: path))
+            }
+        }
+    }
+
     private func process(_ script: Script, _ words: [String]) -> Process {
         let p = Process()
         p.executableURL = URL(filePath: "/usr/bin/python3")
@@ -92,7 +116,7 @@ struct Core: Sendable {
                     }
                     if let answer = try? JSONDecoder().decode(Answer.self, from: line) { return answer }
                     throw Trouble(text: line.first == UInt8(ascii: "{") || line.first == UInt8(ascii: "[") ?
-                        "This window is older than its files. Please quit WinMac Hybrid and open Start.command in \(repo.path) once." :
+                        "This window is older than its files. Please quit HybridMac and open Start.command in \(repo.path) once." :
                         "The files in \(repo.path) do not answer. If macOS asked for access to this folder, allow it in System Settings, "
                         + "Privacy & Security, Files and Folders.\n\n\(String(decoding: line.prefix(300), as: UTF8.self))")
                 })

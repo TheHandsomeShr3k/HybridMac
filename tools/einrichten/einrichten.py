@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""WinMac Hybrid setup: checks this Mac, builds both versions (Hybrid and Classic) and remembers where everything is.
+"""HybridMac setup: checks this Mac, builds both versions (Hybrid and Classic) and remembers where everything is.
 
   einrichten.py check    [--json]            what is there and what is missing; changes nothing
   einrichten.py run      [--json] [options]  the whole setup; can be run again at any time, finished steps are skipped
@@ -555,7 +555,7 @@ class Mac:
             if n == 'klassisch' or hybrid:
                 da = self.wine_da(n)
                 dazu('wine-'+n, 'Wine for '+NAME[n], 'ok' if da else 'missing', ('Built.' if da else 'Not built yet.')+(' '+self.wine_satz(aus_wine) if n == 'hybrid' else ''), **({'aus': aus_wine} if n == 'hybrid' else {}))
-        dazu('version', 'WinMac Hybrid itself', 'ok' if ganz else 'missing', 'Version %s is in use.' % an if ganz else 'Not built yet.')
+        dazu('version', 'HybridMac itself', 'ok' if ganz else 'missing', 'Version %s is in use.' % an if ganz else 'Not built yet.')
         ok, text = self.spiel()
         dazu('game', 'Your copy of the game', 'ok' if ok else 'you', text)
         strahlen, self.strahlen_geht = self.strahlen(), o['hw_raytracing']['geht'] != 'nein'
@@ -743,7 +743,7 @@ class Setup:
         lage = {x['id']: x for x in self.m.liste()['teile']}
         self.r.sag('note', lage['mac']['text'])
         if lage['mac']['stand'] == 'blocked':
-            raise Abbruch('This Mac has no Apple graphics chip that WinMac Hybrid can use.')
+            raise Abbruch('This Mac has no Apple graphics chip that HybridMac can use.')
         if self.m.wine_aus() == 'crossover' and not self.m.crossover_stand():
             raise Abbruch('--wine crossover needs a CrossOver Preview with an ARM64 Wine. %s Leave the option out: Setup then builds Wine from its own source code.' % self.m.crossover()[1])
         if self.wahl.get('fsr4') and not self.m.fsr4_ok(self.wahl['fsr4']):
@@ -797,7 +797,7 @@ class Setup:
             text = 'Setup needs to download this, once:\n%s\nTogether about %s. Everything else is built on this Mac. Download it?' % (
                 '\n'.join('- %s, from %s, %s%s' % (x['was'], x['woher'], mb(x['mb']), ' on disk' if x.get('platte') else '') for x in posten), mb(sum(x['mb'] for x in posten)))
             if not self.r.gefragt('downloads', text, posten=posten):
-                raise DuBistDran('Nothing was downloaded. Without a yes WinMac Hybrid cannot be built here; missing: %s. Run Setup again whenever you like.' % (
+                raise DuBistDran('Nothing was downloaded. Without a yes HybridMac cannot be built here; missing: %s. Run Setup again whenever you like.' % (
                     ', '.join({'packages': 'the build tools', 'rust': 'Rust', 'crates': 'the Rust packages', 'original': 'files of the original WinMac', 'wine-source': 'the source code of Wine for Classic',
                                'wine-source-arm': 'the source code of Wine for Hybrid', 'wine-loader': 'its start program', 'raytracing': 'the ray tracing programs'}[x['id']] for x in posten)))
             if strahlen == 'fragen':

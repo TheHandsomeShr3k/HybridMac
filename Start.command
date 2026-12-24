@@ -1,7 +1,7 @@
 #!/bin/zsh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-# WinMac Hybrid. Double-click it once: it sets this Mac up and puts the app into your Applications folder.
+# HybridMac. Double-click it once: it sets this Mac up and puts the app into your Applications folder.
 # In Terminal the same works without a window:
 #   ./Start.command show        this Mac and your settings
 #   ./Start.command check       check everything, start nothing
@@ -34,11 +34,11 @@ if ! $starter ready; then
   print
 fi
 
-print "Opening WinMac Hybrid. The first time this takes up to a minute …"
+print "Opening HybridMac. The first time this takes up to a minute …"
 if ! said="$(tools/starter/app/applications.sh)"; then
   print "The window could not be built. You can still play from here: ./Start.command start"
   exit 1
 fi
 said=("${(@f)said}")
 open "$said[-1]"
-print -l -- "${(@)said[1,-2]:-WinMac Hybrid is open.}" "You can close this window."
+print -l -- "${(@)said[1,-2]:-HybridMac is open.}" "You can close this window."

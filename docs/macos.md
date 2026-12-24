@@ -23,7 +23,7 @@ The workspace also builds natively on macOS (aarch64), for development. The Wind
 
 ## Setup
 
-**WinMac Hybrid** is set up by `Start.command`; what it builds, downloads and asks is in
+**HybridMac** is set up by `Start.command`; what it builds, downloads and asks is in
 [tools/einrichten/README.md](../tools/einrichten/README.md). It keeps everything outside of the repository. The rest of this section is
 the original's: its `setup.sh` built into `target/`, where the scripts in `tools/macos` still look first. Any other Wine is named by `WINE=`.
 

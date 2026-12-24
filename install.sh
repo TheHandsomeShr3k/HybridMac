@@ -1,15 +1,15 @@
 #!/bin/zsh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-# From an empty Mac to the setup of WinMac Hybrid with one line in Terminal:
+# From an empty Mac to the setup of HybridMac with one line in Terminal:
 #
-#   /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
+#   /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/HybridMac/main/install.sh)"
 #
 # It looks what is missing, names it and asks once: Homebrew (which brings Apple's Command Line Tools) and Rosetta 2. It loads this
 # repository into ~/WinMac-Hybrid and goes on with Start.command there: Setup names what it downloads and asks once as well.
 # Nothing else is installed, no setting is changed, nothing is overwritten. The same by hand: GUIDE.md.
 
-source=${WINMAC_HYBRID_SOURCE:-https://github.com/TheHandsomeShr3k/WinMac-Hybrid}
+source=${WINMAC_HYBRID_SOURCE:-https://github.com/TheHandsomeShr3k/HybridMac}
 folder=${WINMAC_HYBRID_FOLDER:-$HOME/WinMac-Hybrid}
 brew=${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew
 rosetta=/Library/Apple/usr/libexec/oah/libRosettaRuntime
@@ -45,16 +45,16 @@ toolkit_there() {                              # where Setup looks too: Apple's 
 }
 
 main() {
-  [[ $(uname -s) == Darwin ]] || stop "WinMac Hybrid only runs on a Mac."
-  [[ $(sysctl -n hw.optional.arm64 2> /dev/null) == 1 ]] || stop "This Mac has an Intel chip. WinMac Hybrid needs Apple silicon, M1 or newer."
+  [[ $(uname -s) == Darwin ]] || stop "HybridMac only runs on a Mac."
+  [[ $(sysctl -n hw.optional.arm64 2> /dev/null) == 1 ]] || stop "This Mac has an Intel chip. HybridMac needs Apple silicon, M1 or newer."
   local version=$(sw_vers -productVersion)
-  (( ${version%%.*} >= 15 )) || stop "This Mac runs macOS $version. WinMac Hybrid needs macOS 15 or newer."
+  (( ${version%%.*} >= 15 )) || stop "This Mac runs macOS $version. HybridMac needs macOS 15 or newer."
 
   if [[ -e $folder && ! -f $folder/Start.command ]]; then
     stop "There is something else in $folder. Please rename it, then paste the line again. Nothing was changed there."
   fi
 
-  print -r -- "WinMac Hybrid on this Mac: $(sysctl -n machdep.cpu.brand_string 2> /dev/null), macOS $version"
+  print -r -- "HybridMac on this Mac: $(sysctl -n machdep.cpu.brand_string 2> /dev/null), macOS $version"
   (( ${version%%.*} >= 27 )) || print -r -- "The faster Hybrid mode needs macOS 27. On this Mac the Classic mode works."
   print -r -- "There is no game in it. You need your own copy: the folder with its .exe and shaders.rpf."
   local need=()
@@ -67,7 +67,7 @@ main() {
   if (( $#need )); then
     print -r -- $'\n'"This Mac still needs:"
     print -rl -- "  - "${^need}
-    ask "Install this now?" || stop "Nothing was installed. WinMac Hybrid cannot be built without it. Paste the line again whenever you like."
+    ask "Install this now?" || stop "Nothing was installed. HybridMac cannot be built without it. Paste the line again whenever you like."
   fi
 
   if [[ ! -d $state/apple/gptk/lib ]]; then
@@ -105,10 +105,10 @@ Download it meanwhile and leave it in Downloads. Setup finds it there by itself.
   fi
 
   if [[ -f $folder/Start.command ]]; then
-    print -r -- "WinMac Hybrid is already in $folder."
+    print -r -- "HybridMac is already in $folder."
   else
-    print -r -- "Loading WinMac Hybrid into $folder"
-    git clone --quiet "$source" "$folder" || stop "WinMac Hybrid could not be loaded. Is this Mac online?"
+    print -r -- "Loading HybridMac into $folder"
+    git clone --quiet "$source" "$folder" || stop "HybridMac could not be loaded. Is this Mac online?"
   fi
 
   print

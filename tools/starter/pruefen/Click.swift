@@ -48,6 +48,21 @@ struct Click {
             && small.parts[1].blocks.map { $0.kind.texts.map { String($0.characters) } } == [["a b", "c"], ["d"], ["x", "y | z", "1", ""], ["ls"]]
             && String(small.parts[0].blocks[0].kind.texts[0].characters) == "One two three")
 
+        // An app in aus/ moves to Applications by itself, everywhere else it stays
+        let yard = game.deletingLastPathComponent().appending(path: "yard"), place = yard.appending(path: "tools/starter/app")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        func settled(_ app: String, paths: String? = nil, _ text: String) async throws -> String? {
+            try text.write(to: place.appending(path: "applications.sh"), atomically: true, encoding: .utf8)
+            return await Core(repo: yard, paths: paths).settled(yard.appending(path: app))?.path
+        }
+        let moved = "print 'It is there.'; print -r -- \"${0:A:h:h}\"", there = yard.path + "/tools/starter"      // any folder that exists
+        let first = try await settled("aus/A.app", moved), away = try await settled("apps/A.app", moved), preview = try await settled("aus/A.app", paths: "x", moved)
+        check("an app in aus/ moves to Applications \(first ?? "-")", first == there)
+        check("an app in another place stays", away == nil)
+        check("a preview stays in aus/", preview == nil)
+        let failed = try await settled("aus/A.app", moved + "; exit 1"), nowhere = try await settled("aus/A.app", "print /nowhere"), same = try await settled("aus/A.app", "print -r -- '\(yard.path)/aus/A.app'")
+        check("an app that could not move stays", failed == nil && nowhere == nil && same == nil)
+
         // Settings
         await starter.load()
         check("a new user sees the steps that are left", StepsCard.needed(starter.status!, nil))

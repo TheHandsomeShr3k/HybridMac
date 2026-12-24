@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""WinMac Hybrid from the Terminal. The app (tools/starter/app) calls exactly this file, so both can do the same.
+"""HybridMac from the Terminal. The app (tools/starter/app) calls exactly this file, so both can do the same.
 Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra packages.
 
   starter.py show                      this Mac, your settings, what works here and what is untested

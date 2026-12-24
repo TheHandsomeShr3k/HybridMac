@@ -97,7 +97,7 @@ class Install(unittest.TestCase):
         code, bild, log = self.lauf('y', 'password', 'A', 'y')
         self.assertEqual(code, 0, bild)
         self.assertEqual([x.split()[0] for x in log], ['open', 'curl', 'brew-installer', 'softwareupdate', 'licence:', 'git', 'start-command', 'page:', 'setup:'], bild)
-        self.assertEqual(log[5], 'git clone --quiet https://github.com/TheHandsomeShr3k/WinMac-Hybrid %s/home/WinMac-Hybrid' % self.d)
+        self.assertEqual(log[5], 'git clone --quiet https://github.com/TheHandsomeShr3k/HybridMac %s/home/WinMac-Hybrid' % self.d)
         self.assertEqual(log[-2:], ['page: open', 'setup: y'])             # Start.command fragt im selben Fenster weiter und oeffnet Apples Seite nicht noch einmal
         self.assertEqual(bild.count('[y/N]'), 1)
         for x in ('  - Homebrew', '  - Rosetta 2', 'your own copy', 'leave it in Downloads'):
@@ -202,14 +202,14 @@ class Install(unittest.TestCase):
             code, bild, log = self.lauf(antwort, text='exec "$D/repo/Start.command"')
             self.assertEqual((code, log, 'antwort: <%s>' % antwort in bild, 'goes on where it stopped' in bild), (1, [], True, True), bild)
         code, bild, log = self.lauf('yes', text='exec "$D/repo/Start.command"')
-        self.assertEqual((code, 'antwort: <yes>' in bild, log), (0, True, ['build', 'open %s/apps/WinMac Hybrid.app' % self.d]), bild)
+        self.assertEqual((code, 'antwort: <yes>' in bild, log), (0, True, ['build', 'open %s/apps/HybridMac.app' % self.d]), bild)
         self.assertEqual(self.lauf(text='exec "$D/repo/Start.command"')[1].count('[y/N]'), 0)      # eingerichtet: gleich das Fenster
 
     def nachbau(self, wo='repo', fertig=False):
         """Ein Repo mit dem echten Start.command und dem echten applications.sh, aber ausgedachtem Starter, Setup und Bau der App"""
         o = self.d/wo
         for name, tun in (('tools/starter/starter.py', 'import sys; from pathlib import Path; sys.exit(not (Path(__file__).parents[2]/"fertig").exists())'),
-                          ('tools/starter/app/build.sh', 'echo build >> "$D/log"; [ -n "$BROKEN" ] && exit 1; cd "${0%/*}/../../.." && mkdir -p "aus/WinMac Hybrid.app/Contents" && cd "aus/WinMac Hybrid.app/Contents" && '
+                          ('tools/starter/app/build.sh', 'echo build >> "$D/log"; [ -n "$BROKEN" ] && exit 1; cd "${0%/*}/../../.." && mkdir -p "aus/HybridMac.app/Contents" && cd "aus/HybridMac.app/Contents" && '
                            'plutil -create xml1 Info.plist && plutil -insert CFBundleIdentifier -string local.winmac-hybrid.starter Info.plist && plutil -insert WinMacRepo -string "${PWD%/aus/*}" Info.plist'),
                           ('tools/einrichten/einrichten.py', 'import sys; from pathlib import Path; a = input("Download it? [y/N] "); print("antwort: <%s>" % a); a == "yes" and (Path(__file__).parents[2]/"fertig").touch(); sys.exit(a != "yes")')):
             (o/name).parent.mkdir(parents=True, exist_ok=True)
@@ -232,53 +232,53 @@ class Install(unittest.TestCase):
 
     def test_app_in_programme(self):
         """Nach dem Bau liegt die App in "Programme" (hier: apps), einmal und nur dort. Neu gebaut wird nur, wenn sich etwas geaendert hat"""
-        o, app, satz = self.nachbau(fertig=True), 'apps/WinMac Hybrid.app', 'is in your Applications folder. Open it there from now on.'
-        inhalt = lambda: (sorted(p.name for p in (self.d/'apps').iterdir()), (o/'aus/WinMac Hybrid.app').exists())
+        o, app, satz = self.nachbau(fertig=True), 'apps/HybridMac.app', 'is in your Applications folder. Open it there from now on.'
+        inhalt = lambda: (sorted(p.name for p in (self.d/'apps').iterdir()), (o/'aus/HybridMac.app').exists())
         for gebaut in (1, 0):
             was, bau, bild = self.start()
-            self.assertEqual((was, bau, satz in bild, inhalt()), ([app], gebaut, True, (['WinMac Hybrid.app'], False)), bild)
+            self.assertEqual((was, bau, satz in bild, inhalt()), ([app], gebaut, True, (['HybridMac.app'], False)), bild)
         (self.d/app/'alt').touch()                                           # Quelltext neu, etwa nach einem Update: ersetzt, nicht vermischt
         os.utime(o/'tools/starter/app/build.sh', (time.time()+5, time.time()+5))
         self.assertEqual(self.start()[:2], ([app], 1))
-        self.assertEqual(((self.d/app/'alt').exists(), inhalt()), (False, (['WinMac Hybrid.app'], False)))
+        self.assertEqual(((self.d/app/'alt').exists(), inhalt()), (False, (['HybridMac.app'], False)))
         os.utime(o/'tools/starter/app/build.sh')
         (o).rename(self.d/'umgezogen')                                       # Ordner verschoben: Die App gehoert zu einem Ordner, den es nicht mehr gibt
         o = self.d/'umgezogen'
-        self.assertEqual((self.start('umgezogen')[:2], inhalt()), (([app], 1), (['WinMac Hybrid.app'], False)))
+        self.assertEqual((self.start('umgezogen')[:2], inhalt()), (([app], 1), (['HybridMac.app'], False)))
         (self.d/app/'alt').touch()                                           # Das Ersetzen scheitert: Die alte bleibt ganz, die neue geht aus dem Ordner auf
         os.utime(o/'tools/starter/app/build.sh', (time.time()+5, time.time()+5))
         (self.d/'bin/mv').write_text('#!/bin/sh\nexit 1\n')
         (self.d/'bin/mv').chmod(0o755)
         was, bau, bild = self.start('umgezogen')
-        self.assertEqual((was, bau, 'could not be put' in bild, (self.d/app/'alt').exists(), inhalt()), (['umgezogen/aus/WinMac Hybrid.app'], 1, True, True, (['WinMac Hybrid.app'], True)), bild)
+        self.assertEqual((was, bau, 'could not be put' in bild, (self.d/app/'alt').exists(), inhalt()), (['umgezogen/aus/HybridMac.app'], 1, True, True, (['HybridMac.app'], True)), bild)
 
     def test_fremde_app_bleibt(self):
         """Nur die eigene App wird ersetzt. Alles andere mit diesem Namen bleibt, wie es ist"""
         self.nachbau(fertig=True)
         self.nachbau('zweites', fertig=True)
-        app = self.d/'apps/WinMac Hybrid.app'
+        app = self.d/'apps/HybridMac.app'
         self.start('zweites')                                                # dieselbe App, aber aus einem anderen Ordner, den es noch gibt
         vorher = (app/'Contents/Info.plist').read_bytes()
         was, _, bild = self.start()
-        self.assertEqual((was, 'Another WinMac Hybrid' in bild, (app/'Contents/Info.plist').read_bytes()), (['repo/aus/WinMac Hybrid.app'], True, vorher), bild)
+        self.assertEqual((was, 'Another HybridMac' in bild, (app/'Contents/Info.plist').read_bytes()), (['repo/aus/HybridMac.app'], True, vorher), bild)
         shutil.rmtree(app)
         (app/'Contents').mkdir(parents=True)                                 # ein anderes Programm mit diesem Namen
         (app/'Contents/Info.plist').write_text('<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.anders</string></dict></plist>')
-        self.assertEqual((self.start()[0], sorted(p.name for p in (app/'Contents').iterdir())), (['repo/aus/WinMac Hybrid.app'], ['Info.plist']))
+        self.assertEqual((self.start()[0], sorted(p.name for p in (app/'Contents').iterdir())), (['repo/aus/HybridMac.app'], ['Info.plist']))
         shutil.rmtree(app)
         app.symlink_to(self.d/'home')
-        self.assertEqual((self.start()[0], app.is_symlink()), (['repo/aus/WinMac Hybrid.app'], True))
+        self.assertEqual((self.start()[0], app.is_symlink()), (['repo/aus/HybridMac.app'], True))
 
     def test_ohne_recht_auf_programme(self):
         """Ohne Schreibrecht in den eigenen Ordner Programme, ohne Passwort. Vorschau und Pruefungen legen dort nie etwas ab"""
         self.nachbau(fertig=True)
         was, _, bild = self.start(WINMAC_HYBRID_PFADE=str(self.d/'pfade.json'))
-        self.assertEqual((was, list((self.d/'apps').iterdir()), 'WinMac Hybrid is open.' in bild), (['repo/aus/WinMac Hybrid.app'], [], True), bild)
+        self.assertEqual((was, list((self.d/'apps').iterdir()), 'HybridMac is open.' in bild), (['repo/aus/HybridMac.app'], [], True), bild)
         (self.d/'apps').chmod(0o555)
         self.addCleanup((self.d/'apps').chmod, 0o755)
         was, bau, bild = self.start()
-        self.assertEqual((was, bau, 'Applications in your home folder. Open it there' in bild), (['home/Applications/WinMac Hybrid.app'], 0, True), bild)
-        self.assertEqual(self.start()[:2], (['home/Applications/WinMac Hybrid.app'], 0))
+        self.assertEqual((was, bau, 'Applications in your home folder. Open it there' in bild), (['home/Applications/HybridMac.app'], 0, True), bild)
+        self.assertEqual(self.start()[:2], (['home/Applications/HybridMac.app'], 0))
 
     def test_fenster_laesst_sich_nicht_bauen(self):
         self.nachbau(fertig=True)
@@ -287,7 +287,7 @@ class Install(unittest.TestCase):
 
     def test_readme_nennt_dieselbe_zeile(self):
         zeile = re.search(r'^#   (/bin/zsh -c .*)$', TEXT, re.M)[1]
-        self.assertTrue(zeile.endswith('/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"'))
+        self.assertTrue(zeile.endswith('/TheHandsomeShr3k/HybridMac/main/install.sh)"'))
         for name in ('README.md', 'GUIDE.md'):
             self.assertEqual((REPO/name).read_text(encoding='utf-8').count(zeile), 1, name)
 

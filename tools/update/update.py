@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Updates for WinMac Hybrid. Nothing is loaded, built or switched without your call.
+"""Updates for HybridMac. Nothing is loaded, built or switched without your call.
 
   update.py status              what is installed here (no network)
   update.py check               look for changes of this repo on GitHub, with your own git or gh sign-in
@@ -121,7 +121,7 @@ def merken(orte, **neu):
     os.replace(tmp, orte.ordner/'update.json')
 
 
-# --- 1. WinMac Hybrid selbst -------------------------------------------------------------------------------------------
+# --- 1. HybridMac selbst -------------------------------------------------------------------------------------------
 
 def unser_repo(repo):
     """Adresse des eigenen Repos aus dieser Kopie. Fest eingebaut steht sie nirgends, sie enthaelt einen Namen."""
@@ -170,7 +170,7 @@ def anschliessen(repo):
             baum = git(*wo, 'write-tree', **env)
             commit = next((c for c, b in (z.split() for z in git('log', '--format=%H %T', neu, ort=daten).splitlines()) if b == baum), '')
         if not commit:
-            raise Kein('local', 'Some files in this folder differ from every published version, so it cannot tell which one it is. Load WinMac Hybrid again as the README says. '
+            raise Kein('local', 'Some files in this folder differ from every published version, so it cannot tell which one it is. Load HybridMac again as the README says. '
                        'Your settings, saves and shaders are not in this folder, they stay.')
         for worte in (('update-ref', 'refs/heads/'+ZWEIG, commit), ('symbolic-ref', 'HEAD', 'refs/heads/'+ZWEIG),
                       ('config', 'branch.%s.remote' % ZWEIG, 'origin'), ('config', 'branch.%s.merge' % ZWEIG, 'refs/heads/'+ZWEIG)):
@@ -395,7 +395,7 @@ def einbauen(orte, ja=False, repo=REPO):
         if app.is_file():
             woanders = os.environ.get('WINMAC_HYBRID_PFADE') or (str(orte.ordner/'pfade.json') if orte.ordner != ORDNER else '')
             code, letzte = rufen(['/bin/zsh', str(app)], ort=repo, zeit=600, **({'WINMAC_HYBRID_PFADE': woanders} if woanders else {}))      # dann nie nach Programme
-            melden('note', ' '.join(['Please quit and reopen WinMac Hybrid to see the new window.', *letzte[:-1]]) if code == 0 else
+            melden('note', ' '.join(['Please quit and reopen HybridMac to see the new window.', *letzte[:-1]]) if code == 0 else
                    'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
         return umschalten(orte, kennung, ja, repo)
 
