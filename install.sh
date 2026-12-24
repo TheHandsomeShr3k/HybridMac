@@ -31,6 +31,18 @@ tools_there() {                                # git itself would open a window 
   [[ -n $tools && -x $tools/usr/bin/git ]]
 }
 
+toolkit_there() {                              # where Setup looks too: Apple's .dmg, or the toolkit beside a private folder from another Mac
+  setopt local_options extended_glob null_glob
+  local place folder
+  for place in ~/Downloads ~/Desktop; do
+    print -rl -- $place/(#i)(game(?|)porting(?|)toolkit|evaluation?environment|gptk)*.dmg(-.)
+    for folder in $place $place/(#i)*winmac*(/) $place/(#i)*winmac*/(#i)*winmac*(/); do
+      local -a private=($folder/(#i)nur[-_\ ]lokal*(/))
+      (( $#private )) && [[ -d $folder/apple/gptk/lib/external/D3DMetal.framework ]] && print -r -- $folder/apple/gptk/lib
+    done
+  done
+}
+
 main() {
   [[ $(uname -s) == Darwin ]] || stop "WinMac Hybrid only runs on a Mac."
   [[ $(sysctl -n hw.optional.arm64 2> /dev/null) == 1 ]] || stop "This Mac has an Intel chip. WinMac Hybrid needs Apple silicon, M1 or newer."
@@ -58,11 +70,17 @@ main() {
   fi
 
   if [[ ! -d $state/apple/gptk/lib ]]; then
-    print -r -- "
+    print -r -- $'\n'"Looking for Apple's Game Porting Toolkit in Downloads and on the Desktop. If macOS asks whether Terminal may, allow it."
+    local -a found=(${(f)"$(toolkit_there)"})
+    if (( $#found )); then
+      print -r -- "It is there already: ${found[1]/#$HOME/~}"
+    else
+      print -r -- "
 One thing only you can get: Apple's Game Porting Toolkit (.dmg), free with any Apple account. Its page opens in your browser now.
 Download it meanwhile and leave it in Downloads. Setup finds it there by itself."
-    open "$toolkit"
-    export WINMAC_HYBRID_PAGE=open                       # Setup does not open it a second time
+      open "$toolkit"
+      export WINMAC_HYBRID_PAGE=open                     # Setup does not open it a second time
+    fi
   fi
 
   if [[ ! -x $brew ]]; then

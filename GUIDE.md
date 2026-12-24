@@ -14,7 +14,7 @@ The line for step 2:
 2. Copy the line above, paste it there with Command and V, and press Enter. If you are asked something, type **y** and press Enter. If you are
    asked for the password of this Mac, type it and press Enter; nothing appears while you type.
 3. Apple's page opens in your browser. Sign in with any Apple account, download the **Game Porting Toolkit** and leave the file in Downloads.
-   You do not have to open it.
+   You do not have to open it. If the file is there already, the page stays closed.
 4. Wait until the window of WinMac Hybrid opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
    **Make native**.
 5. When that is done, click **Start game**.

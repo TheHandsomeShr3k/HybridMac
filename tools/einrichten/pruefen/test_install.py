@@ -6,12 +6,17 @@ import pty
 import re
 import select
 import shutil
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO/'tools/einrichten'))
+import eigenes                                                       # noqa: E402
+import einrichten                                                    # noqa: E402
+
 TEXT = (REPO/'install.sh').read_text(encoding='utf-8')
 ROSETTA = '/Library/Apple/usr/libexec/oah/libRosettaRuntime'
 ATTRAPPEN = {
@@ -113,6 +118,37 @@ class Install(unittest.TestCase):
         code, bild, log = self.lauf('y')                                   # noch einmal: nichts wird neu geladen
         self.assertEqual([x.split()[0] for x in log], ['start-command', 'page:', 'setup:'], bild)
         self.assertIn('already in', bild)
+
+    def test_toolkit_liegt_schon_da(self):
+        """Als Apples Abbild oder im privaten Ordner eines anderen Macs: Dann geht Apples Seite nicht auf, und niemand soll es noch einmal laden. Geprueft wird
+        auch, dass Setup es an denselben Stellen findet; sonst wartete der Mensch dort vor einer Seite, die nie aufging"""
+        self.fertig('brew', 'tools', 'rosetta')
+        orte = [self.d/'home'/n for n in ('Downloads', 'Desktop')]
+        apple, privat = 'apple/gptk/lib/external/D3DMetal.framework/x', 'nur-lokal/titel.toml'
+        for da, wo in (((), ''), (('Downloads/Game_Porting_Toolkit_4.0_beta_4.dmg',), '~/Downloads/Game_Porting_Toolkit_4.0_beta_4.dmg'),
+                       (('Desktop/Evaluation environment for Windows games 4.0.dmg',), '~/Desktop/Evaluation environment for Windows games 4.0.dmg'),
+                       (('Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+apple, 'Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+privat), '~/Downloads/WinMac-Hybrid 2/WinMac-Hybrid/apple/gptk/lib'),
+                       (('Desktop/'+apple, 'Desktop/'+privat), '~/Desktop/apple/gptk/lib'), (('Downloads/'+privat,), ''), (('Downloads/WinMac-Hybrid/'+apple,), ''),
+                       (('Downloads/anderes.dmg', 'Downloads/Urlaub/gptk.dmg', 'Downloads/gptk.dmg/x'), '')):
+            for n in da:
+                (self.d/'home'/n).parent.mkdir(parents=True, exist_ok=True)
+                (self.d/'home'/n).write_text('x')
+            for zu in (False, True) if da else (False,):                    # macOS verbietet den Blick hinein: kein Fehler, die Seite geht auf
+                for o in orte:
+                    o.exists() and o.chmod(0 if zu else 0o755)
+                (self.d/'log').write_text('')
+                code, bild, log = self.lauf('y')
+                offen = not wo or zu
+                self.assertEqual((code, any(x.startswith('open ') for x in log), 'leave it in Downloads' in bild, 'page: '+'open'*offen in log), (0, offen, offen, True), (da, zu, bild))
+                self.assertEqual(('It is there already: %s\n' % wo in bild, 'It is there' in bild), (not offen, not offen), bild)
+                self.assertNotRegex(bild, 'zsh:|no match|denied|not permitted')
+            for o in orte:
+                o.exists() and o.chmod(0o755)
+            setup = (any(einrichten.GPTK_NAME.fullmatch(p.name) and p.is_file() for o in orte for p in o.glob('*')) or
+                     any((p.parent/eigenes.TOOLKIT/'external/D3DMetal.framework').is_dir() for p in eigenes.suchen(orte)))
+            self.assertEqual(setup, bool(wo), da)
+            for o in orte:
+                shutil.rmtree(o, ignore_errors=True)
 
     def test_nein_laesst_alles_wie_es_ist(self):
         for da in ((), ('brew', 'tools')):
