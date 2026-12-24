@@ -10,7 +10,7 @@ struct Trouble: LocalizedError {
 }
 
 /// One line the core prints while it works. `art` is its kind: text, step, note, running, hang, end, log, progress,
-/// question, confirm, done, paused, error. Update checks answer with the fields at the bottom.
+/// question, confirm, done, paused, error, and from Setup plan, you, waiting. Update checks answer with the fields from `state` on.
 struct Message: Decodable, Sendable, Identifiable {
     let id = UUID()
     var art = "text"
@@ -30,9 +30,16 @@ struct Message: Decodable, Sendable, Identifiable {
     var yes: String?
     var no: String?
     var setup: Bool?        // Setup has to run once more
+    var teil: String?       // to which part of the plan a step of Setup belongs
+    var teile: [Part]?      // the plan
+    var posten: [Download]? // what a question about downloads is about
+    var protokoll: String?  // the file with the whole output of what failed
+    var datei: String?      // the name of a file that is not Apple's toolkit
+
+    struct Part: Decodable, Sendable { let id, text: String }
 
     enum CodingKeys: String, CodingKey {
-        case art, text, code, log, offer, fertig, gesamt, rest_s, state, subjects, newest, installed, title, yes, no, setup
+        case art, text, code, log, offer, fertig, gesamt, rest_s, state, subjects, newest, installed, title, yes, no, setup, teil, teile, posten, protokoll, datei
         case version = "id"
     }
 }
@@ -48,7 +55,9 @@ final class Running: @unchecked Sendable {
     /// Ctrl+C: the core closes the game or the build and finishes its own work first.
     func stop() { if process.isRunning { process.interrupt() } }
     /// The answer to a question. No answer means no.
-    func answer(_ yes: Bool) { if process.isRunning { try? input.fileHandleForWriting.write(contentsOf: Data((yes ? "yes\n" : "no\n").utf8)) } }
+    func answer(_ yes: Bool) { send(yes ? "yes" : "no") }
+    /// One line, for example the place of a file Setup waits for
+    func send(_ line: String) { if process.isRunning { try? input.fileHandleForWriting.write(contentsOf: Data("\(line)\n".utf8)) } }
 }
 
 struct Core: Sendable {
@@ -56,43 +65,34 @@ struct Core: Sendable {
     let repo: URL
     var paths: String?      // another pfade.json, only for tests
 
-    /// The repo this app was built in: a folder above the app, or the place noted at build time.
-    static func find() -> Core? {
-        var places = [Bundle.main.object(forInfoDictionaryKey: "WinMacRepo") as? String].compactMap { $0 }.map { URL(filePath: $0) }
+    /// The place noted when this app was built. An app that was downloaded has none: it only installs, and then hands over to the one built here.
+    static let noted = (Bundle.main.object(forInfoDictionaryKey: "WinMacRepo") as? String).map { URL(filePath: $0) }
+
+    static func isIn(_ folder: URL) -> Bool { FileManager.default.fileExists(atPath: folder.appending(path: Script.starter.rawValue).path) }
+
+    /// The repo this app belongs to: a folder above the app, the place noted at build time, or where the installation puts it.
+    static func find(_ outside: Outside = Outside()) -> Core? {
+        var places = [noted, Agreed.read(outside)?.folder.map { URL(filePath: $0) }, outside.home.appending(path: "WinMac-Hybrid")].compactMap { $0 }
         var folder = Bundle.main.bundleURL
         while folder.path != "/" {
             folder.deleteLastPathComponent()
             places.insert(folder, at: 0)
         }
-        return places.first { FileManager.default.fileExists(atPath: $0.appending(path: Script.starter.rawValue).path) }.map { Core(repo: $0) }
+        return places.first(where: isIn).map { Core(repo: $0) }
     }
 
     /// An app in aus/ puts itself into Applications, as Start.command does: the updater of the first version leaves it in aus/.
     /// Returns the app that should run instead of this one, nil if this one stays.
-    func settled(_ app: URL = Bundle.main.bundleURL) async -> URL? {
+    func settled(_ app: URL = Bundle.main.bundleURL, _ outside: Outside = Outside()) async -> URL? {
         guard paths == nil, ProcessInfo.processInfo.environment["WINMAC_HYBRID_PFADE"] == nil,
-              app.deletingLastPathComponent().path == repo.appending(path: "aus").path else { return nil }
-        return await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process(), pipe = Pipe()
-                p.executableURL = URL(filePath: "/bin/zsh")
-                p.arguments = [repo.appending(path: "tools/starter/app/applications.sh").path]
-                p.currentDirectoryURL = repo
-                p.standardInput = FileHandle.nullDevice
-                p.standardOutput = pipe
-                p.standardError = FileHandle.nullDevice
-                guard (try? p.run()) != nil else { return done.resume(returning: nil) }
-                let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                p.waitUntilExit()
-                guard p.terminationStatus == 0, let path = said.split(separator: "\n").last.map(String.init), path.hasPrefix("/"),
-                      path != app.path, FileManager.default.fileExists(atPath: path) else { return done.resume(returning: nil) }
-                done.resume(returning: URL(filePath: path))
-            }
-        }
+              app.deletingLastPathComponent().path == repo.appending(path: "aus").path,
+              let place = try? await outside.buildApp(repo), place.path != app.path else { return nil }
+        return place
     }
 
-    private func process(_ script: Script, _ words: [String]) -> Process {
+    private func process(_ script: Script, _ words: [String], _ more: [String: String] = [:]) -> Process {
         let p = Process()
+        p.environment = ProcessInfo.processInfo.environment.merging(more) { $1 }
         p.executableURL = URL(filePath: "/usr/bin/python3")
         p.arguments = ["-I", "-B", "-S", "-u", repo.appending(path: script.rawValue).path] + (paths.map { ["--pfade", $0] } ?? []) + words
         p.currentDirectoryURL = repo
@@ -125,8 +125,8 @@ struct Core: Sendable {
     }
 
     /// Something that takes a while. The stream ends when the program has ended, its last message is the exit code.
-    func run(_ script: Script, _ words: [String]) throws -> (Running, AsyncStream<Message>) {
-        let pipe = Pipe(), job = Running(process(script, words))
+    func run(_ script: Script, _ words: [String], more: [String: String] = [:]) throws -> (Running, AsyncStream<Message>) {
+        let pipe = Pipe(), job = Running(process(script, words, more))
         job.process.standardOutput = pipe
         job.process.standardError = pipe
         try job.process.run()

@@ -9,27 +9,21 @@ struct StepsCard: View {
     @Environment(Starter.self) private var starter
     let status: Status
 
-    static func needed(_ status: Status, _ shaders: Shaders?) -> Bool {
-        !status.setup.done || !status.game.ok || shaders.map { !$0.usable } == true
-    }
+    static func needed(_ status: Status, _ shaders: Shaders?) -> Bool { !status.game.ok || shaders.map { !$0.usable } == true }
 
     var body: some View {
         let native = starter.shaders?.usable == true
         Card(title: "Getting started", symbol: "list.number") {
-            StepRow(number: 1, title: "Set up this Mac", done: status.setup.done, next: !status.setup.done,
-                    text: "Builds WinMac from this folder, about 15 minutes on an M5 Pro. It opens in Terminal and asks once, before it downloads anything.") {
-                Button("Setup…", action: starter.openSetup).disabled(!status.setup.possible)
-            }
-            StepRow(number: 2, title: "Choose your copy of the game", done: status.game.ok, next: status.setup.done && !status.game.ok,
+            StepRow(number: 1, title: "Choose your copy of the game", done: status.game.ok, next: !status.game.ok,
                     text: "Pick the .exe in its folder. Nothing in there is changed.") {
                 Button("Choose game…", action: starter.chooseGame)
             }
-            StepRow(number: 3, title: "Make the shaders native", done: native, next: status.setup.done && status.game.ok && !native,
+            StepRow(number: 2, title: "Make the shaders native", done: native, next: status.game.ok && !native,
                     text: "Your Mac translates the shaders of your copy for its own graphics chip. 27 minutes on an M5 Pro, once per Mac. "
                         + "You can pause and go on later. Without it the game does this work while you play, and stutters.") {
                 Button("Make native") { starter.prepareShaders(all: true) }.disabled(starter.shaders?.ok != true)
             }
-            StepRow(number: 4, title: "Start the game", done: false, next: status.setup.done && status.game.ok && native,
+            StepRow(number: 3, title: "Start the game", done: false, next: status.game.ok && native,
                     text: "With the button at the bottom right.") { EmptyView() }
         }
     }

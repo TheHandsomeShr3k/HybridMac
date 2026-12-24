@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 # Builds "HybridMac.app" with Apple's own compiler (Command Line Tools). Downloads nothing, installs nothing.
 #   tools/starter/app/build.sh [FOLDER]      default: aus/ in this repo
-# The app only shows the window. Everything else is done by tools/starter/starter.py in this folder.
+# The app only shows the window. Everything else is done by tools/starter/starter.py in this folder. With HYBRIDMAC_PACKAGE=1 (package.sh)
+# it does not know this folder: that one is for people who have nothing yet, and only installs.
 set -eu
 HERE="${0:A:h}"
 ROOT="${HERE:h:h:h}"
@@ -14,13 +15,14 @@ work="$(mktemp -d "$OUT/.app.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 new="$work/HybridMac.app/Contents"
 mkdir -p "$new/MacOS" "$new/Resources" "$work/WinMac.iconset"
-swift=(swiftc -target arm64-apple-macos15.0 -module-cache-path "$work/cache")
+swift=(swiftc -target arm64-apple-macos15.0 -module-cache-path "$work/cache" -file-prefix-map "$HERE=app")
 $swift -O -swift-version 6 -parse-as-library -o "$new/MacOS/HybridMac" "$HERE"/*.swift
 $swift -o "$work/icon" "$HERE/icon/Icon.swift"
 "$work/icon" "$work/WinMac.iconset"
 iconutil -c icns -o "$new/Resources/WinMac.icns" "$work/WinMac.iconset"
 cp "$HERE/Info.plist" "$new/Info.plist"
-plutil -insert WinMacRepo -string "$ROOT" "$new/Info.plist"
+/usr/bin/python3 -I -B "$ROOT/tools/einrichten/einrichten.py" downloads --json > "$new/Resources/downloads.json"      # what Setup loads, for the question on an empty Mac
+[[ -n "${HYBRIDMAC_PACKAGE:-}" ]] || plutil -insert WinMacRepo -string "$ROOT" "$new/Info.plist"
 codesign --force --sign - "$work/HybridMac.app" 2> /dev/null
 rm -rf "$APP"
 mv "$work/HybridMac.app" "$APP"

@@ -51,9 +51,11 @@ struct Click {
         // An app in aus/ moves to Applications by itself, everywhere else it stays
         let yard = game.deletingLastPathComponent().appending(path: "yard"), place = yard.appending(path: "tools/starter/app")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        var outside = Outside()
+        outside.home = yard                                                                     // its log too, not the one of this Mac
         func settled(_ app: String, paths: String? = nil, _ text: String) async throws -> String? {
             try text.write(to: place.appending(path: "applications.sh"), atomically: true, encoding: .utf8)
-            return await Core(repo: yard, paths: paths).settled(yard.appending(path: app))?.path
+            return await Core(repo: yard, paths: paths).settled(yard.appending(path: app), outside)?.path
         }
         let moved = "print 'It is there.'; print -r -- \"${0:A:h:h}\"", there = yard.path + "/tools/starter"      // any folder that exists
         let first = try await settled("aus/A.app", moved), away = try await settled("apps/A.app", moved), preview = try await settled("aus/A.app", paths: "x", moved)

@@ -92,7 +92,7 @@ class Texte(unittest.TestCase):
                 else:
                     falsch.append('%s: %s' % (p.relative_to(REPO), m[0]))
         self.assertEqual(falsch, [])
-        self.assertGreater(gut, 10)
+        self.assertGreater(gut, 30)
 
     def test_nach_einem_update_einmal(self):
         """Der Satz, den die Werkstatt nach einem Update sagt, steht auch in den Anleitungen, und bei den Shadern heisst es nicht mehr: einmal je Mac und nie wieder"""

@@ -10,25 +10,24 @@ struct MainWindow: View {
     var body: some View {
         @Bindable var starter = starter
         VStack(spacing: 0) {
-            if let status = starter.status {
+            let page = starter.installer.page
+            if page == .question || page == .steps {
+                InstallPage()
+            } else if page == .none, let status = starter.status {
                 ScrollView { Cards(status: status).padding(20) }
                 Divider()
                 Footer(status: status)
-            } else if starter.core == nil {
-                ContentUnavailableView("HybridMac cannot find its files", systemImage: "folder.badge.questionmark",
-                                       description: Text("The folder WinMac-Hybrid was moved or deleted. Open Start.command in it once, then this app finds it again."))
             } else {
                 ProgressView("Looking at this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task { await starter.open() }
-        .task { await starter.loadShaders() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if starter.status != nil, !starter.busy { Task { await starter.load() } }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, !starter.busy else { return false }
-            if url.hasDirectoryPath { starter.use(privateFolder: url) } else { starter.choose(game: url) }
+            guard let url = urls.first, !starter.busy, starter.installer.page != .question else { return false }
+            if starter.installer.page == .steps { starter.installer.choose(toolkit: url) } else if url.hasDirectoryPath { starter.use(privateFolder: url) } else { starter.choose(game: url) }
             return true
         } isTargeted: { dropping = $0 }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 3).padding(4) } }
@@ -44,11 +43,7 @@ struct MainWindow: View {
             Button("Switch now") { if let id = message.version { starter.use(version: id, agreed: true) } }
             Button("Later", role: .cancel) {}
         } message: { Text($0.text ?? "") }
-        // Only the two buttons answer (Escape is "Don't download"): closing the dialog by itself must never count as an answer.
-        .alert(starter.question?.title ?? "May this be downloaded?", isPresented: Binding { starter.question != nil } set: { _ in }, presenting: starter.question) { question in
-            Button(question.yes ?? "Download") { starter.answer(true) }
-            Button(question.no ?? "Don't download", role: .cancel) { starter.answer(false) }
-        } message: { Text($0.text ?? "") }
+        .modifier(Asking(question: starter.question, answer: starter.answer))
         .sheet(item: $starter.importing) { ImportSheet(model: $0) }
     }
 }

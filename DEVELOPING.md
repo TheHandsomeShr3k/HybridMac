@@ -50,6 +50,16 @@ Rebuild the Metal bridge after any change to `tools/macos/metal-bridge.sh`, incl
 
 `WINMAC_DIAGNOSTICS=1 tools/macos/winmac.sh ...` builds with the debugging switches (logs, frame capture).
 
+## The download
+
+`tools/starter/app/package.sh FOLDER` packs the app into `HybridMac.dmg`, from the last commit, and prints its checksum.
+`tools/starter/pruefen/test_paket.py FOLDER/HybridMac.dmg` looks into it: a name or a path of the Mac that packed it is an error. The file belongs to a
+release on GitHub, always under this name.
+
+The app in it loads what is in `main` at that time, so it can be older than the project. It uses only three things of it, and these have to stay:
+`starter.py setup --json` with the messages in [tools/einrichten/README.md](tools/einrichten/README.md), `setup.done` in the answer of
+`starter.py state --json`, and `applications.sh` with the place of the app as its last line.
+
 ## Measuring a change
 
 - **Use fixed views** so runs can be compared, and name each scene apart (a standing scene and a drive differ a lot). `WINMAC_KEYS=<seconds>:<key>,...` scripts key presses in the game (times count from when input comes up), for example `60:L:3.6` to swing the camera; a driven run is never compared with a standing one.

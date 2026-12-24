@@ -372,10 +372,11 @@ class Ausgedacht(unittest.TestCase):
             for n, f in dict(da, **anders).items():
                 st.enter_context(mock.patch.object(e.Mac, n, f))
             st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was, grenze=None: self.fail('started: %s' % was))))
-            st.enter_context(mock.patch.object(e.Setup, 'fassung', lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1'))
+            st.enter_context(mock.patch.object(e.Setup, 'fassung', getattr(type(self), 'fassung', None) or (
+                lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1')))
             st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
             st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
-            st.enter_context(mock.patch.object(e, 'quellpakete', lambda: []))
+            st.enter_context(mock.patch.object(e, 'quellpakete', getattr(type(self), 'quellpakete', None) or (lambda: [])))
             if self.original_da:
                 st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
             if self.strahlen_da:
@@ -457,6 +458,43 @@ class Fehlendes(Ausgedacht):
         self.assertIn('Together about %.1f GB' % ((e.BREW['llvm']+e.RUST_MB+e.KISTEN_MB)/1000), zeilen[-1])
         z = self.setup(antwort='no\n', **fehlt)[1]
         self.assertIn('missing: the build tools, Rust, the Rust packages.', z[-1]['text'])
+
+    def test_liste_fuer_einen_leeren_mac(self):
+        """Diese Liste traegt die App in sich, um vor dem ersten Laden zu fragen. Es ist dieselbe wie in der Frage, und dieser Mac spielt keine Rolle"""
+        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: True), redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'downloads', '--json']):
+            self.assertEqual(e.main(), 0)
+        alles = {x['id']: x for x in json.loads(aus.getvalue())['posten']}
+        self.assertEqual(list(alles), ['packages', 'rust', 'crates', 'original', 'wine-source', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes'])
+        self.assertGreater(len(alles['wine-source']['dateien']), 4)
+        self.assertTrue(all(x['kurz'] and x['woher'] and x['mb'] > 0 for x in alles.values()))
+        self.strahlen_da = self.klein_da = False
+        stellen = dict(quelltext_da=lambda s: None, starter_da=lambda s: None, kisten_da=lambda s: False, original_offen=lambda s: [(x, None) for x in e.lies_json(e.ORIGINAL)])
+        self.original_da = False
+        with mock.patch.multiple(e.Setup, **stellen), mock.patch.object(wine_bau, 'quellen_da', lambda: set()):
+            z = self.setup(antwort='no\n', brew_fehlt=lambda s, eigen=False: [*e.BREW, *e.BREW_EIGEN], rust=lambda s: 'missing', crossover=lambda s: (None, ''))[1]
+        frage = {x['id']: x for x in next(x for x in z if x['art'] == 'question')['posten']}
+        self.assertEqual({k: x for k, x in alles.items() if k != 'wine-source'}, frage)      # dessen Liste ist in dieser Pruefung leer
+
+    def test_plan(self):
+        """Was das Fenster mit Haken zeigt: nur, was noch kommt"""
+        plan = lambda **k: [x['id'] for z in self.setup(antwort='yes\n', **k)[1] if z['art'] == 'plan' for x in z['teile']]
+        self.assertEqual(plan(), ['wine-klassisch', 'wine-hybrid', 'version'])
+        self.assertEqual(plan(mac='Apple M4,16,15.5'), ['wine-klassisch', 'version'])
+        with mock.patch.object(e.Setup, 'werkzeuge', lambda s: None):
+            self.assertEqual(plan(rust=lambda s: 'missing'), ['tools', 'wine-klassisch', 'wine-hybrid', 'version'])
+        with mock.patch.object(e.Setup, 'fertig', lambda s, arten: 'version1'):
+            self.assertEqual(plan(), [])
+        self.assertLessEqual(set(e.ZEILE.values()), {*e.ZEILEN, 'gptk'})
+
+    def test_fehler_nennt_sein_protokoll(self):
+        s = e.Setup(e.Reden(True))
+        with self.assertRaises(e.Abbruch) as x:
+            s.rufe(['/bin/sh', '-c', 'echo so geht das nicht; exit 3'], e.SYSENV, 'probe')
+        self.assertIn('so geht das nicht', Path(x.exception.protokoll).read_text())
+        with mock.patch.object(e, 'tun', side_effect=x.exception), redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'run', '--json']):
+            self.assertEqual(e.main(), 1)
+        z = json.loads(aus.getvalue())
+        self.assertEqual((z['art'], z['protokoll']), ('error', str(x.exception.protokoll)))
 
     def test_dateien_des_originals(self):
         """Aus dem privaten Ordner, einem Original oder nach EINER Frage geladen; nur mit der richtigen Pruefsumme und mit unserer Aenderung"""
@@ -548,6 +586,149 @@ class Fehlendes(Ausgedacht):
                 self.assertEqual((code, gebaut), (1, []), wort)
                 self.assertIn(satz, z[-1]['text'])
         self.assertIn('nothing at the place', self.setup('--gptk', '/gibt/es/nicht.dmg')[1][-1]['text'])
+
+
+class EineFrage(Ausgedacht):
+    """Vom leeren Mac bis zum Update: Die eine Frage nennt genau das, was danach geladen wird. Die Liste, die schon die erste Seite der App zeigt, deckt
+    sie, damit niemand zweimal gefragt wird. Und jede Zeile mit Haken, die drankommt, ist angekuendigt."""
+    original_da = strahlen_da = klein_da = False
+    ALLES = ['packages', 'rust', 'crates', 'original', 'wine-source', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes']
+    MACS = {'Apple M5 Pro,24,27.2.1': [], 'Apple M1,16,27.2.1': ['raytracing'], 'Apple M3 Max,36,26.4': ['wine-source-arm', 'wine-loader']}      # und was es dort nicht gibt
+
+    def setUp(self):
+        super().setUp()
+        self.heim, self.da, self.geladen = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, set(), []      # da: was dieser Mac schon hat, geladen oder gebaut
+        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: True):
+            self.app = {x['id']: x['mb'] for x in e.posten()}         # so steht sie in der App (app/build.sh)
+        regel = re.search(r'load\.mb <= \$0 \* ([\d.]+) \+ ([\d.]+)\b', (REPO/'tools/starter/app/Outside.swift').read_text(encoding='utf-8'))
+        self.deckt = lambda liste: bool(liste) and all(x['id'] in self.app and x['mb'] <= self.app[x['id']]*float(regel[1])+float(regel[2]) for x in liste)
+        hat = lambda x: x in self.da
+
+        def lade(*was):
+            self.geladen += [x for x in was if not hat(x) and x not in self.geladen]
+            self.da.update(was)
+
+        def rufe(s, cmd, env, was, grenze=None):
+            lade(*{'homebrew': ['packages'], 'rust': ['rust']}.get(was, ()))
+
+        def wine(art, wird):
+            (wird/'bin').mkdir(parents=True)
+            (wird/'bin/wine').write_text('')
+            self.da.add(art)
+
+        def fassung(s, arten):
+            lade(*['crates']*bool(s.online))
+            for a in arten:
+                s.wine(a)
+            s.schritt('exe', 'Building the program', lambda: self.da.add('version'))
+            return 'version1'
+        laden = lambda s, pfad, byte, sha256, marke=None, was='original': lade(was) or Path(pfad)
+        strahlen = lambda s, quelle: s.schritt('raytracing', 'Building the ray tracing programs', lambda: lade(*['raytracing']*(quelle == 'laden')))
+        self.mac = dict(brew_fehlt=lambda s, eigen=False: [] if hat('packages') else ['llvm'], rust=lambda s: '' if hat('rust') else 'missing', crossover=lambda s: (None, ''),
+                        wine_da=lambda s, art, kennung=None: Path('/wine') if hat(art) else None, strahlen=lambda s: 'gebaut' if hat('raytracing') else 'fehlt',
+                        korrekturen=lambda s: 'gebaut' if hat('fixes') else 'fehlt', notizen=lambda s: 'gebaut' if hat('notes') else 'fehlt')
+        for m in (mock.patch.multiple(EineFrage, create=True, rufe=rufe, fassung=fassung, quellpakete=lambda: [('w.tar.gz', 'https://media.codeweavers.com/', 10**8)]),
+                  mock.patch.multiple(e.Setup, kisten_da=lambda s: hat('crates'), quelltext_da=lambda s: hat('wine-source-arm'), starter_da=lambda s: hat('wine-loader'), original_laden=laden,
+                                      original_offen=lambda s: [] if hat('original') else [(x, None) for x in e.lies_json(e.ORIGINAL)], original_einsetzen=lambda *_: None, strahlen_bauen=strahlen,
+                                      wine_holen=lambda s: lade('wine-source-arm', 'wine-loader'), fertig=lambda s, arten: 'version1' if hat('version') else None, umschalten=lambda s, k: False),
+                  mock.patch.multiple(wine_bau, quellen_da=lambda: ['w.tar.gz']*hat('wine-source'), klassisch=lambda *w: lade('wine-source') or wine('klassisch', w[-1]), eigen=lambda *w: wine('hybrid', w[-1])),
+                  mock.patch.object(korrekturen, 'machen', lambda *_: None), mock.patch.object(notizen, 'machen', lambda *_: None)):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def lauf(self, tun, antwort='', mac='Apple M5 Pro,24,27.2.1'):
+        """(Code, was in der Frage steht oder None, was geladen wurde, Meldungen). In jedem Lauf stimmt: hoechstens eine Frage, die Liste der App deckt sie,
+        und der Plan nennt genau die Zeilen, die dann drankommen"""
+        self.geladen.clear()
+        code, z, _ = self.setup(tun=tun, antwort=antwort, mac=mac, **self.mac)
+        fragen, plan = [x for x in z if x['art'] == 'question'], [x for x in z if x['art'] == 'plan']
+        self.assertLessEqual(len(fragen), 1, z)
+        self.assertTrue(all(self.deckt(x.get('posten')) for x in fragen), fragen)
+        if code == 0:
+            self.assertEqual([x['id'] for p in plan for x in p['teile']], list(dict.fromkeys(x['teil'] for x in z if x['art'] == 'step')), z)
+        return code, [x['id'] for x in fragen[0]['posten']] if fragen else None, list(self.geladen), z
+
+    def fehlt(self, *was, gebaut=()):
+        """Ein Mac, auf dem alles ist ausser diesen Dateien. Gebaut ist nur, was hier steht"""
+        self.da.clear()
+        self.da.update({*self.ALLES, *gebaut}-set(was))
+        (self.heim/'einrichten.json').unlink(missing_ok=True)
+
+    def test_leerer_mac(self):
+        """Auf jedem Mac, von Setup und vom Update gerufen"""
+        for mac, nie in self.MACS.items():
+            soll = [x for x in self.ALLES if x not in nie]
+            for tun in ('run', 'build'):
+                self.fehlt(*self.ALLES)
+                self.assertEqual(self.lauf(tun, 'no\n', mac)[:3], (4, soll, []))
+                code, frage, geladen, z = self.lauf(tun, 'yes\n', mac)
+                self.assertEqual((code, frage, sorted(geladen)), (0, soll, sorted(soll)), z)
+                text = next(x['text'] for x in z if x['art'] == 'question')
+                self.assertEqual((text.count('\n- '), 'about 1 MB' in text), (len(soll), False), text)
+                self.assertEqual(self.lauf(tun, '', mac)[:3], (0, None, []))                    # beim naechsten Mal ist nichts mehr zu tun
+
+    def test_was_noch_fehlt(self):
+        """Fehlt nur, was niemand braucht, haelt ein Nein nichts auf. Sonst wird ohne Ja nichts geladen"""
+        braucht_niemand = {'raytracing', *e.KLEIN}
+        for was in (['raytracing'], ['fixes'], ['notes'], ['raytracing', 'notes'], ['fixes', 'notes'], ['raytracing', 'fixes', 'notes'], ['wine-source', 'fixes'], ['rust', 'crates', 'notes'],
+                    ['wine-source-arm', 'wine-loader', 'fixes', 'notes'], ['original', 'raytracing'], ['crates', 'raytracing', 'fixes']):
+            for gebaut in [(), ('klassisch', 'hybrid')]+[('klassisch', 'hybrid', 'version')]*(set(was) <= braucht_niemand):      # auch: nur noch das fehlt
+                self.fehlt(*was, gebaut=() if set(was)-braucht_niemand else gebaut)
+                code, frage, geladen, z = self.lauf('run', 'no\n')
+                self.assertEqual((code, frage, geladen), (4 if set(was)-braucht_niemand else 0, was, []), z)
+                self.fehlt(*was, gebaut=() if set(was)-braucht_niemand else gebaut)
+                code, frage, geladen, z = self.lauf('run', 'yes\n')
+                self.assertEqual((code, frage, sorted(geladen)), (0, was, sorted(was)), z)
+                self.assertEqual(self.lauf('run')[:3], (0, None, []))
+
+    def test_update(self):
+        """Wer schon einmal Ja gesagt hat, bekommt die kleinen Dateien ohne Frage und mit Ansage; nach einem Nein kommen sie nicht, und dann steht es da"""
+        for was in (['fixes'], ['notes'], ['fixes', 'notes']):
+            for gebaut in ((), ('klassisch', 'hybrid'), ('klassisch', 'hybrid', 'version')):
+                for nein in (False, True):
+                    self.fehlt(*was, gebaut=gebaut)
+                    e.schreib_json(self.heim/'einrichten.json', dict(raytracing='no' if nein else 'yes'))
+                    code, frage, geladen, z = self.lauf('build')
+                    self.assertEqual((code, frage, geladen), (0, None, []) if nein else (0, None, was), z)
+                    for n in was:
+                        dateien = ', '.join(Path(p).name for p, _, _ in e.KLEIN[n][0].quellen())
+                        self.assertEqual([dateien in x['text'] and 'from its author on GitHub' in x['text'] for x in z if x['art'] == 'step' and x['schritt'] == n], [] if nein else [True], z)
+                        self.assertEqual(any(e.KLEIN[n][1]+' are left out' in x['text'] for x in z), nein, z)
+
+    def test_volle_platte(self):
+        """Eine kleine Datei laesst sich nicht schreiben: ein Satz dazu, alles andere wird fertig. Hoert niemand mehr zu, ist Schluss"""
+        for n, (modul, name, _, trost) in e.KLEIN.items():
+            for fehler, satz in ((OSError(28, 'No space left on device', str(Path.home()/'x.txt')), 'No space left on device (~/x.txt)'), (PermissionError(13, 'Permission denied'), 'Permission denied')):
+                def machen(*_):
+                    raise fehler
+                self.fehlt('fixes', 'notes')
+                e.schreib_json(self.heim/'einrichten.json', dict(raytracing='yes'))      # schon einmal gefragt: Das Update fragt nicht
+                with mock.patch.object(modul, 'machen', machen):
+                    code, _, _, z = self.lauf('build')
+                self.assertEqual((code, z[-1]['art'], [(x['id'], x['text']) for x in z if x['art'] == 'you' and x['id'] != 'loaded']), (0, 'done', [      # die andere kam
+                    (n, 'The %s are missing for now. A file could not be read or written: %s. %s The next update or Setup tries again.' % (name, satz, trost))]), z)
+            fehler = BrokenPipeError(32, 'Broken pipe')
+            self.fehlt('fixes', 'notes')
+            e.schreib_json(self.heim/'einrichten.json', dict(raytracing='yes'))      # schon einmal gefragt: Das Update fragt nicht
+            with mock.patch.object(modul, 'machen', machen), self.assertRaises(BrokenPipeError):
+                self.lauf('build')
+
+    def test_abgebrochen_und_wieder_geoeffnet(self):
+        """Ging der Mac in irgendeinem Schritt aus, fehlt manches noch. Setup fragt danach, aber mit seiner Liste: Die App weiss dann, dass sie das Ja
+        schon hat, und antwortet selbst"""
+        schritt = e.Setup.schritt
+        for mac, nie in self.MACS.items():
+            for bei in ('packages', 'rust', 'original', 'wine-klassisch', 'wine-load', 'wine-own', 'exe', 'fixes', 'notes', 'raytracing'):
+                def aus(s, name, titel, tun):
+                    if name == bei:
+                        raise KeyboardInterrupt
+                    return schritt(s, name, titel, tun)
+                self.fehlt(*self.ALLES)
+                with mock.patch.object(e.Setup, 'schritt', aus):
+                    gibt_es = bei not in nie and not (bei.startswith('wine-') and bei != 'wine-klassisch' and 'wine-loader' in nie)
+                    self.assertEqual(self.lauf('run', 'yes\n', mac)[0], 3 if gibt_es else 0, (mac, bei))
+                code, frage, geladen, z = self.lauf('run', 'yes\n', mac)
+                self.assertEqual((code, set(frage or ()) <= set(geladen), set(self.ALLES)-set(nie)-self.da), (0, True, set()), (mac, bei, z))
 
 
 class EigenesWine(Ausgedacht):
@@ -1439,7 +1620,8 @@ class Toolkit(Ausgedacht):
         self.datei('Game_Porting_Toolkit_4.0.dmg')                    # heisst nur so
         with mock.patch.object(e.Setup, 'toolkit_dmg', side_effect=e.Abbruch('Game_Porting_Toolkit_4.0.dmg is not the toolkit.')):
             code, z, gebaut = self.setup(**self.FEHLT)
-        self.assertEqual((code, gebaut, [x['id'] for x in z if 'id' in x], [a for a in self.gerufen if '/usr/bin/open' in a]), (4, [], ['gptk'], []))
+        self.assertEqual((code, gebaut, [(x['art'], x['id']) for x in z if 'id' in x], [a for a in self.gerufen if '/usr/bin/open' in a]),
+                         (4, [], [('note', 'gptk'), ('you', 'gptk')], []))
         self.assertTrue(any('is not the toolkit' in x['text'] for x in z))
 
     def test_reihenfolge(self):
@@ -1464,6 +1646,113 @@ class Toolkit(Ausgedacht):
             self.assertEqual((code, len(gebaut), da), (soll, int(not soll), [antwort]*(not soll)), z)
             seite = [a for a in self.gerufen if a[0] == '/usr/bin/open']
             self.assertEqual(seite, [('/usr/bin/open', e.GPTK_SEITE)])
+
+    def test_vor_dem_fenster(self):
+        """Hat die App Setup gerufen, sitzt jemand davor: Setup wartet auf das Toolkit, oeffnet aber selbst nichts. Eine falsche Datei haelt es nicht auf, der Grund
+        steht dann in der Meldung"""
+        ablauf, falsch, da = [], self.heim/'falsch.dmg', []
+        falsch.write_text('x')
+
+        def dmg(s, p):
+            if 'falsch' in p.name or p.read_text() == 'falsch':
+                raise e.Abbruch('%s is not the toolkit.' % p.name)
+            da.append(p)
+
+        def warte(s, sekunden):
+            ablauf.append('wait')
+            if len(ablauf) == 2:                                      # in Downloads liegt etwas, das nur so heisst
+                self.datei('Game_Porting_Toolkit_1.dmg', inhalt='falsch')
+            elif len(ablauf) == 4:                                    # dann waehlt der Mensch eine andere, auch falsch
+                return falsch
+            elif len(ablauf) == 5:
+                self.datei('Game_Porting_Toolkit_4.0.dmg')
+        fehlt = dict(toolkit=lambda s, o=None: (Path('/toolkit'), '4.0b4') if da else (None, ''), rust=lambda s: 'missing', frei_gb=lambda s: 100.0)
+        with mock.patch.dict(os.environ, WINMAC_HYBRID_WINDOW='1'), mock.patch.multiple(e.Setup, werkzeuge=lambda s: ablauf.append('tools'), toolkit_dmg=dmg), \
+                mock.patch.object(e.Reden, 'warte', warte):
+            code, z, gebaut = self.setup(antwort='yes\n', **fehlt)
+        self.assertEqual((code, len(gebaut), ablauf, [a for a in self.gerufen if '/usr/bin/open' in a]), (0, 1, ['tools']+['wait']*4, []), z)
+        self.assertEqual([x['art'] for x in z if x['art'] in ('question', 'plan', 'you', 'waiting')], ['question', 'plan', 'you', *['waiting']*3])
+        warten = "Waiting for Apple's toolkit in Downloads."
+        self.assertEqual([(x['id'], x['text']) for x in z if x['art'] == 'waiting'],
+                         [('gptk', t+warten) for t in ('', 'Game_Porting_Toolkit_1.dmg is not the toolkit. ', 'falsch.dmg is not the toolkit. ')])
+        self.assertEqual([x['datei'] for x in z if x['art'] == 'note' and x.get('id') == 'gptk'], ['Game_Porting_Toolkit_1.dmg'])
+        self.assertFalse([x for x in z if x['art'] != 'question' and any(w in x['text'] for w in ('Return', 'browser', 'Desktop'))])
+        da.clear()                                                    # Fenster zu: Setup hoert auf, statt allein weiter zu warten
+        for p in self.laden.iterdir():
+            p.unlink()
+        with mock.patch.dict(os.environ, WINMAC_HYBRID_WINDOW='1'), mock.patch.object(e.Setup, 'werkzeuge', lambda s: None), mock.patch.object(e.Reden, 'warte', lambda s, n: ''):
+            self.assertEqual(self.setup(antwort='yes\n', **fehlt)[0], 4)
+
+    def test_downloads_verboten(self):
+        """macOS laesst uns nicht hineinsehen: Dann steht da, was hilft, statt dass Setup auf eine Datei wartet, die es nie sehen kann"""
+        fehlt = dict(toolkit=lambda s, o=None: (None, ''), rust=lambda s: 'missing')
+        self.laden.mkdir(exist_ok=True)
+        self.laden.chmod(0)
+        try:
+            with mock.patch.dict(os.environ, WINMAC_HYBRID_WINDOW='1'), mock.patch.object(e.Setup, 'werkzeuge', lambda s: None), mock.patch.object(e.Reden, 'warte', lambda s, n: ''):
+                z = self.setup(antwort='yes\n', **fehlt)[1]
+        finally:
+            self.laden.chmod(0o755)
+        self.assertEqual([x['text'] for x in z if x['art'] == 'waiting'], ['macOS does not let HybridMac look into Downloads. Choose the file with the button.'])
+
+    def test_platz_nach_einem_abbruch(self):
+        """Am Anfang 20 GB. Bricht es ab, ist ein Teil davon schon mit unserer Arbeit belegt: Fuer den Rest genuegen 10"""
+        fehlt = dict(rust=lambda s: 'missing')
+        self.assertEqual(self.setup(antwort='yes\n', frei_gb=lambda s: 15.0, **fehlt)[0], 1)
+        with mock.patch.object(e.Setup, 'werkzeuge', side_effect=e.Abbruch('no net')):
+            self.assertEqual(self.setup(antwort='yes\n', frei_gb=lambda s: 22.0, **fehlt)[0], 1)
+        with mock.patch.object(e.Setup, 'werkzeuge', lambda s: None):
+            code, z, gebaut = self.setup(antwort='yes\n', frei_gb=lambda s: 15.0, **fehlt)
+        self.assertEqual((code, len(gebaut)), (0, 1), z)
+        code, z, _ = self.setup(antwort='yes\n', frei_gb=lambda s: 8.0, **fehlt)
+        self.assertEqual((code, z[-1]['text']), (1, '8 GB free. The rest needs about 10 GB.'))
+
+    def test_noch_einmal_geladen(self):
+        """Eine Datei, die nicht taugt, sieht Setup kein zweites Mal an. Liegt unter ihrem Namen eine neue, dann schon"""
+        s, gesehen = e.Setup(e.Reden(True)), []
+
+        def nehmen(p):
+            gesehen.append(p.read_text())
+            if gesehen[-1] != 'gut':
+                raise e.Abbruch('%s is not the toolkit.' % p.name)
+        with mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), mock.patch.object(e, 'such_orte', lambda: [self.laden]), \
+                mock.patch.object(s, 'toolkit_nehmen', nehmen), redirect_stdout(io.StringIO()):
+            self.datei('gptk.dmg', inhalt='halb')
+            self.assertEqual([s.toolkit_suchen() for _ in range(3)], [False]*3)
+            (self.laden/'gptk.dmg').unlink()
+            self.datei('gptk.dmg', inhalt='gut')
+            self.assertTrue(s.toolkit_suchen())
+        self.assertEqual(gesehen, ['halb', 'gut'])
+
+    def test_app_ist_abgestuerzt(self):
+        """Dann baut Setup nicht ohne Fenster weiter, und das naechste wartet kurz auf sein Ende, statt sich zu beschweren"""
+        kind = ("import os, sys; sys.path[:0] = [%r]; import einrichten as e\n"
+                "def tun(a, r, wahl):\n    s = e.Setup(r)\n    with e.allein(s.m):\n        print('ready', flush=True)\n        s.rufe(['/bin/sleep', '50.123'], e.SYSENV, 'probe')\n"
+                "e.tun, sys.argv, os.environ['WINMAC_HYBRID_WINDOW'] = tun, ['einrichten.py', 'build', '--json'], '1'\ne.main()" % str(REPO/'tools/einrichten'))
+        app = sp.Popen([sys.executable, '-I', '-B', '-c', "import subprocess, sys, time; subprocess.Popen([sys.executable, '-I', '-B', '-c', %r]); time.sleep(60)" % kind],
+                       stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+        self.assertEqual(app.stdout.readline().strip(), 'ready')
+        m = e.Mac()
+        with self.assertRaisesRegex(e.Abbruch, 'already running'), e.allein(m):
+            pass
+        app.kill()
+        with e.allein(m, 20):
+            pass
+        app.stdout.close()
+        app.wait()
+        self.assertEqual(sp.run(['/usr/bin/pgrep', '-f', 'sleep 50.123'], capture_output=True).returncode, 1)
+
+    def test_was_das_fenster_schickt(self):
+        """Ein Pfad ist eine ganze Zeile, auch mit Leerzeichen und Anfuehrungszeichen. Ist das Fenster zu, heisst das aufhoeren"""
+        lesen, schreiben = os.pipe()
+        with open(lesen, encoding='utf-8') as h, mock.patch.object(sys, 'stdin', h):
+            r = e.Reden(True, True)
+            self.assertIsNone(r.warte(0))
+            os.write(schreiben, "/mein Ordner/Bob's.dmg\n".encode())
+            self.assertEqual(r.warte(1), Path("/mein Ordner/Bob's.dmg"))
+            os.close(schreiben)
+            self.assertEqual(r.warte(1), '')
+        self.assertEqual([e.Reden(*x).jemand() for x in ((True, True), (True, False), (False, True))], [True, False, False])      # ohne --json zaehlt nur ein Terminal
 
     def test_abbild(self):
         """Mit echten Abbildern: eins im anderen wie bei Apple, und das aeussere ist schon offen, weil Safari das von selbst tut"""
@@ -1922,7 +2211,7 @@ class Strahlen(Ausgedacht):
 
     def test_ablauf(self):
         """Nein heisst: ohne Raytracing weiter. Ein Update fragt danach nicht noch einmal, Setup schon."""
-        fragen = lambda z: [y for x in z if x['art'] == 'question' for y in [x['id'], *(p['id'] for p in x.get('posten', ()))]]
+        fragen = lambda z: [y for x in z if x['art'] == 'question' for y in [x['id'], *(p['id'] for p in x['posten'])]]
         zeile = lambda: next(x['stand'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
         ziel, soll = self.heim/'nur-lokal/ersatz', [['klassisch', 'hybrid']]
 
@@ -1932,7 +2221,7 @@ class Strahlen(Ausgedacht):
             e.shutil.copy(self.uebersetzer(), cmd[-1])
         with mock.patch.dict(os.environ, CARGO_TARGET_DIR=str(self.heim/'ziel')), mock.patch.object(Strahlen, 'rufe', rufe, create=True):
             code, z, gebaut = self.setup(antwort='no\n')
-            self.assertEqual((code, fragen(z), gebaut, zeile()), (0, ['raytracing'], soll, 'optional'))
+            self.assertEqual((code, fragen(z), gebaut, zeile()), (0, ['raytracing']*2, soll, 'optional'))      # mit der Zeile der Liste: Die App fragt nicht nach, was dort schon stand
             self.assertEqual(fragen(self.setup(antwort='yes\n')[1]), [])
             code, z, gebaut = self.setup(mac='Apple M2 Max,64,27.2.1')                                     # kann es nicht: keine Frage
             self.assertEqual((code, fragen(z), gebaut), (0, [], soll))
@@ -2139,7 +2428,7 @@ class Korrekturen(Ausgedacht):
         code, z, gebaut = self.setup(tun=tun, antwort=antwort, **anders)
         self.assertEqual((code, len(gebaut)), (0, 1), z)
         self.assertFalse([p for p in self.heim.rglob('*') if p.name.endswith(('.neu', '.wird'))])
-        return z, [(x['id'], *(p['id'] for p in x.get('posten', ()))) for x in z if x['art'] == 'question'], self.datei.is_file() and self.datei.read_text() == self.text
+        return z, [(x['id'], *(p['id'] for p in x['posten'] if x['id'] == 'downloads')) for x in z if x['art'] == 'question'], self.datei.is_file() and self.datei.read_text() == self.text
 
     def merke(self, **was):
         e.schreib_json(self.heim/'einrichten.json', was)
@@ -2164,17 +2453,6 @@ class Korrekturen(Ausgedacht):
             self.assertEqual(e.lies_json(self.datei.with_name(e.GEBAUT)), dict(v=1, sha256=korrekturen.ERGEBNIS))      # daran erkennt Setup spaeter, was es selbst gemacht hat
             self.assertEqual((self.zeile()['stand'], self.lauf()[1:], self.geladen), ('ok', ([], True), 0))        # und beim naechsten Mal ist nichts mehr zu tun
             e.shutil.rmtree(self.heim/'nur-lokal')
-
-    def test_volle_platte(self):
-        """Eine kleine Datei laesst sich nicht schreiben: ein Satz dazu, alles andere wird fertig. Hoert niemand mehr zu, ist Schluss"""
-        modul, name, _, trost = e.KLEIN['fixes']
-        for fehler, satz in ((OSError(28, 'No space left on device', str(Path.home()/'x.txt')), 'No space left on device (~/x.txt)'), (PermissionError(13, 'Permission denied'), 'Permission denied')):
-            with mock.patch.object(modul, 'machen', side_effect=fehler):
-                z, fragen, da = self.lauf()
-            self.assertEqual((fragen, da, z[-1]['art'], [(x['id'], x['text']) for x in z if x['art'] == 'you']), ([], False, 'done', [
-                ('fixes', 'The %s are missing for now. A file could not be read or written: %s. %s The next update or Setup tries again.' % (name, satz, trost))]), z)
-        with mock.patch.object(modul, 'machen', side_effect=BrokenPipeError(32, 'Broken pipe')), self.assertRaises(BrokenPipeError):
-            self.lauf()
 
     def test_wer_nie_gefragt_wurde(self):
         """M1 und M2 (kein Raytracing) und ein eigener Satz Raytracing: Dann fragt auch das Update, einmal, und ein Nein haelt es nicht auf"""
@@ -2202,7 +2480,7 @@ class Korrekturen(Ausgedacht):
             self.assertEqual(self.lauf('run')[1:], ([], True))
 
     def test_eine_frage_mit_dem_raytracing(self):
-        """Fehlt beides, ist es eine Frage, und ihre Antwort gilt fuer beides. In der grossen Liste ist es eine Zeile"""
+        """Fehlt beides, ist es eine Frage, und ihre Antwort gilt fuer beides, auch in der grossen Liste"""
         self.strahlen_da, gebaut = False, []
         with mock.patch.multiple(e.Setup, strahlen_lage=lambda s, nochmal: 'fragen', strahlen_bauen=lambda s, q: gebaut.append(q), umschalten=lambda s, k: False, werkzeuge=lambda s: None):
             for tun in ('run', 'build'):
@@ -2216,8 +2494,7 @@ class Korrekturen(Ausgedacht):
                 gebaut.clear()
                 self.merke()
                 z, fragen, da = self.lauf(tun, 'yes\n', rust=lambda s: 'missing')
-                self.assertEqual((len(fragen), fragen[0][0], fragen[0][-1], 'fixes' in fragen[0], da, gebaut, self.gemerkt()), (1, 'downloads', 'raytracing', False, True, ['laden'], ('yes', 'yes')), z)
-                self.assertRegex(next(x['text'] for x in z if x['art'] == 'question'), r'\n- Source of the \d+ ray tracing programs of the original WinMac and of its fixes for water and fog, from its author on GitHub, ')
+                self.assertEqual((len(fragen), fragen[0][0], fragen[0][-2:], da, gebaut, self.gemerkt()), (1, 'downloads', ('raytracing', 'fixes'), True, ['laden'], ('yes', 'yes')), z)
                 e.shutil.rmtree(self.heim/'nur-lokal')
                 gebaut.clear()
 
@@ -2244,6 +2521,18 @@ class Korrekturen(Ausgedacht):
             self.assertNotIn('code 6', json.dumps(z))
             self.assertEqual(self.zeile()['stand'], 'optional')
         self.netz = self.QUELLE
+        self.assertEqual(self.lauf()[1:], ([], True))
+
+    def test_ohne_rechte(self):
+        """Laesst der private Ordner nichts hinein, wird alles andere fertig, und das naechste Update versucht es wieder"""
+        self.lauf()
+        e.shutil.rmtree(self.datei.parent)
+        (self.heim/'nur-lokal').chmod(0o500)
+        try:
+            z, fragen, da = self.lauf()
+        finally:
+            (self.heim/'nur-lokal').chmod(0o700)
+        self.assertEqual((fragen, da, [(x['id'], 'Permission denied' in x['text']) for x in z if x['art'] == 'you']), ([], False, [('fixes', True)]), z)
         self.assertEqual(self.lauf()[1:], ([], True))
 
     def test_andere_datei_in_anderer_form(self):
@@ -2401,7 +2690,7 @@ class Notizen(Ausgedacht):
                                  'the game uses its own upscaler with Series X, not FSR 4 or MetalFX, and every frame takes 1 to 2 ms longer. Source: its author on GitHub (github.com), %s.' % (notizen.MARKE, e.groesse(sum(map(len, self.dort.values())))))
 
     def test_eine_frage_fuer_alles(self):
-        """Raytracing, Korrekturen und Notizen: eine Frage, eine Antwort fuer alle drei. In der grossen Liste ist es eine Zeile, ohne Raytracing je eine"""
+        """Raytracing, Korrekturen und Notizen: eine Frage, eine Antwort fuer alle drei. In der grossen Liste hat jedes seine Zeile"""
         self.strahlen_da, gebaut = False, []
         with mock.patch.multiple(e.Setup, strahlen_lage=lambda s, nochmal: 'fragen', strahlen_bauen=lambda s, q: gebaut.append('raytracing'), klein_machen=lambda s, n, laden: gebaut.append((n, laden)),
                                  umschalten=lambda s, k: False, werkzeuge=lambda s: None), mock.patch.object(e.Mac, 'korrekturen', lambda s: 'fehlt'):
@@ -2410,11 +2699,10 @@ class Notizen(Ausgedacht):
                 gebaut.clear()
                 z, fragen, _ = self.lauf('run', antwort, **anders)
                 text = next(x['text'] for x in z if x['art'] == 'question')
-                self.assertEqual((len(fragen), sorted(e.lies_json(self.heim/'einrichten.json').items())), (1, [('fixes', soll), ('notes', soll), ('raytracing', soll)]), z)
+                self.assertEqual((len(fragen), sorted(e.lies_json(self.heim/'einrichten.json').items())), (1, [('fixes', soll), ('notes', soll), ('platz', True), ('raytracing', soll)]), z)
                 self.assertEqual(gebaut, [('fixes', True), ('notes', True), 'raytracing'] if soll == 'yes' else [])
                 if anders:
-                    self.assertEqual([x for x in fragen[0] if x in ('raytracing', 'fixes', 'notes')], ['raytracing'])
-                    self.assertRegex(text, r'\n- Source of the \d+ ray tracing programs of the original WinMac, of its fixes for water and fog and of its title notes for Series X, from its author on GitHub, ')
+                    self.assertEqual(fragen[0][-3:], ('raytracing', 'fixes', 'notes'))
                 else:
                     self.assertIn('and 4 small files (water.rs, title_fixes.rs, upscaler.rs, play-main-mac.sh, v0.1.15) with its fixes for water and fog and its title notes for Series X? This repository does not contain them; '
                                   'without them ray tracing stays off, coloured specks can show at the edges of water and the game uses its own upscaler with Series X, not FSR 4 or MetalFX, and every frame takes 1 to 2 ms longer.', text)

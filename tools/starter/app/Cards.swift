@@ -186,8 +186,8 @@ struct SetupCard: View {
             HStack {
                 Button("Private folder…", action: starter.choosePrivateFolder)
                     .help("Choose the folder nur-lokal from your other Mac, or a folder around it. It is copied; nothing here is overwritten or deleted.")
-                Button("Setup…", action: starter.openSetup).disabled(!setup.possible)
-                    .help("Checks this Mac and builds what is missing. It opens in Terminal and asks before it downloads anything.")
+                Button("Run Setup", action: starter.runSetup).disabled(!setup.possible)
+                    .help("Checks this Mac and builds what is missing. It asks before it downloads anything.")
             }
             Caption(setup.own.isEmpty ? "Coming from another Mac? Its private folder can bring FSR 4 and finer settings. Most people have none and need none."
                     : "Your private folder has: \(setup.own).")

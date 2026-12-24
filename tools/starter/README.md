@@ -2,9 +2,9 @@
 
 `Start.command` in the top folder builds the window once on your Mac, in less than a minute, puts the app into your Applications folder and opens it.
 From then on you open it there. Apple's Command Line Tools are enough, Xcode is not needed. It never asks for a password: where Applications needs
-one, the folder Applications in your home folder is used. Only its own app is ever replaced. The window only shows things: every setting, check and start goes through `starter.py`, so the terminal can do exactly
-the same. Until everything is ready it shows the steps that are left, and **Guide** (or **Help > HybridMac Guide**) opens [GUIDE.md](../../GUIDE.md) in
-a window of its own.
+one, the folder Applications in your home folder is used. Only its own app is ever replaced. The window only shows things: every setting, check and
+start goes through `starter.py`, so the terminal can do exactly the same. Until everything is ready it shows the steps that are left, and **Guide** (or
+**Help > HybridMac Guide**) opens [GUIDE.md](../../GUIDE.md) in a window of its own.
 
 ```sh
 ./Start.command show                          # this Mac, your settings, what works here and what is untested
@@ -19,6 +19,17 @@ a window of its own.
 ./Start.command setup                         # build what is missing here, for example the Hybrid
 ./Start.command --help
 ```
+
+## The first start
+
+On a Mac that is not set up yet, the app shows one page with everything that would be downloaded, and after **Install** one page with the steps: Apple's
+developer tools, Rosetta, Homebrew, Apple's Game Porting Toolkit, this project, Setup. Four of them need you, in any order; the rest goes by itself and
+goes on after the app, the Mac or the network was off. Nothing is loaded, written or opened before the click on **Install**.
+
+`app/package.sh` packs the same app into `HybridMac.dmg`, for people who have nothing yet. That one does not belong to a folder: it loads this
+repository into `~/WinMac-Hybrid`, runs Setup, builds the app from it, puts that one in its own place and opens it. It never sees a password: Homebrew
+comes as the signed package of its makers, checked before it is opened, and Apple's Installer asks. Nothing of the Mac that packs it is in the file;
+`pruefen/test_paket.py` looks for that.
 
 ## Profiles
 
@@ -111,7 +122,7 @@ save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of 
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
 | `kern/bericht.py` | from a session log to a text others can compare |
 | `kern/benchmark.py`, `benchmark/save.zip` | the built-in benchmark, and the one save it plays on |
-| `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications |
+| `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications, `package.sh` packs it into a `.dmg` |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 
 ## Tests
@@ -124,5 +135,7 @@ for t in test_*.py; do /usr/bin/python3 -I -B $t; done
 ```
 
 `test_lauf.py` plays whole sessions with a stand-in for Wine: a clean end, a crash, a hang, a full emergency stop, the app closed in the middle.
-`test_fenster.py` clicks through the window without showing it, with the same stand-in. `test_belege.py` looks up every switch in the source of
-this repo. `test_optionen.py` calculates every allowed combination. `bilder.sh` builds a small tool that draws the window into a picture file.
+`test_fenster.py` clicks through the window without showing it, with the same stand-in. `test_erststart.py` does the same with the first start, on a
+Mac made of stand-ins: every step missing, the network or the power gone, a wrong signature, no room. `test_paket.py` packs the `.dmg` from the last
+commit and looks into it. `test_belege.py` looks up every switch in the source of this repo. `test_optionen.py` calculates every allowed combination.
+`bilder.sh` builds a small tool that draws the window into a picture file.

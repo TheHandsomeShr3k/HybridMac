@@ -6,6 +6,8 @@
 set -eu
 HERE="${0:A:h}"
 OUT="${1:?folder}"
-mkdir -p "$OUT"
+mkdir -p "$OUT/WinMac.iconset"
 sources=("$HERE"/../app/*.swift(N) "$HERE/Picture.swift")
+/usr/bin/python3 -I -B "$HERE/../../einrichten/einrichten.py" downloads --json > "$OUT/downloads.json"
+swiftc -module-cache-path "$OUT/cache" -o "$OUT/icon" "$HERE/../app/icon/Icon.swift" && "$OUT/icon" "$OUT/WinMac.iconset" && iconutil -c icns -o "$OUT/WinMac.icns" "$OUT/WinMac.iconset"
 swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos15.0 -module-cache-path "$OUT/cache" -o "$OUT/Picture" ${sources:#*/App.swift}

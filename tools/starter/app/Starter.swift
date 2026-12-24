@@ -10,7 +10,8 @@ final class Starter {
     enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, setup }
     struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String?; var setup = false }
 
-    let core: Core?
+    private(set) var core: Core?
+    let installer: Installer
     private(set) var status: Status?
     private(set) var shaders: Shaders?
     private(set) var work = Work.none
@@ -29,12 +30,13 @@ final class Starter {
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
     private var saving: Task<Void, Never>?
     private var job: Running?
+    private let drawn: Bool                         // a picture: nothing is asked and nothing is started
 
-    init(core: Core?) { self.core = core }
+    init(core: Core?, installer: Installer = Installer()) { (self.core, self.installer, drawn) = (core, installer, false) }
 
     /// For pictures of the window in every state (pruefen/Picture.swift).
-    init(status: Status, shaders: Shaders?, work: Work = .none, messages: [Message] = [], progress: Message? = nil, update: Message? = nil) {
-        core = nil
+    init(status: Status?, shaders: Shaders?, work: Work = .none, messages: [Message] = [], progress: Message? = nil, update: Message? = nil, installer: Installer = Installer()) {
+        (core, self.installer, drawn) = (nil, installer, true)
         (self.status, self.shaders, self.work, self.messages, self.progress, self.update) = (status, shaders, work, messages, progress, update)
     }
 
@@ -72,16 +74,31 @@ final class Starter {
                         text: "Open it there from now on. If you had it in the Dock, drag it there again from the new place.")
     }
 
-    /// The first thing the window does.
+    /// The first thing the window does. Without Apple's developer tools python3 is an empty shell that opens a window of macOS, so that comes
+    /// first. An app that was downloaded has no folder of its own: it installs, and hands over to the one that is built here.
     func open() async {
-        if let app = await core?.settled() {
-            let how = NSWorkspace.OpenConfiguration()
-            how.createsNewApplicationInstance = true        // the same app from another place, not this window again
-            how.arguments = [Self.moved]
-            if (try? await NSWorkspace.shared.openApplication(at: app, configuration: how)) != nil { return NSApp.terminate(nil) }
-        }
-        await load()
+        guard !drawn else { return }
+        let outside = installer.outside, built = Core.noted != nil, ready = core == nil ? false : await outside.toolsAreThere()
+        if ready, built, let app = await core?.settled(Bundle.main.bundleURL, outside), await outside.openApp(app, [Self.moved]) { return outside.quit() }
+        if ready, built { await load() }
+        if !ready || !built || status?.setup.done == false { return installer.begin(for: self) }
         welcome(CommandLine.arguments)
+        await installed()
+    }
+
+    /// Is Setup through? Only this one word is read here: an app that was downloaded is older than the project it loads.
+    func isSetUp() async -> Bool {
+        struct Answer: Decodable { struct Setup: Decodable { let done: Bool }; let setup: Setup }
+        return (try? await core?.ask(["state", "--json"], as: Answer.self).setup.done) ?? false
+    }
+
+    /// The installation has loaded the files.
+    func found(_ core: Core) { self.core = core }
+
+    /// Everything is there. What Setup had to say at its end is shown once.
+    func installed() async {
+        if let notes = Agreed.takeNotes(installer.outside) { notice = Notice(title: "Setup is finished", text: notes) }
+        await loadShaders()
     }
 
     func load(_ more: [String] = []) async {
@@ -253,10 +270,8 @@ final class Starter {
 
     // MARK: Setup
 
-    /// The first setup asks and waits in Terminal. Later everything happens here.
-    func openSetup() { if let core { NSWorkspace.shared.open(core.repo.appending(path: "tools/starter/Setup.command")) } }
-
-    func runSetup() { if status?.setup.done == true { setUp(["setup", "--json"], title: "Setup") } else { openSetup() } }
+    /// Checks this Mac and builds what is missing. The first time Installer does that.
+    func runSetup() { setUp(["setup", "--json"], title: "Setup") }
 
     func choosePrivateFolder() {
         if let url = folder("Choose the private folder from your other Mac: nur-lokal, or a folder around it. It is copied, and nothing of yours is overwritten.") {
@@ -301,10 +316,10 @@ final class Starter {
     // MARK: Running a command of the core
 
     private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], each: @escaping (Message) -> Void = { _ in }) async {
-        guard let core, !busy else { return }
+        guard let core, !busy, installer.page == .none else { return }
         (work, messages, progress, stopping) = (kind, [], nil, false)
         do {
-            let (job, lines) = try core.run(script, words)
+            let (job, lines) = try core.run(script, words, more: kind == .setup ? ["WINMAC_HYBRID_WINDOW": "1"] : [:])
             self.job = job
             for await message in lines where message.art != "exit" {
                 if message.art == "progress" { progress = message } else if message.art != "question", message.text != nil { messages.append(message) }

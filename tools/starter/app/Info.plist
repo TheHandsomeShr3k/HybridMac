@@ -11,7 +11,7 @@
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 bobaknabe, github.com/TheHandsomeShr3k. Based on WinMac by sahib453 and contributors. Free software under GPL-3.0-or-later, without any warranty.</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDownloadsFolderUsageDescription</key><string>HybridMac reads your own copy of the game from here.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>HybridMac looks here for Apple's Game Porting Toolkit, and reads your own copy of the game.</string>
 <key>NSDesktopFolderUsageDescription</key><string>HybridMac reads its own files or your own copy of the game from here.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>HybridMac reads its own files or your own copy of the game from here.</string>
 <key>NSRemovableVolumesUsageDescription</key><string>HybridMac reads your own copy of the game from here.</string>

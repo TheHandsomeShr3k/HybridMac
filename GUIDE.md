@@ -1,10 +1,53 @@
 # From an empty Mac to the running game
 
-Five steps. Everything after them is for looking things up. This text is in the app too: click **Guide** at the top right.
+Three steps. Everything after them is for looking things up. This text is in the app too: click **Guide** at the top right.
 
-## The five steps
+## The three steps
 
-The line for step 2:
+**[Download HybridMac.dmg](https://github.com/TheHandsomeShr3k/HybridMac/releases/latest/download/HybridMac.dmg)**
+
+1. Open the file and drag **HybridMac** onto **Applications**.
+2. Open HybridMac there. The first time, macOS does not open it. Click **Done**, then open **System Settings**, go to **Privacy & Security**, scroll
+   down and click **Open Anyway**. macOS asks for the password of this Mac.
+3. Click **Install**. The window lists every download before it starts. Then four things are yours, in any order:
+
+| In the window | What you do |
+|---|---|
+| **Apple's developer tools** | macOS opens a window of its own. Click **Install**, then **Agree**. |
+| **Rosetta** | Click **Agree and install**. |
+| **Homebrew** | Click **Open the installer** and go through it. It asks for the password of this Mac. |
+| **Apple's Game Porting Toolkit** | Click **Open Apple's page**, sign in with any Apple account, download the toolkit and leave the file in Downloads. You do not have to open it. |
+
+Everything else goes by itself. You can close the app or restart the Mac: open HybridMac again, and it goes on where it was. When it is done, the
+window shows what is left: **Choose game…** and pick the `.exe` in the folder of your own copy, **Make native**, and then **Start game**.
+
+This way is new since 25 December 2026. We went through it with a stand-in for everything it loads, not yet on a Mac that had nothing. The way through
+Terminal, further down, is the older one.
+
+From then on open **HybridMac** in your **Applications** folder, like any other app.
+
+| | How long on an M5 Pro |
+|---|---|
+| Install | about 15 minutes, plus the downloads |
+| Make native, once per Mac | 27 minutes, more on a chip with fewer cores |
+
+These times were measured on one MacBook Pro with M5 Pro.
+
+## What you need
+
+- A Mac with Apple Silicon. The faster **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing
+  an M3 or newer.
+- 24 GB of memory for the Series X profiles, 16 GB for Series S. 20 GB of free disk space for Setup, 2 GB more if Apple's
+  developer tools are not there yet, and 15 GB for the shaders.
+- Your own copy of the game on this Mac: the folder with its `.exe` and `shaders.rpf`.
+
+Nothing else. You do not have to look for Wine or put it anywhere: Setup gets everything itself. A ready-made Wine from the web does not help
+here, not even a newer one. It lacks our changes, Apple's translator for the code of the game, and a start program with a signature that Apple
+only gives to certain developers.
+
+## With one line in Terminal instead
+
+It does the same as the download. The line for step 2:
 
 ```sh
 /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/HybridMac/main/install.sh)"
@@ -19,27 +62,7 @@ The line for step 2:
    **Make native**.
 5. When that is done, click **Start game**.
 
-From then on open **HybridMac** in your **Applications** folder, like any other app. You do not need Terminal again.
-
-| | How long on an M5 Pro |
-|---|---|
-| Setup, step 2 to 4 | about 15 minutes, plus the downloads |
-| Make native, once per Mac | 27 minutes, more on a chip with fewer cores |
-
-These times were measured on one MacBook Pro with M5 Pro.
-
-## What you need
-
-- A Mac with Apple Silicon. The faster **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing
-  an M3 or newer.
-- 24 GB of memory for the Series X profiles, 16 GB for Series S. 20 GB of free disk space for Setup and 15 GB for the shaders.
-- Your own copy of the game on this Mac: the folder with its `.exe` and `shaders.rpf`.
-
-Nothing else. You do not have to look for Wine or put it anywhere: Setup gets everything itself. A ready-made Wine from the web does not help
-here, not even a newer one. It lacks our changes, Apple's translator for the code of the game, and a start program with a signature that Apple
-only gives to certain developers.
-
-## What the line does
+What the line does:
 
 1. It names what this Mac still needs and asks once: Homebrew with Apple's Command Line Tools, and Rosetta 2.
 2. It loads HybridMac into the folder `WinMac-Hybrid` in your home folder.
@@ -50,12 +73,12 @@ only gives to certain developers.
 If you stop it, or if something is missing, paste the line again, or double-click `Start.command` in the folder `WinMac-Hybrid`. Nothing that is
 finished is done twice.
 
-macOS may ask you something on the way:
+## What macOS may ask
 
 | macOS asks | Answer |
 |---|---|
 | to install the command line developer tools | **Install** |
-| whether Terminal may open files in Downloads or on the Desktop | **Allow**. Setup looks for the toolkit there |
+| whether HybridMac or Terminal may open files in Downloads | **Allow**. Setup looks for the toolkit there. Terminal also asks for the Desktop |
 | whether an app may look for devices in your local network | **Don't Allow** is fine. The game does not need it |
 
 ## Where everything is
@@ -120,7 +143,7 @@ git clone https://github.com/TheHandsomeShr3k/HybridMac ~/WinMac-Hybrid
 
 Then double-click **`Start.command`** in that folder.
 
-[GitHub Desktop](https://desktop.github.com) works too (**File > Clone Repository**), and so does **Download ZIP** on GitHub. The line at the top is
+[GitHub Desktop](https://desktop.github.com) works too (**File > Clone Repository**), and so does **Download ZIP** on GitHub. The download at the top is
 better than the ZIP: macOS may refuse to open `Start.command` from a ZIP with a double click, and the first update has to load the history of
 the repository first.
 
@@ -267,15 +290,18 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 
 | What you see | What to do |
 |---|---|
+| macOS does not open HybridMac | That is step 2 at the top. If **Open Anyway** is not there, open HybridMac once more and look again: the button stays for about an hour. |
+| macOS says that HybridMac is damaged | The file did not arrive as it was sent. Delete it and download it again. Do not switch anything off in macOS for it. |
+| A step in the window says **Try again** | The reason stands next to it, most often the Mac was offline. **Show log** has the details. |
 | An option is grey | The reason stands next to it. |
-| Setup waits for the toolkit, but the file is in Downloads | The download is not finished yet, or macOS does not let Terminal look into Downloads. Drag the `.dmg` into the window of Terminal and press Enter. |
-| Setup says that the Hybrid did not work here | Classic is ready, you can play with it. **Setup…** in the window tries the Hybrid again. The reason it names helps in an issue on GitHub. |
-| The app cannot find its files | The folder `WinMac-Hybrid` was moved or deleted. Open `Start.command` in it once, or paste the line at the top again. |
-| macOS does not open `Start.command` | You have it from a ZIP. Paste the line at the top instead. |
+| It waits for the toolkit, but the file is in Downloads | The download is not finished yet, or macOS does not allow a look into Downloads. In the window: click **Choose file…**. In Terminal: drag the `.dmg` into its window and press Enter. |
+| Setup says that the Hybrid did not work here | Classic is ready, you can play with it. **Run Setup** in the window tries the Hybrid again. The reason it names helps in an issue on GitHub. |
+| The app shows **Install HybridMac** although it was ready | The folder `WinMac-Hybrid` was moved or deleted, or Apple's developer tools are gone after an update of macOS. Click **Install**: it keeps what is still there and gets the rest. If you moved the folder, open `Start.command` in it instead. |
+| macOS does not open `Start.command` | You have it from a ZIP. Use the download at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
-| Ray tracing is grey after Setup | Run **Setup…** again and allow the source of the ray tracing programs. |
-| FSR 4 is grey with Series X, and the reason names title notes | Run **Setup…** again and allow the files for them. |
-| Coloured specks at the edges of water | Run **Setup…** again and allow the file with the fixes for water and fog. Then click **Make native**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
+| Ray tracing is grey after Setup | Click **Run Setup** and allow the source of the ray tracing programs. |
+| FSR 4 is grey with Series X, and the reason names title notes | Click **Run Setup** and allow the files for them. |
+| Coloured specks at the edges of water | Click **Run Setup** and allow the file with the fixes for water and fog. Then click **Make native**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
 | The game is slow or has faults | Switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
 | You want the version before | **Go back to previous version** in the window. |

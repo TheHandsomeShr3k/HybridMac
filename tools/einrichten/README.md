@@ -1,11 +1,12 @@
 # Setup
 
 `einrichten.py` checks this Mac, builds both versions of HybridMac and remembers where everything is.
-In the starter it is the **Setup…** button. In a terminal:
+In the app it is the page with the steps on a new Mac, and later the button **Run Setup**. In a terminal:
 
 ```sh
 /usr/bin/python3 tools/einrichten/einrichten.py check     # what is there and what is missing; changes nothing
 /usr/bin/python3 tools/einrichten/einrichten.py run       # the whole setup
+/usr/bin/python3 tools/einrichten/einrichten.py downloads # what it would download on an empty Mac; looks at nothing here
 ```
 
 Run it again at any time: finished steps are skipped, and Ctrl+C loses nothing that is finished.
@@ -13,7 +14,8 @@ Run it again at any time: finished steps are skipped, and Ctrl+C loses nothing t
 ## What it asks you
 
 One question: Setup shows a list of everything it would download (what, from where, how big, together) and asks once. If nobody answers, the answer
-is no, nothing is downloaded, and one sentence says what is missing. After the yes it works alone. Only what is missing here is in the list:
+is no, nothing is downloaded, and one sentence says what is missing. After the yes it works alone. The app shows this list on its first page, before
+anything is loaded, and Setup asks again only for something that was not on it. Only what is missing here is in the list:
 
 | Download | Source | Size |
 |---|---|---|
@@ -31,12 +33,13 @@ is no, nothing is downloaded, and one sentence says what is missing. After the y
 
 Three things only you can do:
 
-1. **Xcode command line tools** and **Rosetta**: macOS opens its own window or shows a licence. [install.sh](../../install.sh) starts both for you.
+1. **Xcode command line tools** and **Rosetta**: macOS opens its own window or shows a licence. The app and [install.sh](../../install.sh) start both
+   for you.
 2. **Homebrew**: its installer asks for your password.
 3. **Apple's Game Porting Toolkit** (tested with 4.0 beta 4): Apple gives it only to people who sign in. Setup finds the `.dmg` in Downloads or on
    the Desktop by itself and opens it read-only. If it is missing, [Apple's page](https://developer.apple.com/games/game-porting-toolkit/) opens in the
    browser, the build tools are installed meanwhile, and Setup goes on as soon as the file is complete. Dragging the file into the window or
-   `--gptk PATH` works too.
+   `--gptk PATH` works too. The app looks only in Downloads and opens the page when you click on its button.
 
 Your copy of the game is chosen in the starter. Setup never searches your Mac for it.
 
@@ -209,6 +212,23 @@ other chip the answers follow from the source and from Apple's documents and are
 | Ray tracing in hardware | an M3 or newer (Apple GPU family 9) |
 | Series X profile | 24 GB of memory |
 | Series S profile | 16 GB of memory |
+
+## How the app talks to it
+
+`run --json` prints one JSON object per line, `art` says what it is, `text` says it in words:
+
+| `art` | What it is |
+|---|---|
+| `question` | answered with `yes` or `no` on standard input. A question about downloads has their list in `posten` |
+| `plan` | the parts that come now, in `teile` |
+| `step` | what it does now, and in `teil` to which part that belongs |
+| `note` | something worth knowing. With the `id` `gptk`: the file `datei` in Downloads is not Apple's toolkit |
+| `you` | something only the user can do |
+| `waiting` | nothing goes on without Apple's toolkit |
+| `done`, `paused`, `error` | the end. An error names the file with the whole output in `protokoll` |
+
+With `WINMAC_HYBRID_WINDOW=1` somebody sits in front of a window: then Setup waits for the toolkit, takes the path of a chosen file as a line on
+standard input, and stops when the app is gone. Without it nobody is there, and nothing waits.
 
 ## Tests
 
