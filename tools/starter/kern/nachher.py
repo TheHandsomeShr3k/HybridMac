@@ -9,7 +9,7 @@ import time
 from . import haengt, optionen as o, rohlog, wache
 
 FARBE = re.compile(rb'\x1b\[[0-9;]*m')
-FERTIG = re.compile(rb'(?m)^(?:GPUCLOCK p \d+ \d+ \d+ (\d+) |'+re.escape(rohlog.LUECKE)+rb')')
+FERTIG = re.compile(rb'(?m)^(?:GPUCLOCK p \d+ \d+ \d+ (\d+) |'+b'|'.join(map(re.escape, rohlog.LUECKEN))+rb')')
 
 
 def bildrate(protokoll, ab=wache.GELADEN):

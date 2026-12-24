@@ -32,7 +32,11 @@ put() {
   for past in "$root/aus/WinMac Hybrid.app" "$folder/WinMac Hybrid.app"; do      # its name until 24 Dec 2026
     if ours "$past"; then rm -rf "$past"; fi
   done
+  return 0      # the app is there, even if one with the old name could not be removed
 }
+
+# Opened twice at the same moment: the second waits here and then finds everything done. The lock ends with this script.
+zmodload zsh/system && zsystem flock -t 120 "$here/build.sh" 2> /dev/null
 
 folder="" where="your Applications folder"
 if [[ -z "${WINMAC_HYBRID_PFADE:-}" ]]; then

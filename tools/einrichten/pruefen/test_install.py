@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import shutil
+import subprocess as sp
 import sys
 import tempfile
 import time
@@ -130,6 +131,8 @@ class Install(unittest.TestCase):
                        (('Desktop/Evaluation environment for Windows games 4.0.dmg',), '~/Desktop/Evaluation environment for Windows games 4.0.dmg'),
                        (('Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+apple, 'Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+privat), '~/Downloads/WinMac-Hybrid 2/WinMac-Hybrid/apple/gptk/lib'),
                        (('Desktop/'+apple, 'Desktop/'+privat), '~/Desktop/apple/gptk/lib'), (('Downloads/'+privat,), ''), (('Downloads/WinMac-Hybrid/'+apple,), ''),
+                       (('Desktop/Neu/HybridMac/'+apple, 'Desktop/Neu/HybridMac/'+privat), ''),
+                       (('Downloads/hybridmac-main/HybridMac/'+apple, 'Downloads/hybridmac-main/HybridMac/'+privat), '~/Downloads/hybridmac-main/HybridMac/apple/gptk/lib'),
                        (('Downloads/anderes.dmg', 'Downloads/Urlaub/gptk.dmg', 'Downloads/gptk.dmg/x'), '')):
             for n in da:
                 (self.d/'home'/n).parent.mkdir(parents=True, exist_ok=True)
@@ -251,6 +254,29 @@ class Install(unittest.TestCase):
         (self.d/'bin/mv').chmod(0o755)
         was, bau, bild = self.start('umgezogen')
         self.assertEqual((was, bau, 'could not be put' in bild, (self.d/app/'alt').exists(), inhalt()), (['umgezogen/aus/HybridMac.app'], 1, True, True, (['HybridMac.app'], True)), bild)
+
+    def test_zweimal_im_selben_augenblick(self):
+        """Der zweite Aufruf wartet und findet alles fertig. Ohne das schob er seine Kopie in die App, die der erste gerade hingelegt hatte"""
+        o, cp = self.nachbau(fertig=True), self.d/'bin/cp'
+        cp.write_text('#!/bin/sh\n/bin/cp "$@"; sleep 1\n')
+        cp.chmod(0o755)
+        (self.d/'apps').mkdir()
+        env = dict(PATH='%s/bin:/usr/bin:/bin' % self.d, HOME=str(self.d), D=str(self.d), WINMAC_HYBRID_APPS=str(self.d/'apps'))
+        beide = [sp.Popen(['/bin/zsh', str(o/'tools/starter/app/applications.sh')], env=env, stdout=sp.PIPE, text=True) for _ in range(2)]
+        self.assertEqual([j.communicate(timeout=60)[0].splitlines()[-1] for j in beide], [str(self.d/'apps/HybridMac.app')]*2)
+        self.assertEqual((sorted(p.name for p in (self.d/'apps').rglob('*')), self.aufrufe()), (['Contents', 'HybridMac.app', 'Info.plist'], ['build']))
+
+    def test_rest_mit_altem_namen(self):
+        """Laesst sich die App mit dem alten Namen nicht loeschen, liegt die neue trotzdem richtig, und das wird auch gesagt"""
+        o = self.nachbau(fertig=True)
+        self.start()
+        alt = self.d/'apps/WinMac Hybrid.app/Contents'
+        shutil.copytree(self.d/'apps/HybridMac.app', alt.parent)
+        shutil.rmtree(self.d/'apps/HybridMac.app')
+        alt.chmod(0o555)
+        self.addCleanup(alt.chmod, 0o755)
+        was, _, bild = self.start()
+        self.assertEqual((was, 'could not be put' in bild, (o/'aus/HybridMac.app').exists()), (['apps/HybridMac.app'], False, False), bild)
 
     def test_fremde_app_bleibt(self):
         """Nur die eigene App wird ersetzt. Alles andere mit diesem Namen bleibt, wie es ist"""

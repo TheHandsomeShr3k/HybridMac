@@ -37,7 +37,7 @@ toolkit_there() {                              # where Setup looks too: Apple's 
   local place folder
   for place in ~/Downloads ~/Desktop; do
     print -rl -- $place/(#i)(game(?|)porting(?|)toolkit|evaluation?environment|gptk)*.dmg(-.)
-    for folder in $place $place/(#i)*winmac*(/) $place/(#i)*winmac*/(#i)*winmac*(/); do
+    for folder in $place $place/(#i)*(winmac|hybridmac)*(/) $place/(#i)*(winmac|hybridmac)*/(#i)*(winmac|hybridmac)*(/); do
       local -a private=($folder/(#i)nur[-_\ ]lokal*(/))
       (( $#private )) && [[ -d $folder/apple/gptk/lib/external/D3DMetal.framework ]] && print -r -- $folder/apple/gptk/lib
     done

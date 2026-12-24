@@ -51,7 +51,7 @@ def stark(o):
 
 
 def suchen(orte):
-    """Eigene Ordner von einem anderen Mac, die in Downloads oder auf dem Schreibtisch liegen. Tiefer nur in Ordnern, die nach WinMac heissen."""
+    """Eigene Ordner von einem anderen Mac, die in Downloads oder auf dem Schreibtisch liegen. Tiefer nur in Ordnern, die nach WinMac oder HybridMac heissen."""
     def hinein(o, tiefe):
         try:
             da = sorted(x for x in o.iterdir() if x.is_dir() and not x.is_symlink())
@@ -61,7 +61,7 @@ def suchen(orte):
             if NAME.fullmatch(x.name):
                 if stark(x):
                     yield x
-            elif tiefe and 'winmac' in x.name.lower():
+            elif tiefe and any(n in x.name.lower() for n in ('winmac', 'hybridmac')):
                 yield from hinein(x, tiefe-1)
     for o in orte:
         yield from hinein(o, 2)

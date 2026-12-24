@@ -116,9 +116,9 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
             if z.startswith(b'GPUCLOCK '):
                 a.zeile(z)
                 continue
-            if z.startswith(rohlog.LUECKE):
+            if z.startswith(rohlog.LUECKEN):
                 a.luecke()
-                fehlt += float(z[len(rohlog.LUECKE):].split()[0])
+                fehlt += float(z.split(b']', 1)[1].split()[0])
             if b'metal hitch' in z:
                 m = HITCH.search(FARBE.sub(b'', z))
                 if m:

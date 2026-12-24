@@ -242,6 +242,12 @@ class LangeSitzung(Paket):
         self.assertEqual(leer, list(range(leer[0], leer[-1]+1)))                # ein Stueck am Stueck
         self.assertFalse([z for z in sek[2:-2] if z['fps'] not in ('',) and float(z['fps']) < 10])
         self.assertTrue(all(z['memory_GB'] for z in sek))
+        p, vorher = run/'Spiel.log', nachher.bildrate(run/'Spiel.log')
+        p.write_bytes(p.read_bytes().replace(rohlog.LUECKE, rohlog.LUECKEN[1]))     # dieselbe Fahrt, aufgezeichnet von einer Fassung vor dem neuen Namen
+        self.assertEqual(nachher.bildrate(p), vorher)
+        with zipfile.ZipFile(protokoll.packen(run, self.orte)['path']) as z:
+            alt = json.loads(z.read('summary.json'))
+        self.assertEqual((alt['left_out_MB'], alt['performance']), (s['left_out_MB'], s['performance']))
 
 
 class Hochladen(unittest.TestCase):

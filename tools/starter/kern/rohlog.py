@@ -15,6 +15,7 @@ TAKT = 30               # s
 BLOCK = 2**16
 F_PUNCHHOLE = 99        # <sys/fcntl.h>; Python 3.9 kennt den Namen noch nicht
 LUECKE = b'[cut by HybridMac]'
+LUECKEN = (LUECKE, b'[cut by WinMac Hybrid]')      # die zweite schrieben die Fassungen bis zum 24.12.2026; ihre Protokolle lassen sich weiter packen
 EINER = threading.Lock()        # am Spielende darf `kuerzen` nicht in die Datei greifen, die `glaetten` gerade liest
 
 
