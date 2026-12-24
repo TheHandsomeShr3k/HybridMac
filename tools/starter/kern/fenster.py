@@ -40,13 +40,13 @@ def aufbauen(lage, wunsch, updates=None):
     wahl, saetze = o.angepasst(wunsch, lage)
     orte, g = lage.orte, lage.geraet
     fuer_original = wahl['version'] == 'original'
-    # Fehlt etwas auf diesem Mac, steht der Grund schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen
-    daneben = [x for x in o.OPTIONEN if wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl)]
+    # Fehlt etwas auf diesem Mac, steht der Grund meist schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen
+    daneben = [x for x in o.OPTIONEN if wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl) and o.sperre(x.id, wunsch[x.id], wahl, lage)]
     if daneben:
         saetze = ['Not everything you chose is possible here yet: %s. The reason is next to each.' % ', '.join(
             x.titel if wunsch[x.id] == 'on' else o.zeigen(x.id, wunsch[x.id]) for x in daneben)]+[
             s for s in saetze if not s.startswith(tuple(x.titel+': ' for x in daneben))]
-    empfohlen, warum = profile.empfehlung(g)
+    empfohlen, warum = profile.empfehlung(g, lage.notizen)
     if not fuer_original:
         saetze += umgebung.unterschiede(lage, umgebung.bauen(wahl, lage)[1]) if orte.da else [s for s in [lage.ungeprueft()] if s]
     grund = spiel.pruefen(orte.spiel_exe)
@@ -58,12 +58,15 @@ def aufbauen(lage, wunsch, updates=None):
     def schild(p):
         if fuer_original:
             return False, 'Original uses its own settings'
-        return (True, 'Tested') if p['tested'] and not lage.ungeprueft() else (False, 'Estimate, not tested yet')
+        if not p['tested'] or lage.ungeprueft():
+            return False, 'Estimate, not tested yet'
+        hier = o.angepasst(dict(wunsch, **p['settings']), lage)[0]
+        return (True, 'Tested') if all(hier[n] == p['settings'][n] for n in o.IM_PROFIL) else (False, 'Not tested without the missing parts')
     return dict(
         v=1, repo=str(REPO), mac=dict(line=lage.zeile(), missing=[dict(name=n, reason=s) for n, s in lage.fehlliste(wahl)]),
         setup=dict(done=orte.da, possible=(REPO/'tools/einrichten/einrichten.py').is_file()),
         profile=dieses, recommended=empfohlen, recommendation=warum,
-        profiles=[dict(id=k, name=p['name'], note=p['note'], tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
+        profiles=[dict(id=k, name=p['name'], note=profile.notiz(k, lage.notizen), tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
         game=dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name),
         wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN],
         size='' if fuer_original else groessentext(wahl), saves=None if fuer_original else spielstaende(orte),

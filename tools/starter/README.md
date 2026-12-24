@@ -19,8 +19,10 @@ a window of its own.
 ## Profiles
 
 All profiles and the rules for the recommendation are in `profiles.json`. Only **Standard** was tested, on an M5 Pro with 24 GB; every other
-one is an estimate and says so. A setting that this Mac cannot do is grey, with the reason. A new profile needs only an entry in that file;
-`pruefen/test_optionen.py` then checks it on twelve simulated Macs.
+one is an estimate and says so. A setting that this Mac cannot do is grey, with the reason. Without the title notes (next section) the game
+uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then run at 1080p, rendered at 1280 × 720, and their texts say
+so. Your choice is kept and counts in full as soon as the parts are there. A new profile needs only an entry in that file;
+`pruefen/test_optionen.py` then checks it on twelve simulated Macs, with and without the private folder.
 
 ## Your private folder
 
@@ -29,7 +31,7 @@ Some parts can never be in this repo. If you have them, copy the folder that hol
 
 | In the folder | Name in the starter | What it allows |
 |---|---|---|
-| `titel.toml`, `schattenliste.txt` | title notes | FSR 4 and the larger inner picture with Series X |
+| `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, and 1440p rendered at 1472 × 828 |
 | `ersatz/` | replacements | our finer versions of the ray tracing programs. Without it Setup builds those the original publishes, if you allow the download |
 | `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge |
 | `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If you add it later, run Setup again: the graphics bridge is built with it. |

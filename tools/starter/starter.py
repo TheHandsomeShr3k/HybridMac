@@ -63,6 +63,7 @@ def wuenschen(args, lage, grund=None):
     klar = {n: getattr(args, n) for n in o.NACH_ID if getattr(args, n, None) is not None}
     for name, wert in klar.items():
         wunsch[name] = o.wert_lesen(name, wert)
+    wunsch = o.mitziehen(wunsch, klar, lage)
     wahl, saetze = o.angepasst(wunsch, lage)
     streit = [o.sperre(n, wunsch[n], dict(wahl, **{n: wunsch[n]}), lage) or 'It does not fit the other settings.'
               for n in klar if wahl[n] != wunsch[n]]
@@ -95,7 +96,7 @@ def zeigen(args):
     lage = Lage.lesen(args.pfade, frisch=True)
     wunsch, wahl, saetze = wuenschen(args, lage)
     kopf(lage, wunsch, wahl)
-    sagen(profile.empfehlung(lage.geraet)[1]+'\n')
+    sagen(profile.empfehlung(lage.geraet, lage.notizen)[1]+'\n')
     tabelle(wahl, lage)
     for satz in saetze+[x for x in [lage.ungeprueft(), lage.start_fehlt(wahl)] if x]:
         sagen('\n'+satz)
@@ -168,7 +169,8 @@ def lage_zeigen(args):
     lage = Lage.lesen(args.pfade)
     wunsch = auswahl_lesen(lage)
     if args.choice:
-        wunsch = o.fertig(json.loads(args.choice), wunsch)
+        klar = json.loads(args.choice)
+        wunsch = o.mitziehen(o.fertig(klar, wunsch), klar, lage)
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
     if args.save and (args.choice or args.profile):
@@ -286,7 +288,7 @@ def parser():
     p.add_argument('--pfade', metavar='FILE', help='another pfade.json (otherwise ~/Library/Application Support/WinMac-Hybrid)')
     u = p.add_subparsers(dest='tun', metavar='COMMAND')
     wahl = argparse.ArgumentParser(add_help=False)
-    wahl.add_argument('--profile', choices=list(profile.PROFILE), help='; '.join('%s = %s' % (k, v['name']) for k, v in profile.PROFILE.items()))
+    wahl.add_argument('--profile', type=profile.heutige, choices=list(profile.PROFILE), help='; '.join('%s = %s' % (k, v['name']) for k, v in profile.PROFILE.items()))
     for x in o.OPTIONEN:
         art = '|'.join([w.id for w in x.werte]+(['%g to %g' % (x.regler.von, x.regler.bis)] if x.regler else []))
         wahl.add_argument('--'+x.id.replace('_', '-'), dest=x.id, metavar='VALUE', help='%s: %s' % (x.titel, art.replace('%', '%%')))
@@ -306,7 +308,7 @@ def parser():
     q = u.add_parser('state')         # ohne Hilfetext: nur für die App, steht nicht in der Liste
     q.add_argument('--json', action='store_true')
     q.add_argument('--choice', metavar='JSON')
-    q.add_argument('--profile', choices=list(profile.PROFILE))
+    q.add_argument('--profile', type=profile.heutige, choices=list(profile.PROFILE))
     q.add_argument('--save', action='store_true')
     q.set_defaults(los=lage_zeigen)
     q = u.add_parser('game', help='show or choose your copy of the game')

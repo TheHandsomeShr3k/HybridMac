@@ -19,6 +19,7 @@ FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'klassisch', 'hybrid', '
           'sperren', 'neustart_merker', 'speicher', 'fassung')
 IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen die Fassungen in pfade.json
 PRIVAT = {'titel': 'title notes', 'ersatz': 'replacements', 'fsr4': 'FSR 4 runtime'}
+OHNE_LAUFZEIT = 'Needs the FSR 4 runtime from your private folder (nur-lokal).'
 
 
 def kennt(datei, *namen):
@@ -182,7 +183,7 @@ class Orte:
     def fsr4_fehlt(self):
         """FSR 4 braucht die auf diesem Mac gebauten Rechenschritte und die Gewichte, auf die sie zeigen."""
         if self.fsr4 is None:
-            return 'Needs the FSR 4 runtime from your private folder (nur-lokal).'
+            return OHNE_LAUFZEIT
         try:
             plaene = self.fsr4_plaene()
         except (OSError, ValueError, KeyError, TypeError):

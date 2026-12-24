@@ -81,7 +81,8 @@ OPTIONEN = (
             Beleg('WINMAC_SERIES_X_TEMPORAL', HOOKS, 'fn series_x_temporal_scale'),
             Beleg('WINMAC_TEST_SERIES_X_1440', HOOKS, 'WINMAC_TEST_SERIES_X_1440'))),
     Option('fsr4', 'FSR 4', 'picture', AN_AUS,
-           "Upscaling with FSR 4.1.2, needs an M5 chip or newer. Off uses Apple's MetalFX instead.",
+           "Upscaling with FSR 4.1.2, needs an M5 chip or newer. Off uses Apple's MetalFX instead. With Series X both need the title notes from "
+           "your private folder: without them the game uses its own upscaler.",
            (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
             Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
@@ -211,6 +212,15 @@ def sperre(name, wert, wahl, lage=None):
     return lage.sperre(name, wert, wahl) if lage else ''
 
 
+def mitziehen(wunsch, klar, lage=None):
+    """Der Wunsch, nachdem jemand `klar` selbst gewaehlt hat. Wer die Ausgabe aendert, meint nicht die innere Groesse von vorher: Sie wird
+    zur ersten, die mit der neuen Ausgabe geht."""
+    if 'output' not in klar or 'inner' in klar:
+        return wunsch
+    frei = moeglich('inner', wunsch, lage)
+    return dict(wunsch, inner=frei[0]) if frei and wunsch['inner'] not in frei else wunsch
+
+
 def moeglich(name, wahl, lage=None):
     return [w.id for w in NACH_ID[name].werte if not sperre(name, w.id, wahl, lage)]
 
@@ -250,6 +260,9 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
     if name == 'console' and wert == 's':
         return UNTESTED, 'Two test runs on 22 Dec 2026 rendered at 1120 × 624. At 1280 × 720 Series S was never run.'
+    ohne = lage is not None and not s and not lage.notizen        # dann nimmt das Spiel seinen eigenen Skalierer (lage.py, notizen)
+    if name == 'output' and wert == '1440p' and wahl['inner'] == 'game':
+        return UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'
     if name == 'output' and wert == '1440p' or name == 'inner' and wert == '1472x828':
         satz = '20 test runs on 22 and 23 Dec 2026 with an older classic build, none with this build.'
         return (UNTESTED if hybrid else OLDER), satz
@@ -258,7 +271,10 @@ def stand(name, wert, wahl, lage=None):
     if name == 'inner' and s:
         return UNTESTED, 'The source says 1280 × 720. It was never run with Series S.'
     if name == 'fsr4' and wert == 'off':
-        return UNTESTED, 'Every run used FSR 4. MetalFX was only the fallback so far.'
+        return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs the title notes from your private folder. '
+                          'Every run used FSR 4.' if ohne else 'Every run used FSR 4. MetalFX was only the fallback so far.')
+    if name == 'sharpness' and wert != 'game' and ohne:
+        return UNTESTED, "It does nothing here: it sharpens after FSR 4 and MetalFX, and the game uses its own upscaler."
     if name == 'sharpness' and wert != 'game':
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
     if name == 'raytracing' and wert == 'off':

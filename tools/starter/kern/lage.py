@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from . import optionen as o, original
+from .orte import OHNE_LAUFZEIT
 from .profile import NEUESTE
 
 REPO = Path(__file__).resolve().parents[3]
@@ -109,18 +110,36 @@ class Lage:
         x = self.pruefung.get(KENNUNG.get((name, wert)), {})
         return (x.get('grund') or 'Does not work on this Mac.') if x.get('geht') == 'nein' else ''
 
+    @property
+    def notizen(self):
+        """Sind die privaten Angaben zum Spiel da (titel.toml)? Ohne sie behaelt es als Series X seinen eigenen Skalierer und seine eigene
+        Groesse, zwei Drittel der Ausgabe (apps/winmac/src/hooks.rs, match_series_x): also kein FSR 4, kein MetalFX und kein 1472x828."""
+        return bool(self.orte.titel_datei('titel.toml'))
+
+    def ohne_notizen(self, name, wert, wahl):
+        """Was deshalb nicht geht. 1440p selbst ginge in der Groesse des Spiels, das hat aber noch niemand gefahren: Ein Profil, das 1440p aus
+        1472x828 will, faellt darum auf 1080p. Wer 1440p selbst anklickt, bekommt es (optionen.mitziehen)."""
+        if self.notizen or wahl['console'] != 'x':
+            return ''
+        if (name, wert) == ('fsr4', 'on'):
+            return 'With Series X this needs the title notes from your private folder (nur-lokal). Without them the game uses its own upscaler.'
+        if (name, wert) == ('inner', '1472x828'):
+            return 'Needs the title notes from your private folder (nur-lokal).'
+        if (name, wert) == ('output', '1440p') and wahl['inner'] == '1472x828':
+            return '1440p rendered at 1472 × 828 needs the title notes from your private folder (nur-lokal).'
+        return ''
+
+    def _ohne_ordner(self, name, wert, wahl):
+        """Was nur der private Ordner mitbringt. Das Einrichten holt es nicht, darum gilt es auch schon vorher."""
+        return self.ohne_notizen(name, wert, wahl) or (OHNE_LAUFZEIT if (name, wert) == ('fsr4', 'on') and self.orte.fsr4 is None else '')
+
     def _von_den_teilen(self, name, wert, wahl):
         """Was auf diesem Mac noch nicht da ist."""
         teile = self.orte
         if name == 'version':
             return self.einmal('version '+wert, teile.fassung(wert).fehlt)
         if (name, wert) == ('fsr4', 'on'):
-            # Welchen Skalierer das Spiel als Series X nimmt, aendert unser Programm nur mit den privaten Angaben zum Spiel.
-            if wahl['console'] == 'x' and not teile.titel_datei('titel.toml'):
-                return 'With Series X this needs the title notes from your private folder (nur-lokal). Without them the game uses its own upscaler.'
             return self.einmal('fsr4', teile.fsr4_fehlt) or self.einmal('fsr4 '+wahl['version'], teile.fassung(wahl['version']).ohne_fsr4)
-        if (name, wert) == ('inner', '1472x828'):
-            return '' if teile.titel_datei('titel.toml') else 'Needs the title notes from your private folder (nur-lokal).'
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
         if (name, wert) == ('prewarmed', 'on'):
@@ -135,7 +154,7 @@ class Lage:
             return self.einmal('original', lambda: original.fehlt(self.orte))
         if wahl.get('version') == 'original' and name != 'version':
             return ''
-        return self._vom_chip(name, wert) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')
+        return self._vom_chip(name, wert) or self._ohne_ordner(name, wert, wahl) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')
 
     def start_fehlt(self, wahl):
         """Warum der Knopf "Start game" grau ist, '' = es kann losgehen."""
@@ -159,7 +178,7 @@ class Lage:
         aus = []
         for n, w in paare:
             probe = dict(grund, version=w if n == 'version' else grund['version'] if grund['version'] != 'original' else 'hybrid')
-            satz = self._vom_chip(n, w) or (self._von_den_teilen(n, w, probe) if self.orte.da else '')
+            satz = self._vom_chip(n, w) or self._ohne_ordner(n, w, probe) or (self._von_den_teilen(n, w, probe) if self.orte.da else '')
             if satz:
                 titel = o.NACH_ID[n].titel
                 name = {'on': titel}.get(w, o.zeigen(n, w)) if n != 'version' else 'Version '+o.zeigen(n, w)

@@ -214,7 +214,9 @@ def unterschiede(lage, angaben):
     """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
     if lage.orte.da and not angaben['titel']:
-        saetze.append('Without the title notes from your private folder (nur-lokal) the menu text can have the wrong size, and some speedups are off.')
+        saetze.append('Without the title notes from your private folder (nur-lokal) '+(
+            'some speedups are off.' if angaben['konsole'] == 'series-s' else
+            'the game uses its own upscaler with Series X, the menu text can have the wrong size, and some speedups are off.'))
     if lage.orte.da and not angaben['eigene_shader']:
         saetze.append('Without our hand-written Metal versions of single shaders, they are not in this repo. That costs some speed.')
     if lage.orte.da and not angaben['paket']:

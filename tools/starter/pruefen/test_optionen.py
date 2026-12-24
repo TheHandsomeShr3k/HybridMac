@@ -27,7 +27,7 @@ MACS = {'M1 16': ('Apple M1', 1007, 'base', 16), 'M2 Max 32': ('Apple M2 Max', 1
         'M4 16': ('Apple M4', 1009, 'base', 16), 'M4 Max 48': ('Apple M4 Max', 1009, 'max', 48), 'M5 16': ('Apple M5', 1010, 'base', 16),
         'M5 24': ('Apple M5', 1010, 'base', 24), 'M5 Pro 24': ('Apple M5 Pro', 1010, 'pro', 24), 'M5 Max 36': ('Apple M5 Max', 1010, 'max', 36),
         'M5 Max 64': ('Apple M5 Max', 1010, 'max', 64), 'M6 Max 64': ('Apple M6 Max', 1011, 'max', 64), 'unknown': ('Apple Z9', None, None, 16)}
-EMPFOHLEN = {'M1 16': 'basic', 'M2 Max 32': 'basic', 'M3 Pro 18': 'classic', 'M4 16': 'classic', 'M4 Max 48': 'classic-max', 'M5 16': 'compact',
+EMPFOHLEN = {'M1 16': 'basic', 'M2 Max 32': 'basic', 'M3 Pro 18': 'metalfx', 'M4 16': 'metalfx', 'M4 Max 48': 'metalfx-max', 'M5 16': 'compact',
              'M5 24': 'compact', 'M5 Pro 24': 'standard', 'M5 Max 36': 'max', 'M5 Max 64': 'max', 'M6 Max 64': 'max', 'unknown': 'basic'}
 
 
@@ -36,9 +36,15 @@ def geraet(name):
     return dict(chip=chip, familie=familie, klasse=klasse, ram_gib=gb, macos='27.2.1', modell_kurz='MacBook Pro')
 
 
-def mac(name='M5 Pro 24', pruefung=None):
-    """Ein Mac ohne eingerichtete Teile, damit nur die Regeln zaehlen und nicht, was hier gerade liegt."""
-    return Lage(Orte({}, Path('/nirgends')), dict(geraet=geraet(name), optionen=pruefung or {}))
+PRIVATES = tempfile.TemporaryDirectory()        # ein Zustandsordner, in dem nur der private Ordner liegt: Angaben zum Spiel und eine Laufzeit fuer FSR 4
+for teil in ('fsr4/src', 'fsr4/build'):
+    (Path(PRIVATES.name)/'nur-lokal'/teil).mkdir(parents=True)
+(Path(PRIVATES.name)/'nur-lokal/titel.toml').touch()
+
+
+def mac(name='M5 Pro 24', pruefung=None, privat=True):
+    """Ein Mac ohne eingerichtete Teile, damit nur die Regeln zaehlen und nicht, was hier gerade liegt. Ohne `privat` fehlt auch der private Ordner."""
+    return Lage(Orte({}, Path(PRIVATES.name if privat else '/nirgends')), dict(geraet=geraet(name), optionen=pruefung or {}))
 
 
 def werte(x):
@@ -58,8 +64,8 @@ def kombinationen(fassungen=('hybrid', 'classic')):
 class Alle(unittest.TestCase):
     def test_jede_kombination(self):
         gesamt = {}
-        for name in ('M5 Pro 24', 'M4 Max 48', 'M1 16'):
-            lage = mac(name)
+        for name, privat in (('M5 Pro 24', True), ('M4 Max 48', True), ('M1 16', True), ('M5 Pro 24', False)):
+            lage, name = mac(name, privat=privat), name if privat else name+' alone'
             gesamt[name] = 0
             for wahl in kombinationen():
                 if o.fehler(wahl, lage):
@@ -67,11 +73,13 @@ class Alle(unittest.TestCase):
                 gesamt[name] += 1
                 e, a = u.bauen(wahl, lage)          # prueft Schutz, Zwischenbilder und die kleinste innere Groesse selbst
                 self.pruefen(wahl, e, a, lage)
+                self.assertTrue(privat or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
         print('allowed combinations: %s' % gesamt)
         # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 2 Fassungen, 3 Controller, 3 Bildschirme,
-        # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides
+        # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides.
+        # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4
         rest = 2*3*3*2*3*2*3
-        self.assertEqual(gesamt, {'M5 Pro 24': 4*rest*2*2, 'M4 Max 48': 4*rest*2, 'M1 16': rest})
+        self.assertEqual(gesamt, {'M5 Pro 24': 4*rest*2*2, 'M4 Max 48': 4*rest*2, 'M1 16': rest, 'M5 Pro 24 alone': 3*rest*2})
 
     def pruefen(self, wahl, e, a, lage):
         b, h = a['innen']
@@ -185,7 +193,8 @@ class Regeln(unittest.TestCase):
         saetze = [(p.name, t) for p in [*(tools/'starter/kern').glob('*.py'), tools/'starter/starter.py', tools/'update/update.py', tools/'logs/analyze.py']
                   for t in texte(p)]
         saetze += [(p.name, t) for p in (tools/'starter/app').glob('*.swift') for t in re.findall(r'"((?:[^"\\\n]|\\.)+)"', p.read_text(encoding='utf-8'))]
-        saetze += [('profiles.json', t) for p in profile.PROFILE.values() for t in (p['name'], p['note'])]+[('profiles.json', r['why']) for r in profile.DATEN['recommend']]
+        saetze += [('profiles.json', t) for x in [*profile.PROFILE.values(), *profile.DATEN['recommend']] for n, t in x.items()
+                   if n.startswith(('name', 'note', 'why'))]
         self.assertGreater(len(saetze), 400)
         for wo, t in saetze:
             if ' ' in t.strip():
@@ -205,6 +214,55 @@ class Profile(unittest.TestCase):
             self.assertTrue(b >= 1280 and h >= 720)
             self.assertIn(profile.name(kennung), satz)
             self.assertEqual('new chip' in satz, name.startswith('M6'), satz)
+
+    def test_ohne_den_privaten_ordner(self):
+        """Die meisten haben ihn nicht. Dann darf kein Profil und kein Satz etwas versprechen, was ohne ihn nicht geht: kein FSR 4, kein 1440p aus
+        1472x828 und mit Series X kein MetalFX. Der Wunsch bleibt gemerkt, mit dem Ordner gilt er wieder ganz."""
+        for name in MACS:
+            allein, voll = mac(name, privat=False), mac(name)
+            for kennung in profile.PROFILE:
+                for fsr4 in ('on', 'off'):
+                    wunsch = dict(profile.anwenden(kennung, o.STANDARD), fsr4=fsr4)
+                    z = fenster.aufbauen(allein, wunsch)
+                    wo, wahl, x = (name, kennung, fsr4), z['choice'], z['choice']['console'] == 'x'
+                    self.assertEqual((wahl['output'], wahl['inner'], wahl['fsr4'], z['wish']), ('1080p', '1280x720', 'off', wunsch), wo)
+                    self.assertEqual(z['size'], 'Rendered at 1280 × 720, shown at 1920 × 1080', wo)
+                    e, a = u.bauen(wahl, allein)
+                    self.assertEqual((a['innen'], e['WINMAC_FSR4']), ((1280, 720), '0'), wo)
+                    self.assertEqual({p['tested'] for p in z['profiles']}, {False}, wo)
+                    merk = next(q for q in z['options'] if q['id'] == 'fsr4')['remark']
+                    self.assertEqual('uses its own upscaler' in merk, x, wo)
+                    self.assertEqual(any(s.startswith('Output: 1080p. 1440p rendered at 1472 × 828 needs the title notes') for s in z['notes']), kennung == 'max' and x, wo)
+                    self.assertEqual(o.angepasst(wunsch, voll)[0]['output'], '1440p' if kennung == 'max' and x else '1080p', wo)
+            gesagt = [profile.empfehlung(geraet(name), False)[1]]+[profile.notiz(k, False) for k in profile.PROFILE]
+            for satz in gesagt:
+                self.assertNotRegex(satz, r'room for 1440p|More picture|our test drives\.|24 GB\.$')
+                self.assertTrue('MetalFX does' not in satz and ('1440p' not in satz or 'needs the title notes' in satz), satz)
+        z = fenster.aufbauen(mac('M5 Pro 24'), o.STANDARD)
+        self.assertEqual([p['label'] for p in z['profiles'] if p['id'] in ('standard', 'max')], ['Tested', 'Estimate, not tested yet'])
+
+    def test_1440p_selbst_gewaehlt(self):
+        """Ohne die Angaben zum Spiel geht 1440p in seiner eigenen Groesse, wenn jemand es anklickt. Das steht dann auch da."""
+        allein, voll = mac('M5 Max 64', privat=False), mac('M5 Max 64')
+        for vorher in ('max', 'standard'):
+            wunsch = profile.anwenden(vorher, o.STANDARD)
+            for lage, innen in ((allein, 'game'), (voll, '1472x828')):
+                klar = dict(output='1440p')
+                neu = o.mitziehen(o.fertig(klar, wunsch), klar, lage)
+                self.assertEqual((neu['output'], neu['inner'], o.angepasst(neu, lage)[0]['output']), ('1440p', innen, '1440p'))
+                zurueck = o.mitziehen(o.fertig(dict(output='1080p'), neu), dict(output='1080p'), lage)
+                self.assertEqual((zurueck['output'], zurueck['inner']), ('1080p', '1280x720'))
+        neu = o.angepasst(dict(o.STANDARD, output='1440p', inner='game'), allein)[0]
+        self.assertEqual(u.bauen(neu, allein)[1]['innen'], (1707, 960))
+        self.assertEqual(o.stand('output', '1440p', neu, allein), (o.UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'))
+        self.assertEqual(o.mitziehen(dict(neu, inner='1472x828'), dict(output='1440p', inner='1472x828'), allein)['inner'], '1472x828')      # ausdruecklich: Fehler, nicht still
+
+    def test_fruehere_namen(self):
+        """Zwei Profile hiessen bis zum ersten Update wie die Fassung "Classic". Wer sie noch so ruft, bekommt dasselbe Profil."""
+        self.assertEqual([p['name'] for p in profile.PROFILE.values()], ['Standard', 'Max', 'Compact', 'MetalFX Max', 'MetalFX', 'Basic'])
+        for alt, neu in profile.FRUEHER.items():
+            for worte in (['show', '--profile', alt], ['state', '--profile', alt]):
+                self.assertEqual(starter.parser().parse_args(worte).profile, neu)
 
     def test_nur_standard_ist_geprueft(self):
         self.assertEqual([k for k, p in profile.PROFILE.items() if p['tested']], ['standard'])
@@ -235,7 +293,7 @@ class Profile(unittest.TestCase):
             z = json.loads(r.stdout.strip().splitlines()[-1])
             self.assertEqual((z['geraet']['familie'], z['geraet']['klasse']), (familie, klasse), name)
             self.assertEqual(profile.empfehlung(z['geraet'])[0], erwartet, name)
-            lage = Lage(Orte({}, Path('/nirgends')), dict(geraet=z['geraet'], optionen={x['id']: x for x in z['optionen']}))
+            lage = Lage(Orte({}, Path(PRIVATES.name)), dict(geraet=z['geraet'], optionen={x['id']: x for x in z['optionen']}))
             self.assertEqual(o.fehler(profile.anwenden(erwartet, o.STANDARD), lage), [], name)
 
 
