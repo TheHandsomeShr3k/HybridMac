@@ -568,6 +568,30 @@ class Haken(unittest.TestCase):
         with mock.patch.object(e, 'REPO', self.heim):                                                      # kein Klon: nichts zu tun
             self.assertEqual(self.haken(), [])
 
+    def test_ein_fremder_git_ordner_bleibt_wie_er_ist(self):
+        """Eine Kopie ohne eigenes Git (ZIP) mitten in einem Git-Ordner des Menschen. Auch ein halb kopiertes .git macht daraus keinen Klon."""
+        fremd, kopie = self.t/'projekte', self.t/'projekte/WinMac-Hybrid-main'
+        self.git('init', '--quiet', str(fremd), ort=self.t)
+        (kopie/'.githooks').mkdir(parents=True)
+        einstellung = lambda: (fremd/'.git/config').read_bytes()
+        vorher = einstellung()
+        with mock.patch.object(e, 'REPO', kopie):
+            self.assertEqual((self.haken(), einstellung() == vorher), ([], True))
+            (kopie/'.git').mkdir()
+            self.assertEqual((self.haken(), einstellung() == vorher), ([], True))
+            (kopie/'.git').rmdir()
+            self.git('init', '--quiet', str(kopie), ort=self.t)                                            # ein echter Klon an derselben Stelle: nur er
+            self.assertEqual((len(self.haken()), self.git('config', '--local', '--get', 'core.hooksPath', ort=kopie), einstellung() == vorher), (1, '.githooks', True))
+
+    def test_auch_im_arbeitsbaum_eines_updates(self):
+        """Ein Update ruft Setup aus einem Arbeitsbaum neben dem Klon. Der gehoert dazu, die Einstellung gilt also fuer den Klon."""
+        self.git('init', '--quiet', str(self.klon), ort=self.t)
+        self.git('commit', '--quiet', '--allow-empty', '-m', 'x')
+        self.git('worktree', 'add', '--quiet', '--detach', str(self.t/'baum'))
+        with mock.patch.object(e, 'REPO', self.t/'baum'):
+            self.assertIn('checks every commit', self.haken()[0])
+        self.assertEqual(self.git('config', '--local', '--get', 'core.hooksPath'), '.githooks')
+
     def test_privates_bleibt_hier(self):
         self.git('clone', '--quiet', '--bare', '--no-local', REPO.as_uri(), str(self.fern), ort=self.t)
         self.git('clone', '--quiet', self.fern.as_uri(), str(self.klon), ort=self.t)

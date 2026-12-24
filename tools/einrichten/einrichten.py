@@ -641,10 +641,11 @@ class Setup:
 
     def haken(self):
         """In diesem Klon vor jedem Einchecken und Hochladen tools/sauber.py laufen lassen, damit nichts Privates hinausgeht. Nur hier, nie fuer
-        den ganzen Mac, und nur wo noch keine Haken eingestellt sind."""
+        den ganzen Mac, und nur wo noch keine Haken eingestellt sind. Eine Kopie ohne eigenes Git (ZIP) kann in einem anderen Git-Ordner des
+        Menschen liegen: Der bleibt, wie er ist."""
         hier = lambda *worte: lauf('/usr/bin/git', '-C', REPO, *worte, env=dict(SYSENV, HOME=str(Path.home())))      # mit HOME: sieht auch, was fuer alle Klone gilt
-        da, ort = hier('config', '--get', 'core.hooksPath'), hier('rev-parse', '--git-common-dir')
-        if ort.returncode or da.stdout.strip() == HAKEN:
+        da, ort, oben = hier('config', '--get', 'core.hooksPath'), hier('rev-parse', '--git-common-dir'), hier('rev-parse', '--show-toplevel').stdout.rstrip('\n')
+        if ort.returncode or da.stdout.strip() == HAKEN or not oben or not os.path.samefile(oben, REPO):
             return
         eigene = [p.name for p in (REPO/ort.stdout.strip()/'hooks').glob('*') if p.suffix != '.sample']
         if da.returncode == 1 and not eigene:
