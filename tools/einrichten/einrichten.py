@@ -64,7 +64,9 @@ GROESSE = {'crossover-sources-26.3.0.tar.gz': 149054023, 'gmp-6.3.0.tar.xz': 209
 # als Patch; Git uebersieht die Dateien im Baum. [{path, bytes, sha256, patch, sha256_danach}]
 ORIGINAL, URSPRUNG = HIER/'original.json', REPO/'tools/update/base.json'
 NAME = {'klassisch': 'Classic', 'hybrid': 'Hybrid'}
-GEBAUT = 'gebaut.json'                                                # liegt neben den Raytracing-Programmen, die wir selbst gebaut haben
+GEBAUT = 'gebaut.json'                                                # liegt neben den Raytracing-Programmen, die wir selbst gebaut haben, mit ihren Pruefsummen
+STRAHLEN = 64                                                        # so viele Programme braucht Raytracing, wie im Starter (kern/orte.py, ERSATZ_STRAHLEN)
+SATZ = ('.dxil', '.views', '.interface')                             # nur diese Dateien machen den Satz aus
 
 
 class Abbruch(Exception):
@@ -100,6 +102,20 @@ def lauf(*cmd, env=None, **mehr):
         return sp.run([str(c) for c in cmd], capture_output=True, text=True, env=env or SYSENV, errors='replace', **mehr)
     except (OSError, sp.SubprocessError) as e:
         return sp.CompletedProcess(cmd, 127, '', str(e))
+
+
+def beiseite(p):
+    """Im Ordner nur-lokal gehoert alles dem Menschen: Was im Weg liegt, wird umbenannt, nie geloescht und nie ueberschrieben. Rueckgabe: der neue
+    Ort, None = da lag nichts. Ein Verweis wird selbst umbenannt, sein Ziel bleibt, wie es ist."""
+    p, n = Path(p), 1
+    if not os.path.lexists(p):
+        return None
+    neu = erst = p.with_name('%s.before-%s' % (p.name, time.strftime('%Y%m%d-%H%M%S')))
+    while os.path.lexists(neu):
+        n += 1
+        neu = erst.with_name('%s-%d' % (erst.name, n))
+    os.rename(p, neu)
+    return neu
 
 
 def groesse(n):
@@ -231,6 +247,26 @@ def nur_lokal(p):
                                             ('fsr4', p/'fsr4', (p/'fsr4/src').is_dir() and (p/'fsr4/build').is_dir())) if da}
 
 
+def satz(o):
+    """{Name: Pruefsumme} der Raytracing-Programme in diesem Ordner"""
+    return {p.name: summe(p) for p in sorted(o.glob('*')) if p.suffix in SATZ and p.is_file()}
+
+
+def brauchbar(o):
+    """Wie viele Programme fuer Strahlen ganz da sind. Unter STRAHLEN schaltet der Starter Raytracing nicht ein."""
+    return sum((o/(p.name[:-len('.views')]+'.dxil')).is_file() for p in o.glob('*.compute.views'))
+
+
+def fremdes(o, gebaut):
+    """Liegt neben unserer Marke etwas, das wir nicht gebaut haben? Zum Beispiel weil jemand seinen Ordner darueber kopiert und im Finder
+    "Zusammenfuehren" gewaehlt hat. Die Marken der ersten Fassung (v 1) nennen keine Pruefsummen. Sie wurden aber als Letztes geschrieben:
+    Was danach in den Ordner kam, ist nicht von uns."""
+    if isinstance(gebaut.get('dateien'), dict):
+        return any(gebaut['dateien'].get(n) != s for n, s in satz(o).items())
+    zuletzt = (o/GEBAUT).stat().st_ctime_ns
+    return any(p.stat().st_ctime_ns > zuletzt for p in o.glob('*') if p.suffix in SATZ)
+
+
 class Mac:
     """Alles, was ein Blick auf diesen Mac verraet. Startet, laedt und aendert nichts."""
 
@@ -328,14 +364,25 @@ class Mac:
         return pruefsumme(ersatz.BAUM, self.toolkit()[1], HIER/'ersatz.py', REPO/'tools/macos/dxc-d3dmetal.sh')
 
     def strahlen(self):
-        """Die Programme fuer Raytracing: 'eigene' (hat der Mensch hingelegt), 'gebaut' (von uns, aktuell), 'alt' oder 'fehlt'"""
+        """Die Programme fuer Raytracing: 'eigene' (hat der Mensch hingelegt, auch ueber unsere darueber), 'halb' (nur eigene, aber zu wenige),
+        'gebaut' (von uns, aktuell), 'alt' (unsere, fuer eine andere Fassung oder nicht mehr ganz) oder 'fehlt'. Ein brauchbarer eigener Satz
+        gewinnt immer, und ein Ordner ohne unsere Marke bleibt liegen, wie er ist."""
         if self.wahl.get('replacements') or self.pfade.get('ersatz'):
             return 'eigene'
         o = self.heim/'nur-lokal/ersatz'
         if not any(o.glob('*.dxil')):
             return 'fehlt'
-        gebaut = lies_json(o/GEBAUT)
-        return 'eigene' if gebaut is None else 'gebaut' if gebaut.get('stand') == self.strahlen_stand() else 'alt'
+        gebaut, reicht = lies_json(o/GEBAUT), brauchbar(o) >= STRAHLEN
+        if not isinstance(gebaut, dict):
+            return 'eigene' if reicht else 'halb'
+        if fremdes(o, gebaut):
+            return 'eigene' if reicht else 'alt'
+        return 'gebaut' if gebaut.get('stand') == self.strahlen_stand() and all((o/n).is_file() for n in gebaut.get('dateien') or ()) else 'alt'
+
+    def halber_satz(self):
+        o = self.heim/'nur-lokal/ersatz'
+        return ('Your own set in %s is not complete: %d of %d. Ray tracing stays off. Copy the folder again, or move it away and run Setup again: then Setup builds a set here.' % (
+            kurz(o), brauchbar(o), STRAHLEN))
 
     def fsr4_ok(self, p):
         return bool(p) and (Path(p)/'src').is_dir() and any((Path(p)/'build').glob('*/bindings.json'))
@@ -382,8 +429,9 @@ class Mac:
         dazu('raytracing', 'Ray tracing programs', 'blocked' if not self.strahlen_geht else 'ok' if strahlen in ('eigene', 'gebaut') else 'optional',
              o['hw_raytracing']['grund'] if not self.strahlen_geht else {
                  'eigene': 'Your own are used.', 'gebaut': 'Built on this Mac.', 'alt': 'Setup builds them again for this version.',
+                 'halb': self.halber_satz(),
                  'fehlt': 'Setup can build them here from the source the author of the original publishes. It asks first.'}[strahlen])
-        da = [name for feld, (_, name) in PRIVAT.items() if feld in self.privat and (feld != 'ersatz' or strahlen == 'eigene')]
+        da = [name for feld, (_, name) in PRIVAT.items() if feld in self.privat and (feld != 'ersatz' or strahlen in ('eigene', 'halb'))]
         da += ['hand-written shaders']*bool(self.eigene_shader)+['files of the original']*(self.heim/'nur-lokal/original').is_dir()
         dazu('private', 'Private folder (optional)', 'ok' if da else 'optional', 'Private folder found: %s.' % ', '.join(da) if da else
              'None. FSR 4 and a few finer points need parts of your own in %s, see tools/einrichten/README.md.' % kurz(self.heim/'nur-lokal'))
@@ -595,6 +643,7 @@ class Setup:
                     if summe(neu) != x['sha256']:
                         neu.unlink(missing_ok=True)
                         raise Abbruch('The loaded %s is not the expected file (wrong checksum). It is not used.' % da.name)
+                    self.weglegen(da)                                # eine andere Fassung dieser Datei, sonst haetten wir sie genommen
                     os.replace(neu, da)
                 self.original_einsetzen(x, da)
         if offen:
@@ -615,6 +664,12 @@ class Setup:
             (REPO/x['path']).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(neu, REPO/x['path'])
 
+    def weglegen(self, p):
+        """Macht den Platz im privaten Ordner frei, ohne etwas zu loeschen, und sagt, wo das Alte jetzt liegt"""
+        neu = beiseite(p)
+        if neu:
+            self.r.sag('note', 'nothing was deleted: the old %s is now %s' % (kurz(p), neu.name))
+
     # -- Raytracing: die Ersatzprogramme des Originals. Ihr Quelltext steht nicht in diesem Repo, sein Autor veroeffentlicht ihn --
     def strahlen_quelle(self):
         """Der Ordner mit dem Quelltext, wenn er schon auf diesem Mac liegt und unveraendert ist"""
@@ -623,7 +678,10 @@ class Setup:
 
     def strahlen_fragen(self, nochmal):
         """Was zu tun ist: None (nichts), ein Ordner (daraus bauen) oder 'laden' (erlaubt). Ein Nein haelt sonst nichts auf."""
-        if not self.m.strahlen_geht or self.m.strahlen() in ('eigene', 'gebaut'):
+        lage = self.m.strahlen()
+        if not self.m.strahlen_geht or lage in ('eigene', 'gebaut', 'halb'):
+            if self.m.strahlen_geht and lage == 'halb':
+                self.r.sag('note', self.m.halber_satz())
             return None
         q = self.strahlen_quelle()
         if q:
@@ -654,7 +712,10 @@ class Setup:
             if q == 'laden':
                 b, q = lies_json(URSPRUNG), self.heim/'nur-lokal/original'/ersatz.PFAD      # hier findet sie auch das naechste Update
                 self.r.sag('note', 'loading their source')
-                ersatz.holen(git_hier, b['upstream'], b['tag'], q)
+                neu = q.with_name(q.name+'.wird')
+                ersatz.holen(git_hier, b['upstream'], b['tag'], neu)
+                self.weglegen(q)
+                os.replace(neu, q)
             self.ziel.mkdir(parents=True, exist_ok=True)
             self.rufe(['/bin/sh', REPO/'tools/macos/dxc-d3dmetal.sh', helfer], self.umgebung(), 'dxc')
             wird = ziel.with_name('ersatz.wird')
@@ -663,8 +724,8 @@ class Setup:
             n = ersatz.bauen(q, wird, helfer, dict(SYSENV, DXC_LIB=str(lib)), sag=lambda fertig, gesamt: fertig % 24 == 0 and self.r.sag('note', '%d of %d built' % (fertig, gesamt)))
             if n != ersatz.PROGRAMME:
                 raise Abbruch('Only %d of %d ray tracing programs were built.' % (n, ersatz.PROGRAMME))
-            schreib_json(wird/GEBAUT, dict(v=1, stand=self.m.strahlen_stand()))
-            shutil.rmtree(ziel, ignore_errors=True)
+            schreib_json(wird/GEBAUT, dict(v=2, stand=self.m.strahlen_stand(), dateien=satz(wird)))
+            self.weglegen(ziel)
             os.replace(wird, ziel)
         try:
             self.schritt('raytracing', 'Building the ray tracing programs for this Mac', tun)

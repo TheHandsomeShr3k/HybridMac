@@ -375,6 +375,10 @@ class Fehlendes(Ausgedacht):
                 for self.netz, soll in (dict(dinge, **{'y/b.bin': b'fremd'}), 1), (dinge, 0):
                     code, z, gebaut = self.setup(antwort='yes\n')
                     self.assertEqual((code, fertig()), (soll, not soll), z)
+                for n in dinge:
+                    (baum/n).unlink()
+                leg(zustand/'nur-lokal/original', **{'y/b.bin': b'fremd'})                                  # eine andere Fassung im privaten Ordner wird umbenannt, nicht ueberschrieben
+                self.assertEqual((self.setup(antwort='yes\n')[0], fertig(), [p.read_bytes() for p in (zustand/'nur-lokal/original/y').glob('b.bin.before-*')]), (0, True, [b'fremd']))
                 (baum/'x/a.rs').write_bytes(b'von Hand')
                 code, z, gebaut = self.setup()
                 self.assertEqual((code, (baum/'x/a.rs').read_bytes()), (1, b'von Hand'))
@@ -564,6 +568,99 @@ class Strahlen(Ausgedacht):
                 p.write_text('eigene')
             self.setup()
             self.assertEqual({p.read_text() for p in ziel.iterdir()}, {'eigene'})
+
+    def bauen_lassen(self):
+        """Der Quelltext liegt da, Setup kann also ohne Frage bauen"""
+        def rufe(s, cmd, env, was):
+            cmd[-1].parent.mkdir(parents=True, exist_ok=True)
+            e.shutil.copy(self.uebersetzer(), cmd[-1])
+        for m in (mock.patch.dict(os.environ, CARGO_TARGET_DIR=str(self.heim/'ziel')), mock.patch.object(Strahlen, 'rufe', rufe, create=True)):
+            m.start()
+            self.addCleanup(m.stop)
+        if not (self.heim/'nur-lokal/original').exists():
+            e.shutil.copytree(self.q, self.heim/'nur-lokal/original'/ersatz.PFAD)
+        return self.heim/'nur-lokal/ersatz'
+
+    def lege(self, ziel, n, text='eigene'):
+        """n ganze Programme, wie ein Mensch sie hineinkopiert"""
+        ziel.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            for art in ('dxil', 'views'):
+                (ziel/('%016x.compute.%s' % (i, art))).write_text(text)
+
+    def test_nichts_wird_geloescht(self):
+        """Was im Weg liegt, bekommt einen anderen Namen: eigene Dateien ohne Programme, Programme im Unterordner, unsere Marke neben zu wenigen eigenen, ein Verweis"""
+        ziel = self.bauen_lassen()
+
+        def marke():
+            e.schreib_json(ziel/e.GEBAUT, dict(v=1, stand='alt'))
+            (ziel/(self.A+'.dxil')).write_text('mein')
+
+        def verweis():
+            (self.heim/'anderswo').mkdir()
+            (self.heim/'anderswo/x.txt').write_text('mein')
+            ziel.rmdir()
+            ziel.symlink_to(self.heim/'anderswo')
+        for name, lege in (('mein.hlsl', lambda: (ziel/'mein.hlsl').write_text('mein')), ('rt/a.compute.dxil', lambda: ((ziel/'rt').mkdir(), (ziel/'rt/a.compute.dxil').write_text('mein'))),
+                           (self.A+'.dxil', marke), ('x.txt', verweis)):
+            e.shutil.rmtree(ziel, ignore_errors=True)
+            ziel.mkdir(parents=True)
+            lege()
+            code, z, _ = self.setup()
+            alt = list(ziel.parent.glob('ersatz.before-*'))
+            self.assertEqual((code, len(alt), (alt[0]/name).read_text(), len(list(ziel.glob('*.dxil')))), (0, 1, 'mein', 4), (name, z))
+            self.assertTrue(any('nothing was deleted' in x['text'] and x['text'].endswith(alt[0].name) for x in z), z)
+            self.assertRegex(alt[0].name, r'^ersatz\.before-\d{8}-\d{6}$')
+            alt[0].unlink() if alt[0].is_symlink() else e.shutil.rmtree(alt[0])
+        self.assertEqual((self.heim/'anderswo/x.txt').read_text(), 'mein')
+        for i in range(3):                                                                                 # auch dreimal in derselben Sekunde geht nichts verloren
+            (self.heim/'p').write_text(str(i))
+            with mock.patch.object(e.time, 'strftime', lambda *a: '20270101-000000'):
+                e.beiseite(self.heim/'p')
+        self.assertEqual({p.name: p.read_text() for p in self.heim.glob('p.*')}, {'p.before-20270101-000000': '0', 'p.before-20270101-000000-2': '1', 'p.before-20270101-000000-3': '2'})
+        self.assertIsNone(e.beiseite(self.heim/'gibt es nicht'))
+
+    def test_zusammenfuehren(self):
+        """Erst eingerichtet, dann den eigenen Ordner darueber kopiert ("Zusammenfuehren"): der eigene Satz gewinnt, auch bei jedem spaeteren Update"""
+        ziel, inhalt = self.bauen_lassen(), lambda: {p.name: p.read_bytes() for p in ziel.iterdir()}
+        gebaut = lambda z: any(x.get('schritt') == 'raytracing' for x in z)
+        for v in (1, 2):                                                                                   # 1: so schrieb die erste Fassung die Marke, ohne Pruefsummen
+            e.shutil.rmtree(ziel, ignore_errors=True)
+            self.assertTrue(gebaut(self.setup()[1]))
+            d = e.lies_json(ziel/e.GEBAUT)
+            self.assertEqual((d['v'], sorted(d['dateien'])), (2, sorted(p.name for p in ziel.iterdir() if p.name != e.GEBAUT)))
+            if v == 1:
+                e.schreib_json(ziel/e.GEBAUT, dict(v=1, stand=d['stand']))
+            for stand in (d['stand'], 'neu'):
+                with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: stand):
+                    self.assertEqual(e.Mac({}).strahlen(), 'gebaut' if stand == d['stand'] else 'alt')     # noch hat niemand etwas hingelegt
+            e.time.sleep(0.02)
+            self.lege(ziel, 64)
+            vorher = inhalt()
+            for stand in (d['stand'], 'neu'):
+                with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: stand):
+                    code, z, _ = self.setup()
+                    self.assertEqual((code, gebaut(z), inhalt() == vorher, e.Mac({}).strahlen()), (0, False, True, 'eigene'), z)
+            self.assertEqual(list(ziel.parent.glob('ersatz.before-*')), [])
+
+    def test_halber_eigener_satz(self):
+        """Ein eigener Ordner ohne unsere Marke bleibt liegen, wie er ist. Fehlt darin etwas, sagt Setup es, statt etwas zu versprechen."""
+        ziel = self.bauen_lassen()
+        zeile = lambda: next(x for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
+        for n, soll in ((63, 'optional'), (64, 'ok')):
+            self.lege(ziel, n)
+            code, z, _ = self.setup()
+            self.assertEqual((code, len(list(ziel.iterdir())), zeile()['stand']), (0, 2*n, soll), z)
+            self.assertEqual(any('not complete: 63 of 64' in x['text'] for x in z), n == 63, z)
+            self.assertEqual('63 of 64' in zeile()['text'], n == 63)
+
+    def test_eigener_quelltext(self):
+        """Ein veraenderter Quelltext wird fuer den geladenen beiseite gelegt"""
+        ziel, q = self.bauen_lassen(), self.heim/'nur-lokal/original'/ersatz.PFAD
+        (q/'README.md').write_text('mein')
+        with mock.patch.object(ersatz, 'holen', lambda git, adresse, marke, wohin: e.shutil.copytree(self.q, wohin)):
+            code, z, _ = self.setup(antwort='yes\n')
+        self.assertEqual((code, len(list(ziel.glob('*.dxil'))), ersatz.echt(q), [(p/'README.md').read_text() for p in q.parent.glob('replace.before-*')]), (0, 4, True, ['mein']), z)
 
 
 if __name__ == '__main__':

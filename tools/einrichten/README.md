@@ -85,7 +85,7 @@ the shader workshop and the starter find them there, and `check` names what it f
 ```
 ~/Library/Application Support/WinMac-Hybrid/nur-lokal/
     titel.toml, schattenliste.txt   your own notes about one game
-    ersatz/                         your own replacement programs (*.dxil with .views and .interface); Setup never overwrites them
+    ersatz/                         your own replacement programs (*.dxil with .views and .interface); a complete set is used as it is
     nativ/bridge.patch.gz           single programs you wrote by hand in Metal, as a patch for tools/macos/metal-bridge.sh
     fsr4/                           an FSR 4 runtime you prepared yourself (src and build), see tools/macos/fsr4/README.md
     original/                       files of the original WinMac you already have; Setup then does not ask to download them
@@ -98,7 +98,11 @@ the shader workshop and the starter find them there, and `check` names what it f
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | FSR 4 runtime (M5 or newer) | MetalFX is used |
 
-For a second Mac, copy this folder there yourself, by AirDrop or on a disk. **Never upload it.**
+Setup never deletes anything in this folder. If something is in the way, it gets a new name with the date, such as
+`ersatz.before-20270101-120000`, and Setup says so.
+
+For a second Mac, copy this folder there yourself, by AirDrop or on a disk, before or after the first Setup. If the Finder asks, both
+"Replace" and "Merge" are fine: your own set goes before the one Setup built. Then run Setup again. **Never upload it.**
 `--title PATH`, `--replacements PATH` and `--fsr4 PATH` use folders in other places and go before this one.
 
 ## What works on which Mac
