@@ -276,6 +276,63 @@ class Einrichten(unittest.TestCase):
             self.assertTrue(eins.startswith(sauber+'-'))
 
 
+    def test_kennung_ohne_git(self):
+        """Als ZIP von GitHub steht der Commit im Ordner, in einem kopierten Ordner nicht. Beides laesst sich bauen, und eine Aenderung faellt auf."""
+        r, k = self.o/'repo', 'a'*39+'b'
+        (r/'tools/update').mkdir(parents=True)
+        (r/'crates').mkdir()
+        (r/'crates/a.rs').write_text('1')
+        aussen = lambda *w: sp.run(['/usr/bin/git', '-C', str(self.o), '-c', 'user.name=t', '-c', 'user.email=t', *w], check=True, capture_output=True)
+        aussen('init', '-q')                                                     # ein fremdes Git in einem Ordner darueber
+        (self.o/'x').write_text('')
+        aussen('add', 'x')
+        aussen('commit', '-qm', 'x')
+        with mock.patch.object(e, 'REPO', r):
+            for zeile, muster in (('$Format:%H %cs$\n', '[0-9a-f]{12}'), (k+' 2026-12-24\n', k[:12])):
+                (r/'tools/update/archiv.txt').write_text(zeile)
+                eins = e.baum_kennung()
+                self.assertRegex(eins, '^%s$' % muster)
+                (r/'README.md').write_text('nur Text')
+                (r/'aus').mkdir(exist_ok=True)
+                (r/'aus/gebaut').write_text(zeile)
+                self.assertEqual(e.baum_kennung(), eins)
+                (r/'crates/a.rs').write_text('2')
+                zwei = e.baum_kennung()
+                self.assertNotEqual(zwei, eins)
+                self.assertEqual(zwei.startswith(eins+'-'), zeile.startswith(k))
+                (r/'crates/a.rs').write_text('1')
+                self.assertEqual(e.baum_kennung(), eins)
+            e.Setup(e.Reden(True)).haken()                                       # und in das fremde Git schreibt Setup nichts
+        self.assertEqual(sp.run(['/usr/bin/git', '-C', str(self.o), 'config', '--get', 'core.hooksPath'], capture_output=True, text=True).stdout, '')
+        zeilen = (REPO/'.gitattributes').read_text(encoding='utf-8').splitlines()
+        self.assertIn(e.ARCHIV+' export-subst', zeilen)
+        self.assertEqual((REPO/e.ARCHIV).read_text(encoding='utf-8'), '$Format:%H %cs$\n')
+
+    def test_ein_enter_zu_viel_beantwortet_nichts(self):
+        """In einem echten Terminal: Was vor der Frage getippt wurde, zaehlt nicht als Antwort"""
+        import pty
+        import time
+        pid, fd = pty.fork()
+        if not pid:
+            text = 'import sys,time;sys.path.insert(0,%r);import einrichten as e;print("los",flush=True);time.sleep(.5);print("<%%s>"%%e.Reden().gefragt("x","Download?"),flush=True)' % str(HIER.parent)
+            os.execv(sys.executable, [sys.executable, '-I', '-B', '-c', text])
+        bild, ende, vorher, antwort = '', time.monotonic()+20, False, False
+        while time.monotonic() < ende and '>' not in bild:
+            try:
+                bild += os.read(fd, 1000).decode()
+            except OSError:
+                break
+            if 'los' in bild and not vorher:
+                vorher = os.write(fd, b'\n')
+            if '[y/N]' in bild and not antwort:
+                time.sleep(.3)
+                self.assertNotIn('<', bild)
+                antwort = os.write(fd, b'y\n')
+        os.close(fd)
+        os.waitpid(pid, 0)
+        self.assertIn('<True>', bild)
+
+
 class Ausgedacht(unittest.TestCase):
     """Setup auf einem ausgedachten Mac"""
     original_da = strahlen_da = True

@@ -19,6 +19,7 @@
   "tools/shader-werkstatt/README.md": "what the shader workshop does and how to use it",
   "tools/shader-werkstatt/beweis/soll.json": "which differences the arithmetic tests of the workshop may show; no program is named",
   "tools/shader-werkstatt/rezepte.json": "which steps the shader workshop runs for which kind of program; no program is named",
+  "tools/update/archiv.txt": "one line that Git replaces with the commit and its date when it packs a ZIP",
   "tools/update/base.json": "which published WinMac this fork is based on"
  },
  "big": {

@@ -144,6 +144,21 @@ class Install(unittest.TestCase):
             _, bild, log = self.lauf(text=TEXT[:ende], frist=5)
             self.assertEqual((log, '[y/N]' in bild), ([], False), ende)
 
+    def test_start_command_nimmt_eine_ganze_zeile(self):
+        """Das echte Start.command mit ausgedachtem Starter und Setup: y und Enter beantwortet genau eine Frage, nicht gleich noch die naechste mit Nein"""
+        o = self.d/'repo'
+        for name, tun in (('tools/starter/starter.py', 'import sys; sys.exit(1)'), ('tools/starter/app/build.sh', '#!/bin/sh\nexit 1'),
+                          ('tools/einrichten/einrichten.py', 'import time; time.sleep(.4); print("antwort: <%s>" % input("Download it? [y/N] "))')):
+            (o/name).parent.mkdir(parents=True, exist_ok=True)
+            (o/name).write_text(tun+'\n', encoding='utf-8')
+            (o/name).chmod(0o755)
+        shutil.copy(REPO/'Start.command', o/'Start.command')
+        self.fertig('tools')
+        for antworten, soll in ((['y', 'yes'], 'antwort: <yes>'), (['n'], ''), ([''], '')):
+            _, bild, _ = self.lauf(*antworten, text='exec "$D/repo/Start.command"')
+            self.assertEqual(('antwort' in bild, soll in bild), (bool(soll), True), bild)
+            self.assertIn('press Enter', bild)
+
     def test_readme_nennt_dieselbe_zeile(self):
         zeile = re.search(r'^#   (/bin/zsh -c .*)$', TEXT, re.M)[1]
         self.assertTrue(zeile.endswith('/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"'))

@@ -40,6 +40,7 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import termios
 import time
 from pathlib import Path
 
@@ -67,6 +68,7 @@ GROESSE = {'crossover-sources-26.3.0.tar.gz': 149054023, 'gmp-6.3.0.tar.xz': 209
 # Dateien des Originals, die der Bau braucht, die dieses Repo aber nicht enthaelt (NOTICE). Liste mit Pruefsummen und unseren Aenderungen
 # als Patch; Git uebersieht die Dateien im Baum. [{path, bytes, sha256, patch, sha256_danach}]
 ORIGINAL, URSPRUNG = HIER/'original.json', REPO/'tools/update/base.json'
+ARCHIV = 'tools/update/archiv.txt'                                   # beim Verpacken traegt Git hier den Commit ein (.gitattributes)
 NAME = {'klassisch': 'Classic', 'hybrid': 'Hybrid'}
 HYBRID_DAZU = 'This Mac can also run the faster Hybrid version now: Setup builds everything it needs. Choose "Add the Hybrid" in the starter, or run ./Start.command setup.'
 WINE_AUS = {'own': 'Wine built here from its source code', 'crossover': 'Wine from your CrossOver Preview'}      # woher die Hybrid-Fassung ihr Wine hat
@@ -166,7 +168,14 @@ class Reden:
         if self.json:
             self.sag('question', text, id=kennung, **mehr)
             return sys.stdin.readline().strip().lower() in ('yes', 'y')
-        return sys.stdin.isatty() and input('    %s [y/N] ' % text).strip().lower() in ('y', 'yes')
+        return sys.stdin.isatty() and self.zeile('    %s [y/N] ' % text).strip().lower() in ('y', 'yes')
+
+    @staticmethod
+    def zeile(text):
+        """Eine Antwort im Terminal. Was vorher getippt wurde (ein Enter zu viel), gehoert nicht zu dieser Frage."""
+        with contextlib.suppress(termios.error):
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        return input(text)
 
     def erlaubt(self, kennung, text, **mehr):
         """Fragt vor jedem Herunterladen, das der Bau braucht. Ohne ein Ja geht es nicht weiter."""
@@ -178,7 +187,7 @@ class Reden:
         if self.json or not sys.stdin.isatty():
             return None
         try:
-            t = shlex.split(input('    %s ' % text))
+            t = shlex.split(self.zeile('    %s ' % text))
         except ValueError:
             return None
         return Path(t[0]).expanduser() if t else None
@@ -223,17 +232,41 @@ def git(*worte):
     return lauf('/usr/bin/git', '-C', REPO, *worte)
 
 
+def mit_git():
+    """Ein ZIP von GitHub und ein kopierter Ordner haben keine Git-Daten. Ein fremdes Git in einem Ordner darueber zaehlt nicht."""
+    return (REPO/'.git').exists()
+
+
 def baum_kennung():
-    """Der Stand des Quelltexts: Commit, 12 Zeichen. Mit eigenen Aenderungen haengt eine Pruefsumme davon an."""
-    r = git('rev-parse', '--short=12', 'HEAD')
-    if r.returncode:
-        raise Abbruch('This folder is not a Git checkout, so the version cannot be named.')
+    """Der Stand des Quelltexts: Commit, 12 Zeichen. Mit eigenen Aenderungen haengt eine Pruefsumme davon an. Ohne Git-Daten steht der Commit
+    in ARCHIV, wenn der Ordner als ZIP kam; sonst zaehlt allein die Pruefsumme. Daran scheitert das Bauen nie."""
+    r = git('rev-parse', '--short=12', 'HEAD') if mit_git() else None
+    if r is None or r.returncode:
+        s, m = baum_summe(), re.match('[0-9a-f]{40}', (REPO/ARCHIV).read_text(encoding='utf-8') if (REPO/ARCHIV).is_file() else '')
+        if not m:
+            return s[:12]
+        d = lies_json(heim()/'einrichten.json', {}) or {}
+        if m[0] not in d.setdefault('archiv', {}):                   # so sah das ZIP beim ersten Mal aus
+            d['archiv'][m[0]] = s
+            schreib_json(heim()/'einrichten.json', d)
+        return m[0][:12]+('' if d['archiv'][m[0]] == s else '-'+s[:6])
     h, geaendert = hashlib.sha256(), False
     for n in sorted(set((git('diff', '--name-only', 'HEAD').stdout+git('ls-files', '--others', '--exclude-standard').stdout).split('\n'))):
         if n and not n.endswith('.md'):
             geaendert = True
             h.update(n.encode()+b'\0'+((REPO/n).read_bytes() if (REPO/n).is_file() else b'weg'))
     return '%s-%s' % (r.stdout.strip(), h.hexdigest()[:6]) if geaendert else r.stdout.strip()
+
+
+def baum_summe():
+    """Pruefsumme des Quelltexts, aus dem gebaut wird, ohne reinen Text und ohne die Dateien des Originals, die Setup selbst dazulegt"""
+    weg, h = {x['path'] for x in lies_json(ORIGINAL, [])}, hashlib.sha256()
+    for teil in ('.cargo', 'apps', 'crates', 'tools', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml'):
+        for p in sorted([REPO/teil] if (REPO/teil).is_file() else (REPO/teil).rglob('*')):
+            n = p.relative_to(REPO).as_posix()
+            if p.is_file() and p.suffix != '.md' and p.name != '.DS_Store' and n not in weg:
+                h.update(n.encode()+b'\0'+hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
 
 
 def pruefsumme(*teile):
@@ -744,6 +777,8 @@ class Setup:
         """In diesem Klon vor jedem Einchecken und Hochladen tools/sauber.py laufen lassen, damit nichts Privates hinausgeht. Nur hier, nie fuer
         den ganzen Mac, und nur wo noch keine Haken eingestellt sind. Eine Kopie ohne eigenes Git (ZIP) kann in einem anderen Git-Ordner des
         Menschen liegen: Der bleibt, wie er ist."""
+        if not mit_git():
+            return
         hier = lambda *worte: lauf('/usr/bin/git', '-C', REPO, *worte, env=dict(SYSENV, HOME=str(Path.home())))      # mit HOME: sieht auch, was fuer alle Klone gilt
         da, ort, oben = hier('config', '--get', 'core.hooksPath'), hier('rev-parse', '--git-common-dir'), hier('rev-parse', '--show-toplevel').stdout.rstrip('\n')
         if ort.returncode or da.stdout.strip() == HAKEN or not oben or not os.path.samefile(oben, REPO):

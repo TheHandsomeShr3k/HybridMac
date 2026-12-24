@@ -115,6 +115,59 @@ class Eigenes(Basis):
         self.assertEqual((self.repo/'baustoff').read_text(), 'von Hand')
         self.assertFalse((self.w/'heim/fassungen').exists())
 
+    def ohne_git(self, name, zip=True):
+        """Der heutige Stand als Ordner ohne Git-Daten: so, wie GitHub ihn als ZIP verpackt, oder einfach kopiert"""
+        o = self.w/name
+        o.mkdir()
+        if zip:
+            tar = sp.run(['/usr/bin/git', '-C', str(self.w/'fern'), 'archive', 'HEAD'], check=True, capture_output=True).stdout
+            sp.run(['/usr/bin/tar', '-x', '-C', str(o)], input=tar, check=True)
+        else:
+            sp.run(['/bin/cp', '-R', str(self.w/'fern')+'/', str(o)], check=True)
+            sp.run(['/bin/rm', '-rf', str(o/'.git')], check=True)
+        return o
+
+    def test_ordner_ohne_git(self):
+        """Als ZIP geladen oder kopiert: Update holt die Git-Daten nach einer Frage. Eigene Dateien bleiben, geaenderte auch."""
+        self.schreiben(self.w/'fern', {'.gitattributes': update.ARCHIV+' export-subst\n', '.gitignore': 'aus/\n', update.ARCHIV: '$Format:%H %cs$\n',
+                                       'install.sh': 'source=${WINMAC_HYBRID_SOURCE:-%s}\n' % (self.w/'fern'), 'a': '1'}, 'Verpackt')
+        stand = git(self.w/'fern', 'rev-parse', 'HEAD')
+        alles = lambda o: {p.relative_to(o).as_posix(): p.read_bytes() for p in o.rglob('*') if p.is_file() and '.git' not in p.relative_to(o).parts}
+        for name, zip in (('als-zip', True), ('kopiert', False)):
+            o = self.ohne_git(name, zip)
+            self.assertEqual(update.archiv_stand(o)[0], stand if zip else '')
+            self.assertEqual(update.stand(self.orte, o)['commit'], stand[:7] if zip else '')
+            (o/'aus').mkdir()
+            (o/'aus/gebaut').write_text('x')
+            vorher, z = alles(o), update.nachsehen(o)
+            self.assertEqual((z['state'], 'asks first' in z['text'], (o/'.git').exists()), ('new', True, False))
+            with mock.patch.object(update, 'fragen', lambda k, t: False), self.assertRaisesRegex(update.Kein, 'Nothing was downloaded'):
+                update.einbauen(self.orte, repo=o)
+            self.assertEqual((alles(o), sorted(p.name for p in o.iterdir() if p.name.startswith('.git-'))), (vorher, []))
+            gefragt = []
+            with mock.patch.object(update, 'fragen', lambda k, t: gefragt.append((k, t)) or True):
+                self.assertEqual(update.einbauen(self.orte, repo=o), 0, self.sagt)
+            self.assertEqual((len(gefragt), gefragt[0][0], 'MB' in gefragt[0][1], self.sagt[-1]['state']), (1, 'git-data', True, 'current'))
+            self.assertEqual((git(o, 'rev-parse', 'HEAD'), git(o, 'status', '--porcelain'), git(o, 'symbolic-ref', '--short', 'HEAD')), (stand, '', 'main'))
+            self.assertEqual({k: v for k, v in alles(o).items() if k != update.ARCHIV}, {k: v for k, v in vorher.items() if k != update.ARCHIV})
+            self.assertEqual(update.nachsehen(o)['state'], 'current')
+        geaendert, fremd = self.ohne_git('zip-geaendert'), self.ohne_git('kopie-geaendert', False)
+        for o in (geaendert, fremd):
+            (o/'a').write_text('von Hand')
+            (o/'mein.txt').write_text('meins')
+        with mock.patch.object(update, 'fragen', lambda k, t: True):
+            update.anschliessen(geaendert)                                       # der Commit steht im ZIP, also bleibt die Aenderung als Aenderung stehen
+            with self.assertRaisesRegex(update.Kein, 'differ from every published version'):
+                update.anschliessen(fremd)
+        self.assertEqual((git(geaendert, 'rev-parse', 'HEAD'), git(geaendert, 'status', '--porcelain').splitlines()), (stand, ['M a', '?? mein.txt']))
+        for o in (geaendert, fremd):
+            self.assertEqual(((o/'a').read_text(), (o/'mein.txt').read_text(), [p.name for p in o.iterdir() if p.name.startswith('.git-')]), ('von Hand', 'meins', []))
+        self.assertFalse((fremd/'.git').exists())
+        self.schreiben(self.w/'fern', {'a': '2'}, 'Neu')                         # und danach kommt das naechste Update wie ueberall
+        self.assertEqual(update.einbauen(self.orte, repo=self.w/'als-zip'), 0, self.sagt)
+        self.assertEqual((self.w/'als-zip/a').read_text(), '2')
+        self.assertEqual(update.nachsehen(geaendert)['state'], 'local')
+
     def neu_geschrieben(self, dateien):
         """Der Zweig auf GitHub hat eine neue Geschichte, die mit der alten nicht mehr zusammenhaengt."""
         git(self.w/'fern', 'checkout', '-q', '--orphan', 'neu')

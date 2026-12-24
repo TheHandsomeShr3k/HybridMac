@@ -26,8 +26,8 @@ fi
 
 if ! $starter ready; then
   print "This Mac is not set up yet. Setup builds WinMac from this folder and asks before it downloads anything."
-  if read -q "?Start setup now? [y/N] "; then
-    print
+  read -r "answer?Start setup now? Type y and press Enter [y/N] "
+  if [[ $answer == [yY]* ]]; then
     $setup
   fi
   print

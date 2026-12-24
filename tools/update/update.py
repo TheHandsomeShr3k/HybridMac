@@ -43,6 +43,7 @@ KENNUNG = re.compile(r'[0-9a-f]{7,40}(?:-[0-9a-f]{6})?')      # mit Anhang: aus 
 # Daraus rechnet der Uebersetzer den Schluessel des Shader-Speichers (crates/winmac-shader/build.rs, shader_cache.rs)
 SCHLUESSEL = re.compile(r'crates/winmac-shader/(?:src/.*|Cargo\.toml|build\.rs)|Cargo\.lock|rust-toolchain\.toml|crates/winmac-gpu/src/shader_cache\.rs')
 NIE_HINEIN = ('shaders/replace', 'shader-replace')      # Shader kommen nie in dieses Repo, auch nicht aus dem Original
+ARCHIV, GIT_MB = 'tools/update/archiv.txt', 7           # der Commit eines ZIP von GitHub (.gitattributes) und die Groesse der Git-Daten dazu
 VOM_ORIGINAL = REPO/'tools/einrichten/original.json'    # diese Dateien auch nicht, das Einrichten holt sie von dort (mit fester Pruefsumme)
 GH = next((p for p in ('/opt/homebrew/bin/gh', '/usr/local/bin/gh') if os.access(p, os.X_OK)), '')
 ALS_JSON = False
@@ -134,6 +135,52 @@ def unser_repo(repo):
     return adresse
 
 
+def archiv_stand(repo):
+    """(Commit, Datum) eines Ordners, der als ZIP von GitHub kam. Sonst ('', '')"""
+    try:
+        m = re.match(r'([0-9a-f]{40}) (\d{4}-\d\d-\d\d)', (repo/ARCHIV).read_text(encoding='utf-8'))
+    except OSError:
+        m = None
+    return (m[1], m[2]) if m else ('', '')
+
+
+def anschliessen(repo):
+    """Ein Ordner ohne Git-Daten (als ZIP geladen oder kopiert) bekommt sie nach einer Frage. Alles entsteht daneben und kommt erst fertig an
+    seinen Platz; keine Datei des Ordners wird ueberschrieben oder geloescht."""
+    m = re.search(r'WINMAC_HYBRID_SOURCE:-([^}\s]+)\}', (repo/'install.sh').read_text(encoding='utf-8') if (repo/'install.sh').is_file() else '')
+    if not m or not EIGENE_ADRESSE.fullmatch(m[1]):
+        raise Kein('none', 'This copy came without its Git data and does not say where it is from, so it cannot update itself. Load it again as the README says.')
+    if not fragen('git-data', 'This copy came without its Git data (as a ZIP or as a copied folder), so it cannot update itself yet. Download them now? Source: %s, about %d MB. '
+                  'Your files in this folder stay as they are.' % (re.sub(r'^https://|\.git$', '', m[1]), GIT_MB)):
+        raise Kein('none', 'Nothing was downloaded, and nothing was changed.')
+    with tempfile.TemporaryDirectory(prefix='.git-', dir=repo) as d:
+        daten, neu = Path(d)/'neu', 'refs/remotes/origin/'+ZWEIG
+        git('init', '--quiet', str(daten))
+        git('remote', 'add', 'origin', m[1], ort=daten)
+        holen(daten)
+        commit = archiv_stand(repo)[0]
+        if not commit or git('rev-list', '--count', '%s..%s' % (neu, commit), ort=daten, ok=(0, 128)) != '0':      # unbekannt oder nicht veroeffentlicht: am Inhalt erkennen
+            env = dict(GIT_INDEX_FILE=str(Path(d)/'index'))
+            wo = ('--git-dir='+str(daten/'.git'), '--work-tree='+str(repo))
+            git(*wo, 'add', '--all', '--', '.', ':!'+Path(d).name, zeit=300, **env)
+            blob = git('rev-parse', '%s:%s' % (neu, ARCHIV), ort=daten, ok=(0, 128))
+            if re.fullmatch('[0-9a-f]{40,64}', blob):
+                git(*wo, 'update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, ARCHIV), **env)
+            baum = git(*wo, 'write-tree', **env)
+            commit = next((c for c, b in (z.split() for z in git('log', '--format=%H %T', neu, ort=daten).splitlines()) if b == baum), '')
+        if not commit:
+            raise Kein('local', 'Some files in this folder differ from every published version, so it cannot tell which one it is. Load WinMac Hybrid again as the README says. '
+                       'Your settings, saves and shaders are not in this folder, they stay.')
+        for worte in (('update-ref', 'refs/heads/'+ZWEIG, commit), ('symbolic-ref', 'HEAD', 'refs/heads/'+ZWEIG),
+                      ('config', 'branch.%s.remote' % ZWEIG, 'origin'), ('config', 'branch.%s.merge' % ZWEIG, 'refs/heads/'+ZWEIG)):
+            git(*worte, ort=daten)
+        os.rename(daten/'.git', repo/'.git')
+    git('reset', '--quiet', '--mixed', ort=repo, ok=(0, 1))          # nur das Verzeichnis von Git, keine Datei
+    if git('ls-files', '--', ARCHIV, ort=repo):
+        git('checkout', '--quiet', 'HEAD', '--', ARCHIV, ort=repo)   # die eine Zeile, die Git selbst beim Verpacken geaendert hat
+    melden('note', 'This copy can update itself from now on.')
+
+
 def eigene_aenderungen(repo):
     return bool(git('status', '--porcelain', '--untracked-files=no', ort=repo))
 
@@ -166,6 +213,9 @@ def nichts_eigenes(repo, neu):
 
 def nachsehen(repo=REPO):
     """Gibt es Neues im eigenen Repo? Laedt nur die Aenderungen in den versteckten Ordner .git, veraendert nichts am Stand."""
+    if not (repo/'.git').exists():
+        return dict(state='new', count=0, subjects=[], commit='', rewritten=False,
+                    text='This copy came without its Git data, for example as a ZIP. "Update" gets them from GitHub (it asks first) and then looks for changes.')
     unser_repo(repo)
     holen(repo)
     neu = 'refs/remotes/origin/'+ZWEIG
@@ -314,6 +364,8 @@ def umschalten(orte, kennung, ja=False, repo=REPO):
 def einbauen(orte, ja=False, repo=REPO):
     """Laden, in einen neuen Ordner bauen, pruefen, erst dann umschalten. Bricht etwas ab, bleibt alles beim Alten."""
     with lauf.allein(orte):
+        if not (repo/'.git').exists():
+            anschliessen(repo)
         melden('progress', 'Looking for changes …')
         z = nachsehen(repo)
         if z['state'] != 'new':
@@ -499,7 +551,7 @@ def ohne_verbotenes(ort, tag, mehr=()):
 def stand(orte, repo=REPO):
     """Alles, was ohne Netz bekannt ist."""
     try:
-        commit, datum = git('log', '-1', '--format=%h|%cs', ort=repo).split('|') if (repo/'.git').exists() else ('', '')
+        commit, datum = git('log', '-1', '--format=%h|%cs', ort=repo).split('|') if (repo/'.git').exists() else [x[:n] for x, n in zip(archiv_stand(repo), (7, 10))]
     except (Kein, ValueError, OSError, sp.SubprocessError):
         commit = datum = ''
     alle, hier = fassungen(orte), aktuelle(orte)
