@@ -195,6 +195,34 @@ class Ablauf(unittest.TestCase):
             else:
                 self.assertEqual(self.stand()['bereit'], bereit, inhalt)
 
+    def test_versteckte_dateien_zaehlen_nicht(self):
+        """Oeffnet jemand den Ordner der Raytracing-Programme im Finder, legt der eine .DS_Store dazu. In der ersten Fassung zaehlte sie mit: Was damals
+        vorbereitet wurde, gilt weiter, solange sie so bleibt."""
+        ordner, ds = self.o/'ersatz', self.o/'ersatz/.DS_Store'
+        ordner.mkdir()
+        (ordner/'a.dxil').write_text('eins')
+        (self.o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', WINMAC_SHADER_REPLACE_DIR=kern.fensterpfad(ordner))))
+        self.assertEqual(self.ruf('all')[0], 0)
+        for inhalt in ('x', 'y'):
+            ds.write_text(inhalt)
+            self.assertTrue(self.stand()['bereit'])
+        (ordner/'a.dxil').write_text('zwei')
+        self.assertFalse(self.stand()['bereit'])
+        self.assertEqual(self.ruf('all')[0], 0)
+        echt = kern.Werkstatt.schalter_kennung
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(kern.Werkstatt, 'schalter_kennung', lambda w, alle=True: echt(w, True)):
+            l = werkstatt.Lauf(True)                                   # derselbe Speicher, so wie ihn die erste Fassung hinterlassen haette
+            k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
+            l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
+            kern.schreib_json(p, dict(kern.lies_json(p), kennung=k['publish']))
+        self.aufrufe()
+        self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
+        ds.write_text('z')                                             # jetzt aendert der Finder sie: einmal noch, danach nie wieder
+        self.assertFalse(self.stand()['bereit'])
+        self.assertEqual(self.ruf('all')[0], 0)
+        ds.unlink()
+        self.assertTrue(self.stand()['bereit'])
+
     def test_was_nicht_geht_haelt_nichts_auf(self):
         import hashlib
         self.schein(geht_nicht=[hashlib.md5(b'c3').hexdigest(), hashlib.md5(b'g7').hexdigest()])

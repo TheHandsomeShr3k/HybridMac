@@ -200,8 +200,9 @@ class Werkstatt:
         return {k: str(v) for k, v in alle.items()
                 if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
 
-    def schalter_kennung(self):
-        """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel und Umwandler haben ihre eigene."""
+    def schalter_kennung(self, alle=False):
+        """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel und Umwandler haben ihre eigene.
+        Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
         aus = {}
         for n, v in self.schalter().items():
             if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB'):
@@ -209,7 +210,7 @@ class Werkstatt:
             p = Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
             if p.is_absolute() and p.exists():
                 h = hashlib.sha256()
-                for q in sorted(p.iterdir()) if p.is_dir() else [p]:
+                for q in sorted(x for x in p.iterdir() if alle or not x.name.startswith('.')) if p.is_dir() else [p]:
                     if q.is_file():
                         h.update(q.name.encode()+b'\0'+hashlib.sha256(q.read_bytes()).digest())
                 v = h.hexdigest()
