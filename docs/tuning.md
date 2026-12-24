@@ -44,10 +44,8 @@ Each change takes effect at once and is written at once to `settings.ini`. `defa
 | Option | Values | Notes |
 |---|---|---|
 | Upscaler (MetalFX) | temporal, spatial, bilinear | What stands in for the title's FidelityFX upscaler; temporal is the sharpest |
-| Frame generation | off, on | MetalFX frame interpolation, macOS 26 or newer. Doubles the frames shown; fast pans show streaks at the edges |
-| FG motion clean-up | off, on | Mended motion vectors for frame generation: less flicker behind fast-moving things |
 | Window scaling | nearest, linear, metalfx | How the picture is scaled to the window |
-| Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, shader progress, `FG` when frame generation runs |
+| Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, shader progress |
 
 ### Controls page
 
@@ -190,8 +188,8 @@ If memory is tight or textures turn to coloured noise:
 | Variable | Default | Effect |
 |---|---|---|
 | `WINMAC_FIDELITYFX_METALFX` | `temporal` | `spatial`, `bilinear`, or `0` for the title's own upscaler |
-| `WINMAC_METALFX_FG` | `1` | MetalFX frame generation; `0` off |
-| `WINMAC_METALFX_FG_CLEAN` | `1` | Motion-vector clean-up for frame generation |
+| `WINMAC_METALFX_FG` | `0` | MetalFX frame generation, off in this fork: it shows only frames the title drew. The switch is left for tests |
+| `WINMAC_METALFX_FG_CLEAN` | `0` | Motion-vector clean-up for frame generation |
 | `WINMAC_METAL_AMBIENT_RECIP` | on for estimated lighting | `1` computes the estimated lighting weights with reciprocals. Keeps all samples, with small rounding changes. Applies only to `WINMAC_AMBIENT=estimate`. |
 | `WINMAC_METAL_AMBIENT_SHADE` | on for estimated lighting | `1` reuses reciprocals in the full-resolution estimated light pass. Keeps all 12 occlusion samples. Can be combined with `WINMAC_METAL_AMBIENT_RECIP`. |
 | `WINMAC_METAL_AMBIENT_LARGE_GROUPS` | on for estimated lighting | `0` restores 8×8 groups. The launcher uses 32×32 groups for native estimated shading when the pipeline supports 1,024 threads. Falls back to 8×8. |
@@ -227,8 +225,6 @@ The default prefix is `target/wineprefix-play` (set `WINEPREFIX` to use another)
 ```ini
 [picture]
 upscaler = temporal
-frame_generation = on
-frame_generation_cleanup = on
 present_filter = metalfx
 frame_counter = on
 

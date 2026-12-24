@@ -2,9 +2,12 @@
 //! offer (`crate::settings`): the native Metal backend's picture options
 //! and the mouse. Each left at default is as its environment variable
 //! says, which the launcher sets (`WINMAC_FIDELITYFX_METALFX`,
-//! `WINMAC_METALFX_FG`, `WINMAC_METALFX_FG_CLEAN`,
 //! `WINMAC_METAL_PRESENT_FILTER`, `WINMAC_METAL_FPS_OVERLAY`,
 //! `WINMAC_MOUSE_SENS`). None of them is a setting of the title's.
+//!
+//! Frame generation is not among them: this fork shows only pictures the
+//! title drew. Its switches (`WINMAC_METALFX_FG`,
+//! `WINMAC_METALFX_FG_CLEAN`) stay for tests, and are off.
 
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,12 +16,6 @@ pub enum Target {
     /// Metal backend (`crate::modules::fidelityfx`): 0 MetalFX temporal,
     /// 1 MetalFX spatial, 2 bilinear.
     Upscaler,
-    /// MetalFX frame interpolation at the present (`winmac_gpu::live`):
-    /// 0 off, 1 a picture made between every two of the title's.
-    FrameGeneration,
-    /// Frame interpolation's motion vectors mended (`winmac_gpu::live`):
-    /// 0 off, 1 on.
-    FrameGenerationClean,
     /// How the title's output is scaled to the window (`winmac_gpu::live`):
     /// 0 nearest, 1 linear, 2 MetalFX spatial.
     PresentFilter,
@@ -87,27 +84,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler (MetalFX)",
-        about: "What stands in for the title's FidelityFX upscaler: MetalFX temporal (sharpest, and what frame generation needs), MetalFX spatial, or bilinear.",
+        about: "What stands in for the title's FidelityFX upscaler: MetalFX temporal (sharpest), MetalFX spatial, or bilinear.",
         target: Target::Upscaler,
         choices: &[c("temporal", 0.0), c("spatial", 1.0), c("bilinear", 2.0)],
-        when: When::Now,
-    },
-    Setting {
-        key: "frame_generation",
-        page: Page::Picture,
-        label: "Frame generation",
-        about: "MetalFX frame interpolation: a picture made between every two of the title's, so the window shows twice its rate. Needs the temporal upscaler.",
-        target: Target::FrameGeneration,
-        choices: SWITCH,
-        when: When::Now,
-    },
-    Setting {
-        key: "frame_generation_cleanup",
-        page: Page::Picture,
-        label: "FG motion clean-up",
-        about: "Frame generation gets mended motion vectors and the title's real camera: meant to lessen the flicker around moving objects.",
-        target: Target::FrameGenerationClean,
-        choices: SWITCH,
         when: When::Now,
     },
     Setting {
@@ -123,7 +102,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_counter",
         page: Page::Picture,
         label: "Frame-rate counter",
-        about: "The counter in the window's top left corner, all of it: the frame rate and frame time (with frame generation making frames, the rate shown, marked FG), the Mac's CPU and the program's memory, and while shaders are being made, how many are left and done.",
+        about: "The counter in the window's top left corner, all of it: the frame rate and frame time, the Mac's CPU and the program's memory, and while shaders are being made, how many are left and done.",
         target: Target::FrameCounter,
         choices: SWITCH,
         when: When::Now,
@@ -138,3 +117,20 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody is offered made-up frames, not even by a later merge with
+    /// the original, whose menu has them.
+    #[test]
+    fn the_menu_offers_no_frame_generation() {
+        for s in SETTINGS {
+            for text in [s.key, s.label, s.about] {
+                let text = text.to_ascii_lowercase().replace('_', " ");
+                assert!(!text.contains("frame gen") && !text.contains("interpolation") && !text.contains("fg "), "{}", s.key);
+            }
+        }
+    }
+}

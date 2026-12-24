@@ -102,8 +102,6 @@ fn ours(target: Target, value: Option<f64>) {
     let number = value.map(|v| v as u32);
     match target {
         Target::Upscaler => UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed),
-        Target::FrameGeneration => live::ask(Live::FrameGeneration, number),
-        Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
         Target::FrameCounter => live::ask(Live::FrameCounter, number),
         Target::Control(control) => crate::modules::gameinput::controls::set(control, value),
@@ -116,17 +114,6 @@ fn ours_status(target: Target) -> String {
     use winmac_gpu::live::{self, Live};
     match target {
         Target::Upscaler => upscaler_status(),
-        Target::FrameGeneration => match live::state(Live::FrameGeneration) {
-            Some((_, false)) => "Not on this Mac: MetalFX frame interpolation needs macOS 26.".to_owned(),
-            Some((1, true)) => "On: needs the temporal upscaler, and shows while the world is drawn.".to_owned(),
-            Some((_, true)) => "Off.".to_owned(),
-            None => String::new(),
-        },
-        Target::FrameGenerationClean => match live::state(Live::FrameGenerationClean) {
-            Some((1, _)) => "On.".to_owned(),
-            Some(_) => "Off: the title's motion vectors as they are, and a fixed camera.".to_owned(),
-            None => String::new(),
-        },
         Target::PresentFilter => match live::state(Live::PresentFilter) {
             Some((0, _)) => "Nearest texel.".to_owned(),
             Some((1, _)) => "Linear.".to_owned(),

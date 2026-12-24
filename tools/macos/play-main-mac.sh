@@ -192,14 +192,14 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_FIDELITYFX_METALFX temporal
   # MetalFX frame interpolation: a frame made between every two the title presents, from the temporal upscale's depth and
   # motion vectors (macOS 26 or later; needs WINMAC_FIDELITYFX_METALFX=temporal). A fast pan shows streaks at the edge of
-  # made frames, and the real frame is shown half a frame later. 0 turns it off.
-  d WINMAC_METALFX_FG 1
+  # made frames, and the real frame is shown half a frame later. Off in this fork, which shows only frames the title drew.
+  d WINMAC_METALFX_FG 0
   # A wrap that overlaps no other is added without the lock that every heap slot built on a recording thread reads
   # (recording threads stood 7 ms of a 49 ms frame on it; 2 to 4 ms shorter frames at like load). 0 turns it off.
   d WINMAC_METAL_WRAP_FAST 1
   # The settings menu over the title (F10, or a pad's View and Menu buttons together), saved as settings.ini beside the
-  # saves: MetalFX upscaler, frame generation, window scaling, frame-rate counter and the title's own graphics settings,
-  # changed while it runs. With nothing set in the file it changes nothing. 0 turns it off.
+  # saves: MetalFX upscaler, window scaling and frame-rate counter, changed while it runs. With nothing set in the file it
+  # changes nothing. 0 turns it off.
   d WINMAC_SETTINGS_MENU 1
   # A render target the title gave up at its frame reset is released once nothing has looked it up for 300 frames, no
   # texture of its size stands at its memory and nothing else holds it. Without it targets from before a reset (a
@@ -207,9 +207,9 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METAL_TARGET_EVICT 1
   # Frame interpolation gets mended motion vectors (placeholder vectors filled from the nearest-depth neighbour, moving
   # edges widened by a pixel) and the title's own camera (near 0.15, far 10000, 38 degrees) in place of a fixed 0.1,
-  # 1000 and 60. "FG motion clean-up" in the settings menu toggles it in play. 0 turns it off. With it comes a fixed
-  # exposure of 1.0 for the temporal scaler; WINMAC_METALFX_AUTO_EXPOSURE=1 is the old behaviour.
-  d WINMAC_METALFX_FG_CLEAN 1
+  # 1000 and 60. With it comes a fixed exposure of 1.0 for the temporal scaler; WINMAC_METALFX_AUTO_EXPOSURE=1 is the old
+  # behaviour. Off, like the frames it is for.
+  d WINMAC_METALFX_FG_CLEAN 0
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
   # calls into Wine (guard-lock waits 43.4 -> 10.7 ms a frame, 20.6 -> 22.0 fps). It changes every path that protects
   # title memory: a stale texture, a freeze or a crash in a write would be this, 0 to rule out.

@@ -40,8 +40,6 @@ let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
 let display = [
     upscaler,
     renderQuality,
-    Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
-    Option("METALFX_FG_CLEAN", "Motion clean-up"),
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
     Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX"),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
@@ -133,7 +131,6 @@ struct Settings: Codable {
 
     func fixedLabel(for option: Option) -> String? {
         if fixedTemporalSize && option.id == renderQuality.id { return "1280 × 720" }
-        if wantsFSR && option.id.hasPrefix("WINMAC_METALFX_FG") { return "Off" }
         return nil
     }
 
@@ -161,11 +158,6 @@ struct Settings: Codable {
         case "hybrid": options += hybrid
         default: break
         }
-        if !ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 0, patchVersion: 0))
-            || (values["WINMAC_FIDELITYFX_METALFX"] ?? "temporal") != "temporal" {
-            options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG") }
-        }
-        if values["WINMAC_METALFX_FG"] == "0" { options.removeAll { $0.id == "WINMAC_METALFX_FG_CLEAN" } }
         if fixedTemporalSize { options.removeAll { $0.id == renderQuality.id } }
         return options
     }
@@ -183,10 +175,6 @@ struct Settings: Codable {
             result[upscaler.id] = wantsFSR ? "temporal" : selection
             result["WINMAC_FSR4"] = wantsFSR && seriesX1080 ? "412" : "0"
             result["WINMAC_SERIES_X_TEMPORAL"] = fixedTemporalSize ? "1" : "0"
-            if wantsFSR || (selection == "temporal" && values["WINMAC_METALFX_FG"] == "0") {
-                result["WINMAC_METALFX_FG"] = "0"
-                result["WINMAC_METALFX_FG_CLEAN"] = "0"
-            }
         }
         result["WINMAC_GPU"] = "metal"
         if hardwareRays {
