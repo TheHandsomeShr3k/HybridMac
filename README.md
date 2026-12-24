@@ -68,10 +68,11 @@ do follows from the source and Apple's documents, and the starter says "not test
 in hardware an M3 or newer.
 
 **The Hybrid no longer needs CrossOver Preview.** Setup builds its Wine from the published source code, with a small signed start program of
-[MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above this Wine starts and loads the
-graphics bridge, and our tests without a game gave the same results as in the Wine before it. The test drives themselves all used the Wine out
-of CrossOver Preview. So far the new Wine knows only a DualSense and the keyboard; other controllers need Classic. If the Hybrid does not work on
-your Mac, Setup says why and finishes Classic. Who has CrossOver Preview keeps its Wine, or chooses with `--wine`
+[MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above the game ran with it twice,
+three to four minutes each, without an error but also without a window. **Full screen, Game Mode, sound and the controller are not tested with this
+Wine yet.** Xbox and other controllers go through Apple's GameController there; that was tried with an artificial one only, not with a real device.
+Our tests without a game gave the same results as in the Wine before it, and all longer test drives used that one, out of CrossOver Preview. If the
+Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has CrossOver Preview keeps its Wine, or chooses with `--wine`
 ([how](tools/einrichten/README.md)).
 
 ## What is missing on purpose

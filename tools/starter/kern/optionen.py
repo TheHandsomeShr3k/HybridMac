@@ -9,7 +9,7 @@ from typing import NamedTuple, Optional, Tuple
 
 TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
 KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
-EIGENES_WINE_GEFAHREN = False    # lief das Spiel schon mit dem ARM64-Wine, das Setup selbst baut? Bis dahin sagt es der Starter dazu
+EIGENES_WINE_GEFAHREN = False    # ist das ARM64-Wine, das Setup selbst baut, im Spiel so gut geprueft wie das aus CrossOver? Bis dahin sagt es der Starter dazu
 AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440)}
 
 
@@ -256,8 +256,10 @@ def stand(name, wert, wahl, lage=None):
     """(tested | older | untested, Satz dazu) fuer diesen Wert in dieser Einstellung, mit `lage` auch auf diesem Mac."""
     if name == 'version' and wert != 'original' and lage is not None and lage.ungeprueft():
         return UNTESTED, lage.ungeprueft()
-    if (name, wert) == ('version', 'hybrid') and lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN:
-        return UNTESTED, 'The test drives used the Wine out of CrossOver Preview. With the one that Setup builds, nobody has played yet.'
+    neues_wine = lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN
+    if (name, wert) == ('version', 'hybrid') and neues_wine:
+        return UNTESTED, ('With the Wine that Setup builds the game ran twice, three to four minutes each, without a window. Full screen, Game Mode, sound and the controller '
+                          'are not tested with it yet. All longer test drives used the Wine out of CrossOver Preview.')
     hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
@@ -291,12 +293,16 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Hybrid was only run at 50 %.' if hybrid else 'Only 50 % and 100 % were run.'
     if name == 'prewarmed' and wert == 'off':
         return UNTESTED, 'Every run started with a prepared cache.'
+    if name == 'controller' and wert == 'xbox' and hybrid and neues_wine:
+        return UNTESTED, "It goes through Apple's GameController here. That was tried with an artificial controller only, not with a real one yet."
     if name == 'controller' and wert != 'dualsense':
         return UNTESTED, 'Only DualSense was used so far.'
     if name == 'display' and wert == 'fullscreen':
         return UNTESTED, 'Full screen always ran with Game Mode so far.'
     if name == 'display' and wert == 'window' and hybrid:
         return UNTESTED, 'Only the classic version was run in a window.'
+    if name in ('controller', 'display') and hybrid and neues_wine:
+        return UNTESTED, 'Not tested yet with the Wine that Setup builds for the Hybrid.'
     if name == 'hud' and wert == 'bridge':
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
     if name == 'log' and wert == 'off':

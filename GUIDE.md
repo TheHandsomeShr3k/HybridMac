@@ -120,9 +120,12 @@ This is needed once per Mac. Results from another Mac do not help, because they 
 The profile that suits this Mac is already chosen. The game opens full screen in Game Mode.
 
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
-- Connect the controller before the start. A DualSense works in both versions. Any other controller works in **Classic** for now: the Wine that Setup
-  builds for the Hybrid does not know it yet. The window says so where that is the case.
+- Connect the controller before the start, and choose **DualSense** for a DualSense or **Xbox** for any other one. In the Hybrid an Xbox or other
+  controller goes through Apple's GameController. That was tried with an artificial controller only, not with a real one yet.
 - To compare the versions, choose **Hybrid** or **Classic** in the window. The prepared shaders are used by both.
+- In the Hybrid macOS shows the running game as **MetalSharp Wine**, for example in the menu bar and in the Dock. That is the start program of the Wine
+  that Setup builds.
+- Full screen, Game Mode, sound and the controller are not tested with that Wine yet. If one of them does not work, choose **Classic**.
 
 ## What the settings do
 
@@ -132,7 +135,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 |---|---|
 | **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author, which you can add under Updates. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
-| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller, for now only in Classic (see above). The keyboard always works. |
+| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. The keyboard always works. |
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. |
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
 | **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime, which may not be part of this project. Without it MetalFX or the game itself scales the picture. |

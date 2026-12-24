@@ -53,9 +53,10 @@ One small part nobody can build at home. macOS lets a native program use that tr
 program. MetalSharp Wine publishes such a start program, signed and notarized by Apple. It is Wine's own loader. Setup takes these six files out of
 the release, checks each checksum and the signature, and uses them unchanged.
 
-What it cannot do yet: controllers other than a DualSense. They work in Classic, and Setup and the window say so.
+It knows a DualSense by itself. Xbox and other controllers go through Apple's GameController; that was tried with an artificial one only, not with a
+real device yet.
 
-If you have CrossOver Preview (tested with 20261211), Setup keeps taking the Wine from there: the test drives were made with it. `--wine own` and
+If you have CrossOver Preview (tested with 20261211), Setup keeps taking the Wine from there: all longer test drives were made with it. `--wine own` and
 `--wine crossover` choose; the choice is remembered, for updates too. Afterwards CrossOver Preview may be deleted.
 
 ## What it makes
