@@ -65,6 +65,11 @@ class Basis(unittest.TestCase):
     def art(self, zeilen, art):
         return [z['text'] for z in zeilen if z['art'] == art]
 
+    def eingezaeunt(self, run):
+        """Das Spiel und auch der Wine-Server am Ende: Ein einziger Start ohne Zaun, und macOS fragt nach Geraeten im lokalen Netz"""
+        self.assertNotIn(b'ZAUN OFFEN', (run/'Spiel.log').read_bytes()+(run/'Monitor.log').read_bytes())
+        self.assertEqual(json.loads((run/'Ende.json').read_text())['server_exit'], 0)
+
     @property
     def stand_ordner(self):
         return self.w/'zustand/Saves/0000BEEF'
@@ -375,7 +380,7 @@ class Hybrid(Basis):
         self.assertEqual(code, 5, zeilen)
         self.assertTrue(json.loads((run/'Start.json').read_text())['command'][3].endswith('/wine/bin/wine-app'))
         self.assertNotIn('WINMAC_TON_TAKT', json.loads((run/'env.json').read_text()))
-        self.assertNotIn(b'ZAUN OFFEN', (run/'Spiel.log').read_bytes())
+        self.eingezaeunt(run)
         self.assertEqual(self.starten()[0], 0)
 
     def test_falsche_bruecke(self):
@@ -417,6 +422,7 @@ class Original(Basis):
         self.assertNotEqual(code, 0)
         self.assertTrue(self.art(zeilen, 'hang'))
         self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
+        self.eingezaeunt(run)
 
     def test_nicht_installiert(self):
         (self.w/'zustand/original/original.json').unlink()

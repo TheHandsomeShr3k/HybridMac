@@ -398,8 +398,8 @@ def starten(lage, wahl, saetze=(), melden=False):
                     ziel.parent.mkdir(parents=True, exist_ok=True)
                     kopie.ordner_kopieren(quelle, ziel, original.ordner(orte).resolve())
                 baum = original.baum(orte)
-                cmd, server, w = original.befehl(orte), ['/usr/bin/env', 'WINEPREFIX=%s' % (baum/'target/wineprefix-play'),
-                                                         str(baum/'target/wine-cx/bin/wineserver')], baum
+                cmd, server, w = original.befehl(orte), zaun.nur_netz()+['/usr/bin/env', 'WINEPREFIX=%s' % (baum/'target/wineprefix-play'),
+                                                                         str(baum/'target/wine-cx/bin/wineserver')], baum
             meta['fremdlast'] = neben.ergebnis()
             platz(orte)
             spielen(run, lage, wahl, e, meta, cmd, server, w, end)

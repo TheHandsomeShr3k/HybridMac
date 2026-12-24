@@ -601,6 +601,19 @@ class EigenesWine(Ausgedacht):
         self.assertEqual((code, gebaut), (1, []))
         self.assertIn('Leave the option out', z[-1]['text'])
 
+    def test_wine_fragt_nie_nach_dem_netz(self):
+        """Ein einziger Start von Wine ohne Zaun, und macOS fragt nach Geraeten im lokalen Netz und haelt ihn 35 s auf. Das gilt auch fuer Wines Server."""
+        nc = '/usr/bin/nc -w 1 -U /var/run/mDNSResponder </dev/null >/dev/null 2>&1'
+        if sp.run(['/bin/sh', '-c', nc]).returncode:
+            self.skipTest('the name service cannot be reached from here anyway')
+        w = self.t/'w/bin'
+        w.mkdir(parents=True)
+        for n in ('wine', 'wineserver'):
+            (w/n).write_text('#!/bin/sh\n%s && zaun=offen\necho "%s $1 ${zaun:-zu}" >> "$HOME/gerufen"\n' % (nc, n))
+            (w/n).chmod(0o755)
+        self.assertEqual(wine_bau.start(self.t/'w', self.t/'prefix', self.heim, 'x.exe').returncode, 0)
+        self.assertEqual((self.heim/'wine-heim/gerufen').read_text().splitlines(), ['wine x.exe zu', 'wineserver -k zu', 'wineserver -w zu'])
+
     def test_andere_controller(self):
         """Alles ausser dem DualSense braucht SDL oder Apples GameController in Wines winebus. Fehlt beides, sagt Setup es am Ende in einem Satz"""
         p = self.t/'w/lib/wine/aarch64-unix/winebus.so'

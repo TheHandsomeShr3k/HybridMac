@@ -57,7 +57,11 @@ case "$art" in
   laeuft) while :; do echo "GPUCLOCK p 9"; sleep 0.2; done ;;
 esac
 '''
-SERVER = '#!/bin/bash\n[ "$1" = -k ] && pkill -P $PPID -f "wine|repro-native" 2>/dev/null\nexit 0\n'
+SERVER = r'''#!/bin/bash
+/usr/bin/nc -w 1 -U /var/run/mDNSResponder </dev/null >/dev/null 2>&1 && { echo "ZAUN OFFEN: Namensdienst"; exit 66; }
+[ "$1" = -k ] && pkill -P $PPID -f "wine|repro-native" 2>/dev/null
+exit 0
+'''
 ORIGINAL = r'''#!/bin/bash
 art=$(cat "$(dirname "$1")/drehbuch")
 echo "original: $1 $WINMAC_CONSOLE $WINMAC_DATA_DIR"
