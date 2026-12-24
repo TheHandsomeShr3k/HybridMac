@@ -1489,6 +1489,22 @@ static void unresident(id<MTLAllocation> allocation)
     residency_dirty = 1;
     os_unfair_lock_unlock(&residency_lock);
 }
+// The same for a texture the bridge replaces by one of another size, when the order that uses the new one is over (`halten` is what that
+// order keeps until then). The orders before it may still use the old one, and a Metal 4 order reaches only memory that is in the lists.
+// Without `halten` at once: a Metal 3 order keeps what it was given by itself.
+@interface WinMacLaterOut : NSObject
+@property (nonatomic, strong) id<MTLAllocation> allocation;
+@end
+@implementation WinMacLaterOut
+- (void)dealloc { unresident(_allocation); }
+@end
+static void unresident_later(id<MTLAllocation> allocation, NSMutableArray *halten)
+{
+    if (!halten) { unresident(allocation); return; }
+    WinMacLaterOut *o = [WinMacLaterOut new];
+    o.allocation = allocation;
+    [halten addObject:o];
+}
 static dispatch_semaphore_t res_sem;
 static _Atomic int res_pending, res_ready;
 static int res_async_on(void)
@@ -4217,10 +4233,7 @@ static id<MTLTexture> mfx_ensure_private_tex(
         return *slot;
     }
     if (*slot) {
-        if (cb_retain) [cb_retain addObject:*slot];
-        os_unfair_lock_lock(&residency_lock);
-        [residency removeAllocation:*slot];
-        os_unfair_lock_unlock(&residency_lock);
+        unresident_later(*slot, cb_retain);
         *slot = nil;
     }
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
@@ -7863,10 +7876,7 @@ static id<MTLTexture> ensure_mfx_out(NSUInteger w, NSUInteger h, MTLTextureUsage
     MTLTextureUsage need = req_usage | MTLTextureUsageShaderRead;
     if (mfx_out && mfx_out_w == w && mfx_out_h == h && (mfx_out_usage & need) == need) return mfx_out;
     if (mfx_out) {
-        [cb_retain addObject:mfx_out];
-        os_unfair_lock_lock(&residency_lock);
-        [residency removeAllocation:mfx_out];
-        os_unfair_lock_unlock(&residency_lock);
+        unresident_later(mfx_out, cb_retain);
         mfx_out = nil;
     }
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
