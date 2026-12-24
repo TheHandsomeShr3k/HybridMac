@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import subprocess as sp
+import unicodedata
 from pathlib import Path
 
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
@@ -14,12 +15,17 @@ MUSTER = (
     (re.compile(r'\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[abprs]-)[\w-]{16,}'), '<TOKEN>'),
     (re.compile(r'(?i)\b(bearer|token|password|passwort|secret)(["\']?\s*[:=]\s*["\']?|\s+)[\w.~+/=-]{12,}'), r'\1\2<TOKEN>'),
     (re.compile(r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+'), '<EMAIL>'),      # vorn verankert, sonst dauern lange Zahlenketten ewig
-    (re.compile(r'(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b'), '<MAC>'),
-    (re.compile(r'(?i)(?<![\w:])(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}(?![\w:])|\bfe80::[0-9a-f:]+(?:%\w+)?'), '<IP>'),
-    (re.compile(r'(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])'), '<IP>'),
+    # Nummern im Netz stehen auch zwischen Unterstrichen und am Ende eines Satzes, darum hier nie \b oder \w als Grenze
+    (re.compile(r'(?i)(?<![0-9a-z])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-z])'), '<MAC>'),
+    (re.compile(r'(?i)(?<![0-9a-z:])(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}(?![0-9a-z:])'), '<IP>'),
+    # Mit :: gekuerzt. Ohne eine Ziffer darin waere es ein Name aus dem Quelltext, wie abc::def
+    (re.compile(r'(?i)(?<![0-9a-z:])(?=[a-f:]*\d)(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?:%\w+)?(?![0-9a-z:])'), '<IP>'),
+    (re.compile(r'(?<![0-9A-Za-z.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9A-Za-z]|\.\d)'), '<IP>'),
     (re.compile(r'(?i)("?(?:crashreporterkey|sleepwakeuuid|incident(?:_id)?|bug_report_uuid|serial(?:number)?)"?\s*[:=]\s*"?)[\w-]{8,}'), r'\1<ID>'),
-    (re.compile(r'((?:/|\\+)Users(?:/|\\+))(?!Shared\b|Public\b|crossover\b|<)[^/\\\s"\':;,)\]]+'), r'\1<USER>'),
+    (re.compile(r'(?i)((?:/|\\+)Users(?:/|\\+))(?!Shared\b|Public\b|crossover\b|<)[^/\\\s"\':;,)\]]+'), r'\1<USER>'),
     (re.compile(r'(/Volumes/)(?!<)[^/\s"\':;,)\]]+'), r'\1<DISK>'))
+PLATZHALTER = {w.lower() for _, ersatz in MUSTER for w in re.findall(r'<([A-Z]+)>', ersatz)}|{'mac', 'name', 'game', 'exe', 'github'}
+LANG = 5        # ab so vielen Zeichen steht ein Name kaum zufaellig in einem anderen Wort
 GITHUB = re.compile(r'(?i)(github\.com[/:])([\w.-]+)(?=/)')
 
 
@@ -53,6 +59,14 @@ def dieser_mac():
             '<ID>': re.findall(r'"IOPlatform(?:SerialNumber|UUID)" = "([^"]+)"', t), '<GITHUB>': [github_name()]}
 
 
+def wortmuster(w):
+    """Ein persoenliches Wort. Ein langes wird ueberall gefunden, auch mit einem Buchstaben oder einer Ziffer daran ("Karlas", "karla1"). Ein kurzes
+    nur fuer sich, mit s oder mit Ziffern: Sonst verschwaende "Jan" auch aus "January"."""
+    if len(w) >= LANG:
+        return re.compile(re.escape(w), re.I)
+    return re.compile(r'(?<![A-Za-z0-9])'+re.escape(w)+r'(?=s?\d*(?![A-Za-z0-9]))', re.I)
+
+
 class Sauber:
     """Aufrufbar: Text hinein, Text ohne Persoenliches heraus."""
 
@@ -69,8 +83,8 @@ class Sauber:
         for p, ersatz in wege:
             for form in dict.fromkeys((p, p.replace('/', '\\'), p.replace('/', '\\\\'), p.replace(' ', '%20'))):
                 self.wege.append((re.compile(re.escape(form)+r'(?![\w-])', re.I), ersatz))
-        self.worte = [(re.compile(r'(?<![A-Za-z0-9])'+re.escape(w)+r'(?![A-Za-z0-9])', re.I), k)
-                      for k, liste in self.mac.items() for w in sorted(set(liste), key=len, reverse=True)]
+        worte = {unicodedata.normalize(f, w): k for k, liste in self.mac.items() for w in liste for f in ('NFC', 'NFD') if w.lower() not in PLATZHALTER}
+        self.worte = [(wortmuster(w), worte[w]) for w in sorted(worte, key=len, reverse=True)]       # das laengste zuerst, sonst bliebe ein Stueck uebrig
 
     def __call__(self, text):
         for muster, ersatz in self.wege:

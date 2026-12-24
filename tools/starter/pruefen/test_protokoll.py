@@ -28,9 +28,14 @@ KOEDER = [HAUS+'/Library', 'Z:'+HAUS.replace('/', '\\')+'\\Desktop\\x', 'Z:'+HAU
           'KARLAS-MACBOOK-PRO', 'karla.koeder'+'@beispiel.org', '192.168.178.44', 'fe80::1c2d:3e4f:aabb:ccdd%en0', '2001:db8:0:1:2:3:4:5', 'a4:83:e7:00:11:22',
           'C02KOEDER123', '9A1B2C3D-0000-1111-2222-333344445555', 'https://github.com/karla-koeder/WinMac-Hybrid', 'gh'+'p_abcdefghijklmnopqrstuvwxyz0123456789',
           'github'+'_pat_11ABCDEFG0abcdefghijkl', 'Authorization: Bearer abcdefghijklmnop123456', '"crashReporterKey" : "11112222-3333-4444-5555-666677778888"',
-          '/Volumes/'+'Karlas Platte/Spiel']
+          '/Volumes/'+'Karlas Platte/Spiel',
+          # mit einem Zeichen daran, zwischen Unterstrichen, vor dem Punkt am Satzende, mit :: gekuerzt, klein geschrieben
+          'Karlas iPhone', 'kkoeder1', 'Akkoeder', 'com.kkoeders.app', 'at 192.168.178.44.', '_192.168.178.44_', 'log_192.168.178.44_x.txt', '192.168.178.44:8080',
+          '2001:db8:85a3::8a2e:370:7334', '2001:db8::1', '_2001:db8:0:1:2:3:4:5_', '_2001:db8::17_', '_fe80::1c2d:3e4f:aabb:ccdd_', '::ffff:192.168.178.44',
+          '_a4:83:e7:00:11:22_', '/users/'+'anderer/Bilder', 'C:\\users\\'+'anderer\\x']
 DUERFEN = ['WINMAC_OUTPUT=1920x1080', 'frame=1234 ms=52', '27.2.1', 'd3d12.dll', '0.1.1', 'https://github.com/sahib453/WinMac', '12:34:56', 'C:\\users\\crossover\\AppData',
-           '/Users/Shared/x', '16.9 GB', '16:9']
+           '/Users/Shared/x', '16.9 GB', '16:9', 'winmac_gpu::pipeline::make', 'abc::def', 'std::fmt::Debug for a::b', 'Version 27.2.1.', '12:34:56.789',
+           '1.2.3.4.5', '0x12:0x34', 'frames 10..20']
 
 
 class Privat(unittest.TestCase):
@@ -50,6 +55,14 @@ class Privat(unittest.TestCase):
             self.assertTrue(t.startswith('vorher ') and t.endswith('nachher'), t)
             self.assertTrue(self.sauber.reste(k), k)
             self.assertEqual(self.sauber.reste(t), [], t)
+
+    def test_kurze_namen_und_umlaute(self):
+        """Ein kurzer Name verschwindet nur fuer sich. Wer wie einer unserer Platzhalter heisst, kann trotzdem packen."""
+        s = privat.Sauber(mac={'<USER>': ['Jan Öd', 'Jan', 'user'], '<MAC NAME>': ['Jans Möhre']}, haus=HAUS)
+        for text, soll in (('Jan', '<USER>'), ('Jans Mac', '<USER>s Mac'), ('x_jan_1', 'x_<USER>_1'), ('jan42', '<USER>42'), ('January', 'January'), ('Trojan', 'Trojan'),
+                           ('jans-mo\u0308hre', '<USER>s-mo\u0308hre'), ('Jan O\u0308d', '<USER>'), ('user=5', 'user=5')):
+            self.assertEqual(s(text), soll)
+            self.assertEqual(s.reste(s(text)), [])
 
     def test_spielpfad_in_jeder_schreibweise(self):
         p = str(self.exe)
