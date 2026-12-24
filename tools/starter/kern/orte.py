@@ -110,8 +110,8 @@ class Fassung:
         return ''
 
     def ohne_fsr4(self):
-        """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX."""
-        return '' if kennt(self.so, 'WINMAC_FSR4_ROOT') else 'This graphics bridge was built without FSR 4. Please run Setup again.'
+        """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""
+        return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FSR4_ROOT') else 'This graphics bridge was built without FSR 4. Please run Setup again.'
 
     def warm(self, familie):
         """Warum es keinen vorgewaermten Speicher fuer diese Grafikkarte gibt, '' = da."""

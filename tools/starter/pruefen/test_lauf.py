@@ -145,6 +145,14 @@ class Lauf(Basis):
         self.assertIn('built without FSR 4', self.lage.sperre('fsr4', 'on', self.wahl))
         self.assertEqual(self.lage.sperre('fsr4', 'off', self.wahl), '')
 
+    def test_nur_eine_fassung_eingerichtet(self):
+        """Der Hybrid fehlt hier, ist auf macOS 27 aber die Vorgabe. Mit FSR 4 aus dem privaten Ordner ging das Fenster dann nicht auf."""
+        self.assertEqual(self.lage.sperre('fsr4', 'on', dict(self.wahl, version='hybrid')), '')
+        for befehl in ('state', '--json'), ('state', '--json', '--choice', json.dumps(dict(version='hybrid'))):
+            code, text = self.rufen(*befehl)
+            self.assertEqual(code, 0, text)
+            self.assertIn('Not set up yet, Wine is missing.', text)
+
     def test_langes_protokoll_wird_kurz_gehalten(self):
         os.environ['WINMAC_PRUEFUNG_ROHLOG'] = '1'      # kleine Grenzen, siehe bausteine.py
         self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_ROHLOG')
