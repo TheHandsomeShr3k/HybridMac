@@ -32,7 +32,7 @@ REPO = HIER.parents[1]
 sys.path.insert(0, str(REPO/'tools/starter'))
 from kern import lauf, original, wache, werkstatt             # noqa: E402
 from kern.kopie import muss                                    # noqa: E402
-from kern.orte import SCHUTZ, Orte, bauart, kennt              # noqa: E402
+from kern.orte import ORDNER, SCHUTZ, Orte, bauart, kennt      # noqa: E402
 
 BASIS = json.loads((HIER/'base.json').read_text(encoding='utf-8'))
 ZWEIG = 'main'
@@ -390,10 +390,11 @@ def einbauen(orte, ja=False, repo=REPO):
             shutil.rmtree(ort, ignore_errors=True)
         # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
         git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
-        app = repo/'tools/starter/app/build.sh'
+        app = repo/'tools/starter/app/applications.sh'
         if app.is_file():
-            code, letzte = rufen(['/bin/zsh', str(app)], ort=repo, zeit=600)
-            melden('note', 'Please quit and reopen WinMac Hybrid to see the new window.' if code == 0 else
+            woanders = os.environ.get('WINMAC_HYBRID_PFADE') or (str(orte.ordner/'pfade.json') if orte.ordner != ORDNER else '')
+            code, letzte = rufen(['/bin/zsh', str(app)], ort=repo, zeit=600, **({'WINMAC_HYBRID_PFADE': woanders} if woanders else {}))      # dann nie nach Programme
+            melden('note', ' '.join(['Please quit and reopen WinMac Hybrid to see the new window.', *letzte[:-1]]) if code == 0 else
                    'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
         return umschalten(orte, kennung, ja, repo)
 

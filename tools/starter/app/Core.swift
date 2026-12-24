@@ -91,7 +91,7 @@ struct Core: Sendable {
                     }
                     if let answer = try? JSONDecoder().decode(Answer.self, from: line) { return answer }
                     throw Trouble(text: line.first == UInt8(ascii: "{") || line.first == UInt8(ascii: "[") ?
-                        "This window is older than the files in its folder. Please quit WinMac Hybrid and open Start.command again." :
+                        "This window is older than its files. Please quit WinMac Hybrid and open Start.command in \(repo.path) once." :
                         "The files in \(repo.path) do not answer. If macOS asked for access to this folder, allow it in System Settings, "
                         + "Privacy & Security, Files and Folders.\n\n\(String(decoding: line.prefix(300), as: UTF8.self))")
                 })

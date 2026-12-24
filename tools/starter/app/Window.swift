@@ -15,7 +15,7 @@ struct MainWindow: View {
                 Footer(status: status)
             } else if starter.core == nil {
                 ContentUnavailableView("WinMac Hybrid cannot find its files", systemImage: "folder.badge.questionmark",
-                                       description: Text("Open it with Start.command from the folder you cloned."))
+                                       description: Text("The folder WinMac-Hybrid was moved or deleted. Open Start.command in it once, then this app finds it again."))
             } else {
                 ProgressView("Looking at this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
