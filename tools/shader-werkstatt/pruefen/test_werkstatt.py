@@ -101,7 +101,7 @@ class Ablauf(unittest.TestCase):
         for n in range(4):                                           # mehrmals mitten in der Arbeit anhalten
             p = sp.Popen([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), 'all', '--json'], env=self.env, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
             ziel, bisher = time.monotonic()+2.5, self.speicher/'werkstatt/aufrufe.txt'
-            while p.poll() is None and (time.monotonic() < ziel or not (bisher.is_file() and 'shaders' in bisher.read_text())):      # erst muss das Paket gelesen sein
+            while p.poll() is None and (time.monotonic() < ziel or not (bisher.is_file() and 'shaders all' in bisher.read_text())):      # erst muss das Paket gelesen sein ("shaders 0/256" gehoert noch dazu)
                 time.sleep(0.05)
             if p.poll() is None:
                 p.send_signal(signal.SIGINT if n % 2 else signal.SIGTERM)
