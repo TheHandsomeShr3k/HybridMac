@@ -62,6 +62,13 @@ struct Click {
         check("a preview stays in aus/", preview == nil)
         let failed = try await settled("aus/A.app", moved + "; exit 1"), nowhere = try await settled("aus/A.app", "print /nowhere"), same = try await settled("aus/A.app", "print -r -- '\(yard.path)/aus/A.app'")
         check("an app that could not move stays", failed == nil && nowhere == nil && same == nil)
+        starter.welcome(["x"])
+        check("without a move nothing is said", starter.notice == nil)
+        starter.welcome(["x", Starter.moved], at: URL(filePath: "/Applications/HybridMac.app"))
+        check("after the move it says where it is", starter.notice?.title == "HybridMac is in your Applications folder")
+        starter.welcome([Starter.moved], at: URL.homeDirectory.appending(path: "Applications/HybridMac.app"))
+        check("in the home folder too", starter.notice?.title == "HybridMac is in the folder Applications in your home folder")
+        starter.notice = nil
 
         // Settings
         await starter.load()
@@ -129,6 +136,12 @@ struct Click {
         await wait("a longer step shows how far it is") { starter.work == .updating && starter.progress?.fertig == 1 }
         starter.stop()
         await wait("Stop ends it") { !starter.busy }
+
+        // FSR 4: nothing to offer while its runtime is there; a click takes the one of WinMac, the other one asks for a folder first
+        check("no button without a reason", starter.status?.options.allSatisfy { $0.buttons.isEmpty } == true)
+        starter.addFSR4(asking: false)
+        await wait("FSR 4 is taken over and built in") { !starter.busy && starter.notice?.title == "FSR 4" && starter.notice?.text == "FSR 4: --json" }
+        starter.notice = nil
 
         // Setup: the private folder of another Mac, and what is still missing
         starter.use(privateFolder: game.deletingLastPathComponent())

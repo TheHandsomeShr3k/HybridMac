@@ -22,7 +22,8 @@ IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen d
 PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
 NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
 WAEHLEN = ' If you have a private folder from another Mac, choose it with "Private folder…".'      # so heisst der Knopf (app/Cards.swift)
-OHNE_LAUFZEIT = "Needs AMD's FSR 4 runtime. It may not be passed on, so Setup cannot get it. Without it MetalFX is used."+WAEHLEN
+OHNE_LAUFZEIT = ("Needs AMD's FSR 4 runtime, which may not be part of this project. It can come from a WinMac on this Mac that has FSR 4, or from a "
+                 'folder you choose. Without it MetalFX is used.')
 
 
 def kennt(datei, *namen):
@@ -211,9 +212,10 @@ class Orte:
 
     def fsr4_plaene(self):
         """[(Datei, Plan, Gewichte)]. Der Plan nennt seine Gewichte mit festem Ort. Kam der Ordner nur-lokal von einem anderen Mac, stimmt
-        der nicht mehr, dann gilt dieselbe Datei in diesem Ordner, wenn ihre Pruefsumme passt. None = keine da."""
+        der nicht mehr, dann gilt dieselbe Datei in diesem Ordner, wenn ihre Pruefsumme passt. None = keine da. Eine ganze Laufzeit hat
+        daneben Plaene fuer aeltere Modelle (fsr411_…), die niemand benutzt."""
         aus = []
-        for p in sorted((self.fsr4/'build').glob('*/bindings.json')):
+        for p in sorted((self.fsr4/'build').glob('fsr412_*/bindings.json')):
             plan = json.loads(p.read_text(encoding='utf-8'))
             fest = Path(plan['initializer'])
             hier = self.fsr4/'build'/fest.parent.name/fest.name

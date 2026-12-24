@@ -22,7 +22,7 @@ def option(x, wahl, lage):
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
                 values=[dict(id=w.id, name=w.name, text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
                         for w in zur_wahl(x, wahl, lage)],
-                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None)
+                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [])
 
 
 def zeit(name):

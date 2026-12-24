@@ -62,14 +62,25 @@ final class Starter {
 
     func use(profile: String) { Task { await load(["--profile", profile, "--save"]) } }
 
+    /// Said once, by the app at its new place: the old one is gone, and an icon in the Dock may still point to it.
+    static let moved = "--moved"
+    func welcome(_ words: [String], at app: URL = Bundle.main.bundleURL) {
+        guard words.contains(Self.moved) else { return }
+        let home = app.path.hasPrefix(URL.homeDirectory.path + "/")
+        notice = Notice(title: "HybridMac is in \(home ? "the folder Applications in your home folder" : "your Applications folder")",
+                        text: "Open it there from now on. If you had it in the Dock, drag it there again from the new place.")
+    }
+
     /// The first thing the window does.
     func open() async {
         if let app = await core?.settled() {
             let how = NSWorkspace.OpenConfiguration()
             how.createsNewApplicationInstance = true        // the same app from another place, not this window again
+            how.arguments = [Self.moved]
             if (try? await NSWorkspace.shared.openApplication(at: app, configuration: how)) != nil { return NSApp.terminate(nil) }
         }
         await load()
+        welcome(CommandLine.arguments)
     }
 
     func load(_ more: [String] = []) async {
@@ -219,14 +230,28 @@ final class Starter {
     func runSetup() { if status?.setup.done == true { setUp(["setup", "--json"], title: "Setup") } else { openSetup() } }
 
     func choosePrivateFolder() {
-        let panel = NSOpenPanel()
-        (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
-        panel.message = "Choose the private folder from your other Mac: nur-lokal, or a folder around it. It is copied, and nothing of yours is overwritten."
-        panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url { use(privateFolder: url) }
+        if let url = folder("Choose the private folder from your other Mac: nur-lokal, or a folder around it. It is copied, and nothing of yours is overwritten.") {
+            use(privateFolder: url)
+        }
     }
 
     func use(privateFolder url: URL) { setUp(["private", url.path, "--json"], title: "Private folder") }
+
+    /// The FSR 4 runtime: from the WinMac on this Mac, or from a folder the user picks. It is copied, tested and built in.
+    func addFSR4(asking: Bool) {
+        if !asking {
+            setUp(["fsr4", "--json"], title: "FSR 4")
+        } else if let url = folder("Choose the FSR 4 runtime: a folder with src and build in it, a WinMac that has FSR 4, or the private folder of your other Mac. It is copied.") {
+            setUp(["fsr4", url.path, "--json"], title: "FSR 4")
+        }
+    }
+
+    private func folder(_ message: String) -> URL? {
+        let panel = NSOpenPanel()
+        (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
+        (panel.message, panel.prompt) = (message, "Choose")
+        return panel.runModal() == .OK ? panel.url : nil
+    }
 
     private func setUp(_ words: [String], title: String) {
         Task {

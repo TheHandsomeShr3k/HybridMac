@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 
 ORDNER, TOOLKIT = 'nur-lokal', 'apple/gptk/lib'
@@ -20,6 +21,7 @@ NAME = re.compile(r'(?i)nur[-_ ]lokal\b.*')                          # auch "nur
 TEILE = {'titel.toml': 'title notes', 'schattenliste.txt': 'list for the shadows', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime',
          'nativ': 'hand-written shaders', 'original': 'files of the original WinMac'}
 GANZ = ('fsr4',)                                                      # gehoert zusammen: ganz das eine oder ganz das andere
+FEST = stat.UF_IMMUTABLE | stat.UF_APPEND
 NICHT = re.compile(r'\.DS_Store|\._.*|.*\.before-\d{8}-\d{6}(?:-\d+)?|.*\.(?:wird|neu|klon)|__pycache__')
 
 
@@ -124,6 +126,9 @@ def kopieren(quelle, ziel, liste, klon):
         try:
             if not klon(quelle/n, neu):
                 shutil.copyfile(quelle/n, neu)
+            merkmale = neu.stat().st_flags
+            if merkmale & FEST:                                       # im Finder geschuetzt: Der Klon waere es auch und bekaeme seinen Namen nicht
+                os.chflags(neu, merkmale & ~FEST)
             if os.path.lexists(ziel/n):                               # kann nicht sein: vergleich() und beiseite() waren vorher
                 raise Fehler('%s is there already. Nothing was overwritten.' % n)
             os.rename(neu, ziel/n)

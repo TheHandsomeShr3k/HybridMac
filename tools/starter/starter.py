@@ -13,6 +13,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py logs    list|show|pack|note|upload|delete
   starter.py update  status|check|install|switch|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
+  starter.py fsr4 [FOLDER]             take over the FSR 4 runtime of a WinMac on this Mac, or of the folder you name, and build it in
   starter.py setup   [options]         build what is missing here, for example the Hybrid. Asks once, before it downloads anything
   starter.py env --json                only the switches of the game (for tools/shader-werkstatt)
 
@@ -288,7 +289,7 @@ def aktualisieren(args):
 
 def einrichten(args):
     """Die Arbeit macht tools/einrichten, mit denselben Fragen im Terminal und im Fenster"""
-    worte = ['private', *([args.path] if args.path else []), *(['--json'] if args.json else [])] if args.tun == 'private' else ['run', *args.rest]
+    worte = [args.tun, *([args.path] if args.path else []), *(['--json'] if args.json else [])] if args.tun in ('private', 'fsr4') else ['run', *args.rest]
     os.execve(sys.executable, [sys.executable, '-I', '-B', '-u', str(EINRICHTEN), *worte],
               dict(os.environ, **({'WINMAC_HYBRID_PFADE': str(Path(args.pfade).absolute())} if args.pfade else {})))
 
@@ -342,10 +343,12 @@ def parser():
     q = u.add_parser('update', help='updates of this repo and of the original')
     q.add_argument('rest', nargs=argparse.REMAINDER)
     q.set_defaults(los=aktualisieren)
-    q = u.add_parser('private', help='the private folder of another Mac: FSR 4 runtime, title notes and the like')
-    q.add_argument('path', nargs='?', metavar='FOLDER')
-    q.add_argument('--json', action='store_true', help='one line of JSON per message')
-    q.set_defaults(los=einrichten)
+    for name, hilfe in (('private', 'the private folder of another Mac: FSR 4 runtime, title notes and the like'),
+                        ('fsr4', 'the FSR 4 runtime, from a WinMac on this Mac or from the folder you name')):
+        q = u.add_parser(name, help=hilfe)
+        q.add_argument('path', nargs='?', metavar='FOLDER')
+        q.add_argument('--json', action='store_true', help='one line of JSON per message')
+        q.set_defaults(los=einrichten)
     q = u.add_parser('setup', help='build what is missing on this Mac', prefix_chars='\0', add_help=False)      # reicht auch alles mit -- weiter
     q.add_argument('rest', nargs='*')
     q.set_defaults(los=einrichten)

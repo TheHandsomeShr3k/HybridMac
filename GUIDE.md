@@ -84,8 +84,21 @@ Later it goes like this: click **Private folder…** in the window and choose th
 What you already have is never overwritten or deleted; where something differs, you are asked. Then the window says what was found and
 whether Setup has to run once more.
 
-The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it FSR 4 is not available: with
-Series X the game keeps its own upscaler, with Series S MetalFX is used. [What else is different then](README.md).
+The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it the game keeps its own upscaler
+with Series X. With Series S it uses FSR 4 if a WinMac on this Mac has it, otherwise MetalFX. [What else is different then](README.md).
+
+## FSR 4
+
+FSR 4 needs an M5 or newer and AMD's runtime, which may not be part of this project. If there is a WinMac on this Mac that has FSR 4, there is nothing
+to do: Setup and every update copy the runtime from there, test it on your graphics chip in a few seconds and build it in. WinMac itself is not
+changed, and you can delete it later.
+
+**With Series X the runtime alone is not enough.** There the game also needs the title notes of a private folder. Without them it keeps its own upscaler,
+and the window shows no button for FSR 4. Series S works without them.
+
+If nothing is found, the window shows **Choose FSR 4 folder…** below **FSR 4**. Choose the folder of a WinMac that has FSR 4, the runtime itself (a
+folder with `src` and `build` in it), or the private folder of your other Mac. HybridMac knows the runtime in the versions 3.2, 4.7 and 4.8. The
+first and the last were tried, on one M5 Pro.
 
 ## The same by hand
 
@@ -138,7 +151,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. The keyboard always works. |
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. |
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
-| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime, which may not be part of this project. Without it MetalFX or the game itself scales the picture. |
+| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above). Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |
 | **Ray tracing** | Rays on the graphics chip, from M3 on. Off uses estimated light instead. |
 | **Draw distance** | How far away the world keeps its detail. 100 % is the game's own setting. |
@@ -178,6 +191,7 @@ In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
 ```sh
 ./Start.command setup                     # build what is missing
 ./Start.command private "/path/to/folder" # take over a private folder from another Mac
+./Start.command fsr4 "/path/to/folder"    # take over an FSR 4 runtime; without a folder, the one of a WinMac on this Mac
 ./Start.command game "/path/to/the.exe"   # choose the game
 ./Start.command shaders all               # prepare the shaders
 ./Start.command check                     # is everything ready? starts nothing

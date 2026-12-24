@@ -2,10 +2,13 @@
 
 This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler on
 Apple GPU family 10 with Metal Performance Primitives. It uses the community
-[Metal port at v3.2](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/tree/e9d12070dd9b81dc7ec1725368c71a4d3859a108)
+[Metal port at v3.2](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/tree/e9d12070dd9b81dc7ec1725368c71a4d3859a108),
+its release crossover-v4.7, which WinMac installs from v0.1.8 on,
 or [the native port at crossover-v4.8](https://github.com/pikandchute/fsr4-native-macos/tree/crossover-v4.8).
 The adapter verifies each supported source tree separately. Each version
-requires the matching graph revision, v3 and v5 respectively.
+requires the matching graph revision: v3 for the first, v5 for the others.
+`build.sh --check ROOT` only answers, with its exit code, whether the source
+in ROOT is one of them.
 AMD describes the upstream algorithm in
 [FSR Upscaling](https://gpuopen.com/amd-fsr-upscaling/).
 This is an experimental Apple Silicon integration. Frame generation, optional
@@ -27,6 +30,9 @@ From the WinMac repository root, run the windowless functional test with
 export WINMAC_FSR4_ROOT="$HOME/Library/Application Support/fsr4-native-macos"
 WINMAC_FSR4=1 sh tools/macos/fsr4/smoke.sh
 ```
+
+`WINMAC_BRIDGE_ARCH=arm64` tests the adapter of the ARM64 bridge instead,
+which needs no Rosetta. Setup runs this test before it uses a runtime.
 
 For the full bridge, set `WINMAC_BUILD_FSR4=1` when invoking
 `tools/macos/metal-bridge.sh` with its usual output directory and Windows
@@ -168,6 +174,10 @@ checks the following frame with history. The probe checks both patches and
 initializes the destination to NaNs before each dispatch.
 Deliberately invalid requests log fallback messages. A successful run ends in
 `PASS`. The functional test establishes neither in-game routing nor a speedup.
+
+v3.2 and v4.8 passed on that Mac, each with the adapter for both processors.
+v4.7 was not at hand: its checksums and its layout follow from WinMac's own
+`build.sh`, and nobody here has run it.
 
 ## Provenance
 

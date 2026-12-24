@@ -149,7 +149,8 @@ has a licence of its own:
   MetalSharp Wine 16.0 (https://github.com/metalsharp/MetalSharp-Wine). It is
   Wine's loader (LGPL-2.1-or-later), signed by that project, whose own material
   is under AGPL-3.0. Setup uses the files as published, signature included;
-- an FSR 4 runtime with AMD's model.
+- an FSR 4 runtime with AMD's model. Setup never loads it; it only copies the one
+  a WinMac on the same Mac already has, or the folder its user names.
 CodeWeavers' CrossOver Preview is not needed. Who has it can let Setup take the
 Hybrid's Wine from there.
 

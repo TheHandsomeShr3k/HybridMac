@@ -10,6 +10,7 @@
   einrichten.py switch ID [--json]           use another built version
   einrichten.py remove ID [--json]           delete a built version that is not in use
   einrichten.py private [PATH] [--json]      take over the private folder of another Mac (or say what is in yours)
+  einrichten.py fsr4 [PATH] [--json]         take over an FSR 4 runtime and build it in: from a WinMac on this Mac, or from the folder you name
 
 Options for run:
   --gptk PATH          Apple's Game Porting Toolkit, if it is neither in Downloads nor on the Desktop: the .dmg, or the opened
@@ -25,6 +26,7 @@ Options for run:
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download.
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
 puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
+If a WinMac on this Mac has the FSR 4 runtime, Setup copies it by itself and tests it on your graphics chip before it is used.
 
 Nothing is downloaded without your yes: one list names what, from where and how big, and asks once. Programs of Apple and others
 are not part of this repository; they come from their makers or from your own installations. Apple's toolkit only you can download;
@@ -49,6 +51,7 @@ import subprocess as sp
 import sys
 import tempfile
 import termios
+import threading
 import time
 from pathlib import Path
 
@@ -58,6 +61,7 @@ sys.path.insert(0, str(HIER))
 import eigenes                                                       # noqa: E402
 import ersatz                                                        # noqa: E402
 import lader                                                         # noqa: E402
+import laufzeit                                                      # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 REPO = HIER.parents[1]
@@ -86,6 +90,8 @@ GEBAUT = 'gebaut.json'                                                # liegt ne
 STRAHLEN = 64                                                        # so viele Programme braucht Raytracing, wie im Starter (kern/orte.py, ERSATZ_STRAHLEN)
 SATZ = ('.dxil', '.views', '.interface')                             # nur diese Dateien machen den Satz aus
 HAKEN = '.githooks'
+FSR4_PROBE = REPO/'tools/macos/fsr4/smoke.sh'                         # rechnet sechs kleine Bilder auf der Grafikkarte, ohne Fenster
+FSR4_PROBE_S = 180                                                   # so lange darf sie dauern; hier waren es 10 Sekunden
 
 
 class Abbruch(Exception):
@@ -518,7 +524,12 @@ class Mac:
             kurz(o), brauchbar(o), STRAHLEN))
 
     def fsr4_ok(self, p):
-        return bool(p) and (Path(p)/'src').is_dir() and any((Path(p)/'build').glob('*/bindings.json'))
+        """Eine Fassung, die unser Teil nicht kennt, hielte sonst erst den Bau der Bruecken auf"""
+        return bool(p) and (Path(p)/'src').is_dir() and any((Path(p)/'build').glob('*/bindings.json')) and laufzeit.kennt(Path(p))
+
+    def fsr4_dort(self):
+        """Die Laufzeit eines WinMac, die Setup von selbst nimmt, solange hier noch keine liegt"""
+        return None if self.eigenes('fsr4') or os.path.lexists(self.heim/'nur-lokal/fsr4') else next(iter(laufzeit.hier()), None)
 
     def liste(self):
         """Alle Pruefungen als [{id, name, stand: ok|missing|you|optional|blocked, text}]"""
@@ -569,8 +580,12 @@ class Mac:
         dazu('private', 'Private folder (optional)', 'ok' if da else 'optional', 'Private folder found: %s.' % ', '.join(da) if da else
              'You have none, like most people. What it is and what goes without it: tools/einrichten/README.md.')
         fsr, self.fsr4_geht = self.eigenes('fsr4'), o['fsr4']['geht'] != 'nein'
-        dazu('fsr4', 'FSR 4 (optional)', 'blocked' if o['fsr4']['geht'] == 'nein' else 'ok' if self.fsr4_ok(fsr) else 'optional', o['fsr4']['grund'] if o['fsr4']['geht'] == 'nein' else
-             'Your runtime folder is there.' if self.fsr4_ok(fsr) else "Needs AMD's runtime, which may not be passed on here. Without it MetalFX or the game itself scales the picture.")
+        ok = self.fsr4_geht and self.fsr4_ok(fsr)
+        dazu('fsr4', 'FSR 4 (optional)', 'blocked' if not self.fsr4_geht else 'ok' if ok else 'optional', o['fsr4']['grund'] if not self.fsr4_geht else
+             'Your runtime folder is there.' if ok else 'The runtime in %s cannot be used: it is not complete, or a version HybridMac does not know.' % kurz(fsr) if fsr else
+             'Setup copies the runtime from the WinMac on this Mac (%s).' % kurz(self.fsr4_dort()) if self.fsr4_dort() else
+             "Needs AMD's runtime, which may not be passed on here. Setup takes it from a WinMac on this Mac that has FSR 4, or from a folder you name: "
+             './Start.command fsr4 FOLDER. Without it MetalFX or the game itself scales the picture.')
         return dict(v=1, geraet=g, optionen=d['optionen'], teile=aus)
 
     def wine_satz(self, aus):
@@ -652,6 +667,11 @@ def hat_offen(pid, datei):
     return False
 
 
+def klon(a, b):
+    """Eine Kopie, die auf derselben Platte keinen Platz kostet. False = ging nicht"""
+    return wine_bau.LIB.clonefile(os.fsencode(a), os.fsencode(b), 0) == 0
+
+
 @contextlib.contextmanager
 def allein(m):
     """Nie zwei Einrichtungen zugleich und nie neben Spiel oder Shader-Werkstatt. Haelt das Update, das uns gerufen hat, die Sperre
@@ -677,6 +697,7 @@ class Setup:
         self.heim = self.m.heim
         self.ziel = Path(os.environ.get('CARGO_TARGET_DIR') or wine_bau.bauordner()/'target')
         self.hingesehen, self.kein_toolkit, self.verschlossen = False, set(), set()
+        self.fsr4_hier = self.fsr4_neu = False                        # FSR 4 liegt jetzt in nur-lokal; es kam in diesem Lauf dorthin
 
     def schritt(self, name, titel, tun):
         """Fuehrt einen Schritt aus und merkt sich, wie lange er auf diesem Mac dauert."""
@@ -695,8 +716,8 @@ class Setup:
         self.r.sag('note', 'done in %s' % dauer(sek), schritt=name, sekunden=round(sek, 1))
         return x
 
-    def rufe(self, cmd, env, was):
-        """Laesst ein Bauprogramm laufen. Alles steht im Protokoll, die wichtigen Zeilen auch hier."""
+    def rufe(self, cmd, env, was, grenze=None):
+        """Laesst ein Bauprogramm laufen. Alles steht im Protokoll, die wichtigen Zeilen auch hier. Mit `grenze` endet es nach so vielen Sekunden."""
         log = self.heim/'protokolle'/('%s.log' % was)
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, 'wb') as h:
@@ -704,6 +725,9 @@ class Setup:
                 p = sp.Popen([str(c) for c in cmd], env=env, cwd=REPO, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True)
             except OSError as e:
                 raise Abbruch('%s could not be started: %s' % (Path(str(cmd[0])).name, e)) from e
+            uhr = threading.Timer(grenze or 0, os.killpg, (p.pid, signal.SIGKILL))
+            if grenze:
+                uhr.start()
             try:
                 for z in p.stdout:
                     h.write(z)
@@ -716,9 +740,13 @@ class Setup:
                     os.killpg(p.pid, signal.SIGTERM)
                 p.wait()
                 raise
+            finally:
+                uhr.cancel()
+                p.stdout.close()
         if r:
             ende = [z.strip()[:200] for z in log.read_text(encoding='utf-8', errors='replace').splitlines() if z.strip()][-4:]
-            raise Abbruch('Step "%s" failed (code %d): %s  The whole output is in %s' % (was, r, ' | '.join(ende), log))
+            raise Abbruch('Step "%s" failed (%s): %s  The whole output is in %s' % (
+                was, 'not finished after %g s' % grenze if grenze and r == -signal.SIGKILL else 'code %d' % r, ' | '.join(ende), log))
 
     def umgebung(self, **mehr):
         e = dict(SYSENV, HOME=str(Path.home()), LC_ALL='en_US.UTF-8', PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', CARGO_TARGET_DIR=str(self.ziel))
@@ -738,6 +766,68 @@ class Setup:
         p = self.m.eigenes('fsr4')
         return Path(p).expanduser().resolve() if self.m.fsr4_geht and self.m.fsr4_ok(p) else None
 
+    # -- FSR 4: die Laufzeit, die ein WinMac auf diesem Mac schon hat, oder ein Ordner, den der Mensch nennt --
+    def fsr4_nehmen(self, o):
+        """Eine eigene Kopie nach nur-lokal/fsr4, aber erst, wenn sie auf dieser Grafikkarte richtig gerechnet hat"""
+        ziel = self.heim/'nur-lokal/fsr4'
+        wird = ziel.with_name('fsr4.wird')
+
+        def tun():
+            shutil.rmtree(wird, ignore_errors=True)
+            laufzeit.kopieren(o, wird, klon)
+            self.rufe(['/bin/sh', FSR4_PROBE], self.umgebung(WINMAC_FSR4_ROOT=wird, WINMAC_FSR4='1', WINMAC_BRIDGE_ARCH='arm64'), 'fsr4-test', FSR4_PROBE_S)
+            laufzeit.einstellen(wird, ziel)
+        try:
+            self.schritt('fsr4', 'Testing FSR 4 on this graphics chip', tun)
+            self.weglegen(ziel)
+            os.rename(wird, ziel)
+        finally:
+            shutil.rmtree(wird, ignore_errors=True)
+        self.m.privat, self.fsr4_neu = nur_lokal(self.heim/'nur-lokal'), True
+
+    def fsr4_suchen(self, nochmal):
+        """Von selbst, in jedem Lauf und jedem Update. Klappt es nicht, wird alles ohne FSR 4 fertig, und erst ein neuer Setup-Lauf versucht es wieder."""
+        da = self.m.eigenes('fsr4')
+        if da and self.m.fsr4_geht and not self.m.fsr4_ok(da):
+            self.r.sag('note', 'The FSR 4 runtime in %s cannot be used, so this goes on without FSR 4: it is not complete, or a version HybridMac does not know.' % kurz(da), id='fsr4')
+        o = self.m.fsr4_dort() if self.m.fsr4_geht else None
+        nein = [] if nochmal else (lies_json(self.heim/'einrichten.json', {}) or {}).get('fsr4_nein') or []
+        if not o or laufzeit.fassung(o) in nein:
+            return
+        try:
+            if not laufzeit.kennt(o):
+                raise Abbruch('Some of its files were changed.')
+            self.fsr4_nehmen(o)
+            self.r.sag('note', 'FSR 4 was copied from the WinMac on this Mac (%s). Nothing was changed there.' % kurz(o), id='fsr4')
+        except BrokenPipeError:                                       # Fenster oder update.py ist weg, niemand hoert mehr zu: Das sagt nichts ueber FSR 4
+            raise
+        except (Abbruch, eigenes.Fehler, OSError, ValueError) as e:
+            self.r.sag('note', 'The FSR 4 runtime of the WinMac on this Mac (%s) does not work here, so this goes on without FSR 4. %s' % (kurz(o), e), id='fsr4')
+            self.merke(fsr4_nein=[*nein, laufzeit.fassung(o)])
+
+    def fsr4_einbauen(self, ort):
+        """Der Knopf neben FSR 4: die Laufzeit aus `ort` nehmen, sonst die, die schon da und ganz ist, sonst die eines WinMac. Dann gleich einbauen.
+        Rueckgabe: (ein Satz, muss Setup noch laufen?)"""
+        grund = next(x['grund'] for x in self.m.liste()['optionen'] if x['id'] == 'fsr4')      # liste() sagt auch, was dieser Chip kann
+        if not self.m.fsr4_geht:
+            raise Abbruch('FSR 4 does not run on this Mac. %s' % grund)
+        hier = self.heim/'nur-lokal/fsr4'
+        if ort or not self.fsr4() or not laufzeit.ganz(self.fsr4()):
+            da = laufzeit.aus(ort) if ort else laufzeit.hier()
+            if not da:
+                raise DuBistDran('There is no WinMac with FSR 4 on this Mac. Name the folder of the runtime: ./Start.command fsr4 FOLDER')
+            o = laufzeit.beste(da, kurz(ort or ''))
+            if o.resolve() != hier.resolve() and not laufzeit.enthalten(o, hier):
+                self.fsr4_nehmen(o)
+            self.m.pfade.pop('fsr4', None)                            # ein Ort, den --fsr4 einmal nannte, gilt nicht mehr
+            self.fsr4_hier = True
+        if not fassung_ganz(self.heim/'fassungen'/str(self.m.pfade.get('fassung'))):
+            return 'The FSR 4 runtime is ready. Next: run Setup. It builds it in.', True
+        vorher, k = self.m.pfade.get('fassung'), self.bauen()[0]
+        neu = self.umschalten(k)
+        return 'FSR 4 is built in. It counts from the next start on.%s%s%s' % (
+            '' if k == vorher else ' Version %s is in use now.' % k, ' The shaders have to be prepared again.' if neu else '', '' if self.m.eigenes('titel') else ' With Series X the game also needs title notes for it, which only a private folder has; with Series S it does not.'), False
+
     # -- Vorbedingungen und Downloads (jeder mit Frage) --
     def voraussetzungen(self):
         lage = {x['id']: x for x in self.m.liste()['teile']}
@@ -747,7 +837,7 @@ class Setup:
         if self.m.wine_aus() == 'crossover' and not self.m.crossover_stand():
             raise Abbruch('--wine crossover needs a CrossOver Preview with an ARM64 Wine. %s Leave the option out: Setup then builds Wine from its own source code.' % self.m.crossover()[1])
         if self.wahl.get('fsr4') and not self.m.fsr4_ok(self.wahl['fsr4']):
-            raise Abbruch('The FSR 4 folder is not a prepared runtime (it needs src and build/*/bindings.json).')
+            laufzeit.beste([Path(self.wahl['fsr4'])], kurz(self.wahl['fsr4']))      # nennt den Grund
         dran = [lage[k] for k in ('xcode', 'rosetta', 'homebrew') if lage[k]['stand'] == 'you']
         for x in dran:
             self.r.sag('you', '%s. %s' % (x['name'], x['text']), id=x['id'])
@@ -1179,12 +1269,18 @@ class Setup:
         k = baum_kennung()
         ziel = self.heim/'fassungen'/k
         alt, wine = lies_json(ziel/'fassung.json', {}) or {}, {a: self.m.wine_da(a) for a in arten}
-        if (not fassung_ganz(ziel) or bool(alt.get('fsr4')) != bool(self.fsr4()) or alt.get('eigene_shader') != self.eigene_summe() or
+        if (not fassung_ganz(ziel) or not self.fsr4_passt(alt) or alt.get('eigene_shader') != self.eigene_summe() or
                 not all(w and alt.get(a) and (alt.get('wine') or {}).get(a) == w.name for a, w in wine.items())):
             return None
         for a, w in wine.items():
             self.profil(a, w)
         return k
+
+    def fsr4_passt(self, f):
+        """Ist in der Fassung mit dieser fassung.json genau das FSR 4 eingebaut, das jetzt da ist? Fassungen von vor dem 25.12.2026 nennen nicht,
+        welches. Das gilt als passend, ausser es kam gerade ein anderes."""
+        o, damals = self.fsr4(), f.get('fsr4_laufzeit')
+        return bool(f.get('fsr4')) == bool(o) and (not o or damals == laufzeit.fassung(o) or damals is None and not self.fsr4_neu)
 
     def eigene_summe(self):
         """Pruefsumme der eigenen Programme fuer die Bruecken, None ohne"""
@@ -1226,6 +1322,7 @@ class Setup:
         wine = {a: wine[a] for a in arten}
         schreib_json(wird/'fassung.json', dict(v=1, commit=k, gebaut=time.strftime('%Y-%m-%d %H:%M'), shader_schluessel=shader_schluessel(exe, self.ziel),
                                                wine={a: w.name for a, w in wine.items()}, wine_aus=self.m.wine_aus() if 'hybrid' in arten else None, fsr4=bool(self.fsr4()),
+                                               fsr4_laufzeit=laufzeit.fassung(self.fsr4()) if self.fsr4() else None,
                                                eigene_shader=self.eigene_summe(), **{a: a in arten for a in NAME}))
         shutil.rmtree(ziel, ignore_errors=True)
         os.replace(wird, ziel)
@@ -1274,6 +1371,8 @@ class Setup:
         for feld, (wort, _) in PRIVAT.items():
             if self.wahl.get(wort):
                 d[feld] = str(Path(self.wahl[wort]).resolve())
+        if self.fsr4_hier:
+            d.pop('fsr4', None)
         schreib_json(p, d)
         self.m.pfade = d
         return shader_neu
@@ -1312,7 +1411,7 @@ class Setup:
             if tausch:                                                # unser hier gebauter Satz macht dem eigenen Platz, ohne Frage: Er ist jederzeit wieder gebaut
                 self.weglegen(ziel/'ersatz')
                 fehlt += eigenes.vergleich(ordner, ziel, [y for y in eigenes.TEILE if y != 'ersatz'])[0]
-            eigenes.kopieren(ordner, ziel, fehlt, lambda a, b: wine_bau.LIB.clonefile(os.fsencode(a), os.fsencode(b), 0) == 0)
+            eigenes.kopieren(ordner, ziel, fehlt, klon)
             neu = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in fehlt)]
         tk = self.toolkit_dazu(toolkit) if toolkit and toolkit.resolve() != self.m.apple.resolve() else ''
         alt, self.m = self.m, Mac(self.wahl)
@@ -1352,7 +1451,7 @@ class Setup:
         if not k or not fassung_ganz(self.heim/'fassungen'/str(k)):
             return satz+'Next: run Setup. It uses all of it.', True
         offen = (['the hand-written shaders']*(self.m.eigene_shader is not None and f.get('eigene_shader') != self.eigene_summe())+
-                 ['FSR 4']*(self.fsr4() is not None and not f.get('fsr4'))+
+                 ['FSR 4']*(self.fsr4() is not None and not self.fsr4_passt(f))+
                  ["Apple's toolkit"]*any(f.get(a) and not self.m.wine_da(a) for a in NAME))
         if offen:
             return satz+'Please run Setup once more: %s %s to be built in.' % (' and '.join(offen), 'has' if offen in (['FSR 4'], ["Apple's toolkit"]) else 'have'), True
@@ -1412,6 +1511,7 @@ class Setup:
         if nochmal:
             self.privat_anbieten()
         self.privates()
+        self.fsr4_suchen(nochmal)
         arten = self.arten(lage, alles=nochmal)
         toolkit_da = self.toolkit_suchen()
         if not toolkit_da and not self.r.terminal():                 # hier sieht niemand zu, der es jetzt laden koennte
@@ -1441,7 +1541,7 @@ class Setup:
         """Was ein abgebrochener Lauf halb fertig liegen liess (Strom weg, Programm beendet), bis zu 2 GB. Nur Namen, die Setup selbst
         vergibt, und nur unter der Sperre: Dann arbeitet gerade niemand daran."""
         h, original = self.heim, self.heim/'nur-lokal/original'/ersatz.PFAD
-        reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', original.with_name(original.name+'.wird'),
+        reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', h/'nur-lokal/fsr4.wird', original.with_name(original.name+'.wird'),
                  self.m.apple.with_name('lib.wird'), h/'bau.noindex', *h.glob('tmp????????.wird')]
         reste = [p for p in reste if p.is_dir() and not p.is_symlink()]
         for p in reste:
@@ -1491,8 +1591,12 @@ def tun(a, r, wahl):
         r.sag('done', '%s %s' % (satz, dann) if a.id else satz, found=[eigenes.TEILE[x] for x in eigenes.teile(s.heim/'nur-lokal')], setup=noetig)
         return
     with allein(s.m):
-        if a.tun in ('run', 'build', 'bauen'):
+        if a.tun in ('run', 'build', 'bauen', 'fsr4'):
             s.reste_weg()
+        if a.tun == 'fsr4':
+            satz, noetig = s.fsr4_einbauen(a.id)
+            r.sag('done', satz, setup=noetig)
+            return
         if a.tun == 'run':
             k, arten = s.bauen(nochmal=True)
             neu = s.umschalten(k)
@@ -1514,7 +1618,7 @@ def tun(a, r, wahl):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('tun', choices=['check', 'run', 'build', 'bauen', 'versions', 'fassungen', 'switch', 'umschalten', 'remove', 'private'], metavar='check|run|build|versions|switch|remove|private')
+    ap.add_argument('tun', choices=['check', 'run', 'build', 'bauen', 'versions', 'fassungen', 'switch', 'umschalten', 'remove', 'private', 'fsr4'], metavar='check|run|build|versions|switch|remove|private|fsr4')
     ap.add_argument('id', nargs='?', metavar='ID|PATH')
     ap.add_argument('--json', action='store_true', help='one JSON object per line')
     orte = ('gptk', 'crossover', 'private', 'fsr4', 'title', 'replacements')

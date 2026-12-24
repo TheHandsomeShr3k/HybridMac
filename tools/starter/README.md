@@ -39,7 +39,7 @@ once more. `./Start.command check` names it too:
 | `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, and 1440p rendered at 1472 × 828 |
 | `ersatz/` | ray tracing programs | our finer versions of them. Without it Setup builds those the original publishes |
 | `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge. If they were made for another version, the starter says so: then choose the folder of your first Mac again |
-| `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If you add it later, run Setup again: the graphics bridge is built with it. |
+| `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If it is missing, the window offers buttons below the option (with Series S, or with title notes): take it from a WinMac on this Mac, or choose its folder. If you put it there by hand, run Setup again: the graphics bridge is built with it. |
 
 The FSR 4 runtime names the place of its weights with a full path. The starter corrects that path when the folder comes from another Mac.
 

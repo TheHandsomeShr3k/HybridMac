@@ -39,7 +39,7 @@ stand="$WINEPREFIX/drive_c/users/crossover/AppData/Local/winmac/data/@STAND@"
 /bin/cat "@GEHEIM@" >/dev/null 2>&1 && echo "ZAUN OFFEN: Lesen"
 /usr/bin/nc -w 1 -U /var/run/mDNSResponder </dev/null >/dev/null 2>&1 && echo "ZAUN OFFEN: Namensdienst"
 ( exec 3<>/dev/tcp/127.0.0.1/9 ) 2>&1 | grep -q "not permitted" || echo "ZAUN OFFEN: Netz"
-for plan in "${WINMAC_FSR4_ROOT:-/nirgends}"/build/*/bindings.json; do
+for plan in "${WINMAC_FSR4_ROOT:-/nirgends}"/build/fsr412_*/bindings.json; do
   [ -f "$plan" ] || continue
   /bin/cat "$(sed -n 's/.*"initializer": "\([^"]*\)".*/\1/p' "$plan")" >/dev/null 2>&1 && echo "FSR 4: Gewichte gelesen" || echo "FSR 4: Gewichte fehlen"
 done
@@ -120,7 +120,7 @@ def original_bauen(zustand, tag='v0.1.1'):
 
 def mac_bauen(w, *fassungen):
     """Ein kleiner nachgebauter Mac in einem Ordner. Rueckgabe: pfade.json"""
-    for d in ('stand/Slot~1', 'ersatz', 'fsr4/build/a', 'fsr4/build/modell', 'fsr4/src', 'titel', 'zustand'):
+    for d in ('stand/Slot~1', 'ersatz', 'fsr4/build/fsr411_1080', 'fsr4/build/fsr412_1080', 'fsr4/build/modell', 'fsr4/src', 'titel', 'zustand'):
         (w/d).mkdir(parents=True)
     spiel_bauen(w/'spiel')
     (w/'stand/Slot~1/daten').write_text('Spielstand\n')
@@ -130,8 +130,9 @@ def mac_bauen(w, *fassungen):
         for endung in ('dxil', 'views'):
             (w/('ersatz/%016x.compute.%s' % (i, endung))).write_text('x')
     (w/'fsr4/build/modell/gewichte.bin').write_text('gewichte')
-    (w/'fsr4/build/a/bindings.json').write_text(json.dumps(dict(initializer=str(w/'fsr4/build/modell/gewichte.bin'),
-                                                                initializer_sha256=hashlib.sha256(b'gewichte').hexdigest())))
+    (w/'fsr4/build/fsr412_1080/bindings.json').write_text(json.dumps(dict(initializer=str(w/'fsr4/build/modell/gewichte.bin'),
+                                                                          initializer_sha256=hashlib.sha256(b'gewichte').hexdigest())))
+    (w/'fsr4/build/fsr411_1080/bindings.json').write_text('{}')         # aelteres Modell, liegt in jeder ganzen Laufzeit und nennt keine Gewichte
     pfade = dict(v=1, spiel=str(w/'spiel'), spiel_exe='probe_titel.exe', spielstand=str(w/'stand'), laeufe=str(w/'Laeufe.noindex'),
                  fsr4=str(w/'fsr4'), msc=str(w/'msc.dylib'), ersatz=str(w/'ersatz'), titel=str(w/'titel'))
     from kern import spiel

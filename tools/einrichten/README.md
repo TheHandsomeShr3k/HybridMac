@@ -108,7 +108,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
     titel.toml, schattenliste.txt   your own notes about one game
     ersatz/                         your own replacement programs (*.dxil with .views and .interface); a complete set is used as it is
     nativ/bridge.patch.gz           single programs you wrote by hand in Metal, as a patch for tools/macos/metal-bridge.sh
-    fsr4/                           an FSR 4 runtime you prepared yourself (src and build), see tools/macos/fsr4/README.md
+    fsr4/                           an FSR 4 runtime (src and build); Setup puts a copy here if a WinMac on this Mac has one
     original/                       files of the original WinMac you already have; Setup then does not ask to download them
 ```
 
@@ -135,6 +135,22 @@ It copies what is missing. Where something differs, it asks which one should cou
 what was found and whether Setup has to run once more. If you copy the folder by hand instead, both "Replace" and "Merge" in the Finder are
 fine: your own set goes before the one Setup built. **Never upload it.** `--title PATH`, `--replacements PATH` and `--fsr4 PATH` use folders in
 other places and go before this one.
+
+## FSR 4 from a WinMac on this Mac
+
+Setup never loads AMD's runtime, but a WinMac that has FSR 4 keeps one in `~/Library/Application Support`: in `WinMac` or in `fsr4-native-macos`. If
+`nur-lokal/fsr4` is empty, every run and every update looks there. You can also name a folder: the runtime, a WinMac that uses one, or the private
+folder of another Mac.
+
+```sh
+einrichten.py fsr4                     # from the WinMac on this Mac
+einrichten.py fsr4 "/path/to/folder"   # from this folder; what was there before gets another name
+```
+
+`laufzeit.py` compares the source files with the checksums in `tools/macos/fsr4/build.sh`, copies `src` and the compiled steps of FSR 4.1.2 Lite (up to
+5 MB) and lets `tools/macos/fsr4/smoke.sh` calculate six small pictures on the graphics chip, without a window. Only then the copy counts, and both
+bridges are built with it. If the test fails, everything is finished without FSR 4; updates do not try that runtime again, `run` does. `fassung.json`
+names the runtime a version was built with, so another one means that the bridges are built again.
 
 ## What works on which Mac
 

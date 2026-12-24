@@ -57,6 +57,11 @@ struct OptionRow: View {
             ForEach(blocked) { value in
                 Text(option.isSwitch ? value.blocked : "\(value.name): \(value.blocked)").font(.caption).foregroundStyle(.secondary)
             }
+            if !option.buttons.isEmpty {
+                HStack {
+                    ForEach(option.buttons) { remedy in Button(remedy.title) { starter.addFSR4(asking: remedy.folder) }.controlSize(.small) }
+                }
+            }
         }
         .help(option.text)
         .disabled(!option.applies)

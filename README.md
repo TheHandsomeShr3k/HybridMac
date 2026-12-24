@@ -86,7 +86,7 @@ drives. Nobody has played it that way yet:
 | The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | Numbers and lists that come from the game (a *title profile*) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The interface can have the wrong size, two faults of the game stay, and some savings are off. |
-| An FSR 4 runtime with AMD's model | MetalFX does the upscaling. |
+| An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder in the window. |
 | Three files of the original WinMac (0.2 MB) that we do not pass on: `mips.rs`, `pager.rs`, `bcpack-tables.bin` ([why](docs/asset-policy.md)) | No build. Setup looks for copies on the Mac, and otherwise asks and gets them from the original's page. |
 
 Most people have none of them and need none. If you have some, keep them in one folder, `nur-lokal`; [tools/starter/README.md](tools/starter/README.md)

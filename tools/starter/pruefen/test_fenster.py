@@ -20,6 +20,10 @@ if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden un
     ja = sys.stdin.readline().strip() == 'yes'
     print(json.dumps(dict(v=1, art='done' if ja else 'you', text='Setup finished.' if ja else 'Nothing was downloaded.')), flush=True)
     sys.exit(0 if ja else 4)
+if 'fsr4' in sys.argv:           # dasselbe fuer FSR 4: der Bau der Bruecken
+    print(json.dumps(dict(v=1, art='step', text='Testing FSR 4 on this graphics chip')), flush=True)
+    print(json.dumps(dict(v=1, art='done', text='FSR 4: '+' '.join(sys.argv[sys.argv.index('fsr4')+1:]), setup=False)), flush=True)
+    sys.exit(0)
 os.execv(sys.executable, [sys.executable, '-I', '-B', '-S', '-u', %r, %r, *sys.argv[1:]])
 '''
 # Antwortet wie tools/update/update.py, aber ohne Repo und ohne Bau

@@ -13,6 +13,7 @@ Archivs und diese sechs Stuecke, zusammen rund 7 MB (gemessen am 24.12.2026: 6,6
 import hashlib
 import http.client
 import io
+import lzma
 import os
 import shutil
 import subprocess as sp
@@ -156,7 +157,7 @@ def holen(ziel, fern=None):
         shutil.rmtree(ziel, ignore_errors=True)
         wird.rename(ziel)
         return f.geladen
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError) as e:       # beschaedigt oder etwas ganz anderes; RuntimeError: verschluesselt, unbekannt gepackt
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, RuntimeError, ValueError) as e:       # beschaedigt oder etwas ganz anderes; RuntimeError: verschluesselt, unbekannt gepackt
         raise Fehler('%s could not be read: %s' % (NAME, e)) from e
     finally:
         shutil.rmtree(wird, ignore_errors=True)

@@ -8,13 +8,16 @@ import contextlib
 import difflib
 import fcntl
 import gzip
+import hashlib
 import io
 import json
 import os
 import re
+import stat
 import subprocess as sp
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -29,6 +32,7 @@ import einrichten as e                                               # noqa: E40
 import ersatz                                                        # noqa: E402
 import geraet                                                        # noqa: E402
 import lader                                                         # noqa: E402
+import laufzeit                                                      # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 
@@ -339,9 +343,9 @@ class Ausgedacht(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
-        m = mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t.name).resolve()/'pfade.json'))
-        m.start()
-        self.addCleanup(m.stop)
+        for m in (mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t.name).resolve()/'pfade.json')), mock.patch.object(laufzeit, 'kennt', lambda o: True)):
+            m.start()
+            self.addCleanup(m.stop)
 
     def setup(self, *worte, tun='build', mac='Apple M5 Pro,24,27.2.1', antwort='', **anders):
         """(Code, Meldungen, was gebaut wuerde) fuer einen ausgedachten Mac, auf dem alles da ist ausser `anders`"""
@@ -353,9 +357,10 @@ class Ausgedacht(unittest.TestCase):
         self.gerufen = []                                             # was es starten wollte
         with contextlib.ExitStack() as st:
             st.enter_context(mock.patch.object(e, 'such_orte', lambda: [Path(os.environ['WINMAC_HYBRID_PFADE']).parent/n for n in ('Downloads', 'Desktop')]))
+            st.enter_context(mock.patch.object(laufzeit, 'ABLAGE', Path(os.environ['WINMAC_HYBRID_PFADE']).parent/'Library'))
             for n, f in dict(da, **anders).items():
                 st.enter_context(mock.patch.object(e.Mac, n, f))
-            st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was: self.fail('started: %s' % was))))
+            st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was, grenze=None: self.fail('started: %s' % was))))
             st.enter_context(mock.patch.object(e.Setup, 'fassung', lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1'))
             st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
             st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
@@ -525,7 +530,7 @@ class Fehlendes(Ausgedacht):
 
     def test_falsche_ordner(self):
         with tempfile.TemporaryDirectory() as t:
-            for wort, satz in (('--fsr4', 'not a prepared runtime'), ('--title', 'titel.toml'), ('--replacements', '*.dxil')):
+            for wort, satz in (('--fsr4', 'There is no FSR 4 runtime in'), ('--title', 'titel.toml'), ('--replacements', '*.dxil')):
                 code, z, gebaut = self.setup(wort, t)
                 self.assertEqual((code, gebaut), (1, []), wort)
                 self.assertIn(satz, z[-1]['text'])
@@ -741,6 +746,317 @@ class EigenesWine(Ausgedacht):
                                                      'lib/wine/aarch64-windows/libcrossarchitecture.dll', 'share/wine/wine.inf', 'share/wine/nls')))
 
 
+KENNT, BEKANNT = laufzeit.kennt, laufzeit.bekannt                    # die echten Pruefungen, in den meisten Tests durch Attrappen ersetzt
+
+
+class FSR4(Ausgedacht):
+    """Die Laufzeit fuer FSR 4 aus einem WinMac auf diesem Mac oder aus einem genannten Ordner: kopieren, auf der Karte proben, einbauen"""
+    MODELL = 'die Zahlen des Modells'
+
+    def setUp(self):
+        super().setUp()
+        self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        self.ziel, self.winmac, self.port = self.heim/'nur-lokal/fsr4', self.heim/'Library/WinMac', self.heim/'Library/fsr4-native-macos'
+        self.proben, self.geht = [], True
+        for m in (mock.patch.object(laufzeit, 'bekannt', lambda o: True), mock.patch.object(laufzeit, 'kennt', lambda o: 'fremd' not in (Path(o)/'src/fsr411_runtime.h').read_text())):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def laufzeit(self, o, text='3.2', stufen=('1080', '2160'), ort=None):
+        """Eine nachgebaute Laufzeit, wie der Port sie ablegt. Rueckgabe: ihr Ordner"""
+        b, plan = o/'build', json.dumps(dict(initializer=str(ort or o/'build/fsr412_model/initializers-lite.bin'), initializer_sha256=hashlib.sha256(self.MODELL.encode()).hexdigest(), x=1))
+        dinge = {'src/fsr411_runtime.h': text, 'src/a.metal': 'a', 'build/fsr412_model/initializers-lite.bin': self.MODELL, 'build/fsr412_model/alles.onnx': 'gross',
+                 'build/fsr411_1080_alt/bindings.json': '{}', 'bin/programm': 'x', 'README.md': 'x'}
+        for s in stufen:
+            dinge.update({'build/fsr412_native_%s/w.bin' % s: s, **{'build/fsr412_%s_di1_lm1_jm0_cs0_ae%d_o1_up0_pc1_v3%s/%s' % (s, a, x, n): t for a in (0, 1) for x in ('', '_px2')
+                                                                   for n, t in (('bindings.json', plan), ('graph.metallib', 'g'))}})
+        for n, x in dinge.items():
+            (o/n).parent.mkdir(parents=True, exist_ok=True)
+            (o/n).write_text(x)
+        self.assertTrue(b.is_dir())
+        return o
+
+    def rufe(setup, cmd, env, was, grenze=None):
+        """Steht fuer die Probe auf der Grafikkarte: Alles, was sie laese, muss da sein"""
+        s = FSR4.jetzt
+        o = Path(env['WINMAC_FSR4_ROOT'])
+        s.assertEqual((was, cmd[1], env['WINMAC_BRIDGE_ARCH'], o.name, grenze), ('fsr4-test', e.FSR4_PROBE, 'arm64', 'fsr4.wird', e.FSR4_PROBE_S))
+        s.assertTrue(Path(cmd[1]).is_file())
+        for _, plan in laufzeit.plaene(o):
+            s.assertEqual(Path(plan['initializer']), o/'build/fsr412_model/initializers-lite.bin')
+            s.assertEqual(Path(plan['initializer']).read_text(), s.MODELL)
+        s.proben.append((o/'src/fsr411_runtime.h').read_text())
+        if not s.geht:
+            raise e.Abbruch('Step "fsr4-test" failed (code 1): failed line 1')
+
+    def lauf(self, *worte, tun='build', **anders):
+        FSR4.jetzt, vorher = self, self.stand()
+        code, z, gebaut = self.setup(*worte, tun=tun, **anders)
+        self.assertEqual(self.stand(), vorher)                        # an der Quelle aendert sich nie etwas
+        self.assertFalse(os.path.lexists(self.heim/'nur-lokal/fsr4.wird'))
+        self.assertFalse(list(self.heim.rglob('*.neu')))
+        return code, z, gebaut
+
+    def stand(self):
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for o in (self.heim/'Library', self.heim/'dort') for p in o.rglob('*') if p.is_file()}
+
+    def eingerichtet(self, **mehr):
+        """Eine fertige Fassung, damit der Befehl fsr4 gleich einbaut"""
+        o = self.heim/'fassungen/version1'
+        o.mkdir(parents=True, exist_ok=True)
+        (o/'winmac.exe').write_text('x')
+        (o/'fassung.json').write_text(json.dumps(dict(klassisch=True)))
+        (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='version1', **mehr)))
+
+    def test_von_selbst(self):
+        """Jeder Lauf und jedes Update nimmt sie, wenn WinMac sie hat: eine Kopie nur aus dem, was gebraucht wird, die ohne WinMac auskommt"""
+        o = self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
+        code, z, gebaut = self.lauf()
+        self.assertEqual((code, gebaut, self.proben, self.mit_fsr4), (0, [['klassisch', 'hybrid']], ['3.2'], self.ziel.resolve()), z)
+        self.assertTrue(any('FSR 4 was copied from the WinMac on this Mac' in x.get('text', '') for x in z), z)
+        self.assertTrue(any(x['art'] == 'step' and x['text'].startswith('Testing FSR 4') for x in z))
+        namen = {'fsr412_%s_di1_lm1_jm0_cs0_ae%d_o1_up0_pc1_v3' % (s, a) for s in (1080, 2160) for a in (0, 1)} | {'fsr412_native_1080', 'fsr412_native_2160', 'fsr412_model'}
+        self.assertEqual({p.name for p in (self.ziel/'build').iterdir()}, namen)
+        self.assertEqual({p.name for p in self.ziel.iterdir()}, {'src', 'build'})
+        self.assertEqual([p.name for p in (self.ziel/'build/fsr412_model').iterdir()], ['initializers-lite.bin'])
+        for _, plan in laufzeit.plaene(self.ziel):
+            self.assertEqual((plan['initializer'], plan['x']), (str(self.ziel/'build/fsr412_model/initializers-lite.bin'), 1))
+        e.shutil.rmtree(o)                                            # WinMac kommt weg, FSR 4 bleibt
+        code, z, _ = self.lauf()
+        self.assertEqual((code, len(self.proben), self.mit_fsr4), (0, 1, self.ziel.resolve()), z)
+
+    def test_check_sagt_es_vorher(self):
+        zeile = lambda **k: next((x['stand'], x['text']) for x in self.lauf(tun='check', **k)[1][0]['teile'] if x['id'] == 'fsr4')
+        self.assertIn('./Start.command fsr4 FOLDER', zeile()[1])
+        self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
+        self.assertEqual(zeile()[0], 'optional')
+        self.assertIn('Setup copies the runtime from the WinMac on this Mac', zeile()[1])
+        self.assertEqual(zeile(mac='Apple M4 Max,64,27.2.1'), ('blocked', 'Needs an M5 chip.'))
+        self.lauf()
+        self.assertEqual(zeile(), ('ok', 'Your runtime folder is there.'))
+        (self.ziel/'src/fsr411_runtime.h').write_text('fremd')
+        self.assertIn('a version HybridMac does not know', zeile()[1])
+
+    def test_die_probe_scheitert(self):
+        """Dann wird alles ohne FSR 4 fertig, ein Update versucht es nicht jedes Mal neu, ein Setup-Lauf schon"""
+        davor = 0
+        self.eingerichtet()
+        self.laufzeit(self.port)
+        self.geht = False
+        for tun, proben in (('build', 1), ('build', 1), ('run', 2), ('build', 2)):
+            code, z, gebaut = self.lauf(tun=tun)
+            self.assertEqual((code, len(self.proben), self.mit_fsr4, len(gebaut)), (0, proben, None, 1), (tun, z))
+            self.assertEqual(any('goes on without FSR 4' in x.get('text', '') for x in z), proben > davor, z)
+            davor = proben
+            self.assertFalse(self.ziel.exists())
+        self.laufzeit(self.winmac/'fsr4-native-macos-v4.8', '4.8')     # eine andere Fassung bekommt ihren eigenen Versuch
+        self.geht = True
+        self.lauf()
+        self.assertEqual((self.proben[-1], self.mit_fsr4), ('4.8', self.ziel.resolve()))
+
+    def test_die_probe_haengt(self):
+        """Antwortet die Grafikkarte nicht, gilt der Schritt nach der Grenze als gescheitert, und nichts davon laeuft weiter"""
+        s = e.Setup(e.Reden(True))
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(e.Abbruch, r'"haengt" failed \(not finished after 0.5 s\): \d+  The whole'):
+            s.rufe(['/bin/sh', '-c', 'sleep 60 & echo $!; wait'], dict(e.SYSENV), 'haengt', .5)
+        kind = int((self.heim/'protokolle/haengt.log').read_text())
+        for _ in range(100):
+            if not sp.run(['/bin/ps', '-p', str(kind)], capture_output=True).stdout.count(b'sleep'):
+                break
+            time.sleep(.05)
+        else:
+            self.fail('still running')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(e.Abbruch, r'\(code 3\)'):
+            s.rufe(['/bin/sh', '-c', 'exit 3'], dict(e.SYSENV), 'kurz', 20)
+
+    def test_nur_wo_es_laeuft_und_nur_ganze(self):
+        self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
+        for mac in ('Apple M4 Max,64,27.2.1', 'Apple M1,16,27.2.1'):
+            self.assertEqual((self.lauf(mac=mac)[0], self.proben, self.ziel.exists()), (0, [], False), mac)
+        e.shutil.rmtree(self.winmac/'fsr4-native-macos-v3.2/build')    # nur der Quelltext
+        self.assertEqual((self.lauf()[0], self.proben, self.ziel.exists()), (0, [], False))
+
+    def test_die_neueste_zuerst(self):
+        for v in ('3.2', '4.10', '4.7', '4.8'):
+            self.laufzeit(self.winmac/('fsr4-native-macos-v'+v), v)
+        self.laufzeit(self.port, 'port')
+        self.lauf()
+        self.assertEqual(self.proben, ['4.10'])
+
+    def test_ein_genannter_ordner(self):
+        """Die Laufzeit selbst, src oder build darin, der Ordner darum, ein WinMac, das sich ihren Ort gemerkt hat, oder der private Ordner eines anderen Macs"""
+        d = self.heim/'dort'
+        o = self.laufzeit(d/'port/fsr4-native-macos-v4.8', '4.8')
+        for ort in ('target/metal-fsr4', 'target/metal-arm64-fsr4'):
+            (d/ort.split('/')[1]/ort).mkdir(parents=True)
+            (d/ort.split('/')[1]/ort/'fsr4-root').write_text(str(o)+'\n')
+        fremd = self.laufzeit(d/'Mac/WinMac-Hybrid/nur-lokal/fsr4', '4.8', ort=Path('/anderer/Mac/build/fsr412_model/initializers-lite.bin'))
+        self.eingerichtet(fsr4='/alter/Ort')
+        for ort in (o, o/'src', o/'build', o.parent, d/'metal-fsr4', d/'metal-arm64-fsr4', fremd, fremd.parent, fremd.parents[1], fremd.parents[2]):
+            code, z, gebaut = self.lauf(str(ort), tun='fsr4')
+            self.assertEqual((code, z[-1]['art'], z[-1]['setup'], gebaut), (0, 'done', False, [['klassisch']]), (ort, z))
+            self.assertIn('FSR 4 is built in', z[-1]['text'])
+            self.assertNotIn('in use now', z[-1]['text'])
+            self.assertEqual((self.proben.pop(), self.proben, self.mit_fsr4), ('4.8', [], self.ziel.resolve()))
+            self.assertNotIn('fsr4', json.loads((self.heim/'pfade.json').read_text()))
+            e.shutil.rmtree(self.ziel)
+
+    def test_der_knopf_ohne_ordner(self):
+        self.eingerichtet()
+        code, z, gebaut = self.lauf(tun='fsr4')
+        self.assertEqual((code, z[-1]['art'], gebaut), (4, 'you', []))
+        self.assertIn('There is no WinMac with FSR 4 on this Mac', z[-1]['text'])
+        self.laufzeit(self.port)
+        code, z, gebaut = self.lauf(tun='fsr4')
+        self.assertEqual((code, len(gebaut), self.proben), (0, 1, ['3.2']), z)
+        self.assertIn('needs title notes', z[-1]['text'])
+        (self.heim/'nur-lokal/titel.toml').write_text('x')
+        code, z, gebaut = self.lauf(tun='fsr4')                       # liegt schon da: nur noch einbauen, ohne neue Probe
+        self.assertEqual((code, len(gebaut), self.proben, 'title notes' in z[-1]['text']), (0, 1, ['3.2'], False), z)
+
+    def test_nach_dem_zurueckgehen(self):
+        """Wer vorher zur alten Fassung zurueckging, erfaehrt, dass jetzt wieder die neue gilt und was das heisst"""
+        self.eingerichtet()
+        for name, shader in (('version0', 'alt'), ('version1', 'neu')):
+            (self.heim/'fassungen'/name).mkdir(exist_ok=True)
+            (self.heim/'fassungen'/name/'winmac.exe').write_text('x')
+            (self.heim/'fassungen'/name/'fassung.json').write_text(json.dumps(dict(klassisch=True, shader_schluessel=shader)))
+        (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='version0')))
+        self.laufzeit(self.port)
+        code, z, _ = self.lauf(tun='fsr4')
+        self.assertEqual(code, 0, z)
+        self.assertIn('It counts from the next start on. Version version1 is in use now. The shaders have to be prepared again. With Series X', z[-1]['text'])
+
+    def test_weggelegtes_zaehlt_nicht(self):
+        """Im privaten Ordner liegen auch die Laufzeiten von frueher und halbe Kopien. Genommen wird nur die, die gilt"""
+        d = self.heim/'dort/nur-lokal'
+        for name, text in (('fsr4', 'gilt'), ('fsr4.before-20261224-232456', 'alt'), ('fsr4.wird', 'halb')):
+            self.laufzeit(d/name, text)
+        self.assertEqual([(o/'src/fsr411_runtime.h').read_text() for o in laufzeit.aus(d) if laufzeit.fassung(o)], ['gilt'])
+
+    def test_vor_dem_ersten_setup(self):
+        self.laufzeit(self.port)
+        code, z, gebaut = self.lauf(tun='fsr4')
+        self.assertEqual((code, z[-1]['setup'], gebaut, self.ziel.is_dir()), (0, True, [], True), z)
+        self.assertIn('Next: run Setup', z[-1]['text'])
+
+    def test_ein_anderes_an_seiner_stelle(self):
+        """Was vorher da lag, wird umbenannt. Dasselbe noch einmal genannt aendert nichts"""
+        self.eingerichtet()
+        self.laufzeit(self.ziel, 'meins')
+        o = self.laufzeit(self.heim/'dort/fsr4-native-macos-v4.8', '4.8')
+        code, z, _ = self.lauf(str(o), tun='fsr4')
+        alt = list((self.heim/'nur-lokal').glob('fsr4.before-*'))
+        self.assertEqual((code, len(alt), (alt[0]/'src/fsr411_runtime.h').read_text(), (self.ziel/'src/fsr411_runtime.h').read_text()), (0, 1, 'meins', '4.8'), z)
+        self.assertTrue(any('nothing was deleted' in x.get('text', '') for x in z), z)
+        for ort in (o, self.ziel, self.heim):
+            self.assertEqual((self.lauf(str(ort), tun='fsr4')[0], self.proben, len(list((self.heim/'nur-lokal').glob('fsr4.before-*')))), (0, ['4.8'], 1), ort)
+
+    def test_was_nicht_geht(self):
+        """Jeder Grund steht in einem Satz, und was schon da ist, bleibt"""
+        self.eingerichtet()
+        d = self.heim/'dort'
+        self.laufzeit(d/'neu', 'fremd')
+        self.laufzeit(d/'roh/fsr4', '4.8')
+        e.shutil.rmtree(d/'roh/fsr4/build')
+        kaputt = self.laufzeit(d/'kaputt', '4.8')
+        (kaputt/'build/fsr412_model/initializers-lite.bin').write_text('anders')
+        self.laufzeit(self.ziel, 'meins')
+        (d/'gemerkt/target/metal-fsr4').mkdir(parents=True)
+        (d/'gemerkt/target/metal-fsr4/fsr4-root').write_bytes(b'/a\0b')      # kein moeglicher Ort
+        for ort, satz in ((d/'fehlt', 'nothing at this place'), (d/'gemerkt', 'There is no FSR 4 runtime in'), (d/'neu', 'does not know this version'), (d/'roh', 'not prepared yet'), (d/'roh/fsr4/src', 'not prepared yet'),
+                          (kaputt, 'incomplete: initializers-lite.bin'), (self.heim/'fassungen', 'There is no FSR 4 runtime in')):
+            code, z, gebaut = self.lauf(str(ort), tun='fsr4')
+            self.assertEqual((code, z[-1]['art'], satz in z[-1]['text'], gebaut), (1, 'error', True, []), (ort, z))
+            self.assertEqual((self.ziel/'src/fsr411_runtime.h').read_text(), 'meins')
+        code, z, _ = self.lauf(tun='fsr4', mac='Apple M4 Max,64,27.2.1')
+        self.assertEqual((code, z[-1]['text']), (1, 'FSR 4 does not run on this Mac. Needs an M5 chip.'))
+        self.geht = False
+        code, z, gebaut = self.lauf(str(self.laufzeit(d/'gut', '4.8')), tun='fsr4')
+        self.assertEqual((code, gebaut, (self.ziel/'src/fsr411_runtime.h').read_text()), (1, [], 'meins'), z)
+
+    def test_eine_unlesbare_beschreibung(self):
+        """Sie haelt kein Update auf, der Knopf nennt sie in einem Satz, und ist die Kopie hier kaputt, kommt eine neue"""
+        self.eingerichtet()
+        o = self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
+        p = laufzeit.plaene(o)[0][0]
+        gut = p.read_bytes()
+        for kaputt in (b'', b'[]', b'null', b'{"initializer": "', b'\xff\xfe'):
+            p.write_bytes(kaputt)
+            code, z, gebaut = self.lauf(tun='fsr4')
+            self.assertEqual((code, z[-1]['art'], gebaut, self.ziel.exists()), (1, 'error', [], False), (kaputt, z))
+            self.assertRegex(z[-1]['text'], r'incomplete: build/\S+/bindings.json cannot be read')
+        code, z, gebaut = self.lauf()
+        self.assertEqual((code, len(gebaut), self.mit_fsr4, self.proben), (0, 1, None, []), z)
+        self.assertTrue(any('goes on without FSR 4' in x.get('text', '') for x in z), z)
+        p.write_bytes(gut)
+        self.assertEqual((self.lauf(str(o), tun='fsr4')[0], self.proben), (0, ['3.2']))
+        laufzeit.plaene(self.ziel)[0][0].write_bytes(b'')
+        self.assertEqual((self.lauf(str(o), tun='fsr4')[0], self.proben, len(laufzeit.plaene(self.ziel))), (0, ['3.2', '3.2'], 4))
+
+    def test_der_knopf_repariert(self):
+        """Fehlen der Kopie hier die Zahlen des Modells, holt der Knopf eine neue, statt die halbe noch einmal einzubauen"""
+        self.eingerichtet()
+        o = self.laufzeit(self.port)
+        zahlen = self.ziel/'build/fsr412_model/initializers-lite.bin'
+        self.lauf(tun='fsr4')
+        for worte, wie in (((), zahlen.unlink), ((), lambda: zahlen.write_text('anders')), ((str(o),), zahlen.unlink),
+                           ((str(o),), (self.ziel/'src/a.metal').unlink), ((str(o),), (self.ziel/'build/fsr412_native_1080/w.bin').unlink)):
+            wie()
+            self.proben.clear()
+            code, z, gebaut = self.lauf(*worte, tun='fsr4')
+            self.assertEqual((code, self.proben, len(gebaut), zahlen.read_text()), (0, ['3.2'], 1, self.MODELL), z)
+            self.assertTrue((self.ziel/'src/a.metal').is_file() and (self.ziel/'build/fsr412_native_1080/w.bin').is_file())
+        e.shutil.rmtree(o)
+        zahlen.unlink()
+        code, z, gebaut = self.lauf(tun='fsr4')
+        self.assertEqual((code, z[-1]['art'], gebaut), (4, 'you', []), z)
+
+    def test_niemand_hoert_mehr_zu(self):
+        """Ist das Fenster oder update.py mitten in der Probe weg, sagt das nichts ueber FSR 4: Der naechste Lauf versucht es wieder"""
+        self.laufzeit(self.port)
+        sag = e.Reden.sag
+
+        def stumm(r, *worte, **mehr):
+            if self.proben:
+                raise BrokenPipeError(32, 'Broken pipe')
+            return sag(r, *worte, **mehr)
+        with mock.patch.object(e.Reden, 'sag', stumm), self.assertRaises(BrokenPipeError):
+            self.lauf()
+        self.proben.clear()
+        code, z, _ = self.lauf()
+        self.assertEqual((code, self.proben, self.mit_fsr4), (0, ['3.2'], self.ziel.resolve()), z)
+
+    def test_im_finder_geschuetzt(self):
+        """Geschuetzte Dateien bleiben es dort, die Kopien hier sind es nicht, sonst liesse sich nichts davon je ersetzen"""
+        alle = [p for p in self.laufzeit(self.port).rglob('*') if p.is_file()]
+        for p in alle:
+            os.chflags(p, stat.UF_IMMUTABLE)
+            self.addCleanup(os.chflags, p, 0)
+        code, z, _ = self.lauf()
+        self.assertEqual((code, self.proben, {p.stat().st_flags & stat.UF_IMMUTABLE for p in alle}), (0, ['3.2'], {stat.UF_IMMUTABLE}), z)
+        self.assertEqual({p.stat().st_flags & stat.UF_IMMUTABLE for p in self.ziel.rglob('*')}, {0})
+
+    def test_welche_steckt_in_der_fassung(self):
+        """Eine Bruecke mit einem anderen FSR 4 wird neu gebaut, eine von frueher ohne Angabe nur, wenn gerade ein anderes kam"""
+        self.laufzeit(self.ziel, 'jetzt')
+        s = e.Setup(e.Reden(True))
+        hier, ohne = laufzeit.fassung(self.ziel), e.Setup(e.Reden(True))
+        ohne.m.privat = {}
+        for f, soll in ((dict(fsr4=True, fsr4_laufzeit=hier), True), (dict(fsr4=True, fsr4_laufzeit='x'), False), (dict(fsr4=True), True), (dict(fsr4=False), False), ({}, False)):
+            self.assertEqual(s.fsr4_passt(f), soll, f)
+        self.assertEqual([ohne.fsr4_passt(f) for f in (dict(fsr4=True), dict(fsr4=False), {})], [False, True, True])
+        s.fsr4_neu = True
+        self.assertEqual([s.fsr4_passt(f) for f in (dict(fsr4=True, fsr4_laufzeit=hier), dict(fsr4=True))], [True, False])
+
+    def test_build_sh_kennt_nur_echte(self):
+        """Ohne Ersatz fuer die Pruefung: Eine nachgebaute Laufzeit faellt durch, und ein Ort mit Leerzeichen stoert nicht"""
+        o = self.laufzeit(self.heim/'dort/mit Platz')
+        self.assertFalse(KENNT(o) or BEKANNT(o))
+        for v in ('3.2', '4.7', '4.8'):
+            self.assertIn(v, laufzeit.BAU.read_text())
+
+
 class EigenerOrdner(Ausgedacht):
     """Den privaten Ordner eines anderen Macs uebernehmen: zusammenfuehren, bei Unterschieden fragen, nie etwas ueberschreiben oder loeschen"""
     INHALT = {'titel.toml': 't', 'schattenliste.txt': 's', 'nativ/bridge.patch.gz': 'n', 'fsr4/src/a.metal': 'a', 'fsr4/build/x/bindings.json': '{"b": 1, "initializer": "/dort"}',
@@ -889,7 +1205,7 @@ class EigenerOrdner(Ausgedacht):
         """Liegt der Ordner in Downloads oder auf dem Schreibtisch, bietet Setup ihn an, solange er etwas hat, das hier fehlt"""
         self.assertEqual(self.im_terminal()[0], [])                   # nichts da: nur der Satz, warum macOS vielleicht fragt
         self.assertIn('If macOS asks', self.im_terminal()[1])
-        for n in ('Downloads/nur-lokal', 'Downloads/nur lokal', 'Desktop/WinMac-Hybrid/nur-lokal', 'Desktop/Mein WinMac/WinMac-Hybrid/nur-lokal'):
+        for n in ('Downloads/nur-lokal', 'Downloads/nur lokal', 'Desktop/WinMac-Hybrid/nur-lokal', 'Desktop/Mein WinMac/WinMac-Hybrid/nur-lokal', 'Downloads/HybridMac-main/nur-lokal', 'Desktop/Fuer HybridMac/HybridMac/nur-lokal'):
             e.shutil.copytree(self.quelle, self.heim/n)
             fragen, text = self.im_terminal(True)
             self.assertEqual(([x[0] for x in fragen], eigenes.teile(self.ziel)), (['private-found'], list(eigenes.TEILE)), n)
@@ -1088,9 +1404,9 @@ class Startprogramm(unittest.TestCase):
             m.start()
             self.addCleanup(m.stop)
 
-    def archiv(self, **anders):
+    def archiv(self, art=8, **anders):                                # 8: Deflate, wie das veroeffentlichte
         import zipfile
-        with zipfile.ZipFile(self.t/'a.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(self.t/'a.zip', 'w', art) as z:
             for i in range(40):
                 z.writestr('MetalSharp-Wine.app/Contents/anderes/%d.bin' % i, os.urandom(100000))
             for n, x in dict(self.app, **{'Contents/MacOS/._wine': b'finder'}, **anders).items():
@@ -1170,6 +1486,11 @@ class Startprogramm(unittest.TestCase):
             for stelle in [i.start() for i in re.finditer(re.escape(b'PK\x03\x04'), gut)]:
                 x[stelle+flagge-2] = wert
             kaputt.append(bytes(x))
+        name = (lader.INNEN+'Contents/Resources/Assets.car').encode()
+        for art in (12, 14):                                                                       # bzip2 und LZMA melden Schaeden auf ihre eigene Art
+            x = self.archiv(art)
+            ab = x.index(name)+len(name)
+            kaputt += [x[:ab+n]+bytes(b ^ 255 for b in x[ab+n:ab+n+8])+x[ab+n+8:] for n in (0, 4, 9, 40)]
         for x in kaputt:
             with self.assertRaisesRegex(lader.Fehler, 'could not be read'):
                 lader.holen(ort, io.BytesIO(x))

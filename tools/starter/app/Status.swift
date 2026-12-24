@@ -33,12 +33,19 @@ struct Status: Decodable, Sendable {
     struct Game: Decodable, Sendable { let ok: Bool; let reason, folder, file: String }
     struct Value: Decodable, Sendable, Identifiable, Hashable { let id, name, text, blocked: String; let rule: Bool }
     struct Span: Decodable, Sendable { let low, high, step: Double }
+    /// Something the window can do about an option that is not possible yet. With `folder` it asks for a folder first.
+    struct Remedy: Decodable, Sendable, Identifiable {
+        let title: String
+        let folder: Bool
+        var id: String { title }
+    }
     struct Option: Decodable, Sendable, Identifiable {
         let id, title, card, text, shown, badge, remark: String
         let value: Setting
         let applies: Bool
         let values: [Value]
         let range: Span?
+        let buttons: [Remedy]
     }
     struct Earlier: Decodable, Sendable, Identifiable { let id, label: String }
     struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier] }

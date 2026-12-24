@@ -122,7 +122,7 @@ class Lauf(Basis):
         self.assertEqual([self.lage.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['', ''])
         m4 = Lage(self.lage.orte, dict(geraet=dict(GERAET, chip='Apple M4 Max', familie=1009), optionen={}))
         self.assertEqual([m4.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['Needs an M5 chip.', ''])
-        plan, soll = nur/'fsr4/build/a/bindings.json', str(nur/'fsr4/build/modell/gewichte.bin')
+        plan, soll = nur/'fsr4/build/fsr412_1080/bindings.json', str(nur/'fsr4/build/modell/gewichte.bin')
         code, text = self.rufen('check')
         self.assertEqual(code, 0, text)
         self.assertIn('Private folder found: title notes, ray tracing programs, FSR 4 runtime\n', text)

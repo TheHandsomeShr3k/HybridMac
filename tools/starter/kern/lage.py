@@ -15,6 +15,8 @@ from .orte import NOTIZEN, OHNE_LAUFZEIT, WAEHLEN
 from .profile import NEUESTE
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.append(str(REPO/'tools/einrichten'))
+import laufzeit                                             # noqa: E402
 GERAET = REPO/'tools/einrichten/geraet.py'
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 M5 = 1010      # Apple10. FSR 4 INT8 gibt es in der Bruecke erst ab hier (metal-bridge.sh, init_cache)
@@ -153,6 +155,15 @@ class Lage:
             f = teile.fassung(wahl['version'])
             return '' if f.wine and f.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
         return ''
+
+    def fsr4_wege(self, wahl):
+        """Die Knoepfe unter FSR 4, wenn nur die Laufzeit fehlt oder noch nicht eingebaut ist: [{title, folder: fragt nach einem Ordner}]. Leer = es
+        geht schon, oder es fehlt etwas, woran sie nichts aendern."""
+        if wahl['version'] == 'original' or self._vom_chip('fsr4', 'on') or self.ohne_notizen('fsr4', 'on', wahl):
+            return []
+        if self.orte.fsr4 is None or self.einmal('fsr4', self.orte.fsr4_fehlt):
+            return [dict(title='Use FSR 4 from WinMac', folder=False)]*bool(laufzeit.hier())+[dict(title='Choose FSR 4 folder…', folder=True)]
+        return [dict(title='Build FSR 4 in', folder=False)]*bool(self.orte.da and self._von_den_teilen('fsr4', 'on', wahl))
 
     def sperre(self, name, wert, wahl):
         if (name, wert) == ('version', 'original'):
