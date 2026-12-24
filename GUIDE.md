@@ -1,111 +1,127 @@
 # From an empty Mac to the running game
 
-Follow the steps in order. You need to be at the Mac for steps 1 to 5; after that it works alone for a while.
-This text is in the app too: click **Guide** at the top right. Until everything is ready, the window also shows which step is next.
+Five steps. Everything after them is for looking things up. This text is in the app too: click **Guide** at the top right.
 
-| Step | You do | The Mac does |
-|---|---|---|
-| 1 to 4 | about 15 minutes, plus the downloads | |
-| 5 Setup | answer a few questions at the beginning | about 15 minutes on an M5 Pro, plus the downloads |
-| 6 Choose the game | one click | |
-| 7 Shaders | one click | 27 minutes on an M5 Pro, more on a chip with fewer cores |
-| 8 Play | | the first start takes longer than later ones |
+## The five steps
 
-Times were measured on one MacBook Pro with M5 Pro. No other Mac was tried yet.
-
-## The short way
-
-Do step 1, and step 4 if you have a private folder. Then paste this line into **Terminal** and press Return. It does steps 2, 3 and 5 and asks before
-each of them:
+The line for step 2:
 
 ```sh
 /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
 ```
 
-Go on with step 6. The steps below do the same by hand.
+1. Open **Terminal**: press Command and Space together, type `Terminal`, press Enter.
+2. Copy the line above, paste it there with Command and V, and press Enter. If you are asked something, type **y** and press Enter. If you are
+   asked for the password of this Mac, type it and press Enter; nothing appears while you type.
+3. Apple's page opens in your browser. Sign in with any Apple account, download the **Game Porting Toolkit** and leave the file in Downloads.
+   You do not have to open it.
+4. Wait until the window of WinMac Hybrid opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
+   **Make native**.
+5. When that is done, click **Start game**.
+
+From then on open **WinMac Hybrid** in your **Applications** folder, like any other app. You do not need Terminal again.
+
+| | How long on an M5 Pro |
+|---|---|
+| Setup, step 2 to 4 | about 15 minutes, plus the downloads |
+| Make native, once per Mac | 27 minutes, more on a chip with fewer cores |
+
+These times were measured on one MacBook Pro with M5 Pro.
 
 ## What you need
 
-- A Mac with Apple Silicon. **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing an M3 or newer.
+- A Mac with Apple Silicon. The faster **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing
+  an M3 or newer.
 - 24 GB of memory for the Series X profiles, 16 GB for Series S. 20 GB of free disk space for Setup and 15 GB for the shaders.
 - Your own copy of the game on this Mac: the folder with its `.exe` and `shaders.rpf`.
 
-## 1. Get the two things only you can get
+Nothing else. You do not have to look for Wine or put it anywhere: Setup gets everything itself. A ready-made Wine from the web does not help
+here, not even a newer one. It lacks our changes, Apple's translator for the code of the game, and a start program with a signature that Apple
+only gives to certain developers.
 
-| What | Where | Tested with |
-|---|---|---|
-| Apple's **Game Porting Toolkit** (`.dmg`) | [developer.apple.com](https://developer.apple.com/games/game-porting-toolkit/), sign in with any Apple account | 4.0 beta 4 |
-| **CrossOver Preview**, only for Hybrid | your own download from CodeWeavers | 20261211 |
+## What the line does
 
-Leave the `.dmg` of the toolkit in Downloads. Move the CrossOver app into **Applications**. You do not have to open it.
+1. It names what this Mac still needs and asks once: Homebrew with Apple's Command Line Tools, and Rosetta 2.
+2. It loads WinMac Hybrid into the folder `WinMac-Hybrid` in your home folder.
+3. Setup shows one list of everything it downloads: what, from where, how big. Together that is about 4 GB on a new Mac. It asks once.
+4. Setup takes Apple's toolkit out of Downloads. If it is not there yet, Setup waits and goes on by itself.
+5. It builds WinMac here. You do not have to be there for that. Then it puts the app into Applications and opens it.
 
-## 2. Three installations from Apple and Homebrew
+If you stop it, or if something is missing, paste the line again, or double-click `Start.command` in the folder `WinMac-Hybrid`. Nothing that is
+finished is done twice.
 
-Open **Terminal** and run these one after the other. Skip what you already have.
+macOS may ask you something on the way:
+
+| macOS asks | Answer |
+|---|---|
+| to install the command line developer tools | **Install** |
+| whether Terminal may open files in Downloads or on the Desktop | **Allow**. Setup looks for the toolkit there |
+| whether an app may look for devices in your local network | **Don't Allow** is fine. The game does not need it |
+
+## Where everything is
+
+| What | Where |
+|---|---|
+| The app you open | **WinMac Hybrid** in **Applications**. Where that folder needs a password, in the folder Applications in your home folder |
+| What Setup built, your settings, the prepared shaders, and in `Saves` your progress | `~/Library/Application Support/WinMac-Hybrid` |
+| This project with its source code and `Start.command`. The app works with it, so keep it | `~/WinMac-Hybrid` |
+
+`~` is your home folder. In Finder, **Go > Go to Folder…** opens such a place. Your copy of the game stays where it is. If you move the folder of the
+project, open `Start.command` in it once; then the app finds it again.
+
+## How to remove it
+
+Copy `Saves` to another place first if you want to keep your progress. Then quit the app and move the three things in the table to the Trash.
+Setup's work files in `~/Library/Caches/winmac-hybrid` can go too. The build tools from Homebrew stay, because other programs may use them. Your
+copy of the game was never changed.
+
+## A private folder from another Mac
+
+Most people have none and need none. If you already use WinMac Hybrid on another Mac of yours and have parts of your own there, send its folder
+`nur-lokal`, or the folder around it, to this Mac by AirDrop. It lands in Downloads. Setup finds it there and asks whether to use it.
+
+Later it goes like this: click **Private folder…** in the window and choose the folder, wherever it lies, or drag it onto the window. It is copied.
+What you already have is never overwritten or deleted; where something differs, you are asked. Then the window says what was found and
+whether Setup has to run once more.
+
+The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it FSR 4 is not available: with
+Series X the game keeps its own upscaler, with Series S MetalFX is used. [What else is different then](README.md).
+
+## The same by hand
+
+In Terminal, one after the other. Skip what you already have:
 
 ```sh
 xcode-select --install
 softwareupdate --install-rosetta
 ```
 
-Then install Homebrew as [brew.sh](https://brew.sh) says. It asks for your password.
-
-## 3. Get this repository
-
-In Terminal:
+Install Homebrew as [brew.sh](https://brew.sh) says. Then load this repository:
 
 ```sh
 git clone https://github.com/TheHandsomeShr3k/WinMac-Hybrid ~/WinMac-Hybrid
 ```
 
-[GitHub Desktop](https://desktop.github.com) works too (**File > Clone Repository**). Do not use "Download ZIP": Setup needs the history of
-the repository.
+Then double-click **`Start.command`** in that folder.
 
-## 4. Copy your private folder (only if you have one)
+[GitHub Desktop](https://desktop.github.com) works too (**File > Clone Repository**), and so does **Download ZIP** on GitHub. The line at the top is
+better than the ZIP: macOS may refuse to open `Start.command` from a ZIP with a double click, and the first update has to load the history of
+the repository first.
 
-Most people have none and go on with step 5. If you already use WinMac Hybrid on another Mac of yours and have parts of your own there, send
-its folder `nur-lokal` over by AirDrop. Then put it here
-(in Finder: **Go > Go to Folder…**; create the folder `WinMac-Hybrid` if it is not there):
+## The shaders
 
-```
-~/Library/Application Support/WinMac-Hybrid/nur-lokal
-```
-
-It can hold an FSR 4 runtime, title notes and shaders of your own, so that this Mac gets the same state as the first one. **Never upload this
-folder.** Without it the steps below are the same, and the ray tracing programs are built in step 5. FSR 4 is then not available: with Series X the
-game keeps its own upscaler, with Series S MetalFX is used. [What else is missing then](README.md).
-
-## 5. Setup
-
-Double-click **`Start.command`** in the folder of the repository. The first time it asks in Terminal:
-
-1. `Start setup now?` Press **y**.
-2. The toolkit from step 1: drag the `.dmg` into the window and press Return.
-3. A few downloads, each with its source and size: build tools, Rust, the source code of Wine, three files of the original WinMac, and the
-   source of its ray tracing programs. Answer each with **y**. If you say no to the ray tracing programs, the game runs without ray tracing.
-
-All questions come at the beginning. When Setup is finished, the window of WinMac Hybrid opens. If something is missing, Setup names it and stops;
-do what it says and open `Start.command` again. Nothing that is finished is done twice.
-
-macOS may ask whether an app may look for devices in your local network. The game does not need that: **Don't Allow**.
-
-## 6. Choose the game
-
-Click **Choose game…** and pick the `.exe` of your copy. Nothing in its folder is changed.
-
-## 7. Prepare the shaders
-
-Click **Make native**. Your Mac translates the shaders of your copy for exactly its own graphics chip. You can click **Pause**, close the
-window, or restart the Mac, and go on later. Best plugged in, and with other programs closed.
+**Make native** lets your Mac translate the shaders of your copy for exactly its own graphics chip. You can click **Pause**, close the window, or
+restart the Mac, and go on later. Best plugged in, and with other programs closed.
 
 This is needed once per Mac. Results from another Mac do not help, because they only fit the graphics chip they were made on.
 
-## 8. Play
+## Playing
 
-The profile that suits this Mac is already chosen. Click **Start game**. The game opens full screen in Game Mode.
+The profile that suits this Mac is already chosen. The game opens full screen in Game Mode.
 
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
-- Connect the controller before the start. Standard uses a DualSense; other controllers can be chosen in the window.
+- Connect the controller before the start. A DualSense works in both versions. Any other controller works in **Classic** for now: the Wine that Setup
+  builds for the Hybrid does not know it yet. The window says so where that is the case.
 - To compare the versions, choose **Hybrid** or **Classic** in the window. The prepared shaders are used by both.
 
 ## What the settings do
@@ -116,10 +132,10 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 |---|---|
 | **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author, which you can add under Updates. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
-| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. The keyboard always works. |
+| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller, for now only in Classic (see above). The keyboard always works. |
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. |
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
-| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and your private folder (step 4). |
+| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime, which may not be part of this project. Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |
 | **Ray tracing** | Rays on the graphics chip, from M3 on. Off uses estimated light instead. |
 | **Draw distance** | How far away the world keeps its detail. 100 % is the game's own setting. |
@@ -134,6 +150,10 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | What you see | What to do |
 |---|---|
 | An option is grey | The reason stands next to it. |
+| Setup waits for the toolkit, but the file is in Downloads | The download is not finished yet, or macOS does not let Terminal look into Downloads. Drag the `.dmg` into the window of Terminal and press Enter. |
+| Setup says that the Hybrid did not work here | Classic is ready, you can play with it. **Setup…** in the window tries the Hybrid again. The reason it names helps in an issue on GitHub. |
+| The app cannot find its files | The folder `WinMac-Hybrid` was moved or deleted. Open `Start.command` in it once, or paste the line at the top again. |
+| macOS does not open `Start.command` | You have it from a ZIP. Paste the line at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
 | Ray tracing is grey after Setup | Run **Setup…** again and allow the source of the ray tracing programs. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
@@ -145,14 +165,20 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 **Check for updates** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without the game and only
 then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so.
 
+A Mac that was set up before the evening of 24 December 2026 may have only Classic. After the update the window offers **Add the Hybrid** at the top:
+one click, and one question before the downloads. Classic and the prepared shaders stay as they are.
+
 ## Without the window
 
+In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
+
 ```sh
-./Start.command setup                     # step 5
-./Start.command game "/path/to/the.exe"   # step 6
-./Start.command shaders all               # step 7
+./Start.command setup                     # build what is missing
+./Start.command private "/path/to/folder" # take over a private folder from another Mac
+./Start.command game "/path/to/the.exe"   # choose the game
+./Start.command shaders all               # prepare the shaders
 ./Start.command check                     # is everything ready? starts nothing
-./Start.command start                     # step 8
+./Start.command start                     # play
 ```
 
 More about each part: [Setup](tools/einrichten/README.md), [Starter](tools/starter/README.md), [Shaders](tools/shader-werkstatt/README.md).

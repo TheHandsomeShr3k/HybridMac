@@ -22,8 +22,8 @@
 #                            patch (SHA-256); Setup and the starter read it.
 #   WINMAC_ONLINE=1          lets Cargo download missing Rust packages from crates.io
 #
-# The Wine of either version is made by Setup (tools/einrichten) from your own CrossOver, Apple's toolkit and the
-# patches in tools/macos/patches; nothing of those programs is part of this repository.
+# The Wine of either version is made by Setup (tools/einrichten) from its published source code, Apple's toolkit and the
+# patches in tools/macos/patches and patches-arm64; nothing of those programs is part of this repository.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$ROOT"

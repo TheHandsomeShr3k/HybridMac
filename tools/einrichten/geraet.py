@@ -184,7 +184,7 @@ def optionen(g):
          apple_silicon or ('Needs macOS 27.' if mac < (27,) else '') or
          ('' if g['cross_arch'] else 'macOS says that this Mac cannot run x86-64 code this way.') or
          ('' if g['seite_4k'] else 'This macOS cannot start a program with 4 KiB pages.'),
-         'macOS 27, 4 KiB pages, your own CrossOver Preview and Apple\'s Game Porting Toolkit 4',
+         'macOS 27, 4 KiB pages and Apple\'s Game Porting Toolkit 4',
          [apple('macOS SDK, os/arch/arm64.h', 'https://developer.apple.com/documentation/apple-silicon',
                 'os_cross_arch_is_supported(), macOS 26.6: this check calls it'),
           apple('macOS SDK, spawn.h', 'https://developer.apple.com/documentation/apple-silicon',

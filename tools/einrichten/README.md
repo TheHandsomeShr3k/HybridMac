@@ -1,7 +1,7 @@
 # Setup
 
 `einrichten.py` checks this Mac, builds both versions of WinMac Hybrid and remembers where everything is.
-In the starter it is the **Setup** button. In a terminal:
+In the starter it is the **Setup…** button. In a terminal:
 
 ```sh
 /usr/bin/python3 tools/einrichten/einrichten.py check     # what is there and what is missing; changes nothing
@@ -12,33 +12,51 @@ Run it again at any time: finished steps are skipped, and Ctrl+C loses nothing t
 
 ## What it asks you
 
-Setup never downloads anything without a question that names what, from where and how big. If nobody answers, the answer is no.
-All questions come at the beginning; after that it works alone.
+One question: Setup shows a list of everything it would download (what, from where, how big, together) and asks once. If nobody answers, the answer
+is no, nothing is downloaded, and one sentence says what is missing. After the yes it works alone. Only what is missing here is in the list:
 
 | Download | Source | Size |
 |---|---|---|
-| Build tools: rustup, llvm, lld, mingw-w64, bison, flex, pkgconf (only what is missing) | Homebrew | about 3.3 GB on disk |
+| Build tools: rustup, llvm, lld, mingw-w64, bison, flex, pkgconf, and freetype for the Hybrid's Wine | Homebrew | about 3.3 GB on disk |
 | The Rust version named in `rust-toolchain.toml` with its Windows target | static.rust-lang.org | about 0.7 GB on disk |
 | The Rust packages named with checksums in `Cargo.lock` | crates.io | about 22 MB |
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
-| The source of the 72 ray tracing programs of the original WinMac. Optional: say no, and ray tracing stays off | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
-| Source code of CodeWeavers' Wine 26.3.0 (only for Classic) | media.codeweavers.com | 149 MB |
-| Source code of GMP, Nettle, GnuTLS, FreeType and SDL2 (only for Classic) | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
+| The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
+| For Classic: source code of CodeWeavers' Wine 26.3.0 | media.codeweavers.com | 149 MB |
+| For Classic: source code of GMP, Nettle, GnuTLS, FreeType and SDL2 | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
+| For the Hybrid: source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
+| For the Hybrid: a small signed start program for that Wine | the release of MetalSharp Wine 16.0 on GitHub, checksums and signature in `lader.py` | about 7 MB |
 
-Four things only you can do. Setup tells you when it needs one and stops there:
+Three things only you can do:
 
-1. **Xcode command line tools** and **Rosetta**: macOS opens its own window or shows a licence.
+1. **Xcode command line tools** and **Rosetta**: macOS opens its own window or shows a licence. [install.sh](../../install.sh) starts both for you.
 2. **Homebrew**: its installer asks for your password.
-3. **Apple's Game Porting Toolkit** (tested with 4.0 beta 4): Apple gives it only to people who sign in. Download the `.dmg` from
-   [developer.apple.com](https://developer.apple.com/games/game-porting-toolkit/), then drag it into the terminal window when Setup asks,
-   or pass `--gptk PATH`. It is opened read-only.
-4. **CrossOver Preview** (tested with 20261211): needed for Hybrid only, from your own CodeWeavers download. Without it only Classic is built.
+3. **Apple's Game Porting Toolkit** (tested with 4.0 beta 4): Apple gives it only to people who sign in. Setup finds the `.dmg` in Downloads or on
+   the Desktop by itself and opens it read-only. If it is missing, [Apple's page](https://developer.apple.com/games/game-porting-toolkit/) opens in the
+   browser, the build tools are installed meanwhile, and Setup goes on as soon as the file is complete. Dragging the file into the window or
+   `--gptk PATH` works too.
 
 Your copy of the game is chosen in the starter. Setup never searches your Mac for it.
 
-The first setup took 13 minutes on a MacBook Pro with M5 Pro, with the downloads already there; most of it is Wine for Classic. Another version
-after that took one to two minutes. No other Mac was measured. Setup wants 20 GB of free space: about 13 GB are in use at the peak and about 9 GB
-stay, build tools included.
+The first setup took 13 minutes on a MacBook Pro with M5 Pro, with the downloads already there; most of it is Wine for Classic. The Hybrid's own Wine
+adds about 3 minutes. Another version after that took one to two minutes. No other Mac was measured. Setup wants 20 GB of free space: about
+13 GB are in use at the peak and about 9 GB stay, build tools included.
+
+If the Hybrid cannot be built or does not answer on a Mac that never had it, Setup names the reason and finishes Classic.
+
+## Where the Hybrid's Wine comes from
+
+Setup builds it from Wine's own source code, with the changes in `tools/macos/patches-arm64`. You do not need another program for it. A finished
+Wine from somewhere else does not work here: it lacks these changes and Apple's translator for the code of the game.
+
+One small part nobody can build at home. macOS lets a native program use that translator only if Apple has signed a permission for it into the
+program. MetalSharp Wine publishes such a start program, signed and notarized by Apple. It is Wine's own loader. Setup takes these six files out of
+the release, checks each checksum and the signature, and uses them unchanged.
+
+What it cannot do yet: controllers other than a DualSense. They work in Classic, and Setup and the window say so.
+
+If you have CrossOver Preview (tested with 20261211), Setup keeps taking the Wine from there: the test drives were made with it. `--wine own` and
+`--wine crossover` choose; the choice is remembered, for updates too. Afterwards CrossOver Preview may be deleted.
 
 ## What it makes
 
@@ -51,7 +69,7 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
                                from them are kept here too
     fassungen/<commit>/        one folder per built version: winmac.exe, bruecke/ (Classic), bruecke-arm/ (Hybrid), fassung.json
     wine/<id>/                 Wine for Classic, built here from CodeWeavers' source with the changes in tools/macos/patches
-    wine-arm/<id>/             ARM64 Wine for Hybrid, put together from your own CrossOver Preview and Apple's translator
+    wine-arm/<id>/             ARM64 Wine for Hybrid, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
     prefix/                    an empty Wine profile for each; every start plays on a fresh copy
     apple/gptk/lib/            the libraries of your own toolkit
     speicher/<graphics chip>/  the shader workshop (tools/shader-werkstatt)
@@ -81,8 +99,8 @@ in `.githooks` for this copy, if no other hooks are set: a commit or a push that
 
 ## Your private folder (optional)
 
-A few parts are not in this repository and never will be. The game is meant to run without them. If you have them, put them into one folder. Setup,
-the shader workshop and the starter find them there, and `check` names what it found:
+A few parts are not in this repository and never will be. Most people have none of them, and the game is meant to run without. If you have them, they
+are in one folder. Setup, the shader workshop and the starter find them there, and `check` names what it found:
 
 ```
 ~/Library/Application Support/WinMac-Hybrid/nur-lokal/
@@ -95,8 +113,8 @@ the shader workshop and the starter find them there, and `check` names what it f
 
 | Part | Without it |
 |---|---|
-| title notes | a few options stay grey |
-| replacements | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
+| title notes | a few options stay grey; with Series X the game uses its own upscaler |
+| ray tracing programs of your own | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | FSR 4 runtime (M5 or newer) | MetalFX is used |
 
@@ -104,9 +122,18 @@ Setup never deletes anything in this folder. If something is in the way, it gets
 `ersatz.before-20270101-120000`, and Setup says so. If you want replacements built by Setup instead of the ones in `ersatz`, move that folder
 somewhere else and run Setup again.
 
-For a second Mac, copy this folder there yourself, by AirDrop or on a disk, before or after the first Setup. If the Finder asks, both
-"Replace" and "Merge" are fine: your own set goes before the one Setup built. Then run Setup again. **Never upload it.**
-`--title PATH`, `--replacements PATH` and `--fsr4 PATH` use folders in other places and go before this one.
+For a second Mac, send this folder there by AirDrop. Setup finds it in Downloads or on the Desktop and asks before it builds anything whether to use it.
+Later, choose it with **Private folder…** in the window or here:
+
+```sh
+einrichten.py private "/path/to/nur-lokal"     # or a folder around it; Apple's toolkit beside it is taken too
+einrichten.py private                          # what is in mine?
+```
+
+It copies what is missing. Where something differs, it asks which one should count, and the other one is kept under another name. At the end it says
+what was found and whether Setup has to run once more. If you copy the folder by hand instead, both "Replace" and "Merge" in the Finder are
+fine: your own set goes before the one Setup built. **Never upload it.** `--title PATH`, `--replacements PATH` and `--fsr4 PATH` use folders in
+other places and go before this one.
 
 ## What works on which Mac
 

@@ -10,23 +10,24 @@ are positions in it, the layout of some of its data, a few bytes to compare and 
 
 ## Install
 
-You bring what only you can get:
-
-- your own copy of the game: the folder with its `.exe` and `shaders.rpf`
-- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. Leave the `.dmg` in Downloads
-- for the Hybrid: macOS 27, and CrossOver Preview in **Applications**. Without them you get the Classic version
-
-Then open **Terminal**, paste this line and press Return:
+Open **Terminal**, paste this line and press Enter:
 
 ```sh
 /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/WinMac-Hybrid/main/install.sh)"
 ```
 
-It checks this Mac and asks before every step: Homebrew with Apple's Command Line Tools, Rosetta 2, and this repository in `~/WinMac-Hybrid`.
-Setup then builds the program (about 15 minutes on an M5 Pro, plus the downloads) and opens the window. There: **Choose game…**, **Make native**
-(once per Mac, 27 minutes on an M5 Pro), **Start game**.
+It names what is missing on this Mac and asks before it installs or downloads something. Then it builds the program (about 15 minutes on an M5 Pro,
+plus about 4 GB of downloads on a new Mac), puts the app **WinMac Hybrid** into your Applications folder and opens it. There: **Choose game…**,
+**Make native** (once per Mac, 27 minutes on an M5 Pro), **Start game**.
 
-You can read the script first: [install.sh](install.sh). The same by hand, step by step: [GUIDE.md](GUIDE.md).
+Two things only you can bring:
+
+- your own copy of the game: the folder with its `.exe` and `shaders.rpf`
+- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. The page opens by itself; leave
+  the file in Downloads, Setup finds it there
+
+Everything else Setup gets or builds itself, Wine included. **Never used a Terminal? [GUIDE.md](GUIDE.md) starts with five short steps.** You can
+read the script first: [install.sh](install.sh).
 
 ## What is different
 
@@ -40,28 +41,25 @@ On top of that: less work per frame for processor and graphics chip, a guard tha
 whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; every other change
 has a switch.
 
-## Start
+## How it goes
 
-**New here? [GUIDE.md](GUIDE.md) goes from an empty Mac to the running game, step by step.** In short:
-
-1. Get this repository with the line above, with `git clone` or with GitHub Desktop, and double-click **`Start.command`**. A downloaded ZIP does not work: Setup names
-   every version after its commit, and updates need the history.
-2. **Setup** checks this Mac and builds what is missing. It asks before every download and says what, from where and how big. Some things
-   only you can get, with your own account: Apple's Game Porting Toolkit, and CrossOver Preview for the Hybrid.
+1. **Setup** checks this Mac, shows one list of what it would download (what, from where, how big) and asks once. It builds everything else here.
    Details: [tools/einrichten/README.md](tools/einrichten/README.md).
-3. **Choose game…** and pick the `.exe` of your own copy.
-4. **Prepare the shaders.** Your Mac translates the game's shaders for exactly its graphics chip. This runs once per Mac and took about 27
-   minutes on an M5 Pro; you can stop it and go on later. The result stays on that Mac.
-5. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
+2. **Choose game…** and pick the `.exe` of your own copy.
+3. **Make native.** Your Mac translates the game's shaders for exactly its graphics chip. This runs once per Mac and took about 27 minutes on an
+   M5 Pro; you can stop it and go on later. The result stays on that Mac.
+4. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
 
-Everything also works in a terminal: `./Start.command --help`.
+Later, open **WinMac Hybrid** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:
+`./Start.command --help`.
+
+`git clone`, GitHub Desktop and a downloaded ZIP work too: double-click **`Start.command`** in the folder. With a ZIP, macOS may refuse to open it that
+way, and the first update has to load the history first, so the line above is the better one.
 
 ## On another Mac
 
-1. Clone this repository there ([GUIDE.md](GUIDE.md), step 3).
-2. If you have private parts (see below), copy their folder by AirDrop or with a USB stick to
-   `~/Library/Application Support/WinMac-Hybrid/nur-lokal`. Setup and the starter find it there by themselves.
-3. Double-click `Start.command`. Setup, shaders and profile are made anew for that Mac.
+The same line again. Setup, shaders and profile are made anew for that Mac. If you have private parts (see below), send their folder over by AirDrop:
+Setup finds it in Downloads and asks whether to use it. Later you can choose it in the window with **Private folder…**.
 
 Nothing translated is ever copied through this repository, and it would not help: compiled shaders only fit the graphics chip they were made on.
 
@@ -69,22 +67,29 @@ Nothing translated is ever copied through this repository, and it would not help
 do follows from the source and Apple's documents, and the starter says "not tested" where that is so. FSR 4 needs an M5 or newer, ray tracing
 in hardware an M3 or newer.
 
+**The Hybrid no longer needs CrossOver Preview.** Setup builds its Wine from the published source code, with a small signed start program of
+[MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above this Wine starts and loads the
+graphics bridge, and our tests without a game gave the same results as in the Wine before it. The test drives themselves all used the Wine out
+of CrossOver Preview. So far the new Wine knows only a DualSense and the keyboard; other controllers need Classic. If the Hybrid does not work on
+your Mac, Setup says why and finishes Classic. Who has CrossOver Preview keeps its Wine, or chooses with `--wine`
+([how](tools/einrichten/README.md)).
+
 ## What is missing on purpose
 
-These parts are private or not ours to pass on, so they are not here. Two of them Setup gets on every Mac: it asks, loads them from the page
-of the original's author and builds them there. The game is meant to run without the others too, but not the same, and slower than in our test
+These parts are private or not ours to pass on, so they are not here. Two of them Setup gets on every Mac, after its one question: it loads them from
+the page of the original's author and builds them there. The game is meant to run without the others too, but not the same, and slower than in our test
 drives. Nobody has played it that way yet:
 
 | Missing | Without it |
 |---|---|
-| The original's 72 replacement shaders, which ray tracing in hardware needs | Setup asks and builds them on your Mac from the source on the original's page, in about a minute. Say no, and ray tracing stays off. |
+| The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | Numbers and lists that come from the game (a *title profile*) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The interface can have the wrong size, two faults of the game stay, and some savings are off. |
 | An FSR 4 runtime with AMD's model | MetalFX does the upscaling. |
 | Three files of the original WinMac (0.2 MB) that we do not pass on: `mips.rs`, `pager.rs`, `bcpack-tables.bin` ([why](docs/asset-policy.md)) | No build. Setup looks for copies on the Mac, and otherwise asks and gets them from the original's page. |
 
-If you have them, keep them in one folder, `nur-lokal`, as described above; [tools/starter/README.md](tools/starter/README.md) says what goes
-where in it. They stay outside of this repository: [docs/asset-policy.md](docs/asset-policy.md).
+Most people have none of them and need none. If you have some, keep them in one folder, `nur-lokal`; [tools/starter/README.md](tools/starter/README.md)
+says what goes where in it. They stay outside of this repository: [docs/asset-policy.md](docs/asset-policy.md).
 
 ## Working on it
 
@@ -98,7 +103,7 @@ tools/bauen.sh test                   # tests that need no game
 |---|---|
 | `apps/`, `crates/` | the layer itself, in Rust: loader, console runtime, graphics, shader translator |
 | `tools/macos/metal-bridge.sh` | the bridge to Metal, one text for both processors |
-| `tools/macos/patches/` | our changes to CodeWeavers' Wine, as patches |
+| `tools/macos/patches/`, `tools/macos/patches-arm64/` | our changes to CodeWeavers' Wine for Classic and to Wine 11.23 for the Hybrid, as patches |
 | `tools/hybrid/` | the small native programs that start Wine for the Hybrid |
 | `tools/einrichten/`, `tools/starter/`, `tools/shader-werkstatt/`, `tools/update/`, `tools/logs/` | setup, starter, shader workshop, updates, session logs |
 | `tools/bauen.sh` | builds each part |
@@ -109,5 +114,5 @@ tools/bauen.sh test                   # tests that need no game
 
 ## Licence
 
-GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The patches in `tools/macos/patches` are under Wine's
-licence, LGPL-2.1-or-later.
+GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The patches in `tools/macos/patches` and
+`tools/macos/patches-arm64` are under Wine's licence, LGPL-2.1-or-later.

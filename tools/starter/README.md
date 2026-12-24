@@ -1,7 +1,8 @@
 # Starter
 
-`Start.command` in the top folder opens the window. The window is built once on your Mac, in less than a minute; Apple's Command Line Tools are
-enough, Xcode is not needed. It only shows things: every setting, check and start goes through `starter.py`, so the terminal can do exactly
+`Start.command` in the top folder builds the window once on your Mac, in less than a minute, puts the app into your Applications folder and opens it.
+From then on you open it there. Apple's Command Line Tools are enough, Xcode is not needed. It never asks for a password: where Applications needs
+one, the folder Applications in your home folder is used. Only its own app is ever replaced. The window only shows things: every setting, check and start goes through `starter.py`, so the terminal can do exactly
 the same. Until everything is ready it shows the steps that are left, and **Guide** (or **Help > WinMac Hybrid Guide**) opens [GUIDE.md](../../GUIDE.md) in
 a window of its own.
 
@@ -13,6 +14,7 @@ a window of its own.
 ./Start.command game "/path/to/the game.exe"  # choose your own copy of the game
 ./Start.command shaders all                   # prepare the shaders for exactly this graphics chip
 ./Start.command update check                  # look for changes; nothing is loaded or built without "install"
+./Start.command setup                         # build what is missing here, for example the Hybrid
 ./Start.command --help
 ```
 
@@ -26,14 +28,17 @@ so. Your choice is kept and counts in full as soon as the parts are there. A new
 
 ## Your private folder
 
-Some parts can never be in this repo. If you have them, copy the folder that holds them to a new Mac yourself (AirDrop or a USB stick), as
-`~/Library/Application Support/WinMac-Hybrid/nur-lokal`, before you run Setup. Nothing has to be entered; `./Start.command check` names what it found:
+Some parts can never be in this repo. Most people have none of them; the starter then says what goes without them. If you have them on another Mac,
+send their folder `nur-lokal` over by AirDrop. Setup finds it in Downloads and asks. Or choose it, wherever it lies: **Private folder…** in the window,
+drag it onto the window, or `./Start.command private "/path/to/folder"`. It is copied to
+`~/Library/Application Support/WinMac-Hybrid/nur-lokal`, nothing there is overwritten, and one sentence says what was found and whether Setup has to run
+once more. `./Start.command check` names it too:
 
 | In the folder | Name in the starter | What it allows |
 |---|---|---|
 | `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, and 1440p rendered at 1472 × 828 |
-| `ersatz/` | replacements | our finer versions of the ray tracing programs. Without it Setup builds those the original publishes, if you allow the download |
-| `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge. If they were made for another version, the starter says so: then copy the folder from your first Mac again |
+| `ersatz/` | ray tracing programs | our finer versions of them. Without it Setup builds those the original publishes |
+| `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge. If they were made for another version, the starter says so: then choose the folder of your first Mac again |
 | `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If you add it later, run Setup again: the graphics bridge is built with it. |
 
 The FSR 4 runtime names the place of its weights with a full path. The starter corrects that path when the folder comes from another Mac.
@@ -69,7 +74,7 @@ left out, and the summary says so. After a clean end it is deleted.
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
 | `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
-| `app/` | the window (SwiftUI) |
+| `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications |
 | `../update/` | updates of this repo and of the original WinMac |
 
 ## Tests
