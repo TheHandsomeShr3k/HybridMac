@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 
 ORDNER, TOOLKIT = 'nur-lokal', 'apple/gptk/lib'
+NAME = re.compile(r'(?i)nur[-_ ]lokal\b.*')                          # auch "nur lokal" und "nur-lokal 2"
 # Was in dem Ordner etwas bedeutet, und wie es heisst. Alles andere darin bleibt, wo es ist.
 TEILE = {'titel.toml': 'title notes', 'schattenliste.txt': 'list for the shadows', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime',
          'nativ': 'hand-written shaders', 'original': 'files of the original WinMac'}
@@ -43,19 +44,40 @@ def dateien(o):
         yield from (Path(ort)/n for n in sorted(da) if not NICHT.fullmatch(n) and (Path(ort)/n).is_file())
 
 
+def stark(o):
+    """Sicher ein solcher Ordner: Einer, in dem nur "original" liegt, sagt nichts"""
+    return bool(set(teile(o))-{'original'})
+
+
+def suchen(orte):
+    """Eigene Ordner von einem anderen Mac, die in Downloads oder auf dem Schreibtisch liegen. Tiefer nur in Ordnern, die nach WinMac heissen."""
+    def hinein(o, tiefe):
+        try:
+            da = sorted(x for x in o.iterdir() if x.is_dir() and not x.is_symlink())
+        except OSError:                                               # nicht da, oder macOS erlaubt den Blick hinein nicht
+            return
+        for x in da:
+            if NAME.fullmatch(x.name):
+                if stark(x):
+                    yield x
+            elif tiefe and 'winmac' in x.name.lower():
+                yield from hinein(x, tiefe-1)
+    for o in orte:
+        yield from hinein(o, 2)
+
+
 def finden(p):
     """(Ordner nur-lokal oder None, Toolkit oder None) aus dem, was ausgewaehlt wurde. Gibt es mehrere, muss der Mensch einen nennen."""
     p = Path(p).expanduser()
     if not p.exists():
         raise Fehler('There is nothing at this place: %s' % p)
     p = p.resolve() if p.is_dir() else p.resolve().parent
-    stark = lambda o: bool(set(teile(o))-{'original'})               # ein Ordner "original" allein sagt nichts
-    if stark(p) or (p.name.startswith(ORDNER) and teile(p)):
+    if stark(p) or (NAME.fullmatch(p.name) and teile(p)):
         da = [p]
     elif p.name in TEILE and stark(p.parent):                        # ein Teil daraus angeklickt
         da = [p.parent]
     else:
-        da = next((x for x in ([o for o in sorted(p.glob(m)) if o.is_dir() and teile(o)] for m in (ORDNER, '*/'+ORDNER, '*/*/'+ORDNER)) if x), [])
+        da = next((x for x in ([o for o in sorted(p.glob(m+'nur?lokal*')) if o.is_dir() and NAME.fullmatch(o.name) and teile(o)] for m in ('', '*/', '*/*/')) if x), [])
     if len(da) > 1:
         raise Fehler('There are %d private folders in it. Please choose one of them: %s' % (len(da), ', '.join(str(o.parent.relative_to(p)) for o in da)))
     ordner = da[0] if da else None

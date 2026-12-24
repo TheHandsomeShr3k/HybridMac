@@ -11,7 +11,8 @@
   einrichten.py private [PATH] [--json]      take over the private folder of another Mac (or say what is in yours)
 
 Options for run:
-  --gptk PATH          Apple's Game Porting Toolkit you downloaded yourself: the .dmg, or the opened folder with redist/lib
+  --gptk PATH          Apple's Game Porting Toolkit, if it is neither in Downloads nor on the Desktop: the .dmg, or the opened
+                       folder with redist/lib
   --wine own|crossover where Hybrid gets its Wine from: built here from Wine's own source code, or taken from your CrossOver Preview.
                        Without it: CrossOver Preview if you have it, otherwise the source code. Your choice is remembered.
   --crossover PATH     a CrossOver Preview app that is not in /Applications (optional; Hybrid does not need it)
@@ -24,8 +25,9 @@ The programs for ray tracing are built here from the source the author of the or
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
 puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
 
-Nothing is downloaded without a question that names what, from where and how big. Programs of Apple and others are not part
-of this repository; they come from their makers or from your own installations. You choose your copy of the game in the starter.
+Nothing is downloaded without your yes: one list names what, from where and how big, and asks once. Programs of Apple and others
+are not part of this repository; they come from their makers or from your own installations. Apple's toolkit only you can download;
+Setup finds it by itself in Downloads or on the Desktop. You choose your copy of the game in the starter.
 With --json every line is one JSON object; a line with "art":"question" waits for "yes" or "no" on standard input.
 Exit codes: 0 done, 1 error, 3 stopped, 4 there is a step only you can do."""
 import argparse
@@ -33,9 +35,11 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -60,6 +64,7 @@ BAUEN = REPO/'tools/bauen.sh'
 SYSENV = wine_bau.SYSENV
 ZIEL = 'x86_64-pc-windows-gnullvm'
 CROSSOVER_GEPRUEFT, GPTK_GEPRUEFT = '20261211', '4.0b4'
+GPTK_SEITE, GPTK_NAME = 'https://developer.apple.com/games/game-porting-toolkit/', re.compile(r'(?i)(?:game.?porting.?toolkit|evaluation.environment|gptk).*\.dmg')
 SDK = 26                                                             # die Bruecke benutzt Metal 4 und MetalFX aus dem SDK von macOS 26
 PLATZ_GB, PLATZ_BAU_GB = 20, 10                                      # beim ersten Mal, und fuer eine weitere Fassung
 # MB auf der Platte, gemessen auf einem Mac am 24.12.2026. Wie viel davon geladen wird, zeigt Homebrew beim Laden.
@@ -155,6 +160,36 @@ def dauer(s):
     return '%d s' % s if s < 90 else '%d min' % round(s/60) if s < 5400 else '%.1f h' % (s/3600)
 
 
+def such_orte():
+    """Wo etwas liegt, das ein Mensch gerade geladen oder von einem anderen Mac geholt hat"""
+    return [Path.home()/'Downloads', Path.home()/'Desktop']
+
+
+def ganz_geladen(p, pause=2):
+    """Kein angefangener Download: Daneben laege noch ein Stueck mit anderer Endung, oder die Datei waechst noch"""
+    try:
+        if any(os.path.lexists(p.with_name(p.name+x)) for x in ('.download', '.crdownload', '.part', '.partial')):
+            return False
+        a = p.stat()
+        if time.time()-a.st_mtime < 60:
+            time.sleep(pause)
+        b = p.stat()
+        return a.st_size == b.st_size > 0 and a.st_mtime_ns == b.st_mtime_ns
+    except OSError:
+        return False
+
+
+def offenes_abbild(p):
+    """Wo dieses Abbild schon offen ist, sonst None: Safari oeffnet geladene Abbilder von selbst, und ein zweites Mal oeffnet macOS sie nicht"""
+    import plistlib
+    r = lauf('/usr/bin/hdiutil', 'info', '-plist', stdin=sp.DEVNULL, timeout=60)
+    with contextlib.suppress(Exception):
+        for x in plistlib.loads(r.stdout.encode()).get('images', ()):
+            if os.path.realpath(x.get('image-path') or '') == os.path.realpath(p):
+                return next((Path(y['mount-point']) for y in x.get('system-entities', ()) if y.get('mount-point')), None)
+    return None
+
+
 class Reden:
     """Alles Sichtbare geht hier durch: als Text im Terminal oder als eine JSON-Zeile je Meldung."""
 
@@ -172,29 +207,42 @@ class Reden:
         if self.json:
             self.sag('question', text, id=kennung, **mehr)
             return sys.stdin.readline().strip().lower() in ('yes', 'y')
-        return sys.stdin.isatty() and self.zeile('    %s [y/N] ' % text).strip().lower() in ('y', 'yes')
+        return sys.stdin.isatty() and self.zeile('    %s [y/N] ' % text.replace('\n', '\n    ')).strip().lower() in ('y', 'yes')
 
     @staticmethod
-    def zeile(text):
-        """Eine Antwort im Terminal. Was vorher getippt wurde (ein Enter zu viel), gehoert nicht zu dieser Frage."""
-        with contextlib.suppress(termios.error):
+    def verwerfen():
+        """Was vorher getippt wurde (ein Enter zu viel), gehoert nicht zu dieser Frage"""
+        with contextlib.suppress(termios.error, io.UnsupportedOperation):
             termios.tcflush(sys.stdin, termios.TCIFLUSH)
+
+    def zeile(self, text):
+        self.verwerfen()
         return input(text)
 
-    def erlaubt(self, kennung, text, **mehr):
-        """Fragt vor jedem Herunterladen, das der Bau braucht. Ohne ein Ja geht es nicht weiter."""
-        if not self.gefragt(kennung, text, **mehr):
-            raise DuBistDran('Nothing was downloaded. This step needs your yes: run Setup again and answer the question.')
+    def terminal(self):
+        return not self.json and sys.stdin.isatty()
 
-    def pfad(self, text):
-        """Im Terminal: Der Mensch zieht eine Datei ins Fenster. Sonst nichts."""
-        if self.json or not sys.stdin.isatty():
+    def warte(self, sekunden):
+        """Wartet kurz, ob jemand im Terminal etwas eintippt oder hineinzieht: None = nein, '' = nur Enter, sonst ein Pfad"""
+        if not select.select([sys.stdin], [], [], sekunden)[0]:
             return None
+        zeile = sys.stdin.readline()
         try:
-            t = shlex.split(self.zeile('    %s ' % text))
-        except ValueError:
-            return None
-        return Path(t[0]).expanduser() if t else None
+            t = shlex.split(zeile)
+        except ValueError:                                            # ein Name mit einem einzelnen Anfuehrungszeichen, von Hand getippt
+            t = [zeile.strip()]
+        return Path(t[0]).expanduser() if t else ''
+
+    def abwarten(self, tun):
+        """Fragt alle paar Sekunden, ob es so weit ist, und gibt die Antwort zurueck. Nur Return hoert auf (''), ein Pfad kommt als Pfad zurueck."""
+        self.verwerfen()
+        while True:
+            da = tun()
+            if da:
+                return da
+            x = self.warte(3)
+            if x is not None:
+                return x
 
 
 # ---- Was der Quelltext verlangt -----------------------------------------------------------------------------------------
@@ -495,7 +543,7 @@ class Mac:
         b, fehlt = self.brew(), self.brew_fehlt(hybrid and aus_wine == 'own' and not self.wine_da('hybrid'))
         dazu('homebrew', 'Homebrew', 'ok' if b else 'you', str(b) if b else 'Install it yourself from https://brew.sh (it asks for your password).')
         dazu('packages', 'Build tools from Homebrew', 'missing' if fehlt else 'ok', 'All there.' if not fehlt else
-             'Missing: %s (about %s on disk).' % (', '.join(fehlt), platz(fehlt)))
+             'Missing: %s (about %s on disk).' % (', '.join(fehlt), mb(brew_mb(fehlt))))
         r = self.rust()
         dazu('rust', 'Rust %s' % rust_version(), 'missing' if r else 'ok', {'': 'Installed, with the Windows target.', 'target': 'The Windows target is missing (about %d MB on disk).' % RUST_ZIEL_MB,
              'missing': 'Missing (about %d MB on disk).' % RUST_MB}[r])
@@ -533,9 +581,12 @@ class Mac:
         return "Taken from your CrossOver Preview%s%s. With --wine own Setup builds it from Wine's own source code instead." % (' '+v if app else '', neu)
 
 
-def platz(pakete):
-    mb = sum(dict(BREW, **BREW_EIGEN)[n] for n in pakete)
-    return '%.1f GB' % (mb/1000) if mb >= 100 else '%d MB' % mb
+def brew_mb(pakete):
+    return sum(dict(BREW, **BREW_EIGEN)[n] for n in pakete)
+
+
+def mb(n):
+    return '%.1f GB' % (n/1000) if n >= 1000 else '%d MB' % max(1, round(n))
 
 
 def lies_plist(p):
@@ -624,6 +675,7 @@ class Setup:
         self.r, self.wahl, self.m = reden, wahl or {}, Mac(wahl)
         self.heim = self.m.heim
         self.ziel = Path(os.environ.get('CARGO_TARGET_DIR') or wine_bau.bauordner()/'target')
+        self.hingesehen, self.kein_toolkit, self.verschlossen = False, set(), set()
 
     def schritt(self, name, titel, tun):
         """Fuehrt einen Schritt aus und merkt sich, wie lange er auf diesem Mac dauert."""
@@ -704,43 +756,56 @@ class Setup:
             raise Abbruch(lage['disk']['text'])
         return lage
 
-    def fragen(self, arten):
-        """Alle Fragen zuerst, danach muss niemand mehr daneben sitzen. Jede nennt, was geladen wird, woher und wie viel."""
-        eigen = 'hybrid' in arten and self.m.wine_aus() == 'own' and not self.m.wine_da('hybrid')
+    def fragen(self, arten, strahlen=None):
+        """EINE Frage fuer alles, was geladen wird: was, woher, wie viel. Danach muss niemand mehr daneben sitzen. `strahlen` wie von
+        strahlen_lage(); Rueckgabe: dasselbe, aber 'laden' statt 'fragen'."""
+        eigen, posten = 'hybrid' in arten and self.m.wine_aus() == 'own' and not self.m.wine_da('hybrid'), []
         self.brew_noetig = lambda: self.m.brew_fehlt(eigen)
         self.brew_fehlt, self.rust_fehlt, self.online = self.brew_noetig(), self.m.rust(), {}
+
+        def dazu(kennung, was, woher, mb, **mehr):
+            posten.append(dict(id=kennung, was=was, woher=woher, mb=round(mb, 1), **mehr))
         if self.brew_fehlt:
-            self.r.erlaubt('packages', 'Install %s and what they need with Homebrew? Source: Homebrew (formulae.brew.sh, ghcr.io), about %s on disk.' % (
-                ', '.join(self.brew_fehlt), platz(self.brew_fehlt)), dateien=self.brew_fehlt, quelle='Homebrew')
+            dazu('packages', 'Build tools (%s)' % ', '.join(self.brew_fehlt), 'Homebrew', brew_mb(self.brew_fehlt), platte=True, dateien=self.brew_fehlt)
         if self.rust_fehlt:
-            self.r.erlaubt('rust', 'Install %s? Source: static.rust-lang.org, about %d MB on disk.' % (
-                ('Rust %s with the Windows target' % rust_version(), RUST_MB) if self.rust_fehlt == 'missing' else ("Rust's Windows target", RUST_ZIEL_MB)), quelle='static.rust-lang.org')
+            dazu('rust', 'Rust %s with the Windows target' % rust_version() if self.rust_fehlt == 'missing' else "Rust's Windows target", 'static.rust-lang.org',
+                 RUST_MB if self.rust_fehlt == 'missing' else RUST_ZIEL_MB, platte=True)
         if self.rust_fehlt == 'missing' or not self.kisten_da():
             n = (REPO/'Cargo.lock').read_text(encoding='utf-8').count('\nsource = ')
-            self.r.erlaubt('crates', 'Download the Rust packages this source is built from (up to %d, named with checksums in Cargo.lock)? Source: crates.io, about %d MB.' % (n, KISTEN_MB), quelle='crates.io')
+            dazu('crates', 'Up to %d Rust packages, named with checksums in Cargo.lock' % n, 'crates.io', KISTEN_MB)
             self.online = {'WINMAC_ONLINE': 1}
         laden = [x for x, da in self.original_offen() if da is None]
         if laden:
-            self.r.erlaubt('original', 'Download %d file%s of the original WinMac that this repository does not contain (%s)? Source: its author on GitHub (%s), %s.' % (
-                len(laden), 's'*(len(laden) > 1), ', '.join(Path(x['path']).name for x in laden), original_ort().split('/')[2], groesse(sum(x['bytes'] for x in laden))),
-                dateien=[dict(datei=x['path'], adresse=original_ort()+x['path'], byte=x['bytes']) for x in laden])
+            dazu('original', '%d file%s of the original WinMac (%s)' % (len(laden), 's'*(len(laden) > 1), ', '.join(Path(x['path']).name for x in laden)), 'its author on GitHub',
+                 sum(x['bytes'] for x in laden)/1e6, dateien=[dict(datei=x['path'], adresse=original_ort()+x['path'], byte=x['bytes']) for x in laden])
         holen = [] if 'klassisch' not in arten or self.m.wine_da('klassisch') else [x for x in quellpakete() if x[0] not in wine_bau.quellen_da()]
         if holen:
-            self.r.erlaubt('wine-source', 'Download the published source code of Wine and its libraries? '+'; '.join(
-                '%s (%s, %s)' % (d, a.split('/')[2], groesse(g) if g else 'size unknown') for d, a, g in holen), dateien=[dict(datei=d, adresse=a, byte=g) for d, a, g in holen])
-        if eigen:
-            self.wine_fragen()
-
-    def wine_fragen(self):
-        """Was das eigene Wine der Hybrid-Fassung aus dem Netz braucht: Wines Quelltext und das unterschriebene Startprogramm. Beides bleibt liegen."""
+            dazu('wine-source', 'Source code of Wine for Classic and its libraries', ', '.join(dict.fromkeys(a.split('/')[2] for _, a, _ in holen)),
+                 sum(g or 0 for _, _, g in holen)/1e6, dateien=[dict(datei=d, adresse=a, byte=g) for d, a, g in holen])
         q = wine_bau.QUELLTEXT
-        if not self.quelltext_da():
-            self.r.erlaubt('wine-source-arm', 'Download the source code of Wine %s for Hybrid? Source: dl.winehq.org, %s. It is built on this Mac.' % (q['version'], groesse(q['byte'])),
-                           dateien=[dict(datei=q['datei'], adresse=q['adresse'], byte=q['byte'])])
-        if not self.starter_da():
-            self.r.erlaubt('wine-loader', 'Download the small start program for that Wine? macOS only lets a program that is signed with a special permission from Apple run Intel code this way, so it cannot be built here. '
-                           'Setup takes the one %s publishes and checks its signature and checksums. Source: %s, about %d MB.' % (lader.NAME, lader.QUELLE, lader.LADEN_MB),
-                           dateien=[dict(datei='wine.app', adresse=lader.ADRESSE, byte=sum(b for b, _ in lader.DATEIEN.values()))])
+        if eigen and not self.quelltext_da():
+            dazu('wine-source-arm', 'Source code of Wine %s for Hybrid' % q['version'], 'dl.winehq.org', q['byte']/1e6, dateien=[dict(datei=q['datei'], adresse=q['adresse'], byte=q['byte'])])
+        if eigen and not self.starter_da():
+            dazu('wine-loader', 'Start program for that Wine, signed with a special permission from Apple, so nobody can build it alone (%s)' % lader.NAME, lader.QUELLE.rsplit('/', 1)[0],
+                 lader.LADEN_MB, dateien=[dict(datei='wine.app', adresse=lader.ADRESSE, byte=sum(b for b, _ in lader.DATEIEN.values()))])
+        if strahlen == 'fragen' and not posten:                       # nur noch das, was niemand braucht: Da haelt ein Nein nichts auf
+            return self.strahlen_fragen()
+        if strahlen == 'fragen':
+            dazu('raytracing', 'Source of the %d ray tracing programs of the original WinMac' % ersatz.PROGRAMME, 'its author on GitHub', ersatz.LADEN_MB)
+        if posten:
+            text = 'Setup needs to download this, once:\n%s\nTogether about %s. Everything else is built on this Mac. Download it?' % (
+                '\n'.join('- %s, from %s, %s%s' % (x['was'], x['woher'], mb(x['mb']), ' on disk' if x.get('platte') else '') for x in posten), mb(sum(x['mb'] for x in posten)))
+            if not self.r.gefragt('downloads', text, posten=posten):
+                raise DuBistDran('Nothing was downloaded. Without a yes WinMac Hybrid cannot be built here; missing: %s. Run Setup again whenever you like.' % (
+                    ', '.join({'packages': 'the build tools', 'rust': 'Rust', 'crates': 'the Rust packages', 'original': 'files of the original WinMac', 'wine-source': 'the source code of Wine for Classic',
+                               'wine-source-arm': 'the source code of Wine for Hybrid', 'wine-loader': 'its start program', 'raytracing': 'the ray tracing programs'}[x['id']] for x in posten)))
+            if strahlen == 'fragen':
+                self.merke(raytracing='yes')
+        return 'laden' if strahlen == 'fragen' else strahlen
+
+    def merke(self, **was):
+        p = self.heim/'einrichten.json'
+        schreib_json(p, dict(lies_json(p, {}) or {}, **was))
 
     def quelltext_da(self):
         p = wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']
@@ -750,7 +815,7 @@ class Setup:
         return lader.finden(wine_bau.vorrat()/'wine.app', *sorted((self.heim/'wine-arm').glob('*/lib/wine/aarch64-unix/wine.app')))
 
     def wine_holen(self):
-        """Laedt, was wine_fragen() gefragt hat. Der Quelltext geht nach einem Abbruch dort weiter, wo er war."""
+        """Laedt Quelltext und Startprogramm fuer das eigene Wine, nach der Frage. Der Quelltext geht nach einem Abbruch dort weiter, wo er war."""
         o, q = wine_bau.vorrat(), wine_bau.QUELLTEXT
         o.mkdir(parents=True, exist_ok=True)
         ziel = o/q['datei']
@@ -855,8 +920,8 @@ class Setup:
         orte = [self.heim/'nur-lokal/original', *(Path(o)/'original' for o in (self.wahl.get('title'), self.m.pfade.get('titel')) if o), *sorted((self.heim/'original').glob('*'))]
         return next((o/ersatz.PFAD for o in orte if ersatz.echt(o/ersatz.PFAD)), None)
 
-    def strahlen_fragen(self, nochmal):
-        """Was zu tun ist: None (nichts), ein Ordner (daraus bauen) oder 'laden' (erlaubt). Ein Nein haelt sonst nichts auf."""
+    def strahlen_lage(self, nochmal):
+        """Was zu tun ist: None (nichts), ein Ordner (daraus bauen) oder 'fragen' (der Quelltext muesste geladen werden)"""
         lage = self.m.strahlen()
         if not self.m.strahlen_geht or lage in ('eigene', 'gebaut', 'halb'):
             if self.m.strahlen_geht and lage == 'halb':
@@ -865,13 +930,15 @@ class Setup:
         q = self.strahlen_quelle()
         if q:
             return q
-        d = lies_json(self.heim/'einrichten.json', {}) or {}
-        if d.get('raytracing') == 'no' and not nochmal:               # beim Update nicht noch einmal fragen
-            return None
+        nein = (lies_json(self.heim/'einrichten.json', {}) or {}).get('raytracing') == 'no'
+        return None if nein and not nochmal else 'fragen'             # beim Update nicht noch einmal fragen
+
+    def strahlen_fragen(self):
+        """Fehlt nur noch der Quelltext der Raytracing-Programme, ist das eine eigene Frage. Ein Nein haelt sonst nichts auf."""
         b = lies_json(URSPRUNG)
         ja = self.r.gefragt('raytracing', 'Download the source of the %d ray tracing programs of the original WinMac (%s)? This repository does not contain them; without them ray tracing stays off. Source: its author on GitHub (github.com), about %d MB. They are built on this Mac.' % (
             ersatz.PROGRAMME, b['tag'], ersatz.LADEN_MB), quelle=b['upstream'], ordner=ersatz.PFAD, optional=True)
-        schreib_json(self.heim/'einrichten.json', dict(lies_json(self.heim/'einrichten.json', {}) or {}, raytracing='yes' if ja else 'no'))
+        self.merke(raytracing='yes' if ja else 'no')
         if not ja:
             self.r.sag('note', 'Ray tracing stays off for now. Run Setup again to get it later.')
         return 'laden' if ja else None
@@ -939,17 +1006,65 @@ class Setup:
                     raise Abbruch('Rust %s is still not complete. See %s' % (v, self.heim/'protokolle'))
             self.schritt('rust', 'Installing Rust', rust)
 
-    def toolkit(self):
-        """D3DMetal und CrossArchitecture aus dem eigenen Toolkit: eine Kopie auf diesem Mac, nie im Repo."""
-        wahl = self.wahl.get('gptk')
-        if not wahl and self.m.toolkit()[0]:
+    # -- Apples Toolkit: D3DMetal und CrossArchitecture, eine Kopie auf diesem Mac, nie im Repo. Laden darf es nur der Mensch, Apple verlangt
+    # dafuer eine Anmeldung. Alles andere geht von selbst: Setup findet das Abbild, und wenn es noch fehlt, wartet es darauf --
+    def toolkit_suchen(self):
+        """Ist es da, oder liegt es in Downloads oder auf dem Schreibtisch? Dann wird es uebernommen."""
+        if self.wahl.get('gptk'):
+            self.toolkit_nehmen(Path(self.wahl.pop('gptk')))
+        if self.m.toolkit()[0]:
+            return True
+        self.hinsehen()
+        for p in self.toolkit_dateien():
+            try:
+                self.toolkit_nehmen(p)
+                return True
+            except DuBistDran:
+                raise
+            except Abbruch as e:                                      # heisst nur so
+                self.kein_toolkit.add(p)
+                self.r.sag('note', str(e))
+        return False
+
+    def toolkit_bitten(self):
+        self.r.sag('you', "Apple's Game Porting Toolkit is missing. Only you can download it, free with any Apple account: %s (tested with %s). %s" % (
+            GPTK_SEITE, GPTK_GEPRUEFT, 'The page opens in your browser now. Setup goes on by itself as soon as the file is in Downloads.' if self.r.terminal() else
+            'Leave the file in Downloads, then run Setup again.'), id='gptk')
+        if self.r.terminal():
+            lauf('/usr/bin/open', GPTK_SEITE)
+
+    def toolkit_warten(self):
+        """Bis es da ist. Der Mensch kann es auch hineinziehen, oder mit Return aufhoeren."""
+        if self.toolkit_suchen():
             return
-        if not wahl:
-            self.r.sag('you', "Apple's Game Porting Toolkit is missing. Apple only gives it to people who sign in: download it from https://developer.apple.com/games/game-porting-toolkit/ (tested with %s)." % GPTK_GEPRUEFT, id='gptk')
-            wahl = self.r.pfad('Drag the downloaded .dmg into this window and press Return (or just Return to stop):')
-        if not wahl:
-            raise DuBistDran('Then run Setup again and name the file: --gptk PATH')
-        p = Path(wahl).expanduser()
+        self.r.sag('note', "Waiting for Apple's toolkit in Downloads. You can also drag the .dmg into this window and press Return. Return alone stops Setup.")
+        x = self.r.abwarten(self.toolkit_suchen)
+        if isinstance(x, Path):
+            self.toolkit_nehmen(x)
+        elif not x:
+            raise DuBistDran("Setup needs Apple's toolkit. Download it, leave it in Downloads and run Setup again. What is finished stays.")
+
+    def hinsehen(self):
+        """Der erste Blick in Downloads und auf den Schreibtisch: vorher ein Satz, denn macOS fragt dann vielleicht"""
+        if not self.hingesehen:
+            self.hingesehen = True
+            self.r.sag('note', "Setup looks in Downloads and on the Desktop for Apple's toolkit and for a private folder from another Mac. If macOS asks whether it may, allow it.")
+
+    def toolkit_dateien(self):
+        """Ganz geladene Abbilder, die nach dem Toolkit heissen, die neuesten zuerst"""
+        da = []
+        for o in such_orte():
+            try:
+                da += [(p.stat().st_mtime, p) for p in o.iterdir() if GPTK_NAME.fullmatch(p.name) and p.is_file() and p not in self.kein_toolkit]
+            except PermissionError:
+                if o not in self.verschlossen:
+                    self.verschlossen.add(o)
+                    self.r.sag('note', 'macOS does not let Setup look into %s.' % kurz(o))
+            except OSError:
+                pass
+        return [p for _, p in sorted(da, reverse=True) if ganz_geladen(p)]
+
+    def toolkit_nehmen(self, p):
         for o in (p/'redist/lib', p):
             if self.m.toolkit(o)[0]:
                 return self.schritt('gptk', "Taking over Apple's toolkit from your folder", lambda: self.toolkit_kopie(o))
@@ -968,20 +1083,33 @@ class Setup:
         shutil.rmtree(self.m.apple, ignore_errors=True)
         os.replace(t, self.m.apple)
 
+    def abbild(self, datei, o):
+        """Ein Abbild zum Lesen oeffnen und sagen, wo es liegt. Zeigt es einen Vertrag, nimmt ihn nur der Mensch an: Ohne Antwort oeffnet macOS es
+        nicht. Dann oeffnen wir es wie mit einem Doppelklick und warten."""
+        da = offenes_abbild(datei)
+        if da:
+            return da
+        o.mkdir(parents=True, exist_ok=True)
+        if not lauf('/usr/bin/hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', o, datei, stdin=sp.DEVNULL, timeout=600).returncode:
+            return o
+        if self.r.terminal():
+            self.r.sag('you', 'macOS wants an answer from you before it opens %s, probably about its licence. Setup goes on by itself after that; Return stops it.' % datei.name, id='dmg')
+            lauf('/usr/bin/open', datei)
+            da = self.r.abwarten(lambda: offenes_abbild(datei))
+            if da:
+                return da
+        raise DuBistDran('macOS did not open %s by itself. Open it with a double click and answer what it asks. Then run Setup again.' % datei.name)
+
     def toolkit_dmg(self, dmg):
-        """Das Abbild enthaelt ein zweites. Beide werden nur zum Lesen geoeffnet und danach wieder ausgeworfen."""
-        orte = [self.heim/'apple/offen-aussen', self.heim/'apple/offen-innen']
+        """Das Abbild enthaelt ein zweites. Beide werden nur zum Lesen geoeffnet. Was wir geoeffnet haben, werfen wir wieder aus; was schon offen
+        war, bleibt offen."""
+        orte, datei = [self.heim/'apple/offen-aussen', self.heim/'apple/offen-innen'], dmg
         try:
-            datei = dmg
             for o in orte:
-                o.mkdir(parents=True, exist_ok=True)
-                # Zeigt das Abbild einen Vertrag, nimmt ihn nur der Mensch an: Ohne Antwort oeffnet macOS es nicht
-                r = lauf('/usr/bin/hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', o, datei, stdin=sp.DEVNULL, timeout=600)
-                if r.returncode:
-                    raise DuBistDran('macOS did not open %s by itself. Open it with a double click and answer what it asks. Then run Setup again with --gptk "/Volumes/NAME" (the opened disk).' % datei.name)
-                if self.m.toolkit(o/'redist/lib')[0]:
-                    return self.toolkit_kopie(o/'redist/lib')
-                datei = next(iter(sorted(o.glob('Evaluation*.dmg'))), None)
+                ort = self.abbild(datei, o)
+                if self.m.toolkit(ort/'redist/lib')[0]:
+                    return self.toolkit_kopie(ort/'redist/lib')
+                datei = next(iter(sorted(ort.glob('Evaluation*.dmg'))), None)
                 if datei is None:
                     break
             raise Abbruch("%s is not Apple's Game Porting Toolkit (no redist/lib/external/D3DMetal.framework inside)." % dmg.name)
@@ -1064,32 +1192,52 @@ class Setup:
         """Programm und Bruecken des heutigen Quelltexts in einen eigenen Ordner bauen und ohne Spiel pruefen."""
         k = baum_kennung()
         ziel = self.heim/'fassungen'/k
-        wine = {a: self.wine(a) for a in arten}
+        vorher = lies_json(self.heim/'fassungen'/str(self.m.pfade.get('fassung'))/'fassung.json', {}) or {}
+
+        def nur(a, tun):
+            """Ein Schritt, den nur eine der beiden Fassungen braucht. Klappt der Hybrid nicht und gab es hier noch keinen, wird Classic trotzdem
+            fertig: `arten`, auch die Liste des Rufers, ist dann kuerzer."""
+            try:
+                return tun() if a in arten else None
+            except DuBistDran:
+                raise
+            except Abbruch as e:
+                if a != 'hybrid' or 'klassisch' not in arten or vorher.get('hybrid'):
+                    raise
+                arten.remove(a)
+                self.r.sag('you', 'The Hybrid version did not work here, so Setup goes on with Classic alone, which is slower but complete. Run Setup again to retry. Reason: %s' % e, id='hybrid')
+        wine = {a: nur(a, lambda a=a: self.wine(a)) for a in list(arten)}
         wird = ziel.with_name(k+'.wird')
         shutil.rmtree(wird, ignore_errors=True)
         wird.mkdir(parents=True)
         env, fremd = self.umgebung(AUS=wird, **self.online), False
         self.schritt('exe', 'Building the program', lambda: self.rufe([BAUEN, 'exe'], env, 'exe'))
         for a, was, ordner, teil in (('klassisch', 'bruecke', 'bruecke', 'x86_64-unix'), ('hybrid', 'bruecke-arm', 'bruecke-arm', 'aarch64-unix')):
-            if a in arten:
-                self.schritt('bridge-'+a, 'Building the graphics bridge for '+NAME[a], lambda was=was: self.rufe([BAUEN, was], env, was))
-                fremd = fremd or eigene_teile(wird/ordner) == 'do not fit'
-                if not ((wird/ordner/teil/'winmac_metal.so').is_file() and (wird/ordner/'x86_64-windows/winmac_metal.dll').is_file()):
-                    raise Abbruch('The graphics bridge for %s is incomplete.' % NAME[a])
+            nur(a, lambda: self.bruecke(a, was, env, [wird/ordner/teil/'winmac_metal.so', wird/ordner/'x86_64-windows/winmac_metal.dll']))
+            fremd = fremd or a in arten and eigene_teile(wird/ordner) == 'do not fit'
         if fremd:                                                     # der Starter sagt es danach bei jedem Oeffnen (kern/umgebung.py)
             self.r.sag('you', 'This version runs without your hand-written programs: %s was made for another version. Copy the folder nur-lokal from your first Mac again.' %
                        kurz(self.m.eigene_shader), id='own-parts')
         exe = wird/'winmac.exe'
-        for a in arten:
-            grund = self.schritt('test-'+a, 'Testing %s without a game' % NAME[a], lambda a=a: wine_bau.antwortet(wine[a], self.profil(a, wine[a]), self.heim, exe))
-            if grund:
-                raise Abbruch('%s starts, but WinMac does not answer in it (%s).' % (NAME[a], grund))
+        for a in list(arten):
+            nur(a, lambda: self.probe(a, wine[a], exe))
+        wine = {a: wine[a] for a in arten}
         schreib_json(wird/'fassung.json', dict(v=1, commit=k, gebaut=time.strftime('%Y-%m-%d %H:%M'), shader_schluessel=shader_schluessel(exe, self.ziel),
                                                wine={a: w.name for a, w in wine.items()}, wine_aus=self.m.wine_aus() if 'hybrid' in arten else None, fsr4=bool(self.fsr4()),
                                                eigene_shader=self.eigene_summe(), **{a: a in arten for a in NAME}))
         shutil.rmtree(ziel, ignore_errors=True)
         os.replace(wird, ziel)
         return k
+
+    def bruecke(self, a, was, env, soll):
+        self.schritt('bridge-'+a, 'Building the graphics bridge for '+NAME[a], lambda: self.rufe([BAUEN, was], env, was))
+        if not all(p.is_file() for p in soll):
+            raise Abbruch('The graphics bridge for %s is incomplete.' % NAME[a])
+
+    def probe(self, a, wine, exe):
+        grund = self.schritt('test-'+a, 'Testing %s without a game' % NAME[a], lambda: wine_bau.antwortet(wine, self.profil(a, wine), self.heim, exe))
+        if grund:
+            raise Abbruch('%s starts, but WinMac does not answer in it (%s).' % (NAME[a], grund))
 
     def neue_shader(self, k):
         """Muessen nach dem Wechsel auf Fassung k die Shader neu vorbereitet werden?"""
@@ -1163,7 +1311,8 @@ class Setup:
             eigenes.kopieren(ordner, ziel, fehlt, lambda a, b: wine_bau.LIB.clonefile(os.fsencode(a), os.fsencode(b), 0) == 0)
             neu = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in fehlt)]
         tk = self.toolkit_dazu(toolkit) if toolkit and toolkit.resolve() != self.m.apple.resolve() else ''
-        self.m = Mac(self.wahl)
+        alt, self.m = self.m, Mac(self.wahl)
+        self.m.fsr4_geht, self.m.strahlen_geht = alt.fsr4_geht, alt.strahlen_geht      # das weiss nur liste()
         saetze = ['Taken over: %s.' % ', '.join([eigenes.namen(neu)]*bool(neu)+["Apple's toolkit "+tk]*bool(tk)) if neu or tk else
                   'Everything in this folder is here already. Nothing was changed.' if not blieb else 'Nothing was changed.']
         return ' '.join(saetze+['Kept as they are: %s.' % eigenes.namen(blieb)]*bool(blieb))
@@ -1206,16 +1355,24 @@ class Setup:
         return satz+'It counts from the next start on. Setup does not have to run again.', False
 
     def privat_anbieten(self):
-        """Beim allerersten Mal im Terminal: Wer von einem anderen Mac kommt, muss nichts von Hand kopieren"""
+        """Vor dem Bauen, damit kein zweiter Lauf noetig ist: der genannte Ordner, sonst einer, der in Downloads oder auf dem Schreibtisch liegt und
+        etwas hat, das hier fehlt. Ein Nein gilt fuer diesen Ordner auch beim naechsten Mal."""
         if self.wahl.get('private'):
-            self.r.sag('note', self.privat_holen(self.wahl['private']))
-        elif not self.m.pfade.get('fassung') and not eigenes.teile(self.heim/'nur-lokal'):
-            p = self.r.pfad('Coming from another Mac with a private folder (nur-lokal)? Drag it here and press Return. Most people have none: just press Return.')
-            try:
-                if p:
-                    self.r.sag('note', self.privat_holen(p))
-            except eigenes.Fehler as e:
-                self.r.sag('note', '%s Setup goes on without it; you can choose it later in the starter.' % e)
+            return self.r.sag('note', self.privat_holen(self.wahl['private']))
+        hier, nein = self.heim/'nur-lokal', (lies_json(self.heim/'einrichten.json', {}) or {}).get('privat_nein') or []
+
+        def neues(p):
+            """Was er hat und hier fehlt. Dateien des Originals zaehlen nicht, die holt Setup selbst; ein hier gebauter Raytracing-Satz macht einem eigenen Platz."""
+            tausch = self.satz_regel(p/'ersatz', hier/'ersatz')[1]
+            return set(eigenes.teile(p))-{'original'}-(set(eigenes.teile(hier))-({'ersatz'} if tausch else set()))
+        if self.r.terminal() and (set(eigenes.TEILE)-{'original'}-set(eigenes.teile(hier)) or self.m.strahlen() == 'gebaut'):
+            self.hinsehen()
+            p = next((p for p in eigenes.suchen(such_orte()) if str(p) not in nein and neues(p)), None)
+            if p and self.r.gefragt('private-found', 'Your private folder from another Mac is in %s (%s). Use it here?' % (kurz(p), eigenes.namen(eigenes.teile(p)))):
+                self.r.sag('note', self.privat_holen(p))
+            elif p:
+                self.merke(privat_nein=[*nein, str(p)])
+        return None
 
     def arten(self, lage, alles):
         """Was gebaut wird. `run` nimmt alles, was dieser Mac kann. `build`, so ruft uns das Update, nimmt, was die benutzte Fassung hat:
@@ -1244,6 +1401,7 @@ class Setup:
             schreib_json(self.heim/'einrichten.json', dict(lies_json(self.heim/'einrichten.json', {}) or {}, **neu))
 
     def bauen(self, nochmal=False):
+        """Alles, was einen Menschen braucht, kommt zuerst. Fehlt Apples Toolkit, laedt er es, waehrend Homebrew und Rust schon installiert werden."""
         self.haken()
         lage = self.voraussetzungen()
         self.merke_wahl()
@@ -1251,14 +1409,22 @@ class Setup:
             self.privat_anbieten()
         self.privates()
         arten = self.arten(lage, alles=nochmal)
-        self.toolkit()
-        k = self.fertig(arten)
+        toolkit_da = self.toolkit_suchen()
+        if not toolkit_da and not self.r.terminal():                 # hier sieht niemand zu, der es jetzt laden koennte
+            self.toolkit_bitten()
+            raise DuBistDran("Setup needs Apple's toolkit. Nothing was downloaded.")
+        k, strahlen = self.fertig(arten), self.strahlen_lage(nochmal)
         if not k:
-            self.fragen(arten)
-        strahlen = self.strahlen_fragen(nochmal)
+            strahlen = self.fragen(arten, strahlen)
+        elif strahlen == 'fragen':
+            strahlen = self.strahlen_fragen()
+        if not toolkit_da:
+            self.toolkit_bitten()
         if not k:
             self.werkzeuge()
             self.original()
+            if not toolkit_da:
+                self.toolkit_warten()
             k = self.fassung(arten)
         if strahlen:
             try:

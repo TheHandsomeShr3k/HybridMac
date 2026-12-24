@@ -216,15 +216,11 @@ class Einrichten(unittest.TestCase):
             r = sp.run([sys.executable, '-I', '-B', str(HIER.parent/'einrichten.py'), 'switch', 'a', '--json'], capture_output=True, text=True)
         self.assertEqual((r.returncode, json.loads(r.stdout.splitlines()[-1])['art']), (0, 'done'), r.stdout+r.stderr)
 
-    def test_ohne_ja_kein_herunterladen(self):
-        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'stdin', io.StringIO('')):
-            with self.assertRaises(e.DuBistDran):
-                e.Reden(True).erlaubt('x', 'Download it?')
-            with self.assertRaises(e.DuBistDran):
-                e.Reden(False).erlaubt('x', 'Download it?')
-        self.assertEqual(json.loads(aus.getvalue().splitlines()[0])['art'], 'question')
-        with redirect_stdout(io.StringIO()), mock.patch.object(sys, 'stdin', io.StringIO('yes\n')):
-            e.Reden(True).erlaubt('x', 'Download it?')
+    def test_keine_antwort_heisst_nein(self):
+        for als_json, antwort, soll in ((True, '', False), (False, '', False), (False, 'yes\n', False), (True, 'no\n', False), (True, 'yes\n', True)):      # ohne Terminal und ohne JSON fragt niemand
+            with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'stdin', io.StringIO(antwort)):
+                self.assertEqual(e.Reden(als_json).gefragt('x', 'Download it?'), soll)
+            self.assertEqual(aus.getvalue().count('"art": "question"'), int(als_json))
 
     def test_jedes_quellpaket_hat_ort_und_groesse(self):
         with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: False):
@@ -352,18 +348,20 @@ class Ausgedacht(unittest.TestCase):
                   brew=lambda s: Path('/opt/homebrew/bin/brew'), brew_fehlt=lambda s, eigen=False: [], frei_gb=lambda s: 100.0,
                   crossover=lambda s: (Path('/Applications/CrossOver Preview.app'), e.CROSSOVER_GEPRUEFT), toolkit=lambda s, o=None: (Path('/toolkit'), e.GPTK_GEPRUEFT))
         gebaut, aus = [], io.StringIO()
+        self.gerufen = []                                             # was es starten wollte
         with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(e, 'such_orte', lambda: [Path(os.environ['WINMAC_HYBRID_PFADE']).parent/n for n in ('Downloads', 'Desktop')]))
             for n, f in dict(da, **anders).items():
                 st.enter_context(mock.patch.object(e.Mac, n, f))
             st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was: self.fail('started: %s' % was))))
             st.enter_context(mock.patch.object(e.Setup, 'fassung', lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1'))
-            st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else sp.CompletedProcess(a, 0, '', '')))
+            st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
             st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
             st.enter_context(mock.patch.object(e, 'quellpakete', lambda: []))
             if self.original_da:
                 st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
             if self.strahlen_da:
-                st.enter_context(mock.patch.object(e.Setup, 'strahlen_fragen', lambda s, nochmal: None))
+                st.enter_context(mock.patch.object(e.Setup, 'strahlen_lage', lambda s, nochmal: None))
             st.enter_context(mock.patch.object(sys, 'argv', ['einrichten.py', tun, *worte, '--json']))
             st.enter_context(mock.patch.object(sys, 'stdin', io.StringIO(antwort)))
             with redirect_stdout(aus):
@@ -422,11 +420,23 @@ class Fehlendes(Ausgedacht):
                 self.assertTrue(any(x['art'] == 'question' for x in z))
                 self.assertIn('Nothing was downloaded', z[-1]['text'])
 
-    def test_alle_fragen_kommen_zuerst(self):
-        """Erst wenn jede Frage ein Ja hat, wird das Erste installiert"""
-        with mock.patch.object(e.Setup, 'werkzeuge', lambda s: self.fail('started too early')):
-            code, z, gebaut = self.setup(antwort='yes\nyes\nno\n', brew_fehlt=lambda s, eigen=False: ['llvm'], rust=lambda s: 'missing')
-        self.assertEqual((code, gebaut, [x['id'] for x in z if x['art'] == 'question']), (4, [], ['packages', 'rust', 'crates']))
+    def test_eine_frage_fuer_alles(self):
+        """Eine Liste mit Name, Quelle, Groesse und Summe. Vor dem Ja wird nichts installiert, danach fragt niemand mehr"""
+        fehlt = dict(brew_fehlt=lambda s, eigen=False: ['llvm'], rust=lambda s: 'missing')
+        for antwort, soll in (('no\n', 4), ('yes\n', 0)):
+            los = []
+            with mock.patch.object(e.Setup, 'werkzeuge', lambda s: los.append(1)), mock.patch.object(e, 'quellpakete', lambda: [('wine.tar.gz', 'https://media.codeweavers.com/x', 149054023)]):
+                code, z, gebaut = self.setup(antwort=antwort, **fehlt)
+            fragen = [x for x in z if x['art'] == 'question']
+            self.assertEqual((code, len(fragen), [x['id'] for x in fragen[0]['posten']], bool(los), bool(gebaut)), (soll, 1, ['packages', 'rust', 'crates'], not soll, not soll))
+        zeilen = fragen[0]['text'].split('\n')
+        self.assertEqual(len(zeilen), 5)
+        for zeile, x in zip(zeilen[1:-1], fragen[0]['posten']):
+            self.assertRegex(zeile, r'^- .+, from .+, [\d.]+ [MG]B( on disk)?$')
+            self.assertTrue(x['was'] in zeile and x['woher'] in zeile)
+        self.assertIn('Together about %.1f GB' % ((e.BREW['llvm']+e.RUST_MB+e.KISTEN_MB)/1000), zeilen[-1])
+        z = self.setup(antwort='no\n', **fehlt)[1]
+        self.assertIn('missing: the build tools, Rust, the Rust packages.', z[-1]['text'])
 
     def test_dateien_des_originals(self):
         """Aus dem privaten Ordner, einem Original oder nach EINER Frage geladen; nur mit der richtigen Pruefsumme und mit unserer Aenderung"""
@@ -456,7 +466,7 @@ class Fehlendes(Ausgedacht):
             with mock.patch.multiple(e, REPO=baum, ORIGINAL=Path(t)/'original.json'), mock.patch.object(Fehlendes, 'rufe', rufe, create=True):
                 code, z, gebaut = self.setup(antwort='no\n')
                 fragen = [x for x in z if x['art'] == 'question']
-                self.assertEqual((code, gebaut, len(fragen), fragen[0]['id'], len(fragen[0]['dateien'])), (4, [], 1, 'original', 2))
+                self.assertEqual((code, gebaut, len(fragen), [(x['id'], len(x['dateien'])) for x in fragen[0]['posten']]), (4, [], 1, [('original', 2)]))
                 for ort, worte in ((zustand/'nur-lokal/original', ()), (eigene/'original', ('--title', str(eigene))), (zustand/'original/v0.1.1', ())):
                     leg(ort, **{'y/b.bin': b'fremd'})
                     self.assertEqual(self.setup(*worte, antwort='no\n')[0], 4, 'falsche Pruefsumme')
@@ -549,15 +559,17 @@ class EigenesWine(Ausgedacht):
         (wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']).write_bytes(self.quelle)
 
     def fragen(self, z):
-        return [x['id'] for x in z if x['art'] == 'question']
+        """Was in der einen Frage steht"""
+        fragen = [x for x in z if x['art'] == 'question']
+        self.assertLessEqual(len(fragen), 1)
+        return [x['id'] for x in fragen[0]['posten']] if fragen else []
 
     def test_ohne_crossover_geht_beides(self):
-        code, z, gebaut = self.setup(antwort='yes\nyes\n', **self.OHNE)
+        code, z, gebaut = self.setup(antwort='yes\n', **self.OHNE)
         self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']), z)
         self.assertNotIn('CrossOver', json.dumps(z))                                             # kein Satz, der wie ein Fehler klingt oder danach verlangt
-        fragen = [x for x in z if x['art'] == 'question']
-        for x, orte in zip(fragen, (('dl.winehq.org',), ('github.com', 'signature and checksums'))):
-            self.assertTrue(all(o in x['text'] for o in orte) and re.search(r'\d+ [MK]B', x['text']), x)
+        for x, ort in zip(next(x for x in z if x['art'] == 'question')['posten'], ('dl.winehq.org', 'github.com')):
+            self.assertIn(ort, x['woher'])
             self.assertTrue(x['dateien'][0]['adresse'].startswith('https://') and x['dateien'][0]['byte'])
         self.leg_vorrat()                                                                        # liegt beides schon da, fragt niemand
         self.assertEqual(self.fragen(self.setup(**self.OHNE)[1]), [])
@@ -565,15 +577,15 @@ class EigenesWine(Ausgedacht):
         self.assertEqual((x['stand'], x['aus'], 'CrossOver' in x['text']), ('missing', 'own', False))
 
     def test_nein_heisst_nein(self):
-        for antwort, n in (('no\n', 1), ('yes\nno\n', 2), ('', 1)):
+        for antwort in ('no\n', ''):
             code, z, gebaut = self.setup(antwort=antwort, **self.OHNE)
-            self.assertEqual((code, gebaut, len(self.fragen(z))), (4, [], n))
-            self.assertIn('Nothing was downloaded', z[-1]['text'])
+            self.assertEqual((code, gebaut, len(self.fragen(z))), (4, [], 2))
+            self.assertIn('missing: the source code of Wine for Hybrid, its start program.', z[-1]['text'])
         self.assertEqual(self.setup('--only', 'classic', **self.OHNE)[2], [['klassisch']])       # Classic allein fragt nach nichts davon
 
     def test_freetype_nur_dafuer(self):
         fehlt = dict(brew_fehlt=lambda s, eigen=False: ['freetype']*eigen)
-        self.assertEqual(self.fragen(self.setup(antwort='no\n', **fehlt, **self.OHNE)[1]), ['packages'])
+        self.assertEqual(self.fragen(self.setup(antwort='no\n', **fehlt, **self.OHNE)[1]), ['packages', 'wine-source-arm', 'wine-loader'])
         self.assertEqual(self.fragen(self.setup(**fehlt)[1]), [])
 
     def test_wer_crossover_hat_behaelt_es(self):
@@ -611,11 +623,11 @@ class EigenesWine(Ausgedacht):
         code, z, gebaut = self.setup(**self.OHNE)
         self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch']], []))
         self.assertEqual([x['text'] for x in z if x.get('id') == 'add-hybrid'], [e.HYBRID_DAZU])
-        code, z, gebaut = self.setup(tun='run', antwort='yes\nyes\n', **self.OHNE)
+        code, z, gebaut = self.setup(tun='run', antwort='yes\n', **self.OHNE)
         self.assertEqual((code, gebaut, self.fragen(z)), (1, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']))      # 1: diese ausgedachte Fassung gibt es nicht wirklich
         self.assertEqual([x for x in self.setup(mac='Apple M3 Max,36,26.4', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])      # wo er nicht geht, sagt es niemand
         (self.heim/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True, hybrid=True)))
-        self.assertEqual([x for x in self.setup(antwort='yes\nyes\n', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])
+        self.assertEqual([x for x in self.setup(antwort='yes\n', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])
 
     def holen(self, *stuecke):
         """wine_holen() mit einem Netz, das je Aufruf eins der Stuecke liefert. Rueckgabe: was curl jedes Mal schon vorfand"""
@@ -831,19 +843,196 @@ class EigenerOrdner(Ausgedacht):
             code, z, _ = self.hole(mac='Apple M4 Pro,24,27.2.1')                                  # dieser Chip kann kein FSR 4
             self.assertIn('FSR 4 stays unused on this Mac. Needs an M5 chip.', z['text'])
 
-    def test_beim_ersten_einrichten(self):
-        """Im Terminal darf man den Ordner gleich hineinziehen, bevor Setup nach dem Toolkit fragt. Als JSON fragt es das nicht."""
-        code, z, gebaut = self.setup('--private', str(self.aussen), tun='run')
+    def im_terminal(self, *antworten):
+        """privat_anbieten() in einem gespielten Terminal. Rueckgabe: (Fragen, alles Gesagte)"""
+        fragen, liste, s = [], list(antworten), e.Setup(e.Reden())
+        with mock.patch.object(e, 'such_orte', lambda: [self.heim/'Downloads', self.heim/'Desktop']), mock.patch.object(e.Reden, 'terminal', lambda s: True), \
+                mock.patch.object(e.Reden, 'gefragt', lambda s, k, text, **m: fragen.append((k, text)) or liste.pop(0)), redirect_stdout(io.StringIO()) as aus:
+            s.m.fsr4_geht = False
+            s.privat_anbieten()
+        self.assertFalse(s.m.fsr4_geht)                               # was die Pruefung ueber den Chip weiss, bleibt
+        return fragen, aus.getvalue()
+
+    def test_beim_einrichten_von_selbst(self):
+        """Liegt der Ordner in Downloads oder auf dem Schreibtisch, bietet Setup ihn an, solange er etwas hat, das hier fehlt"""
+        self.assertEqual(self.im_terminal()[0], [])                   # nichts da: nur der Satz, warum macOS vielleicht fragt
+        self.assertIn('If macOS asks', self.im_terminal()[1])
+        for n in ('Downloads/nur-lokal', 'Downloads/nur lokal', 'Desktop/WinMac-Hybrid/nur-lokal', 'Desktop/Mein WinMac/WinMac-Hybrid/nur-lokal'):
+            e.shutil.copytree(self.quelle, self.heim/n)
+            fragen, text = self.im_terminal(True)
+            self.assertEqual(([x[0] for x in fragen], eigenes.teile(self.ziel)), (['private-found'], list(eigenes.TEILE)), n)
+            self.assertIn('Taken over: title notes', text)
+            self.assertEqual(self.im_terminal()[0], [])               # beim naechsten Mal ist alles da
+            for o in (self.ziel, self.heim/n):
+                e.shutil.rmtree(o)
+        self.lege(self.heim/'Downloads/nur-lokal', self.INHALT)
+        self.lege(self.ziel, {'original/y': 'von Setup'})             # was Setup selbst dorthin legt, zaehlt nicht als eigener Ordner
+        self.satz(self.ziel/'ersatz', 64, 'hier', gebaut=True)
+        self.assertEqual((len(self.im_terminal(False)[0]), self.im_terminal()[0]), (1, []))      # ein Nein gilt fuer diesen Ordner auch beim naechsten Mal
+        self.assertEqual(eigenes.teile(self.ziel), ['ersatz', 'original'])
+        self.lege(self.heim/'Desktop/Bilder/nur-lokal', self.INHALT)
+        self.assertEqual(self.im_terminal()[0], [])                   # in fremden Ordnern sucht Setup nicht
+
+    def test_mit_schalter(self):
+        code, z, _ = self.setup('--private', str(self.aussen), tun='run')
         self.assertTrue(any('Taken over: title notes' in x['text'] for x in z), z)
         self.assertEqual(eigenes.teile(self.ziel), list(eigenes.TEILE))
-        e.shutil.rmtree(self.ziel)
-        gefragt = []
-        with mock.patch.object(e.Reden, 'pfad', lambda s, t: gefragt.append(t) or self.aussen):
-            s = e.Setup(e.Reden(True))
-            with redirect_stdout(io.StringIO()):
-                s.privat_anbieten()
-                s.privat_anbieten()
-        self.assertEqual((len(gefragt), 'Most people have none' in gefragt[0], eigenes.teile(self.ziel)), (1, True, list(eigenes.TEILE)))
+        code, z, _ = self.setup(tun='run', antwort='yes\n')           # als JSON (Update, Fenster) sucht Setup nicht in fremden Ordnern
+        self.assertFalse([x for x in z if x['art'] == 'question'])
+
+
+class Toolkit(Ausgedacht):
+    """Apples Toolkit von selbst finden, darauf warten, und nie einen angefangenen Download anfassen"""
+    FEHLT = dict(toolkit=lambda s, o=None: (None, ''))
+
+    def setUp(self):
+        super().setUp()
+        self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        self.laden = self.heim/'Downloads'
+        self.laden.mkdir()
+
+    def datei(self, name, alt=3600, inhalt='x'):
+        p = self.laden/name
+        p.write_text(inhalt)
+        os.utime(p, (p.stat().st_atime, p.stat().st_mtime-alt))
+        return p
+
+    def test_welche_datei(self):
+        s = e.Setup(e.Reden(True))
+        with mock.patch.object(e, 'such_orte', lambda: [self.laden, self.heim/'gibt es nicht']), mock.patch.object(e.time, 'sleep', lambda n: None):
+            for n in ('Game_Porting_Toolkit_4.0_beta_4.dmg', 'Game_porting_toolkit_beta.dmg', 'Evaluation_environment_for_Windows_games_4.0.dmg', 'Game Porting Toolkit-4 (1).dmg'):
+                p = self.datei(n)
+                self.assertEqual(s.toolkit_dateien(), [p], n)
+                p.unlink()
+            for n in ('Game_Porting_Toolkit_4.0.dmg.download', 'Foto.dmg', 'Game_Porting_Toolkit_4.0.zip', 'Game_Porting_Toolkit_4.0.dmg.crdownload'):
+                self.datei(n)
+                self.assertEqual(s.toolkit_dateien(), [], n)
+            p = self.datei('Game_Porting_Toolkit_4.0.dmg')
+            self.assertEqual(s.toolkit_dateien(), [])                 # daneben liegt noch das halbe Stueck
+            for q in self.laden.glob('*load'):
+                q.unlink()
+            neu = self.datei('Game_Porting_Toolkit_4.1.dmg', alt=60)
+            self.assertEqual(s.toolkit_dateien(), [neu, p])           # die neueste zuerst
+            neu.write_text('')
+            self.assertEqual(s.toolkit_dateien(), [p])                # leer: Firefox legt den Namen vorher an
+        with mock.patch.object(e.time, 'sleep', lambda n: neu.write_text('mehr'+neu.read_text())):
+            self.assertFalse(e.ganz_geladen(neu))                     # sie waechst noch
+
+    def test_gefunden_ohne_ziehen(self):
+        self.datei('Game_Porting_Toolkit_4.0.dmg')
+        genommen = []
+        with mock.patch.object(e.Setup, 'toolkit_dmg', lambda s, p: genommen.append(p.name)):
+            code, z, gebaut = self.setup(toolkit=lambda s, o=None: (Path('/toolkit'), '4.0b4') if genommen else (None, ''))
+        self.assertEqual((code, genommen, len(gebaut), [x for x in z if x['art'] in ('question', 'you')]), (0, ['Game_Porting_Toolkit_4.0.dmg'], 1, []), z)
+
+    def test_ohne_zuschauer(self):
+        """Als JSON sieht niemand zu, der es laden koennte: ein Satz, kein Browser, kein Warten"""
+        self.datei('Game_Porting_Toolkit_4.0.dmg')                    # heisst nur so
+        with mock.patch.object(e.Setup, 'toolkit_dmg', side_effect=e.Abbruch('Game_Porting_Toolkit_4.0.dmg is not the toolkit.')):
+            code, z, gebaut = self.setup(**self.FEHLT)
+        self.assertEqual((code, gebaut, [x['id'] for x in z if 'id' in x], [a for a in self.gerufen if '/usr/bin/open' in a]), (4, [], ['gptk'], []))
+        self.assertTrue(any('is not the toolkit' in x['text'] for x in z))
+
+    def test_reihenfolge(self):
+        """Erst die eine Frage, dann Apples Seite. Waehrend der Mensch laedt, installiert Setup schon das andere; dann geht es von selbst weiter"""
+        ablauf, da = [], []
+
+        def warte(s, sekunden):
+            ablauf.append('wait')
+            self.datei('Game_Porting_Toolkit_4.0.dmg')
+        fehlt = dict(toolkit=lambda s, o=None: (Path('/toolkit'), '4.0b4') if da else (None, ''), rust=lambda s: 'missing')
+        with mock.patch.multiple(e.Setup, werkzeuge=lambda s: ablauf.append('tools'), toolkit_dmg=lambda s, p: da.append(p), toolkit_bitten=lambda s: ablauf.append('page')), \
+                mock.patch.multiple(e.Reden, terminal=lambda s: True, warte=warte, gefragt=lambda s, k, text, **m: ablauf.append(k) or True):
+            code, z, gebaut = self.setup(**fehlt)
+        self.assertEqual((code, ablauf, len(gebaut)), (0, ['downloads', 'page', 'tools', 'wait'], 1), z)
+        for antwort, soll in (('', 4), (Path('/toolkit.dmg'), 0)):     # Return hoert auf, eine hineingezogene Datei geht auch
+            for p in self.laden.iterdir():
+                p.unlink()
+            da.clear()
+            with mock.patch.multiple(e.Setup, werkzeuge=lambda s: None, toolkit_nehmen=lambda s, p: da.append(p)), \
+                    mock.patch.multiple(e.Reden, terminal=lambda s: True, warte=lambda s, n: antwort, gefragt=lambda s, k, text, **m: True):
+                code, z, gebaut = self.setup(**fehlt)
+            self.assertEqual((code, len(gebaut), da), (soll, int(not soll), [antwort]*(not soll)), z)
+            seite = [a for a in self.gerufen if a[0] == '/usr/bin/open']
+            self.assertEqual(seite, [('/usr/bin/open', e.GPTK_SEITE)])
+
+    def test_abbild(self):
+        """Mit echten Abbildern: eins im anderen wie bei Apple, und das aeussere ist schon offen, weil Safari das von selbst tut"""
+        bilder, offen = self.heim/'bilder', self.heim/'offen'
+        for n in ('innen/redist/lib/external/D3DMetal.framework', 'aussen'):
+            (bilder/n).mkdir(parents=True)
+        offen.mkdir()
+        (bilder/'innen/redist/lib/external/D3DMetal.framework/version').write_text('4.0b4')
+        for a, b in (('innen', 'aussen/Evaluation environment 4.0.dmg'), ('aussen', '../Downloads/Game_Porting_Toolkit_4.0.dmg')):
+            r = sp.run(['/usr/bin/hdiutil', 'create', '-quiet', '-srcfolder', str(bilder/a), '-volname', 'WinMacTest', '-format', 'UDZO', str(bilder/b)], capture_output=True, text=True)
+            if r.returncode:
+                self.skipTest('hdiutil: '+r.stderr.strip()[-200:])
+        dmg, kopien = self.laden/'Game_Porting_Toolkit_4.0.dmg', []
+
+        def version(s, o=None):
+            p = (o or s.apple)/'external/D3DMetal.framework/version'
+            return (o or s.apple, p.read_text()) if p.is_file() else (None, '')
+        with mock.patch.object(e.Mac, 'toolkit', version), mock.patch.object(e.Setup, 'toolkit_kopie', lambda s, q: kopien.append(version(s.m, q)[1])), redirect_stdout(io.StringIO()):
+            for schon in (False, True):
+                if schon:
+                    self.assertEqual(sp.run(['/usr/bin/hdiutil', 'attach', '-quiet', '-nobrowse', '-readonly', '-mountpoint', str(offen), str(dmg)], capture_output=True).returncode, 0)
+                    self.assertEqual(e.offenes_abbild(dmg).resolve(), offen.resolve())
+                try:
+                    e.Setup(e.Reden(True)).toolkit_dmg(dmg)
+                    self.assertEqual(os.path.ismount(offen), schon)                       # was schon offen war, bleibt offen
+                finally:
+                    if schon:
+                        sp.run(['/usr/bin/hdiutil', 'detach', '-quiet', str(offen)], capture_output=True)
+        self.assertEqual((kopien, e.offenes_abbild(dmg), list((self.heim/'apple').glob('*'))), (['4.0b4', '4.0b4'], None, []))
+
+
+class Rueckfall(unittest.TestCase):
+    """Ein Hybrid, der nicht klappt, haelt Classic nicht auf. Wer schon einen hat, verliert ihn aber nicht durch ein Update"""
+
+    def lauf(self, kaputt, vorher=None):
+        """fassung() mit gespieltem Bau; `kaputt` nennt den Schritt, der misslingt"""
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t).resolve()/'pfade.json')):
+            heim = Path(t).resolve()
+            if vorher:
+                e.schreib_json(heim/'pfade.json', dict(v=1, fassung='alt'))
+                e.schreib_json(heim/'fassungen/alt/fassung.json', vorher)
+
+            def scheitern(schritt):
+                if schritt == kaputt:
+                    raise e.Abbruch('no luck with '+schritt)
+
+            def rufe(s, cmd, env, was):
+                aus = Path(env['AUS'])
+                scheitern(was)
+                for n in {'exe': ['winmac.exe'], 'bruecke': ['bruecke/x86_64-unix/winmac_metal.so', 'bruecke/x86_64-windows/winmac_metal.dll'],
+                          'bruecke-arm': ['bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll']}[was]:
+                    (aus/n).parent.mkdir(parents=True, exist_ok=True)
+                    (aus/n).write_text('')
+            arten = ['klassisch', 'hybrid']
+            with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s, a: scheitern('wine-'+a) or heim/('wine-'+a), profil=lambda s, a, w: w), \
+                    mock.patch.object(wine_bau, 'antwortet', lambda w, p, h, exe: 'silence' if 'test-'+w.name[5:] == kaputt else ''), mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), \
+                    mock.patch.object(e, 'shader_schluessel', lambda *a: 'x'), mock.patch.object(e, 'baum_kennung', lambda: 'neu'), redirect_stdout(io.StringIO()) as aus:
+                s = e.Setup(e.Reden(True))
+                s.online = {}
+                try:
+                    s.fassung(arten)
+                except e.Abbruch as err:
+                    return str(err), arten, None, ''
+            return '', arten, e.lies_json(heim/'fassungen/neu/fassung.json'), aus.getvalue()
+
+    def test_hybrid_klappt_nicht(self):
+        for kaputt in ('wine-hybrid', 'bruecke-arm', 'test-hybrid'):
+            fehler, arten, f, text = self.lauf(kaputt)
+            self.assertEqual((fehler, arten, f['klassisch'], f['hybrid'], list(f['wine']), f['wine_aus']), ('', ['klassisch'], True, False, ['klassisch'], None), kaputt)
+            self.assertIn('goes on with Classic alone', text)
+            self.assertIn('no luck' if kaputt != 'test-hybrid' else 'silence', text)
+            self.assertTrue(self.lauf(kaputt, dict(klassisch=True, hybrid=False))[2])
+            self.assertTrue(self.lauf(kaputt, dict(klassisch=True, hybrid=True))[0])      # hier lief er schon: Das Update hoert auf, die alte Fassung bleibt
+
+    def test_classic_klappt_nicht(self):
+        for kaputt in ('wine-klassisch', 'bruecke', 'test-klassisch', 'exe'):
+            self.assertTrue(self.lauf(kaputt)[0], kaputt)
+        self.assertEqual(self.lauf(None)[1], ['klassisch', 'hybrid'])
 
 
 class Startprogramm(unittest.TestCase):
@@ -1189,7 +1378,7 @@ class Strahlen(Ausgedacht):
 
     def test_ablauf(self):
         """Nein heisst: ohne Raytracing weiter. Ein Update fragt danach nicht noch einmal, Setup schon."""
-        fragen = lambda z: [x['id'] for x in z if x['art'] == 'question']
+        fragen = lambda z: [y for x in z if x['art'] == 'question' for y in [x['id'], *(p['id'] for p in x.get('posten', ()))]]
         zeile = lambda: next(x['stand'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
         ziel, soll = self.heim/'nur-lokal/ersatz', [['klassisch', 'hybrid']]
 
@@ -1204,6 +1393,8 @@ class Strahlen(Ausgedacht):
             code, z, gebaut = self.setup(mac='Apple M2 Max,64,27.2.1')                                     # kann es nicht: keine Frage
             self.assertEqual((code, fragen(z), gebaut), (0, [], soll))
             e.schreib_json(self.heim/'einrichten.json', {})
+            z = self.setup(antwort='no\n', rust=lambda s: 'target')[1]                                     # fehlt mehr, stehen sie mit in der einen Liste
+            self.assertEqual(fragen(z), ['downloads', 'rust', 'crates', 'raytracing'] if 'crates' in fragen(z) else ['downloads', 'rust', 'raytracing'])
             with mock.patch.object(ersatz, 'holen', side_effect=ersatz.Fehler('no net')):
                 code, z, gebaut = self.setup(antwort='yes\n')                                              # misslingt das Laden, wird der Rest trotzdem fertig
             self.assertEqual((code, gebaut, ziel.exists(), list((self.heim/'nur-lokal').rglob('*.wird'))), (0, soll, False, []))
