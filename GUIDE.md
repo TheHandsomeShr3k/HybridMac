@@ -8,14 +8,14 @@ Three steps. Everything after them is for looking things up. This text is in the
 
 1. Open the file and drag **HybridMac** onto **Applications**.
 2. Open HybridMac there. The first time, macOS does not open it. Click **Done**, then open **System Settings**, go to **Privacy & Security**, scroll
-   down and click **Open Anyway**. macOS asks for the password of this Mac.
+   down and click **Open Anyway**. macOS asks for the password of an administrator of this Mac.
 3. Click **Install**. The window lists every download before it starts. Then four things are yours, in any order:
 
 | In the window | What you do |
 |---|---|
 | **Apple's developer tools** | macOS opens a window of its own. Click **Install**, then **Agree**. |
 | **Rosetta** | Click **Agree and install**. |
-| **Homebrew** | Click **Open the installer** and go through it. It asks for the password of this Mac. |
+| **Homebrew** | Click **Open the installer** and go through it. It asks for the password of an administrator of this Mac. |
 | **Apple's Game Porting Toolkit** | Click **Open Apple's page**, sign in with any Apple account, download the toolkit and leave the file in Downloads. You do not have to open it. |
 
 Everything else goes by itself. You can close the app or restart the Mac: open HybridMac again, and it goes on where it was. When it is done, the
@@ -55,7 +55,7 @@ It does the same as the download. The line for step 2:
 
 1. Open **Terminal**: press Command and Space together, type `Terminal`, press Enter.
 2. Copy the line above, paste it there with Command and V, and press Enter. If you are asked something, type **y** and press Enter. If you are
-   asked for the password of this Mac, type it and press Enter; nothing appears while you type.
+   asked for the password of an administrator of this Mac, type it and press Enter; nothing appears while you type.
 3. Apple's page opens in your browser. Sign in with any Apple account, download the **Game Porting Toolkit** and leave the file in Downloads.
    You do not have to open it. If the file is there already, the page stays closed.
 4. Wait until the window of HybridMac opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
@@ -221,12 +221,32 @@ pointer as well, and F8 brings it back.
 W does not drive a car: gas is the left mouse button or **O**. **F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. There you can
 change how fast the mouse turns the camera.
 
-The mouse wheel is meant with **Natural scrolling** on, as every Mac has it at first. If you turned that off, up and down are the other way round. And
-while you hold Command, macOS keeps its own shortcuts: with Space it opens Spotlight, with Tab it switches to another app.
+The game only knows controllers, so its hints show the buttons in the middle column. The right column is for the game's own control scheme **Default**,
+which it starts with. Did you choose **Classic** in the game (Pause, Settings, Control Scheme)? Then set **Control scheme in the game** to `classic` on
+the Controls page of HybridMac's menu (**F10**), and Shift, Space, Control, C and R do the same as before: on foot at once, in a car when you have
+pressed **G** (below). There is no such setting for Left-Handed.
+
+**Driving.** A controller drives with its triggers, so at first W does not drive a car: gas is the left mouse button or **O**. When you sit in a car,
+press **G**. Now **W** is gas, **S** brakes and reverses, **Space** is the handbrake, **E** the horn, and the left mouse button shoots. A line at the top
+of the picture says so. Getting out with F brings the walking keys back, and so does G. Until then W and S are gas and brake on the map and in menus too,
+and on foot W shoots: if you left the car in another way, press G. In a plane or helicopter leave the driving keys off, because there W and S move the
+nose.
+
+**F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. Its page **Controls** shows which key is which button, and there you can change how
+fast the mouse turns the camera. The game never turns faster than with a stick pushed all the way. If quick turns are too slow, raise the camera's speed
+in the game's own settings and lower the mouse's here. And if aiming feels uneven, switch **Pointer acceleration** off in macOS: System Settings,
+**Mouse**, **Advanced…**.
+
+Down on the mouse wheel is towards you, whatever **Natural scrolling** says. On a trackpad a short swipe with two fingers is one press, a long one
+several. The buttons at the side of a mouse do nothing. And while you hold Command, macOS keeps its own shortcuts: with Space it opens Spotlight, with Tab
+it switches to another app. There the pointer is free, and back in the game the mouse moves the camera again if the pointer is over the picture. If it is
+not, click into the picture once. Control with an arrow key is a shortcut too and leaves the game, so crouch with **C** if you need the arrow keys then.
 
 ## What the settings do
 
-A profile sets all of them at once. "Tested" next to its name means that we drove with it on an M5 Pro. Everything else says "untested".
+A profile sets all of them at once. "Tested" on the card **Profile** means that we drove with it on an M5 Pro; every other profile says that it is an
+estimate or not tested. Next to a single option stands "untested" or "older build" where that is so. The table follows the order of the tabs: **Version**
+to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start prewarmed** on **Shaders**, and the last three on **Performance**.
 
 | Setting | What it does |
 |---|---|
@@ -297,6 +317,7 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 | It waits for the toolkit, but the file is in Downloads | The download is not finished yet, or macOS does not allow a look into Downloads. In the window: click **Choose file…**. In Terminal: drag the `.dmg` into its window and press Enter. |
 | Setup says that the Hybrid did not work here | Classic is ready, you can play with it. **Run Setup** in the window tries the Hybrid again. The reason it names helps in an issue on GitHub. |
 | The app shows **Install HybridMac** although it was ready | The folder `WinMac-Hybrid` was moved or deleted, or Apple's developer tools are gone after an update of macOS. Click **Install**: it keeps what is still there and gets the rest. If you moved the folder, open `Start.command` in it instead. |
+| You loaded a new `HybridMac.dmg`, and HybridMac is as old as before | The download only sets HybridMac up. Where that is done, it opens the version that is there. Click **Check for updates**, then **Update**. |
 | macOS does not open `Start.command` | You have it from a ZIP. Use the download at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
 | Ray tracing is grey after Setup | Click **Run Setup** and allow the source of the ray tracing programs. |

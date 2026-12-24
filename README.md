@@ -11,24 +11,38 @@ The one save in here was made by playing. It is for the benchmark only, so that 
 
 ## Install
 
-Open **Terminal**, paste this line and press Enter:
+**[Download HybridMac.dmg](https://github.com/TheHandsomeShr3k/HybridMac/releases/latest/download/HybridMac.dmg)**
+
+1. Open the file and drag **HybridMac** onto **Applications**.
+2. Open it there. The first time, macOS does not open it, because HybridMac is not registered with Apple: click **Done**, then go to
+   **System Settings > Privacy & Security**, scroll down and click **Open Anyway** ([Apple about it](https://support.apple.com/guide/mac-help/mh40616/mac)).
+3. Click **Install**. The window lists every download before it starts, does the work, and says when it is your turn.
+
+**You already have HybridMac?** Do not download it again. Open it and click **Check for updates**, then **Update**. The download only sets HybridMac up;
+where that is done, it opens the version that is there.
+
+It needs a Mac with Apple silicon, 16 GB of memory (24 GB for Series X) and macOS 15 or newer. The faster Hybrid needs macOS 27.
+
+It builds the program on your Mac: about 15 minutes on an M5 Pro, plus up to 5.8 GB of downloads on a new Mac. After that: **Choose game…**,
+**Make native** (once per Mac, 27 minutes on an M5 Pro), **Start game**.
+
+Three things only you can bring:
+
+- your own copy of the game: the folder with its `.exe` and `shaders.rpf`
+- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. The window opens the page; leave
+  the file in Downloads, Setup finds it there
+- the password of an administrator of this Mac. macOS asks for it when you click **Open Anyway** and when Homebrew is installed; HybridMac never does
+
+Everything else Setup gets or builds itself, Wine included. More about each step: [GUIDE.md](GUIDE.md).
+
+**The download is new since 25 December 2026.** We went through it with a stand-in for everything it loads, not yet on a Mac that had nothing. If it
+gets stuck on yours, this line in **Terminal** does the same, and an issue on GitHub helps the next one:
 
 ```sh
 /bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/TheHandsomeShr3k/HybridMac/main/install.sh)"
 ```
 
-It names what is missing on this Mac and asks before it installs or downloads something. Then it builds the program (about 15 minutes on an M5 Pro,
-plus about 4 GB of downloads on a new Mac), puts the app **HybridMac** into your Applications folder and opens it. There: **Choose game…**,
-**Make native** (once per Mac, 27 minutes on an M5 Pro), **Start game**.
-
-Two things only you can bring:
-
-- your own copy of the game: the folder with its `.exe` and `shaders.rpf`
-- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. The page opens by itself; leave
-  the file in Downloads, Setup finds it there
-
-Everything else Setup gets or builds itself, Wine included. **Never used a Terminal? [GUIDE.md](GUIDE.md) starts with five short steps.** You can
-read the script first: [install.sh](install.sh).
+You can read it first: [install.sh](install.sh).
 
 ## What is different
 
@@ -60,11 +74,11 @@ Later, open **HybridMac** in your Applications folder. [Where everything is, and
 `./Start.command --help`.
 
 `git clone`, GitHub Desktop and a downloaded ZIP work too: double-click **`Start.command`** in the folder. With a ZIP, macOS may refuse to open it that
-way, and the first update has to load the history first, so the line above is the better one.
+way, and the first update has to load the history first, so the download above is the better way.
 
 ## On another Mac
 
-The same line again. Setup, shaders and profile are made anew for that Mac. If you have private parts (see below), send their folder over by AirDrop:
+The same again. Setup, shaders and profile are made anew for that Mac. If you have private parts (see below), send their folder over by AirDrop:
 Setup finds it in Downloads and asks whether to use it. Later you can choose it in the window with **Private folder…**.
 
 Nothing translated is ever copied through this repository, and it would not help: compiled shaders only fit the graphics chip they were made on.

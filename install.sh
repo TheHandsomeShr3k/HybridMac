@@ -105,7 +105,7 @@ Download it meanwhile and leave it in Downloads. Setup finds it there by itself.
   fi
 
   if [[ -f $folder/Start.command ]]; then
-    print -r -- "HybridMac is already in $folder."
+    print -r -- "HybridMac is already in $folder. For a newer version click Check for updates in its window."
   else
     print -r -- "Loading HybridMac into $folder"
     git clone --quiet "$source" "$folder" || stop "HybridMac could not be loaded. Is this Mac online?"
