@@ -1296,7 +1296,6 @@ class Haken(unittest.TestCase):
     def test_privates_bleibt_hier(self):
         self.git('clone', '--quiet', '--bare', '--no-local', REPO.as_uri(), str(self.fern), ort=self.t)
         self.git('clone', '--quiet', self.fern.as_uri(), str(self.klon), ort=self.t)
-        self.git('checkout', '--quiet', '-B', 'main')
         for n in ('.gitignore', '.githooks/pre-commit', '.githooks/pre-push', 'tools/sauber.py', 'tools/sauber.json'):      # der Stand, der hier geprueft wird
             e.shutil.copy(REPO/n, self.klon/n)
         self.haken()
@@ -1311,7 +1310,7 @@ class Haken(unittest.TestCase):
             self.git('commit', '--quiet', '-m', 'The state under test')
         (self.klon/'docs/macos.md').write_text((self.klon/'docs/macos.md').read_text()+'\nOne more sentence.\n')
         self.git('commit', '--quiet', '-a', '-m', 'Something harmless goes through')
-        self.git('push', '--quiet', 'origin', 'main')
+        self.git('push', '--quiet', 'origin', 'HEAD:refs/heads/probe')                                     # ein neuer Zweig: Hier kann main ein ganz anderer Stand sein
         da, oben = kopf(), fern()
         self.assertIn(da, oben)
         for ordner in ('nur-lokal', 'nur-lokal 2', 'tools/nur-lokal'):                                     # Git sieht ihn gar nicht erst
@@ -1488,14 +1487,17 @@ class Strahlen(Ausgedacht):
                 self.assertEqual((gebaut(self.setup()[1]), e.Mac({}).strahlen()), (True, 'gebaut'))
 
     def test_zwischenordner_liegen_im_platz_fuer_das_neue(self):
-        """Faellt mitten im Bauen der Strom aus, findet der naechste Lauf alles unter einem Namen, den er kennt"""
-        ziel, orte, echt = self.bauen_lassen(), [], tempfile.TemporaryDirectory
-        with mock.patch.object(ersatz.tempfile, 'TemporaryDirectory', lambda **k: orte.append(Path(k['dir'])) or echt(**k)):
+        """Faellt mitten im Bauen oder Laden der Strom aus, findet der naechste Lauf alles unter einem Namen, den er kennt"""
+        ziel, orte, echt, holen = self.bauen_lassen(), [], tempfile.TemporaryDirectory, ersatz.holen
+        with mock.patch.object(ersatz.tempfile, 'TemporaryDirectory', lambda **k: orte.append(str(Path(k['dir']).relative_to(self.heim/'nur-lokal'))) or echt(**k)):
             self.setup()
-            with contextlib.suppress(ersatz.Fehler), e.im_bau(self.heim/'nur-lokal/original'/ersatz.PFAD) as neu:
-                ersatz.holen(mock.Mock(), '', '', neu)
-        self.assertEqual([str(o.relative_to(self.heim/'nur-lokal')) for o in orte], ['ersatz.wird', 'original/shaders/replace.wird'])
-        self.assertEqual((len(list(ziel.glob('*.dxil'))), list((self.heim/'nur-lokal').rglob('*.wird'))), (4, []))
+            self.assertEqual(len(list(ziel.glob('*.dxil'))), 4)
+            for o in (ziel, self.heim/'nur-lokal/original'):
+                e.shutil.rmtree(o)
+            with mock.patch.object(ersatz, 'holen', lambda git, *worte: holen(mock.Mock(), *worte)):       # ein Git, das nichts bringt
+                z = self.setup(antwort='yes\n')[1]
+        self.assertTrue(any('not the expected one' in x['text'] for x in z), z)
+        self.assertEqual((orte, list((self.heim/'nur-lokal').rglob('*.wird'))), (['ersatz.wird', 'original/shaders/replace.wird'], []))
 
     def lege(self, ziel, n, text='eigene'):
         """n ganze Programme, wie ein Mensch sie hineinkopiert"""
