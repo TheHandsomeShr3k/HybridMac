@@ -263,7 +263,8 @@ struct GuideCommand: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Text(text).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+            // Never broken into two lines: macOS would split a long address with a hyphen that is not part of it.
+            ScrollView(.horizontal) { Text(text).font(.callout.monospaced()).fixedSize() }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             Button("Copy", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
