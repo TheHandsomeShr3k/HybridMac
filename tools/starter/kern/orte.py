@@ -65,6 +65,7 @@ class Fassung:
         self.name = name
         self.wine, self.exe, self.bruecke = ort('wine'), ort('exe'), ort('bruecke')
         self.prefix, self.warmcache = ort('prefix'), ort('warmcache')
+        self.eigenes_wine = daten.get('wine_aus') == 'own'            # hier aus Wines Quelltext gebaut, nicht aus CrossOver Preview
         if self.wine and self.wine.name in ('wine', 'wine-app') and self.wine.parent.name == 'bin':
             self.wine = self.wine.parent.parent
         self.art, self.prozessor = ('aarch64-unix', 'arm64') if name == 'hybrid' else ('x86_64-unix', 'x86_64')
@@ -110,6 +111,13 @@ class Fassung:
         if ohne:      # ohne den Schutz gegen Haenger wird nie gestartet
             return 'This graphics bridge has no hang protection (%s is missing).' % ', '.join(ohne)
         return ''
+
+    def ohne_xbox(self):
+        """Jeder Controller ausser dem DualSense laeuft ueber Wine. Dafuer braucht dessen winebus SDL (so in CrossOvers Wine und in Classic) oder
+        Apples GameController. Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
+        so = self.wine/'lib/wine'/self.art/'winebus.so' if self.wine else None
+        return '' if not so or not so.is_file() or kennt(so, 'libSDL2', 'GCController') else (
+            'The Wine that Setup built for the Hybrid only knows a DualSense and the keyboard so far. Other controllers work in Classic.')
 
     def ohne_fsr4(self):
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""

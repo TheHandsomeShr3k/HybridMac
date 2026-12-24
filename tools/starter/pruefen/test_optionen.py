@@ -171,6 +171,26 @@ class Regeln(unittest.TestCase):
             lage.merker.clear()
             self.assertEqual(satz(), [])                                                        # drin
 
+    def test_hybrid_mit_dem_wine_von_setup(self):
+        """Das ARM64-Wine, das Setup baut, kennt vorerst nur den DualSense, und gespielt hat damit noch niemand. Beides steht im Fenster. Mit CrossOvers Wine
+        und in Classic bleibt alles, wie es war."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            so = d/'w/lib/wine/aarch64-unix/winebus.so'
+            so.parent.mkdir(parents=True)
+
+            def sicht(inhalt, aus, version='hybrid'):
+                so.write_bytes(inhalt)
+                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus), klassisch=dict(wine=str(d/'c'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                wahl = dict(o.STANDARD, version=version)
+                return o.sperre('controller', 'xbox', wahl, lage), o.sperre('controller', 'dualsense', wahl, lage), o.stand('version', version, wahl, lage)[0]
+            grund, dualsense, stand = sicht(b'iohid_bus_init', 'own')
+            self.assertRegex(grund, 'only knows a DualSense and the keyboard so far. Other controllers work in Classic')
+            self.assertEqual((dualsense, stand), ('', o.TESTED if o.EIGENES_WINE_GEFAHREN else o.UNTESTED))
+            self.assertEqual(sicht(b'x GCController x', 'own')[0], '')
+            self.assertEqual(sicht(b'x libSDL2-2.0.0.dylib x', 'crossover'), ('', '', o.TESTED))
+            self.assertEqual(sicht(b'iohid_bus_init', 'own', 'classic'), ('', '', o.TESTED))
+
     def test_geraetepruefung_sperrt(self):
         lage = mac(pruefung={'hybrid': dict(geht='nein', grund='Needs macOS 27.'), 'series_s': dict(geht='ungeprueft', grund='x')})
         self.assertEqual(o.sperre('version', 'hybrid', o.STANDARD, lage), 'Needs macOS 27.')

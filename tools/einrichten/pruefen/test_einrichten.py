@@ -125,6 +125,7 @@ class Einrichten(unittest.TestCase):
         self.assertEqual((d['fassung'], d['klassisch']['warmcache']), ('aaaaaaaaaaaa', '/w'))
         self.assertEqual(d['hybrid']['bruecke'], str(self.o/'fassungen/aaaaaaaaaaaa/bruecke-arm'))
         self.assertTrue(all(k in d['hybrid'] for k in ('wine', 'exe', 'bruecke', 'prefix')))
+        self.assertEqual((d['hybrid']['wine_aus'], 'wine_aus' in d['klassisch']), ('crossover', False))      # so alte Fassungen hatten nur CrossOvers Wine
 
     def test_neue_shader_werden_angesagt(self):
         self.fassung('a', '11')
@@ -599,6 +600,22 @@ class EigenesWine(Ausgedacht):
         code, z, gebaut = self.setup('--wine', 'crossover', **self.OHNE)
         self.assertEqual((code, gebaut), (1, []))
         self.assertIn('Leave the option out', z[-1]['text'])
+
+    def test_andere_controller(self):
+        """Alles ausser dem DualSense braucht SDL oder Apples GameController in Wines winebus. Fehlt beides, sagt Setup es am Ende in einem Satz"""
+        p = self.t/'w/lib/wine/aarch64-unix/winebus.so'
+        p.parent.mkdir(parents=True)
+        (self.heim/'pfade.json').write_text(json.dumps(dict(hybrid=dict(wine=str(self.t/'w')))))
+        for inhalt, soll in ((b'iohid_bus_init', 1), (b'x libSDL2-2.0.0.dylib x', 0), (b'x _OBJC_CLASS_$_GCController x', 0)):
+            p.write_bytes(inhalt)
+            for arten in (['klassisch', 'hybrid'], ['klassisch']):
+                with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: ('version1', arten), umschalten=lambda s, k: False):
+                    code, z, _ = self.setup(tun='run', **self.OHNE)
+                self.assertEqual((code, z[-1]['art'], sum('Other controllers work in Classic' in x['text'] for x in z)), (0, 'done', soll*('hybrid' in arten)), z)
+        (self.heim/'pfade.json').write_text('{}')                                                          # das Wine fehlt: kein Satz und kein Absturz
+        with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: ('version1', ['hybrid']), umschalten=lambda s, k: False):
+            code, z, _ = self.setup(tun='run', **self.OHNE)
+        self.assertEqual((code, [x['art'] for x in z]), (0, ['done']), z)
 
     def test_crossover_darf_danach_weg(self):
         """Das daraus gemachte Wine bleibt, solange es passt: Es weiss, aus welcher Fassung es kommt"""

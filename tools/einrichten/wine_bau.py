@@ -225,6 +225,13 @@ def eigen(rufe, umgebung, toolkit, helfer, starter, quelle, bau, ziel):
     shutil.rmtree(bau, ignore_errors=True)                           # die Quellen und Zwischenstuecke; das gepruefte Paket bleibt im Vorrat
 
 
+def andere_controller(wine):
+    """Kennt dieses ARM64-Wine mehr als den DualSense, der an Wine vorbeigeht? Dann steckt in seinem winebus SDL (CrossOver) oder Apples GameController.
+    Dieselbe Regel wie im Starter (kern/orte.py, ohne_xbox); ohne die Datei laesst sich nichts sagen."""
+    p = wine/'lib/wine/aarch64-unix/winebus.so'
+    return not p.is_file() or any(n in p.read_bytes() for n in (b'libSDL2', b'GCController'))
+
+
 # ---- Profil -------------------------------------------------------------------------------------------------------------
 def zaun(heim):
     """Kein Netz und kein Namensdienst fuer Wine, schreiben nur in den eigenen Ordner. Ohne die Zeile zum Namensdienst fragt macOS beim

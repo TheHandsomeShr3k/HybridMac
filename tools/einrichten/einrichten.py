@@ -1157,7 +1157,7 @@ class Setup:
             else:
                 if not self.quelltext_da() or not self.starter_da():
                     self.schritt('wine-load', "Loading Wine's source code and its start program", self.wine_holen)
-                self.schritt('wine-own', 'Building ARM64 Wine for Hybrid from its source code (this takes a while the first time)', bauen)
+                self.schritt('wine-own', 'Building ARM64 Wine for Hybrid from its source code (about 3 minutes on an M5 Pro)', bauen)
         schreib_json(wird/'fertig.json', dict(art=art, am=time.strftime('%Y-%m-%d %H:%M'), **merke))
         shutil.rmtree(ziel, ignore_errors=True)
         os.replace(wird, ziel)
@@ -1262,6 +1262,8 @@ class Setup:
                 d.pop(art, None)
                 continue
             x = dict(d.get(art) or {}, wine=str(wine), exe=str(o/'winmac.exe'), bruecke=str(o/ordner), prefix=str(self.heim/'prefix'/('%s-%s' % (art, wine.name))))
+            if art == 'hybrid':
+                x['wine_aus'] = wine_herkunft(f)                      # der Starter sagt dann, womit es gefahren wurde
             if warm:
                 x.setdefault('warmcache', str(warm))
             d[art] = x
@@ -1493,6 +1495,9 @@ def tun(a, r, wahl):
         if a.tun == 'run':
             k, arten = s.bauen(nochmal=True)
             neu = s.umschalten(k)
+            wine = (s.m.pfade.get('hybrid') or {}).get('wine')
+            if 'hybrid' in arten and wine and not wine_bau.andere_controller(Path(wine)):
+                r.sag('note', 'In the Hybrid a DualSense and the keyboard work so far. Other controllers work in Classic.')
             r.sag('done', 'Setup finished. %s ready, version %s.%s' % (' and '.join(NAME[x] for x in arten)+(' are' if len(arten) > 1 else ' is'), k,
                   ' The shaders have to be prepared again.' if neu else '' if s.m.spiel()[0] else ' Next, in the starter: choose your game, then prepare the shaders for this Mac.'), id=k, shaders_again=neu)
         elif a.tun in ('build', 'bauen'):

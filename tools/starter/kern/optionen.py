@@ -9,6 +9,7 @@ from typing import NamedTuple, Optional, Tuple
 
 TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
 KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
+EIGENES_WINE_GEFAHREN = False    # lief das Spiel schon mit dem ARM64-Wine, das Setup selbst baut? Bis dahin sagt es der Starter dazu
 AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440)}
 
 
@@ -255,6 +256,8 @@ def stand(name, wert, wahl, lage=None):
     """(tested | older | untested, Satz dazu) fuer diesen Wert in dieser Einstellung, mit `lage` auch auf diesem Mac."""
     if name == 'version' and wert != 'original' and lage is not None and lage.ungeprueft():
         return UNTESTED, lage.ungeprueft()
+    if (name, wert) == ('version', 'hybrid') and lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN:
+        return UNTESTED, 'The test drives used the Wine out of CrossOver Preview. With the one that Setup builds, nobody has played yet.'
     hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'

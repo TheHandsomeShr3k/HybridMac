@@ -58,7 +58,7 @@ def aufbauen(lage, wunsch, updates=None):
     def schild(p):
         if fuer_original:
             return False, 'Original uses its own settings'
-        if not p['tested'] or lage.ungeprueft():
+        if not p['tested'] or o.stand('version', wahl['version'], wahl, lage)[0] != o.TESTED:
             return False, 'Estimate, not tested yet'
         hier = o.angepasst(dict(wunsch, **p['settings']), lage)[0]
         return (True, 'Tested') if all(hier[n] == p['settings'][n] for n in o.IM_PROFIL) else (False, 'Not tested without the missing parts')

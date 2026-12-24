@@ -144,6 +144,8 @@ class Lage:
             return self.einmal('fsr4', teile.fsr4_fehlt) or self.einmal('fsr4 '+wahl['version'], teile.fassung(wahl['version']).ohne_fsr4)
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
+        if (name, wert) == ('controller', 'xbox'):
+            return self.einmal('xbox '+wahl['version'], teile.fassung(wahl['version']).ohne_xbox)
         if (name, wert) == ('prewarmed', 'on'):
             return self.einmal('warm '+wahl['version'], lambda: teile.fassung(wahl['version']).warm(self.familie))
         if (name, wert) == ('display', 'gamemode'):
