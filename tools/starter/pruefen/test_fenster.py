@@ -37,7 +37,7 @@ elif was == ['install']:
     sagen('confirm', 'Shaders have to be prepared again.', id='abc123')
 elif was[0] == 'switch':
     sagen('done', 'switched', id=was[1])
-elif was == ['original', 'install']:
+elif was == ['back']:
     sagen('progress', 'Building', fertig=1, gesamt=2)
     try:
         time.sleep(30)

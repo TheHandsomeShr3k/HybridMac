@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class Starter {
-    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, original, setup }
+    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, setup }
     struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String?; var setup = false }
 
     let core: Core?
@@ -18,8 +18,7 @@ final class Starter {
     private(set) var progress: Message?
     private(set) var stopping = false
     private(set) var update: Message?               // answers of the two update checks
-    private(set) var original: Message?
-    private(set) var checking: Core.Script?
+    private(set) var checking = false
     private(set) var uploads = false                // may logs go to the own private repo?
     var openLog: SessionLog?
     var notice: Notice?
@@ -168,13 +167,12 @@ final class Starter {
 
     // MARK: Updates
 
-    func checkForUpdates() { Task { update = await answer(["--json", "check"], for: .update) } }
-    func checkOriginal() { Task { original = await answer(["--json", "original", "check"], for: .starter) } }
+    func checkForUpdates() { Task { update = await answer(["--json", "check"]) } }
 
-    private func answer(_ words: [String], for card: Core.Script) async -> Message? {
-        guard let core, checking == nil else { return nil }
-        checking = card
-        defer { checking = nil }
+    private func answer(_ words: [String]) async -> Message? {
+        guard let core, !checking else { return nil }
+        checking = true
+        defer { checking = false }
         do {
             var last: Message?
             for await message in try core.run(.update, words).1 where message.art != "exit" { last = message }
@@ -185,18 +183,17 @@ final class Starter {
         }
     }
 
-    func install() { change(.updating, ["--json", "install"]) }
-    func use(version: String, agreed: Bool = false) { change(.updating, ["--json", "switch", version] + (agreed ? ["--yes"] : [])) }
-    func goBack() { change(.updating, ["--json", "back"]) }
-    func installOriginal() { change(.original, ["--json", "original", "install"]) }
+    func install() { change(["--json", "install"]) }
+    func use(version: String, agreed: Bool = false) { change(["--json", "switch", version] + (agreed ? ["--yes"] : [])) }
+    func goBack() { change(["--json", "back"]) }
 
-    private func change(_ kind: Work, _ words: [String]) {
+    private func change(_ words: [String]) {
         Task {
-            await perform(kind, .update, words) { [self] message in
+            await perform(.updating, .update, words) { [self] message in
                 switch message.art {
                 case "confirm": switchTo = message
                 case "question": question = message
-                case "done": update = kind == .updating ? message : update
+                case "done": update = message
                 default: break
                 }
             }

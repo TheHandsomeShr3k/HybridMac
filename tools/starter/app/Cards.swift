@@ -167,7 +167,6 @@ struct SetupCard: View {
 
 struct UpdateCard: View {
     @Environment(Starter.self) private var starter
-    @Held private var installing = false
     let updates: Status.Updates
 
     var body: some View {
@@ -189,31 +188,10 @@ struct UpdateCard: View {
                     }
                 }
             }
-            Divider()
-            HStack {
-                Text("Original WinMac")
-                Text("Based on \(updates.base) with our own changes").font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 12)
-                Button("Check", action: starter.checkOriginal).disabled(starter.busy)
-            }
-            if starter.work == .original { Working() } else if let original = starter.original {
-                Findings(message: original)
-                if let newest = original.newest, newest != original.installed { Button("Install \(newest) alongside…") { installing = true }.disabled(starter.busy) }
-            }
-            if updates.original.ready { Caption("\(updates.original.tag) (\(updates.original.commit)) is installed alongside. Choose it under Version.") }
+            Caption("Made by bobaknabe, based on WinMac \(updates.base) by sahib453 and contributors."
+                    + (updates.original.ready ? " The original \(updates.original.tag) is installed alongside: choose it under Version." : ""))
         }
-        .disabled(starter.busy && ![.updating, .original].contains(starter.work) || starter.checking != nil)
-        .confirmationDialog("Install the original WinMac alongside?", isPresented: $installing) {
-            Button("Install", action: starter.installOriginal)
-        } message: {
-            Text("""
-                Loads the published version from github.com/sahib453/WinMac into a folder of its own and runs its own setup. \
-                That setup installs missing build tools with Homebrew, loads Rust and CodeWeavers' source code of Wine, and builds them. \
-                Its author names about 15 GB and about an hour. It needs Apple's Game Porting Toolkit (.dmg) in your Downloads folder. \
-                If macOS asks whether something may look for devices on your local network, "Don't Allow" is fine. \
-                Your WinMac Hybrid and your saves stay as they are.
-                """)
-        }
+        .disabled(starter.busy && starter.work != .updating || starter.checking)
     }
 }
 

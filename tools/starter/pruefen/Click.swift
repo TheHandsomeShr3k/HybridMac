@@ -110,8 +110,8 @@ struct Click {
         starter.use(version: starter.switchTo!.version!, agreed: true)
         starter.switchTo = nil
         await wait("the new version is used") { !starter.busy && starter.update?.text == "switched" }
-        starter.installOriginal()
-        await wait("the original is being built") { starter.work == .original && starter.progress?.fertig == 1 }
+        starter.goBack()
+        await wait("a longer step shows how far it is") { starter.work == .updating && starter.progress?.fertig == 1 }
         starter.stop()
         await wait("Stop ends it") { !starter.busy }
 

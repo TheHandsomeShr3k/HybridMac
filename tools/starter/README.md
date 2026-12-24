@@ -75,7 +75,7 @@ left out, and the summary says so. After a clean end it is deleted.
 | `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
 | `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications |
-| `../update/` | updates of this repo and of the original WinMac |
+| `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 
 ## Tests
 
