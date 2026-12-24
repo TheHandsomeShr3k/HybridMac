@@ -302,11 +302,21 @@ class Ablauf(unittest.TestCase):
         self.assertIn('Permission denied', z[-1]['text'])
 
     def test_ohne_spiel_ein_klarer_satz(self):
-        (self.o/'spiel/shaders.rpf').unlink()
-        code, z = self.ruf('all')
-        self.assertEqual((code, z[-1]['art']), (1, 'error'))
-        self.assertIn('Choose the game', z[-1]['text'])
-        self.assertIn('Choose the game', self.stand()['text'])
+        """Der Satz kommt sofort, nicht erst nach zwei Minuten Pruefung der Grafikkarte"""
+        (self.speicher/'beweis.json').unlink()
+        paket, zustand = self.o/'spiel/shaders.rpf', self.o/'zustand/pfade.json'
+        paket.unlink()
+        for noch in (False, True):
+            if noch:                                                   # und dasselbe, wenn noch gar kein Spiel gewaehlt ist
+                paket.write_bytes(b'paket')
+                zustand.write_text(json.dumps(dict(json.loads(zustand.read_text()), spiel=None)))
+            for was in ('all', 'warm', 'trial'):
+                code, z = self.ruf(was)
+                self.assertEqual((code, z[-1]['art']), (1, 'error'))
+                self.assertIn('Choose the game', z[-1]['text'])
+                self.assertFalse([x for x in z if 'graphics chip' in x['text']], z)
+            self.assertIn('Choose the game', self.stand()['text'])
+        self.assertFalse((self.speicher/'beweis.json').exists())
 
 
 class Einzelnes(unittest.TestCase):

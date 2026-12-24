@@ -525,6 +525,8 @@ class Lauf:
     # ---- alles der Reihe nach -------------------------------------------------------------------------------------
     def los(self, ab=''):
         w = self.w
+        w.paket()                                                      # erst nachsehen, ob Spiel und Programm da sind: Die Pruefung der Grafikkarte dauert zwei Minuten
+        w.pruefe_programm()
         w.platz(PLATZ_WEITER if self.probe or self.schritt_stand('convert').get('kennung') else PLATZ_NEU)
         self.beweis()
         k, t0 = self.kennungen(), time.monotonic()
