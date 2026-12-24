@@ -674,7 +674,7 @@ class Setup:
 
     def original_einsetzen(self, x, quelle):
         soll, d = x.get('sha256_danach') or x['sha256'], lies_json(self.heim/'einrichten.json', {}) or {}
-        with tempfile.TemporaryDirectory(dir=self.heim) as t:
+        with tempfile.TemporaryDirectory(dir=self.heim, suffix='.wird') as t:
             neu, r = Path(t)/x['path'], None
             neu.parent.mkdir(parents=True)
             shutil.copyfile(quelle, neu)
@@ -989,6 +989,18 @@ class Setup:
                 self.r.sag('you', 'Ray tracing stays off for now. %s Run Setup again to retry.' % e, id='raytracing')
         return k, arten
 
+    def reste_weg(self):
+        """Was ein abgebrochener Lauf halb fertig liegen liess (Strom weg, Programm beendet), bis zu 2 GB. Nur Namen, die Setup selbst
+        vergibt, und nur unter der Sperre: Dann arbeitet gerade niemand daran."""
+        h, original = self.heim, self.heim/'nur-lokal/original'/ersatz.PFAD
+        reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', original.with_name(original.name+'.wird'),
+                 self.m.apple.with_name('lib.wird'), h/'bau.noindex', *(p for o in (h, h/'nur-lokal', original.parent) for p in o.glob('tmp????????.wird'))]
+        reste = [p for p in reste if p.is_dir() and not p.is_symlink()]
+        for p in reste:
+            shutil.rmtree(p, ignore_errors=True)
+        if reste:
+            self.r.sag('note', 'removed what a stopped run had left half finished')
+
     def entfernen(self, k):
         o = self.heim/'fassungen'/k
         if k != Path(k).name or not o.is_dir():
@@ -1025,6 +1037,8 @@ def tun(a, r, wahl):
     if a.tun in ('switch', 'umschalten', 'remove') and not a.id:
         raise Abbruch('Which version? "versions" lists them.')
     with allein(s.m):
+        if a.tun in ('run', 'build', 'bauen'):
+            s.reste_weg()
         if a.tun == 'run':
             k, arten = s.bauen(nochmal=True)
             neu = s.umschalten(k)

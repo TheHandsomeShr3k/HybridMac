@@ -95,7 +95,7 @@ the shader workshop and the starter find them there, and `check` names what it f
 | Part | Without it |
 |---|---|
 | title notes | a few options stay grey |
-| replacements | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 19 |
+| replacements | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | FSR 4 runtime (M5 or newer) | MetalFX is used |
 

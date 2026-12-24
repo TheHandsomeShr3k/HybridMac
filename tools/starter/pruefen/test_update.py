@@ -173,6 +173,16 @@ class Eigenes(Basis):
         self.assertEqual(list((self.w/'heim/updates').glob('*')), [])       # der Bauordner ist wieder weg
         self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
 
+    def test_reste_eines_abgebrochenen_updates(self):
+        """Der Strom fiel mitten im letzten Update aus: Sein Ordner geht beim naechsten weg, Fremdes daneben bleibt"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
+        o_ = self.orte.ordner/'updates'
+        for x in ('0'*12, 'upstream-check.git', 'notizen'):
+            (o_/x).mkdir(parents=True)
+            (o_/x/'datei').write_text('x')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual(sorted(p.name for p in o_.iterdir()), ['notizen', 'upstream-check.git'])
+
     def test_abgebrochener_bau_laesst_alles_beim_alten(self):
         kopf = git(self.repo, 'rev-parse', 'HEAD')
         self.schreiben(self.w/'fern', {'baustoff': 'kaputt'}, 'Kaputt')

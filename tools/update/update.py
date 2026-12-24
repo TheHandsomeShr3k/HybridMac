@@ -320,7 +320,8 @@ def einbauen(orte, ja=False, repo=REPO):
             melden('done' if z['state'] == 'current' else 'error', z['text'], state=z['state'])
             return 0 if z['state'] == 'current' else 1
         ort = orte.ordner/'updates'/z['commit'][:12]
-        shutil.rmtree(ort, ignore_errors=True)
+        for rest in ort.parent.glob('[0-9a-f]'*12):                       # von einem abgebrochenen Update, auch zu einer frueheren Fassung
+            shutil.rmtree(rest, ignore_errors=True)
         git('worktree', 'prune', ort=repo)
         ort.parent.mkdir(parents=True, exist_ok=True)
         try:

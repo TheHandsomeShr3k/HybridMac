@@ -158,6 +158,30 @@ class Einrichten(unittest.TestCase):
         self.assertEqual(self.ruf('switch', 'a')[0], 1)
         self.assertFalse(self.p.exists())
 
+    def test_reste_eines_abgebrochenen_laufs(self):
+        """Halb Gebautes geht beim naechsten Bauen weg: nur unsere eigenen Namen, nie neben einem laufenden Setup und nie beim blossen Nachsehen"""
+        self.fassung('a', '11')
+        reste = ['fassungen/b.wird', 'wine/w2.wird', 'wine-arm/w3.wird', 'nur-lokal/ersatz.wird', 'nur-lokal/original/shaders/replace.wird', 'apple/gptk/lib.wird', 'bau.noindex',
+                 'tmpab12cd_x.wird', 'nur-lokal/tmpab12cd_x.wird', 'nur-lokal/original/shaders/tmpab12cd_x.wird']
+        bleibt = ['fassungen/a', 'nur-lokal/ersatz', 'nur-lokal/ersatz.before-20261224-120000', 'nur-lokal/mein.wird', 'nur-lokal/original/shaders/replace', 'nur-lokal/tmp', 'speicher/x.wird']
+        for x in reste+bleibt:
+            (self.o/x).mkdir(parents=True, exist_ok=True)
+            (self.o/x/'datei').write_text('x')
+        da = lambda namen: [x for x in namen if (self.o/x/'datei').is_file()]
+        for worte in (('versions',), ('check',), ('switch', 'a')):
+            self.ruf(*worte)
+            self.assertEqual(da(reste), reste)
+        with mock.patch.object(e.Setup, 'bauen', return_value=('a', ['hybrid'])):
+            with open(self.o/'einrichten.sperre', 'a+') as h:                     # ein anderes Setup arbeitet noch
+                fcntl.flock(h, fcntl.LOCK_EX)
+                with mock.patch.object(e, 'vorfahren', return_value=set()):
+                    self.assertEqual(self.ruf('build')[0], 1)
+            self.assertEqual(da(reste), reste)
+            code, z = self.ruf('build')
+            self.assertEqual((code, z[0]['art'], len(z)), (0, 'note', 2), z)
+            self.assertEqual((da(reste), da(bleibt)), ([], bleibt))
+            self.assertEqual(len(self.ruf('build')[1]), 1)                        # beim naechsten Mal ist nichts mehr zu sagen
+
     def test_liste(self):
         self.fassung('a', '11')
         self.fassung('bb', '22')
