@@ -321,11 +321,12 @@ def einbauen(orte, ja=False, repo=REPO):
             return 0 if z['state'] == 'current' else 1
         ort = orte.ordner/'updates'/z['commit'][:12]
         for rest in ort.parent.glob('[0-9a-f]'*12):                       # von einem abgebrochenen Update, auch zu einer frueheren Fassung
+            with contextlib.suppress(Kein, sp.SubprocessError, OSError):  # nur ihn abmelden: "prune" naehme auch Arbeitsbaeume des Menschen, deren Platte gerade fehlt
+                git('worktree', 'remove', '--force', '--force', str(rest), ort=repo, zeit=120)
             shutil.rmtree(rest, ignore_errors=True)
-        git('worktree', 'prune', ort=repo)
         ort.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            git('worktree', 'add', '--detach', str(ort), z['commit'], ort=repo, zeit=300)
+        try:        # zweimal --force: auch wenn git diesen Ort noch von einem abgebrochenen Update kennt
+            git('worktree', 'add', '--force', '--force', '--detach', str(ort), z['commit'], ort=repo, zeit=300)
             melden('progress', 'Building the new version. The one you have stays in use …')
             fertig = einrichten(ort, orte, 'bauen')
             kennung = str(fertig.get('id') or fertig.get('kennung') or z['commit'][:12])

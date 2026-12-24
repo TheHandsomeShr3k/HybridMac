@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -182,6 +183,24 @@ class Eigenes(Basis):
             (o_/x/'datei').write_text('x')
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
         self.assertEqual(sorted(p.name for p in o_.iterdir()), ['notizen', 'upstream-check.git'])
+
+    def test_arbeitsbaeume_des_menschen(self):
+        """Bei git meldet das Update nur seine eigenen Ordner ab. Ein Arbeitsbaum, dessen Platte gerade nicht angesteckt ist, bleibt einer."""
+        platte, weg, o_ = self.w/'platte', self.w/'abgezogen', self.orte.ordner/'updates'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'meins', str(platte/'baum'))
+        platte.rename(weg)
+        alt = git(self.repo, 'rev-parse', '--short=12', 'HEAD')
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
+        neu = git(self.w/'fern', 'rev-parse', '--short=12', 'HEAD')
+        git(self.repo, 'fetch', '-q', 'origin')
+        for x in (alt, neu):                                # zwei abgebrochene Updates, bei denen git noch am Anlegen war (gesperrt)
+            git(self.repo, 'worktree', 'add', '-q', '--detach', '--lock', str(o_/x), x)
+        shutil.rmtree(o_/neu)                               # von dem einen ist nur noch der Eintrag in git da
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual((self.fassung(), list(o_.iterdir())), (neu, []))
+        weg.rename(platte)
+        self.assertEqual(git(platte/'baum', 'status', '--short', '--branch'), '## meins')
+        self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 1)
 
     def test_abgebrochener_bau_laesst_alles_beim_alten(self):
         kopf = git(self.repo, 'rev-parse', 'HEAD')
