@@ -119,6 +119,18 @@ def beiseite(p):
     return neu
 
 
+@contextlib.contextmanager
+def im_bau(ziel):
+    """Neben ziel ein Platz fuer etwas Neues, am Ende immer wieder weg. Faellt der Strom aus, raeumt ihn der naechste Lauf weg (reste_weg). Auch die
+    Zwischenordner von ersatz.py liegen so darin, ohne dass sich an dieser Datei etwas aendert (strahlen_stand)."""
+    wird = ziel.with_name(ziel.name+'.wird')
+    shutil.rmtree(wird, ignore_errors=True)
+    try:
+        yield wird/'fertig'
+    finally:
+        shutil.rmtree(wird, ignore_errors=True)
+
+
 def groesse(n):
     return '%.0f MB' % (n/1e6) if n >= 1e6 else '%.0f KB' % (n/1e3)
 
@@ -361,7 +373,8 @@ class Mac:
         return self.wahl.get(PRIVAT[feld][0]) or self.pfade.get(feld) or self.privat.get(feld)
 
     def strahlen_stand(self):
-        """Gleiche Kennung = die hier gebauten Raytracing-Programme passen noch"""
+        """Gleiche Kennung = die hier gebauten Raytracing-Programme passen noch. Jede Aenderung an den beiden Dateien, auch an einem Kommentar, laesst
+        jeden Mac die Programme noch einmal bauen."""
         return pruefsumme(ersatz.BAUM, self.toolkit()[1], HIER/'ersatz.py', REPO/'tools/macos/dxc-d3dmetal.sh')
 
     def strahlen(self):
@@ -378,7 +391,9 @@ class Mac:
             return 'eigene' if reicht else 'halb'
         if fremdes(o, gebaut):
             return 'eigene' if reicht else 'alt'
-        return 'gebaut' if gebaut.get('stand') == self.strahlen_stand() and all((o/n).is_file() for n in gebaut.get('dateien') or ()) else 'alt'
+        passt = self.strahlen_stand()
+        gleich = ((lies_json(self.heim/'einrichten.json', {}) or {}).get('raytracing_gleich') or {}).get(passt, passt)      # ein Neubau ergab schon genau diesen Satz (strahlen_bauen)
+        return 'gebaut' if gebaut.get('stand') in (passt, gleich) and all((o/n).is_file() for n in gebaut.get('dateien') or ()) else 'alt'
 
     def halber_satz(self):
         o = self.heim/'nur-lokal/ersatz'
@@ -735,21 +750,27 @@ class Setup:
             if q == 'laden':
                 b, q = lies_json(URSPRUNG), self.heim/'nur-lokal/original'/ersatz.PFAD      # hier findet sie auch das naechste Update
                 self.r.sag('note', 'loading their source')
-                neu = q.with_name(q.name+'.wird')
-                ersatz.holen(git_hier, b['upstream'], b['tag'], neu)
-                self.weglegen(q)
-                os.replace(neu, q)
+                with im_bau(q) as neu:
+                    ersatz.holen(git_hier, b['upstream'], b['tag'], neu)
+                    self.weglegen(q)
+                    os.replace(neu, q)
             self.ziel.mkdir(parents=True, exist_ok=True)
             self.rufe(['/bin/sh', REPO/'tools/macos/dxc-d3dmetal.sh', helfer], self.umgebung(), 'dxc')
-            wird = ziel.with_name('ersatz.wird')
-            shutil.rmtree(wird, ignore_errors=True)
             lib = self.m.toolkit()[0]/'external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib'
-            n = ersatz.bauen(q, wird, helfer, dict(SYSENV, DXC_LIB=str(lib)), sag=lambda fertig, gesamt: fertig % 24 == 0 and self.r.sag('note', '%d of %d built' % (fertig, gesamt)))
-            if n != ersatz.PROGRAMME:
-                raise Abbruch('Only %d of %d ray tracing programs were built.' % (n, ersatz.PROGRAMME))
-            schreib_json(wird/GEBAUT, dict(v=2, stand=self.m.strahlen_stand(), dateien=satz(wird)))
-            self.weglegen(ziel)
-            os.replace(wird, ziel)
+            with im_bau(ziel) as neu:
+                n = ersatz.bauen(q, neu, helfer, dict(SYSENV, DXC_LIB=str(lib)), sag=lambda fertig, gesamt: fertig % 24 == 0 and self.r.sag('note', '%d of %d built' % (fertig, gesamt)))
+                if n != ersatz.PROGRAMME:
+                    raise Abbruch('Only %d of %d ray tracing programs were built.' % (n, ersatz.PROGRAMME))
+                stand, marke = self.m.strahlen_stand(), lies_json(ziel/GEBAUT)
+                if isinstance(marke, dict) and satz(neu) == satz(ziel):
+                    # Byte fuer Byte dasselbe: Der alte Ordner bleibt, wie er ist, auch seine Marke. Sie zaehlt in die Kennung der vorbereiteten Shader
+                    # (shader-werkstatt/kern.py, schalter_kennung). Mit einer neuen muesste dieser Mac alle noch einmal vorbereiten, fuer nichts
+                    schreib_json(self.heim/'einrichten.json', dict(lies_json(self.heim/'einrichten.json', {}) or {}, raytracing_gleich={stand: marke.get('stand')}))
+                    self.r.sag('note', 'the result is the same as before, so the ones you have stay')
+                    return
+                schreib_json(neu/GEBAUT, dict(v=2, stand=stand, dateien=satz(neu)))
+                self.weglegen(ziel)
+                os.replace(neu, ziel)
         try:
             self.schritt('raytracing', 'Building the ray tracing programs for this Mac', tun)
         except ersatz.Fehler as e:
@@ -998,7 +1019,7 @@ class Setup:
         vergibt, und nur unter der Sperre: Dann arbeitet gerade niemand daran."""
         h, original = self.heim, self.heim/'nur-lokal/original'/ersatz.PFAD
         reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', original.with_name(original.name+'.wird'),
-                 self.m.apple.with_name('lib.wird'), h/'bau.noindex', *(p for o in (h, h/'nur-lokal', original.parent) for p in o.glob('tmp????????.wird'))]
+                 self.m.apple.with_name('lib.wird'), h/'bau.noindex', *h.glob('tmp????????.wird')]
         reste = [p for p in reste if p.is_dir() and not p.is_symlink()]
         for p in reste:
             shutil.rmtree(p, ignore_errors=True)

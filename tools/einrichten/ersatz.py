@@ -60,7 +60,7 @@ def holen(git, adresse, marke, ziel):
     """Nur diesen Ordner aus dem Original laden (Git, ohne Verlauf). git(ordner, *worte) ruft Git auf und meldet Fehler selbst."""
     ziel = Path(ziel)
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ziel.parent, suffix='.wird') as t:
+    with tempfile.TemporaryDirectory(dir=ziel.parent) as t:
         git(t, 'init', '--quiet')
         git(t, 'remote', 'add', 'origin', adresse)
         git(t, 'fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', 'refs/tags/%s' % marke)
@@ -306,7 +306,7 @@ def bauen(quelle, ziel, dxc, env=None, zugleich=None, sag=lambda fertig, gesamt:
     quelle, ziel = Path(quelle), Path(ziel)
     ziel.mkdir(parents=True)
     halt, sperre, zahl = threading.Event(), threading.Lock(), [0]
-    with tempfile.TemporaryDirectory(dir=ziel.parent, suffix='.wird') as t:
+    with tempfile.TemporaryDirectory(dir=ziel.parent) as t:
         schnell = Path(t)/'fast'
         schnelle_quelle(quelle, schnell)
         arbeit, namen = [], set()

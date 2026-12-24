@@ -162,8 +162,8 @@ class Einrichten(unittest.TestCase):
         """Halb Gebautes geht beim naechsten Bauen weg: nur unsere eigenen Namen, nie neben einem laufenden Setup und nie beim blossen Nachsehen"""
         self.fassung('a', '11')
         reste = ['fassungen/b.wird', 'wine/w2.wird', 'wine-arm/w3.wird', 'nur-lokal/ersatz.wird', 'nur-lokal/original/shaders/replace.wird', 'apple/gptk/lib.wird', 'bau.noindex',
-                 'tmpab12cd_x.wird', 'nur-lokal/tmpab12cd_x.wird', 'nur-lokal/original/shaders/tmpab12cd_x.wird']
-        bleibt = ['fassungen/a', 'nur-lokal/ersatz', 'nur-lokal/ersatz.before-20261224-120000', 'nur-lokal/mein.wird', 'nur-lokal/original/shaders/replace', 'nur-lokal/tmp', 'speicher/x.wird']
+                 'tmpab12cd_x.wird']
+        bleibt = ['fassungen/a', 'nur-lokal/ersatz', 'nur-lokal/ersatz.before-20261224-120000', 'nur-lokal/mein.wird', 'nur-lokal/original/shaders/replace', 'nur-lokal/tmpab12cd_x.wird', 'speicher/x.wird']
         for x in reste+bleibt:
             (self.o/x).mkdir(parents=True, exist_ok=True)
             (self.o/x/'datei').write_text('x')
@@ -605,7 +605,7 @@ class Haken(unittest.TestCase):
 
 class Strahlen(Ausgedacht):
     """Die Raytracing-Programme des Originals: eine Frage, eine Pruefsumme fuer den ganzen Ordner, hier gebaut. Eigenes bleibt unangetastet."""
-    A, B, strahlen_da = 'a'*16+'.compute', 'b'*16+'.compute', False
+    A, B, strahlen_da, ergebnis = 'a'*16+'.compute', 'b'*16+'.compute', False, ''
 
     def setUp(self):
         super().setUp()
@@ -665,9 +665,9 @@ class Strahlen(Ausgedacht):
             self.assertEqual(ersatz.schneller(alt), alt if neu is None else neu)
 
     def uebersetzer(self, code=0):
-        """Ein Schein-Uebersetzer: schreibt seine Schalter in die verlangte Datei"""
+        """Ein Schein-Uebersetzer: schreibt seine Schalter in die verlangte Datei, oder jedes Mal dasselbe `ergebnis`"""
         p = self.heim/'dxc'
-        p.write_text('#!/bin/sh\nwhile [ "$1" != -Fo ]; do shift; done\necho "$@" > "$2"\necho "no luck" >&2\nexit %d\n' % code)
+        p.write_text('#!/bin/sh\nwhile [ "$1" != -Fo ]; do shift; done\necho "%s" > "$2"\necho "no luck" >&2\nexit %d\n' % (self.ergebnis or '$@', code))
         p.chmod(0o755)
         return p
 
@@ -700,7 +700,7 @@ class Strahlen(Ausgedacht):
             e.schreib_json(self.heim/'einrichten.json', {})
             with mock.patch.object(ersatz, 'holen', side_effect=ersatz.Fehler('no net')):
                 code, z, gebaut = self.setup(antwort='yes\n')                                              # misslingt das Laden, wird der Rest trotzdem fertig
-            self.assertEqual((code, gebaut, ziel.exists()), (0, soll, False))
+            self.assertEqual((code, gebaut, ziel.exists(), list((self.heim/'nur-lokal').rglob('*.wird'))), (0, soll, False, []))
             self.assertTrue(any(x['art'] == 'you' and 'no net' in x['text'] for x in z), z)
             e.shutil.copytree(self.q, self.heim/'nur-lokal/original'/ersatz.PFAD)                          # liegt der Quelltext schon da, wird nur gebaut
             code, z, gebaut = self.setup()
@@ -727,6 +727,48 @@ class Strahlen(Ausgedacht):
         if not (self.heim/'nur-lokal/original').exists():
             e.shutil.copytree(self.q, self.heim/'nur-lokal/original'/ersatz.PFAD)
         return self.heim/'nur-lokal/ersatz'
+
+    def test_neubau_mit_gleichem_ergebnis(self):
+        """Ein Update baut die Programme noch einmal, und Byte fuer Byte kommt dasselbe heraus: Dann bleibt der Ordner, wie er ist, auch die Marke. Sie zaehlt in
+        die Kennung der Shader, die mit der ersten Fassung vorbereitet wurden. Mit einer neuen muessten alle noch einmal vorbereitet werden."""
+        ziel, self.ergebnis = self.bauen_lassen(), 'eins'
+        inhalt = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in ziel.iterdir()}
+        gebaut, alte = lambda z: any(x.get('schritt') == 'raytracing' for x in z), lambda: list(ziel.parent.glob('ersatz.before-*'))
+        zeile = lambda: next(x['text'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
+        for v in (1, 2):
+            self.ergebnis = 'eins'
+            for o in (ziel, *alte()):
+                e.shutil.rmtree(o, ignore_errors=True)
+            self.assertTrue(gebaut(self.setup()[1]))
+            if v == 1:                                                                                     # so schrieb die erste Fassung die Marke
+                e.schreib_json(ziel/e.GEBAUT, dict(v=1, stand=e.lies_json(ziel/e.GEBAUT)['stand']))
+            vorher = inhalt()
+            for stand in ('neu', 'noch neuer'):
+                with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: stand):
+                    self.assertEqual(e.Mac({}).strahlen(), 'alt')
+                    code, z, _ = self.setup()
+                    self.assertEqual((code, gebaut(z), inhalt() == vorher, alte()), (0, True, True, []), z)
+                    self.assertEqual((e.Mac({}).strahlen(), gebaut(self.setup()[1])), ('gebaut', False))   # und beim naechsten Mal ist nichts mehr zu tun
+            self.assertEqual((zeile(), gebaut(self.setup()[1]), inhalt() == vorher), ('Built on this Mac.', False, True))      # auch mit der alten Fassung nicht
+            self.ergebnis = 'zwei'                                                                         # jetzt kommt etwas anderes heraus
+            with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'anders'):
+                self.assertTrue(gebaut(self.setup()[1]))
+                self.assertEqual((e.Mac({}).strahlen(), e.lies_json(ziel/e.GEBAUT)['stand'], len(alte())), ('gebaut', 'anders', 1))
+            self.assertEqual({p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in alte()[0].iterdir()}, vorher)
+            with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'noch neuer'):
+                self.assertEqual(e.Mac({}).strahlen(), 'alt')                                              # das galt fuer den Satz davor
+                e.shutil.rmtree(ziel)                                                                      # legt der Mensch den Ordner weg, gilt der naechste gleich
+                self.assertEqual((gebaut(self.setup()[1]), e.Mac({}).strahlen()), (True, 'gebaut'))
+
+    def test_zwischenordner_liegen_im_platz_fuer_das_neue(self):
+        """Faellt mitten im Bauen der Strom aus, findet der naechste Lauf alles unter einem Namen, den er kennt"""
+        ziel, orte, echt = self.bauen_lassen(), [], tempfile.TemporaryDirectory
+        with mock.patch.object(ersatz.tempfile, 'TemporaryDirectory', lambda **k: orte.append(Path(k['dir'])) or echt(**k)):
+            self.setup()
+            with contextlib.suppress(ersatz.Fehler), e.im_bau(self.heim/'nur-lokal/original'/ersatz.PFAD) as neu:
+                ersatz.holen(mock.Mock(), '', '', neu)
+        self.assertEqual([str(o.relative_to(self.heim/'nur-lokal')) for o in orte], ['ersatz.wird', 'original/shaders/replace.wird'])
+        self.assertEqual((len(list(ziel.glob('*.dxil'))), list((self.heim/'nur-lokal').rglob('*.wird'))), (4, []))
 
     def lege(self, ziel, n, text='eigene'):
         """n ganze Programme, wie ein Mensch sie hineinkopiert"""
