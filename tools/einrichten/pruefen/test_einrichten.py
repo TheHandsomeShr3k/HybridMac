@@ -453,7 +453,34 @@ class Bruecke(unittest.TestCase):
                 self.assertEqual((t/'aus/bruecke/text').read_text().strip() if soll else None, soll, r.stdout)
                 self.assertEqual('do not fit' in r.stdout, bool(alt) and soll == 'eins', r.stdout)
                 self.assertEqual([p.name for p in (t/'aus').iterdir()], ['bruecke'] if soll else [])           # keine Reste
+                if soll:                                                                                       # was der Starter danach liest, mit der Summe des Zusatzes
+                    self.assertEqual((e.eigene_teile(t/'aus/bruecke'), (t/'aus/bruecke/own-parts.txt').exists()), ({'zwei': 'built in', 'eins': 'do not fit'}[soll] if alt else '', bool(alt)))
+                    self.assertTrue(not alt or (t/'aus/bruecke/own-parts.txt').read_text().split()[-1] == e.summe(t/'eigene.gz'))
             self.assertEqual(stand(), vorher)
+
+    def test_setup_sagt_es(self):
+        """Passen die eigenen Programme nicht mehr, steht es nicht nur im Protokoll: Setup sagt es, und die Fassung wird trotzdem fertig."""
+        def rufe(s, cmd, env, was):
+            if cmd[1] == 'exe':
+                (env['AUS']/'winmac.exe').write_bytes(b'x')
+                return
+            for n, x in (('aarch64-unix/winmac_metal.so', ''), ('x86_64-windows/winmac_metal.dll', ''), ('own-parts.txt', wort+'\nsumme\n')):
+                (env['AUS']/cmd[1]/n).parent.mkdir(parents=True, exist_ok=True)
+                (env['AUS']/cmd[1]/n).write_text(x)
+        for wort, gesagt in (('built in', False), ('do not fit', True)):
+            with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t).resolve()/'pfade.json')):
+                zusatz = Path(t)/'nur-lokal/nativ/bridge.patch.gz'
+                zusatz.parent.mkdir(parents=True)
+                zusatz.write_bytes(b'x')
+                with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s, a: Path(t)/'w', profil=lambda s, a, w: None, umgebung=lambda s, **mehr: mehr, fsr4=lambda s: None), \
+                        mock.patch.multiple(e, baum_kennung=lambda: 'k', shader_schluessel=lambda *a: ''), mock.patch.object(wine_bau, 'antwortet', lambda *a: ''), \
+                        redirect_stdout(io.StringIO()) as aus:
+                    s = e.Setup(e.Reden(True))
+                    s.online = {}
+                    self.assertEqual(s.fassung(['hybrid']), 'k')
+                saetze = [json.loads(z) for z in aus.getvalue().splitlines()]
+                self.assertEqual([z['art'] for z in saetze if z.get('id') == 'own-parts'], ['you'] if gesagt else [])
+                self.assertTrue((Path(t).resolve()/'fassungen/k/fassung.json').is_file())
 
 
 class Haken(unittest.TestCase):

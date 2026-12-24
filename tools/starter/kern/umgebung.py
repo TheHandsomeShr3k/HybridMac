@@ -2,6 +2,7 @@
 """Aus der Wahl wird die Umgebung und der Befehl, mit dem das Spiel startet. Nichts wird vom Terminal oder von der App
 uebernommen: Wine-, Metal- und Mitschnitt-Schalter von aussen koennten sonst unbemerkt mitlaufen.
 Die Grundwerte in grundschalter.json sind die der Fahrten vom 24.12.2026 (Profil "Standard")."""
+import hashlib
 import json
 import os
 import pwd
@@ -140,6 +141,21 @@ def zusaetze(orte, fassung):
     return kennt(f.so, 'WINMAC_NATIVE_MSL', 'WINMAC_RC_PTS') if f.bruecke else set()
 
 
+def ohne_eigene(lage, fassung):
+    """Ein Satz dazu, warum die eigenen Metal-Fassungen in dieser Bruecke fehlen. Was tools/bauen.sh mit ihnen tun konnte, steht neben der
+    Bruecke in own-parts.txt, dazu die Pruefsumme: Nach einem neuen Ordner vom ersten Mac hilft wieder das Einrichten."""
+    hier, f = lage.orte.ordner/'nur-lokal/nativ/bridge.patch.gz', lage.orte.fassung(fassung)
+    if not hier.is_file():
+        return 'Without our hand-written Metal versions of single shaders, they are not in this repo. That costs some speed.'
+    try:
+        was, summe = (f.bruecke/'own-parts.txt').read_text().split('\n')[:2]
+        passt_nicht = was == 'do not fit' and summe == hashlib.sha256(hier.read_bytes()).hexdigest()
+    except (OSError, ValueError, TypeError):
+        passt_nicht = False
+    return ('This version runs without your hand-written programs, they were made for another version: copy the folder nur-lokal from your first '
+            'Mac again, then run Setup.' if passt_nicht else 'Your hand-written programs (nur-lokal/nativ) are not built in yet. Run Setup, it adds them.')
+
+
 def bauen(wahl, lage, lauf=None):
     """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig."""
     wahl = o.fertig(wahl)
@@ -185,7 +201,7 @@ def bauen(wahl, lage, lauf=None):
     e.update(NIE)
     e.update(SCHUTZ)
     pruefen(e, konsole)
-    return e, dict(konsole=konsole, innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
+    return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e)
 
 
@@ -218,7 +234,7 @@ def unterschiede(lage, angaben):
             'some speedups are off.' if angaben['konsole'] == 'series-s' else
             'the game uses its own upscaler with Series X, the menu text can have the wrong size, and some speedups are off.'))
     if lage.orte.da and not angaben['eigene_shader']:
-        saetze.append('Without our hand-written Metal versions of single shaders, they are not in this repo. That costs some speed.')
+        saetze.append(ohne_eigene(lage, angaben['fassung']))
     if lage.orte.da and not angaben['paket']:
         saetze.append('Without the packed shader file. That costs some memory.')
     return saetze

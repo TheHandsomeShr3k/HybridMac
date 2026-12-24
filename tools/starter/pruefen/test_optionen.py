@@ -3,6 +3,7 @@
 nachgestellten Macs. Startet nichts.   /usr/bin/python3 -I -B test_optionen.py"""
 import ast
 import contextlib
+import hashlib
 import io
 import itertools
 import json
@@ -147,6 +148,27 @@ class Regeln(unittest.TestCase):
             self.assertTrue(werte_[paar]['blocked'] and not werte_[paar]['rule'])
         z = fenster.aufbauen(m5, dict(o.STANDARD, console='s', output='1440p'))
         self.assertTrue(z['notes'][0].startswith('Output: 1080p. Series S stops at 1080p'))
+
+    def test_eigene_programme_fehlen(self):
+        """Passen die eigenen Metal-Programme nicht zur Fassung, steht das im Fenster, mit dem Ausweg. Sind sie nur noch nicht eingebaut, steht das da."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            lage = Lage(Orte(dict(hybrid=dict(bruecke=str(d/'b'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            zusatz, merk = d/'nur-lokal/nativ/bridge.patch.gz', d/'b/own-parts.txt'
+            for p in (zusatz, merk, d/'b/aarch64-unix/winmac_metal.so'):
+                p.parent.mkdir(parents=True, exist_ok=True)
+            (d/'b/aarch64-unix/winmac_metal.so').write_bytes(b'x')
+            satz = lambda: [s for s in fenster.aufbauen(lage, o.STANDARD)['notes'] if 'hand-written' in s]
+            self.assertRegex(satz()[0], 'not in this repo')                                     # gar kein privater Ordner
+            zusatz.write_bytes(b'alt')
+            self.assertRegex(satz()[0], 'not built in yet. Run Setup')                          # erst nach dem Bau hingelegt
+            merk.write_text('do not fit\n%s\n' % hashlib.sha256(b'alt').hexdigest())
+            self.assertRegex(satz()[0], 'runs without your hand-written programs, .*copy the folder nur-lokal from your first Mac again')
+            zusatz.write_bytes(b'neu')
+            self.assertRegex(satz()[0], 'not built in yet. Run Setup')                          # neuer Ordner da, noch nicht gebaut
+            (d/'b/aarch64-unix/winmac_metal.so').write_bytes(b'x WINMAC_NATIVE_MSL x')
+            lage.merker.clear()
+            self.assertEqual(satz(), [])                                                        # drin
 
     def test_geraetepruefung_sperrt(self):
         lage = mac(pruefung={'hybrid': dict(geht='nein', grund='Needs macOS 27.'), 'series_s': dict(geht='ungeprueft', grund='x')})

@@ -33,7 +33,7 @@ Some parts can never be in this repo. If you have them, copy the folder that hol
 |---|---|---|
 | `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, and 1440p rendered at 1472 × 828 |
 | `ersatz/` | replacements | our finer versions of the ray tracing programs. Without it Setup builds those the original publishes, if you allow the download |
-| `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge |
+| `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge. If they were made for another version, the starter says so: then copy the folder from your first Mac again |
 | `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If you add it later, run Setup again: the graphics bridge is built with it. |
 
 The FSR 4 runtime names the place of its weights with a full path. The starter corrects that path when the folder comes from another Mac.

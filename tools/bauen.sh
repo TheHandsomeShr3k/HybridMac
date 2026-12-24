@@ -18,7 +18,8 @@
 #                            WinMac's own helper shaders. Without it the slower built-in forms are used.
 #   WINMAC_FSR4_ROOT=FOLDER  a prepared FSR 4 runtime folder of your own (for the bridges). Without it: no FSR 4, MetalFX.
 #   WINMAC_BRIDGE_PATCH=FILE a patch of your own (gzip) for the source of the bridges. If it does not fit this version, the
-#                            bridges are built without it and say so.
+#                            bridges are built without it. own-parts.txt beside each bridge says which it was, and for which
+#                            patch (SHA-256); Setup and the starter read it.
 #   WINMAC_ONLINE=1          lets Cargo download missing Rust packages from crates.io
 #
 # The Wine of either version is made by Setup (tools/einrichten) from your own CrossOver, Apple's toolkit and the
@@ -117,6 +118,7 @@ bridge() {
     new=$(mktemp -d "$AUS/.$1.XXXXXX")
     source=$ROOT/tools/macos/metal-bridge.sh
     copy=
+    own=
     if [ -n "${WINMAC_BRIDGE_PATCH:-}" ]; then
         # The script finds its parts beside itself, so the changed copy gets the same neighbours. This tree stays as it is.
         # -F 0: every line around a change has to match. With its usual tolerance Apple's patch also changes lines that do not.
@@ -126,8 +128,10 @@ bridge() {
         cp -R "$ROOT/tools/metal/bridge" "$copy/metal"
         if gzip -dc "$WINMAC_BRIDGE_PATCH" | /usr/bin/patch -s -f -N -F 0 -r "$copy/rest" -o "$copy/macos/metal-bridge.sh" "$source" - > "$copy/said" 2>&1; then
             source=$copy/macos/metal-bridge.sh
+            own="built in"
             say "with your own parts from $WINMAC_BRIDGE_PATCH"
         else
+            own="do not fit"
             say "your own parts in $WINMAC_BRIDGE_PATCH do not fit this version; the bridge is built without them"
         fi
     fi
@@ -137,6 +141,7 @@ bridge() {
     [ -z "$copy" ] || rm -r "${copy:?}"
     find "${new:?}" -depth \( -name fsr4 -o -name '*.dSYM' \) -type d -exec rm -r {} +
     chmod 755 "$new"
+    [ -z "$own" ] || { echo "$own"; /usr/bin/shasum -a 256 < "$WINMAC_BRIDGE_PATCH" | cut -c 1-64; } > "$new/own-parts.txt"
     [ ! -d "$AUS/$1" ] || rm -r "${AUS:?}/$1"
     mv "$new" "$AUS/$1"
     say "$AUS/$1"

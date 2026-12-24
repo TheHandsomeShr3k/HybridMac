@@ -451,6 +451,14 @@ def lies_plist(p):
 
 
 # ---- Fassungen: jede in ihrem eigenen Ordner ----------------------------------------------------------------------------
+def eigene_teile(bruecke):
+    """Was tools/bauen.sh neben der Bruecke ueber die eigenen Programme notiert hat: 'built in', 'do not fit' oder '' (es gab keine)"""
+    try:
+        return (bruecke/'own-parts.txt').read_text().split('\n')[0]
+    except OSError:
+        return ''
+
+
 def fassung_ganz(o):
     return (o/'fassung.json').is_file() and (o/'winmac.exe').is_file()
 
@@ -882,13 +890,17 @@ class Setup:
         wird = ziel.with_name(k+'.wird')
         shutil.rmtree(wird, ignore_errors=True)
         wird.mkdir(parents=True)
-        env = self.umgebung(AUS=wird, **self.online)
+        env, fremd = self.umgebung(AUS=wird, **self.online), False
         self.schritt('exe', 'Building the program', lambda: self.rufe([BAUEN, 'exe'], env, 'exe'))
         for a, was, ordner, teil in (('klassisch', 'bruecke', 'bruecke', 'x86_64-unix'), ('hybrid', 'bruecke-arm', 'bruecke-arm', 'aarch64-unix')):
             if a in arten:
                 self.schritt('bridge-'+a, 'Building the graphics bridge for '+NAME[a], lambda was=was: self.rufe([BAUEN, was], env, was))
+                fremd = fremd or eigene_teile(wird/ordner) == 'do not fit'
                 if not ((wird/ordner/teil/'winmac_metal.so').is_file() and (wird/ordner/'x86_64-windows/winmac_metal.dll').is_file()):
                     raise Abbruch('The graphics bridge for %s is incomplete.' % NAME[a])
+        if fremd:                                                     # der Starter sagt es danach bei jedem Oeffnen (kern/umgebung.py)
+            self.r.sag('you', 'This version runs without your hand-written programs: %s was made for another version. Copy the folder nur-lokal from your first Mac again.' %
+                       kurz(self.m.eigene_shader), id='own-parts')
         exe = wird/'winmac.exe'
         for a in arten:
             grund = self.schritt('test-'+a, 'Testing %s without a game' % NAME[a], lambda a=a: wine_bau.antwortet(wine[a], self.profil(a, wine[a]), self.heim, exe))
