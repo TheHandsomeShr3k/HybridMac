@@ -11,13 +11,16 @@ unterschrieben und nichts ausgefuehrt.
 Die Ausgabe ist 1,6 GB gross, gebraucht werden sechs Dateien mit zusammen 4 MB. Geladen werden darum nur das Inhaltsverzeichnis des
 Archivs und diese sechs Stuecke, zusammen rund 7 MB (gemessen am 24.12.2026: 6,6 MB)."""
 import hashlib
+import http.client
 import io
+import os
 import shutil
 import subprocess as sp
 import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 NAME, QUELLE = 'MetalSharp Wine 16.0', 'github.com/metalsharp/MetalSharp-Wine'
@@ -54,6 +57,8 @@ def pruefen(app):
     for name, (_, soll) in DATEIEN.items():
         if hashlib.sha256(da[name].read_bytes()).hexdigest() != soll:
             return '%s is not the published file (wrong checksum)' % name
+    if not os.access(app/PROGRAMM, os.X_OK):
+        return 'it may not be started'
     r = codesign('--verify', '--deep', '--strict', app)
     if r.returncode:
         return 'its signature is not valid (%s)' % (r.stderr.strip()[-160:] or 'code %d' % r.returncode)
@@ -98,7 +103,7 @@ class Fern(io.RawIOBase):
                     d = a.read(bis-von+1)
                     if len(d) == bis-von+1:
                         return d, len(d)
-            except (OSError, urllib.error.URLError) as e:            # auch HTTP-Fehler und Zeitueberschreitungen
+            except (OSError, http.client.HTTPException) as e:        # auch HTTP-Fehler, Zeitueberschreitungen und Antworten, die keine sind
                 if versuch+1 == VERSUCHE:
                     raise Fehler('%s could not be loaded: %s' % (NAME, getattr(e, 'reason', None) or e)) from e
             self.adresse = self.anfang                               # die Adresse des Speichers gilt nur kurze Zeit
@@ -151,7 +156,7 @@ def holen(ziel, fern=None):
         shutil.rmtree(ziel, ignore_errors=True)
         wird.rename(ziel)
         return f.geladen
-    except zipfile.BadZipFile as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError) as e:       # beschaedigt oder etwas ganz anderes; RuntimeError: verschluesselt, unbekannt gepackt
         raise Fehler('%s could not be read: %s' % (NAME, e)) from e
     finally:
         shutil.rmtree(wird, ignore_errors=True)

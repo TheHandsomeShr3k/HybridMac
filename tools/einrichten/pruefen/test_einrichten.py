@@ -554,6 +554,7 @@ class EigenesWine(Ausgedacht):
         for n, x in dict(self.app, **anders).items():
             (ort/n).parent.mkdir(parents=True, exist_ok=True)
             (ort/n).write_bytes(x)
+            (ort/n).chmod(0o755 if n == lader.PROGRAMM else 0o644)
         return ort
 
     def leg_vorrat(self):
@@ -904,6 +905,13 @@ class EigenerOrdner(Ausgedacht):
         self.lege(self.heim/'Desktop/Bilder/nur-lokal', self.INHALT)
         self.assertEqual(self.im_terminal()[0], [])                   # in fremden Ordnern sucht Setup nicht
 
+    def test_neben_allem_anderen(self):
+        """Was sonst noch in dem Ordner liegt, bleibt, wie es ist, auch wenn es fast so heisst"""
+        self.lege(self.ziel, {'titel.toml.neu': 'meins', 'notiz.txt': 'meins'})
+        self.setup('--private', str(self.aussen), tun='run')
+        self.assertEqual([(self.ziel/n).read_text() for n in ('titel.toml.neu', 'notiz.txt')], ['meins']*2)
+        self.assertEqual((eigenes.teile(self.ziel), [p.name for p in self.ziel.rglob('.*')]), (list(eigenes.TEILE), []))
+
     def test_mit_schalter(self):
         code, z, _ = self.setup('--private', str(self.aussen), tun='run')
         self.assertTrue(any('Taken over: title notes' in x['text'] for x in z), z)
@@ -1113,6 +1121,8 @@ class Startprogramm(unittest.TestCase):
                 r = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers.get('Range') or '')
                 if was == 'fehler':
                     return self.send_error(503)
+                if was == 'unsinn':
+                    return self.wfile.write(b'kein HTTP\r\n\r\n')
                 a, b = (int(r[1]), int(r[2])+1) if r and was != 'ganz' else (0, len(inhalt))
                 self.send_response(206 if r and was != 'ganz' else 200)
                 self.send_header('Content-Length', str(b-a))
@@ -1138,7 +1148,7 @@ class Startprogramm(unittest.TestCase):
 
     def test_stoerungen(self):
         x = self.archiv()
-        for stoerung, grund in ((['']+['fehler']*9, 'could not be loaded'), (['']+['abgerissen']*9, 'cut off'), (['', 'ganz'], 'single parts')):
+        for stoerung, grund in ((['']+['fehler']*9, 'could not be loaded'), (['']+['unsinn']*9, 'could not be loaded'), (['']+['abgerissen']*9, 'cut off'), (['', 'ganz'], 'single parts')):
             with self.assertRaisesRegex(lader.Fehler, grund):
                 lader.holen(self.t/'neu/wine.app', self.netz(x, stoerung)[0])
         self.assertFalse(any((self.t/'neu').glob('*')))
@@ -1151,14 +1161,27 @@ class Startprogramm(unittest.TestCase):
             with mock.patch.dict(self.zeichen, zeichen), self.assertRaisesRegex(lader.Fehler, grund):
                 lader.holen(ort, io.BytesIO(self.archiv(**anders)))
             self.assertFalse(ort.exists() or any(ort.parent.glob('*')), grund)
-        with self.assertRaisesRegex(lader.Fehler, 'could not be read'):
-            lader.holen(ort, io.BytesIO(gut[:-3000]))
+        mitte = gut.index(self.app['Contents/Resources/Assets.car'][:40])                          # Zufall laesst sich nicht packen, er steht dort wie er ist
+        kaputt = [gut[:-3000], b'<html>'*900, gut[:mitte-3]+b'\xff'*3+gut[mitte:]]                  # abgerissen, etwas anderes, ein zerstoerter Datenstrom
+        for flagge, wert in ((8, 1), (10, 99)):                                                    # im Verzeichnis: verschluesselt, unbekannt gepackt
+            x = bytearray(gut)
+            for stelle in [i.start() for i in re.finditer(re.escape(b'PK\x01\x02'), gut)]:
+                x[stelle+flagge] = wert
+            for stelle in [i.start() for i in re.finditer(re.escape(b'PK\x03\x04'), gut)]:
+                x[stelle+flagge-2] = wert
+            kaputt.append(bytes(x))
+        for x in kaputt:
+            with self.assertRaisesRegex(lader.Fehler, 'could not be read'):
+                lader.holen(ort, io.BytesIO(x))
+            self.assertFalse(ort.exists() or any(ort.parent.glob('*')))
         self.assertTrue(all(b and re.fullmatch('[0-9a-f]{64}', s) for b, s in lader.DATEIEN.values()))
 
     def test_verweise(self):
         f = io.BytesIO(self.archiv())
         f.geladen = 0
         lader.holen(self.t/'wine.app', f)
+        (self.t/'wine.app'/lader.PROGRAMM).chmod(0o644)
+        self.assertIn('may not be started', lader.pruefen(self.t/'wine.app'))
         (self.t/'wine.app/Contents/Info.plist').rename(self.t/'plist')
         (self.t/'wine.app/Contents/Info.plist').symlink_to(self.t/'plist')
         self.assertIn('other files', lader.pruefen(self.t/'wine.app'))

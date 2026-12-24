@@ -119,12 +119,13 @@ def vergleich(quelle, ziel, ohne=()):
 def kopieren(quelle, ziel, liste, klon):
     """`klon(a, b)`: eine Kopie, die auf derselben Platte keinen Platz kostet; False = ging nicht. Jede Datei bekommt erst fertig ihren Namen."""
     for n in liste:
-        neu = (ziel/n).with_name(n.name+'.neu')
+        neu = (ziel/n).with_name('.%s.%d.neu' % (n.name, os.getpid()))      # nie der Name einer Datei, die schon dort liegt
         neu.parent.mkdir(parents=True, exist_ok=True)
-        neu.unlink(missing_ok=True)
-        if not klon(quelle/n, neu):
-            shutil.copyfile(quelle/n, neu)
-        if os.path.lexists(ziel/n):                                   # kann nicht sein: vergleich() und beiseite() waren vorher
-            neu.unlink()
-            raise Fehler('%s is there already. Nothing was overwritten.' % n)
-        os.rename(neu, ziel/n)
+        try:
+            if not klon(quelle/n, neu):
+                shutil.copyfile(quelle/n, neu)
+            if os.path.lexists(ziel/n):                               # kann nicht sein: vergleich() und beiseite() waren vorher
+                raise Fehler('%s is there already. Nothing was overwritten.' % n)
+            os.rename(neu, ziel/n)
+        finally:
+            neu.unlink(missing_ok=True)

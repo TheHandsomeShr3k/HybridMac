@@ -220,7 +220,13 @@ class Lauf(Basis):
 class Abbruch(Basis):
     def test_abbruch_aus_der_app(self):
         def nach(p):
-            time.sleep(4)
+            while '"running"' not in p.stdout.readline():
+                pass
+            for _ in range(600):                    # bis das Spiel wirklich spielt: Auf einem beschaeftigten Mac dauert das
+                if any('gespielt' in x.read_text() for x in self.w.glob('Laeufe.noindex/**/Slot~1/daten')):
+                    break
+                time.sleep(0.05)
+            time.sleep(1)
             p.send_signal(signal.SIGINT)
         code, zeilen, run = self.starten('--log', 'on', art='laeuft', nach=nach)
         self.assertFalse(wache.merkdatei(self.lage.orte).exists())
