@@ -101,7 +101,8 @@ the shader workshop and the starter find them there, and `check` names what it f
 | FSR 4 runtime (M5 or newer) | MetalFX is used |
 
 Setup never deletes anything in this folder. If something is in the way, it gets a new name with the date, such as
-`ersatz.before-20270101-120000`, and Setup says so.
+`ersatz.before-20270101-120000`, and Setup says so. If you want replacements built by Setup instead of the ones in `ersatz`, move that folder
+somewhere else and run Setup again.
 
 For a second Mac, copy this folder there yourself, by AirDrop or on a disk, before or after the first Setup. If the Finder asks, both
 "Replace" and "Merge" are fine: your own set goes before the one Setup built. Then run Setup again. **Never upload it.**
