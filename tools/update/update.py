@@ -304,8 +304,8 @@ def einrichten(baum, orte, *worte):
                 letztes.clear()
                 letztes.update(z)
                 art, text = z.get('art'), fremd(str(z.get('text') or ''), 600)
-                if art == 'question':
-                    return 'yes' if fragen(str(z.get('id') or ''), text) else 'no'
+                if art == 'question':                                 # eine Liste, eine Zeile je Download
+                    return 'yes' if fragen(str(z.get('id') or ''), '\n'.join(fremd(x, 600) for x in str(z.get('text') or '').split('\n')[:30])) else 'no'
                 if text and art in ('step', 'progress', 'note'):
                     melden('progress', text, fertig=z.get('fertig'), gesamt=z.get('gesamt'))
                 elif text and art == 'you':

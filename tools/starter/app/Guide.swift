@@ -16,7 +16,7 @@ struct StepsCard: View {
         let native = starter.shaders?.done == true
         Card(title: "Getting started", symbol: "list.number") {
             StepRow(number: 1, title: "Set up this Mac", done: status.setup.done, next: !status.setup.done,
-                    text: "Builds WinMac from this folder, about 15 minutes on an M5 Pro. It opens in Terminal and asks before it downloads anything.") {
+                    text: "Builds WinMac from this folder, about 15 minutes on an M5 Pro. It opens in Terminal and asks once, before it downloads anything.") {
                 Button("Setup…", action: starter.openSetup).disabled(!status.setup.possible)
             }
             StepRow(number: 2, title: "Choose your copy of the game", done: status.game.ok, next: status.setup.done && !status.game.ok,

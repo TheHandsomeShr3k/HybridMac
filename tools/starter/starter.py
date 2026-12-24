@@ -11,6 +11,8 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py saves   list|original|restore ID
   starter.py logs    list|show|pack|note|upload|delete
   starter.py update  status|check|install|switch|back|original
+  starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
+  starter.py setup   [options]         build what is missing here, for example the Hybrid. Asks once, before it downloads anything
   starter.py env --json                only the switches of the game (for tools/shader-werkstatt)
 
 Without options the last settings count. --profile NAME takes one of the profiles in profiles.json."""
@@ -26,9 +28,9 @@ HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
 from kern import optionen as o, profile, spiel, umgebung     # noqa: E402
 from kern.lage import Lage                                    # noqa: E402
-from kern.orte import PRIVAT, Orte                            # noqa: E402
+from kern.orte import Orte                                    # noqa: E402
 
-UPDATE = HIER.parent/'update/update.py'
+UPDATE, EINRICHTEN = HIER.parent/'update/update.py', HIER.parent/'einrichten/einrichten.py'
 
 
 def sagen(*text):
@@ -121,8 +123,8 @@ def pruefen(args):
         json_zeile(dict(choice=wahl, notes=saetze, details=angaben, env=e, missing=fehlt, command=befehl))
         return 1 if fehlt else 0
     kopf(lage, wunsch, wahl)
-    if lage.orte.privat:
-        sagen('Private folder found: '+', '.join(PRIVAT[f] for f in lage.orte.privat))
+    if lage.orte.eigenes():
+        sagen('Private folder found: '+', '.join(lage.orte.eigenes()))
     sagen()
     tabelle(wahl, lage)
     for satz in saetze+(umgebung.unterschiede(lage, angaben) if angaben else []):
@@ -283,6 +285,13 @@ def aktualisieren(args):
     os.execv(sys.executable, [sys.executable, '-I', '-B', str(UPDATE), *(['--pfade', args.pfade] if args.pfade else []), *(args.rest or ['status'])])
 
 
+def einrichten(args):
+    """Die Arbeit macht tools/einrichten, mit denselben Fragen im Terminal und im Fenster"""
+    worte = ['private', *([args.path] if args.path else []), *(['--json'] if args.json else [])] if args.tun == 'private' else ['run', *args.rest]
+    os.execve(sys.executable, [sys.executable, '-I', '-B', '-u', str(EINRICHTEN), *worte],
+              dict(os.environ, **({'WINMAC_HYBRID_PFADE': str(Path(args.pfade).absolute())} if args.pfade else {})))
+
+
 def parser():
     p = argparse.ArgumentParser(prog='starter.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--pfade', metavar='FILE', help='another pfade.json (otherwise ~/Library/Application Support/WinMac-Hybrid)')
@@ -332,6 +341,13 @@ def parser():
     q = u.add_parser('update', help='updates of this repo and of the original')
     q.add_argument('rest', nargs=argparse.REMAINDER)
     q.set_defaults(los=aktualisieren)
+    q = u.add_parser('private', help='the private folder of another Mac: FSR 4 runtime, title notes and the like')
+    q.add_argument('path', nargs='?', metavar='FOLDER')
+    q.add_argument('--json', action='store_true', help='one line of JSON per message')
+    q.set_defaults(los=einrichten)
+    q = u.add_parser('setup', help='build what is missing on this Mac', prefix_chars='\0', add_help=False)      # reicht auch alles mit -- weiter
+    q.add_argument('rest', nargs='*')
+    q.set_defaults(los=einrichten)
     return p
 
 

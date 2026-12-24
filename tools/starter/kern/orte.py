@@ -18,8 +18,10 @@ ERSATZ_STRAHLEN = 64      # Programme mit eigener Sicht auf die Strahlenstruktur
 FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'klassisch', 'hybrid', 'fsr4', 'msc', 'ersatz', 'titel', 'paket',
           'sperren', 'neustart_merker', 'speicher', 'fassung')
 IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen die Fassungen in pfade.json
-PRIVAT = {'titel': 'title notes', 'ersatz': 'replacements', 'fsr4': 'FSR 4 runtime'}
-OHNE_LAUFZEIT = 'Needs the FSR 4 runtime from your private folder (nur-lokal).'
+PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
+NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
+WAEHLEN = ' If you have a private folder from another Mac, choose it with "Private folder…".'      # so heisst der Knopf (app/Cards.swift)
+OHNE_LAUFZEIT = "Needs AMD's FSR 4 runtime. It may not be passed on, so Setup cannot get it. Without it MetalFX is used."+WAEHLEN
 
 
 def kennt(datei, *namen):
@@ -164,6 +166,10 @@ class Orte:
 
     def fassung(self, name):
         return self.hybrid if name == 'hybrid' else self.classic
+
+    def eigenes(self):
+        """Namen der Teile, die der Mensch mitgebracht hat. Den Raytracing-Satz mit dieser Marke hat das Einrichten hier selbst gebaut."""
+        return [PRIVAT[f] for f, p in self.privat.items() if f != 'ersatz' or not (p/'gebaut.json').is_file()]
 
     @property
     def spiel_exe(self):

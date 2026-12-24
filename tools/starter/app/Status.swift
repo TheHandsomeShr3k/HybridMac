@@ -26,7 +26,8 @@ enum Setting: Codable, Hashable, Sendable {
 struct Status: Decodable, Sendable {
     struct Missing: Decodable, Sendable, Hashable { let name, reason: String }
     struct Mac: Decodable, Sendable { let line: String; let missing: [Missing] }
-    struct Setup: Decodable, Sendable { let done, possible: Bool }
+    /// `hybrid`: only Classic is built, but this Mac can run the Hybrid too. `own`: what the private folder of this Mac has in it.
+    struct Setup: Decodable, Sendable { let done, possible, hybrid: Bool; let own: String }
     struct Profile: Decodable, Sendable, Identifiable { let id, name, note, label: String; let tested: Bool }
     struct Game: Decodable, Sendable { let ok: Bool; let reason, folder, file: String }
     struct Value: Decodable, Sendable, Identifiable, Hashable { let id, name, text, blocked: String; let rule: Bool }

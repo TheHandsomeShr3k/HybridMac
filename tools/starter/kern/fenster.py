@@ -64,7 +64,7 @@ def aufbauen(lage, wunsch, updates=None):
         return (True, 'Tested') if all(hier[n] == p['settings'][n] for n in o.IM_PROFIL) else (False, 'Not tested without the missing parts')
     return dict(
         v=1, repo=str(REPO), mac=dict(line=lage.zeile(), missing=[dict(name=n, reason=s) for n, s in lage.fehlliste(wahl)]),
-        setup=dict(done=orte.da, possible=(REPO/'tools/einrichten/einrichten.py').is_file()),
+        setup=dict(done=orte.da, possible=(REPO/'tools/einrichten/einrichten.py').is_file(), hybrid=lage.hybrid_dazu, own=', '.join(orte.eigenes())),
         profile=dieses, recommended=empfohlen, recommendation=warum,
         profiles=[dict(id=k, name=p['name'], note=profile.notiz(k, lage.notizen), tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
         game=dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name),

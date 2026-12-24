@@ -500,7 +500,7 @@ class Fehlendes(Ausgedacht):
             (p/datei).parent.mkdir(parents=True, exist_ok=True)
             (p/datei).write_text('')
             self.assertEqual((list(e.nur_lokal(p)), e.nur_lokal(p)), (teile, orte.privates(p)), datei)
-        self.assertEqual(zeile()['text'], 'Private folder found: title notes, replacements, FSR 4 runtime, files of the original.')
+        self.assertEqual(zeile()['text'], 'Private folder found: title notes, ray tracing programs, FSR 4 runtime, files of the original.')
         for mac, soll in (('Apple M5 Max,64,27.2.1', (p/'fsr4').resolve()), ('Apple M4 Max,64,27.2.1', None)):      # FSR 4 wird nur eingebaut, wo es laeuft
             self.assertEqual((self.setup(mac=mac)[0], self.mit_fsr4), (0, soll), mac)
 

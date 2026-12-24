@@ -27,7 +27,7 @@ struct MainWindow: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, !starter.busy else { return false }
-            starter.choose(game: url)
+            if url.hasDirectoryPath { starter.use(privateFolder: url) } else { starter.choose(game: url) }
             return true
         } isTargeted: { dropping = $0 }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 3).padding(4) } }
@@ -35,6 +35,7 @@ struct MainWindow: View {
         .alert(starter.notice?.title ?? "", isPresented: Binding { starter.notice != nil } set: { if !$0 { starter.notice = nil } },
                presenting: starter.notice) { notice in
             if let session = notice.unsaved { Button("Save log") { starter.saveLog(of: session) } }
+            if notice.setup { Button("Run Setup", action: starter.runSetup) }
             Button("OK", role: .cancel) {}
         } message: { Text($0.text) }
         .confirmationDialog("Switch to the new version now?", isPresented: Binding { starter.switchTo != nil } set: { if !$0 { starter.switchTo = nil } },
@@ -43,9 +44,9 @@ struct MainWindow: View {
             Button("Later", role: .cancel) {}
         } message: { Text($0.text ?? "") }
         // Only the two buttons answer (Escape is "Don't download"): closing the dialog by itself must never count as an answer.
-        .alert("May this be downloaded?", isPresented: Binding { starter.question != nil } set: { _ in }, presenting: starter.question) { _ in
-            Button("Download") { starter.answer(true) }
-            Button("Don't download", role: .cancel) { starter.answer(false) }
+        .alert(starter.question?.title ?? "May this be downloaded?", isPresented: Binding { starter.question != nil } set: { _ in }, presenting: starter.question) { question in
+            Button(question.yes ?? "Download") { starter.answer(true) }
+            Button(question.no ?? "Don't download", role: .cancel) { starter.answer(false) }
         } message: { Text($0.text ?? "") }
     }
 }
@@ -58,6 +59,7 @@ struct Cards: View {
         VStack(alignment: .leading, spacing: 16) {
             Header(status: status)
             if !status.blocked.isEmpty { Banner(symbol: "exclamationmark.triangle.fill", tint: .red, text: status.blocked) }
+            if status.setup.hybrid || starter.work == .setup { SetupBanner() }
             if StepsCard.needed(status, starter.shaders) { StepsCard(status: status).disabled(starter.busy) }
             Group {
                 ProfileRow(status: status)
@@ -65,6 +67,7 @@ struct Cards: View {
                     VStack(spacing: 16) {
                         GameCard(status: status).disabled(starter.busy)
                         LogCard(status: status).disabled(starter.busy)
+                        SetupCard(setup: status.setup).disabled(starter.busy)
                     }
                     VStack(spacing: 16) {
                         PictureCard(status: status).disabled(starter.busy)
@@ -124,6 +127,22 @@ struct Banner<Content: View>: View {
         }
         .padding(14)
         .background(tint.opacity(0.12), in: .rect(cornerRadius: 10))
+    }
+}
+
+/// One click for a Mac that has only Classic. While Setup works, this shows how far it is.
+struct SetupBanner: View {
+    @Environment(Starter.self) private var starter
+
+    var body: some View {
+        if starter.work == .setup {
+            Working().padding(14).background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 10))
+        } else {
+            Banner(symbol: "sparkles", tint: .accentColor,
+                   text: "This Mac can also run the faster Hybrid version. Setup builds it here and asks once, before it downloads anything. Classic stays as it is.") {
+                Button("Add the Hybrid", action: starter.runSetup).disabled(starter.busy)
+            }
+        }
     }
 }
 

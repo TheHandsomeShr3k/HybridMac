@@ -119,7 +119,7 @@ class Lauf(Basis):
         plan, soll = nur/'fsr4/build/a/bindings.json', str(nur/'fsr4/build/modell/gewichte.bin')
         code, text = self.rufen('check')
         self.assertEqual(code, 0, text)
-        self.assertIn('Private folder found: title notes, replacements, FSR 4 runtime\n', text)
+        self.assertIn('Private folder found: title notes, ray tracing programs, FSR 4 runtime\n', text)
         self.assertNotEqual(json.loads(plan.read_text())['initializer'], soll)          # "check" aendert nichts
         code, zeilen, _ = self.starten('--log', 'on')
         self.assertEqual(code, 0, zeilen)
@@ -137,7 +137,7 @@ class Lauf(Basis):
         (nur/'fsr4/build/modell/gewichte.bin').write_text('andere')
         self.assertIn('weights that are not on this Mac', grund())
         (nur/'fsr4/src').rmdir()
-        self.assertEqual(grund(), 'Needs the FSR 4 runtime from your private folder (nur-lokal).')
+        self.assertIn("Needs AMD's FSR 4 runtime", grund())
 
     def test_bruecke_ohne_fsr4(self):
         bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)

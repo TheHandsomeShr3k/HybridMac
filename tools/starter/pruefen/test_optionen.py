@@ -164,7 +164,7 @@ class Regeln(unittest.TestCase):
             zusatz.write_bytes(b'alt')
             self.assertRegex(satz()[0], 'not built in yet. Run Setup')                          # erst nach dem Bau hingelegt
             merk.write_text('do not fit\n%s\n' % hashlib.sha256(b'alt').hexdigest())
-            self.assertRegex(satz()[0], 'runs without your hand-written programs, .*copy the folder nur-lokal from your first Mac again')
+            self.assertRegex(satz()[0], 'runs without your hand-written programs, .*choose the private folder of your first Mac again')
             zusatz.write_bytes(b'neu')
             self.assertRegex(satz()[0], 'not built in yet. Run Setup')                          # neuer Ordner da, noch nicht gebaut
             (d/'b/aarch64-unix/winmac_metal.so').write_bytes(b'x WINMAC_NATIVE_MSL x')
@@ -238,6 +238,26 @@ class Profile(unittest.TestCase):
             self.assertIn(profile.name(kennung), satz)
             self.assertEqual('new chip' in satz, name.startswith('M6'), satz)
 
+    def test_hybrid_dazu(self):
+        """Nur Classic gebaut, obwohl dieser Mac den Hybrid kann: Das Fenster bietet ihn mit einem Klick an. Sonst schweigt es"""
+        ja, nein = (dict(hybrid=dict(id='hybrid', geht=x, grund='' if x == 'ja' else 'Needs macOS 27.')) for x in ('ja', 'nein'))
+        with tempfile.TemporaryDirectory() as d:
+            nur, beide = dict(klassisch=dict(wine='/w')), dict(klassisch=dict(wine='/w'), hybrid=dict(wine='/h'))
+            for daten, pruefung, soll in ((nur, ja, True), (beide, ja, False), (nur, nein, False), (nur, {}, False), ({}, ja, False)):
+                lage = Lage(Orte(daten, Path(d)), dict(geraet=geraet('M5 16'), optionen=pruefung))
+                z = fenster.aufbauen(lage, o.STANDARD)
+                self.assertEqual((z['setup']['hybrid'], '"Add the Hybrid" builds it' in lage.sperre('version', 'hybrid', o.STANDARD)), (soll, soll), (daten, pruefung))
+
+    def test_was_im_eigenen_ordner_liegt(self):
+        """Den Raytracing-Satz, den das Einrichten hier gebaut hat, nennt niemand einen privaten Ordner"""
+        with tempfile.TemporaryDirectory() as d:
+            o_ = Path(d)/'nur-lokal/ersatz'
+            o_.mkdir(parents=True)
+            (o_/'0.compute.dxil').touch()
+            self.assertEqual(Orte({}, Path(d)).eigenes(), ['ray tracing programs'])
+            (o_/'gebaut.json').touch()
+            self.assertEqual(Orte({}, Path(d)).eigenes(), [])
+
     def test_ohne_den_privaten_ordner(self):
         """Die meisten haben ihn nicht. Dann darf kein Profil und kein Satz etwas versprechen, was ohne ihn nicht geht: kein FSR 4, kein 1440p aus
         1472x828 und mit Series X kein MetalFX. Der Wunsch bleibt gemerkt, mit dem Ordner gilt er wieder ganz."""
@@ -258,9 +278,11 @@ class Profile(unittest.TestCase):
                     self.assertEqual(any(s.startswith('Output: 1080p. 1440p rendered at 1472 × 828 needs the title notes') for s in z['notes']), kennung == 'max' and x, wo)
                     self.assertEqual(o.angepasst(wunsch, voll)[0]['output'], '1440p' if kennung == 'max' and x else '1080p', wo)
             gesagt = [profile.empfehlung(geraet(name), False)[1]]+[profile.notiz(k, False) for k in profile.PROFILE]
+            for satz in gesagt+z['notes']+[q['remark'] for q in z['options']]:                    # wer keinen hat, soll nirgends "your private folder" lesen
+                self.assertNotRegex(satz, r'your private folder|nur-lokal')
             for satz in gesagt:
                 self.assertNotRegex(satz, r'room for 1440p|More picture|our test drives\.|24 GB\.$')
-                self.assertTrue('MetalFX does' not in satz and ('1440p' not in satz or 'needs the title notes' in satz), satz)
+                self.assertTrue('MetalFX does' not in satz and ('1440p' not in satz or 'needs title notes, which are not part of this project' in satz), satz)
         z = fenster.aufbauen(mac('M5 Pro 24'), o.STANDARD)
         self.assertEqual([p['label'] for p in z['profiles'] if p['id'] in ('standard', 'max')], ['Tested', 'Estimate, not tested yet'])
 

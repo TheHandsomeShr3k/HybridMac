@@ -25,9 +25,13 @@ struct Message: Decodable, Sendable, Identifiable {
     var subjects: [String]?
     var newest: String?
     var installed: String?
+    var title: String?      // of a question that is not about a download, with its two answers
+    var yes: String?
+    var no: String?
+    var setup: Bool?        // Setup has to run once more
 
     enum CodingKeys: String, CodingKey {
-        case art, text, code, log, offer, fertig, gesamt, rest_s, state, subjects, newest, installed
+        case art, text, code, log, offer, fertig, gesamt, rest_s, state, subjects, newest, installed, title, yes, no, setup
         case version = "id"
     }
 }

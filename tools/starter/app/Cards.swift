@@ -146,12 +146,31 @@ struct LogCard: View {
     }
 }
 
+struct SetupCard: View {
+    @Environment(Starter.self) private var starter
+    let setup: Status.Setup
+
+    var body: some View {
+        Card(title: "Setup", symbol: "wrench.and.screwdriver") {
+            HStack {
+                Button("Private folder…", action: starter.choosePrivateFolder)
+                    .help("Choose the folder nur-lokal from your other Mac, or a folder around it. It is copied; nothing here is overwritten or deleted.")
+                Button("Setup…", action: starter.openSetup).disabled(!setup.possible)
+                    .help("Checks this Mac and builds what is missing. It opens in Terminal and asks before it downloads anything.")
+            }
+            Caption(setup.own.isEmpty ? "Coming from another Mac? Its private folder can bring FSR 4 and finer settings. Most people have none and need none."
+                    : "Your private folder has: \(setup.own).")
+        }
+    }
+}
+
 struct UpdateCard: View {
     @Environment(Starter.self) private var starter
     @Held private var installing = false
     let updates: Status.Updates
 
     var body: some View {
+        let isNew = starter.update?.state == "new", unused = updates.versions.first.flatMap { [updates.version, updates.previous].contains($0.id) ? nil : $0 }
         Card(title: "Updates", symbol: "arrow.down.circle") {
             HStack {
                 Text("WinMac Hybrid")
@@ -161,14 +180,12 @@ struct UpdateCard: View {
             }
             if starter.work == .updating { Working() } else {
                 if let update = starter.update { Findings(message: update) }
-                HStack {
-                    if starter.update?.state == "new" { Button("Update", action: starter.install) }
-                    if let newest = updates.versions.first, ![updates.version, updates.previous].contains(newest.id) {
-                        Button("Use the new version", action: { starter.use(version: newest.id) }).help("Built \(newest.built), not in use yet")
+                if isNew || unused != nil || !updates.previous.isEmpty {
+                    HStack {
+                        if isNew { Button("Update", action: starter.install) }
+                        if let unused { Button("Use the new version", action: { starter.use(version: unused.id) }).help("Built \(unused.built), not in use yet") }
+                        if !updates.previous.isEmpty { Button("Go back to previous version", action: starter.goBack) }
                     }
-                    if !updates.previous.isEmpty { Button("Go back to previous version", action: starter.goBack) }
-                    Button("Setup…", action: starter.openSetup)
-                        .help("Checks this Mac and builds what is missing, for example Hybrid after you installed CrossOver Preview. It opens in Terminal.")
                 }
             }
             Divider()

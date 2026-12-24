@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
-//   Click REPO PFADE.JSON GAME.exe WRONG.exe
+//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER
 import SwiftUI
 
 extension GuidePage.Kind {
@@ -113,6 +113,25 @@ struct Click {
         await wait("the original is being built") { starter.work == .original && starter.progress?.fertig == 1 }
         starter.stop()
         await wait("Stop ends it") { !starter.busy }
+
+        // Setup: the private folder of another Mac, and what is still missing
+        starter.use(privateFolder: game.deletingLastPathComponent())
+        await wait("a wrong folder is refused with a reason") { !starter.busy && starter.notice?.text.contains("not a private folder") == true }
+        starter.notice = nil
+        starter.use(privateFolder: URL(filePath: words[5]))
+        await wait("parts that are not the same ask first") { starter.question?.yes == "Take the chosen ones" && starter.question?.no == "Keep mine" }
+        check("its own words, not those of a download", starter.question?.title == "Which ones should count?" && starter.work == .setup)
+        starter.answer(false)
+        await wait("one sentence says what was found") { !starter.busy && starter.notice?.text.hasPrefix("Taken over: list for the shadows. Kept as they are: title notes.") == true }
+        check("and that Setup has to run", starter.notice?.setup == true)
+        for yes in [false, true] {
+            starter.notice = nil
+            starter.runSetup()
+            await wait("Setup asks in the window") { starter.question?.version == "downloads" }
+            starter.answer(yes)
+            await wait(yes ? "and says when it is finished" : "a no says what is missing") { !starter.busy && starter.notice?.title == (yes ? "Setup" : "Your turn") }
+        }
+        starter.notice = nil
 
         // A hang: nothing starts any more
         try script("bremse")

@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class Starter {
-    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, original }
-    struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String? }
+    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, original, setup }
+    struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String?; var setup = false }
 
     let core: Core?
     private(set) var status: Status?
@@ -23,7 +23,7 @@ final class Starter {
     var openLog: SessionLog?
     var notice: Notice?
     var switchTo: Message?                          // a built version that waits for a yes
-    var question: Message?                          // a download that waits for a yes
+    var question: Message?                          // waits for a yes, mostly about a download
 
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
     private var saving: Task<Void, Never>?
@@ -203,6 +203,39 @@ final class Starter {
         }
     }
 
+    // MARK: Setup
+
+    /// The first setup asks and waits in Terminal. Later everything happens here.
+    func openSetup() { if let core { NSWorkspace.shared.open(core.repo.appending(path: "tools/starter/Setup.command")) } }
+
+    func runSetup() { if status?.setup.done == true { setUp(["setup", "--json"], title: "Setup") } else { openSetup() } }
+
+    func choosePrivateFolder() {
+        let panel = NSOpenPanel()
+        (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
+        panel.message = "Choose the private folder from your other Mac: nur-lokal, or a folder around it. It is copied, and nothing of yours is overwritten."
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url { use(privateFolder: url) }
+    }
+
+    func use(privateFolder url: URL) { setUp(["private", url.path, "--json"], title: "Private folder") }
+
+    private func setUp(_ words: [String], title: String) {
+        Task {
+            await perform(.setup, .starter, words) { [self] message in
+                switch message.art {
+                case "question": question = message
+                case "done": notice = Notice(title: title, text: message.text ?? "", setup: message.setup == true)
+                default: break
+                }
+            }
+            if messages.last?.art == "you" {        // it stopped at something only you can do
+                notice = Notice(title: "Your turn", text: messages.filter { $0.art == "you" }.compactMap(\.text).joined(separator: "\n\n"))
+            }
+            await loadShaders()
+        }
+    }
+
     // MARK: Running a command of the core
 
     private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], each: @escaping (Message) -> Void = { _ in }) async {
@@ -231,8 +264,6 @@ final class Starter {
         question = nil
         job?.answer(yes)
     }
-
-    func openSetup() { if let core { NSWorkspace.shared.open(core.repo.appending(path: "tools/starter/Setup.command")) } }
 
     private func show(_ title: String, _ error: Error) { notice = Notice(title: title, text: error.localizedDescription) }
 }

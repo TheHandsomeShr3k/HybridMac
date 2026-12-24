@@ -13,7 +13,12 @@ HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import STARTER, mac_bauen, programm_bauen, uebrig      # noqa: E402
 
-RUFEN = '''import os, sys
+RUFEN = '''import json, os, sys
+if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden und bauen
+    print(json.dumps(dict(v=1, art='question', text='Setup needs to download this, once: ...', id='downloads')), flush=True)
+    ja = sys.stdin.readline().strip() == 'yes'
+    print(json.dumps(dict(v=1, art='done' if ja else 'you', text='Setup finished.' if ja else 'Nothing was downloaded.')), flush=True)
+    sys.exit(0 if ja else 4)
 os.execv(sys.executable, [sys.executable, '-I', '-B', '-S', '-u', %r, %r, *sys.argv[1:]])
 '''
 # Antwortet wie tools/update/update.py, aber ohne Repo und ohne Bau
@@ -64,7 +69,11 @@ class Fenster(unittest.TestCase):
             for name, text in (('starter/starter.py', RUFEN % (str(HIER/'bausteine.py'), str(STARTER))), ('update/update.py', UPDATE)):
                 (w/'repo/tools'/name).parent.mkdir(parents=True)
                 (w/'repo/tools'/name).write_text(text)
-            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe')], capture_output=True, text=True, timeout=300)
+            for ort, text in ((pfade.parent/'nur-lokal/titel.toml', 'hier'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/titel.toml', 'dort'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/schattenliste.txt', 'dort')):
+                ort.parent.mkdir(parents=True, exist_ok=True)
+                ort.write_text(text)
+            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs')], capture_output=True, text=True, timeout=300)
+            self.assertEqual({p.name: p.read_text() for p in (pfade.parent/'nur-lokal').iterdir()}, {'titel.toml': 'hier', 'schattenliste.txt': 'dort'})
             self.assertEqual(r.returncode, 0, r.stdout[-3000:]+r.stderr[-2000:])
             self.assertIn('everything works', r.stdout)
             self.assertEqual(uebrig(w), [], 'still running after the test')

@@ -5,12 +5,25 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import programm_bauen, spiel_bauen             # noqa: E402
 from kern import spiel, staende                                # noqa: E402
 from kern.orte import Orte                                     # noqa: E402
+
+
+class Einrichten(unittest.TestCase):
+    def test_reicht_nur_weiter(self):
+        """`private` und `setup` machen in tools/einrichten genau dasselbe, auch mit einem anderen Zustandsordner"""
+        import starter
+        for worte, soll in ((['private', '/Ordner mit Platz', '--json'], ['private', '/Ordner mit Platz', '--json']), (['private'], ['private']),
+                            (['setup', '--json'], ['run', '--json']), (['setup', '--wine', 'own', '--only', 'hybrid'], ['run', '--wine', 'own', '--only', 'hybrid'])):
+            with mock.patch.object(starter.os, 'execve') as x:
+                starter.main(['--pfade', '/z/pfade.json', *worte])
+            programm, alle, env = x.call_args[0]
+            self.assertEqual((alle[-len(soll):], Path(alle[-len(soll)-1]).name, env['WINMAC_HYBRID_PFADE']), (soll, 'einrichten.py', '/z/pfade.json'))
 
 
 class Basis(unittest.TestCase):

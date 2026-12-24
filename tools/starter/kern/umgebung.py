@@ -146,14 +146,14 @@ def ohne_eigene(lage, fassung):
     Bruecke in own-parts.txt, dazu die Pruefsumme: Nach einem neuen Ordner vom ersten Mac hilft wieder das Einrichten."""
     hier, f = lage.orte.ordner/'nur-lokal/nativ/bridge.patch.gz', lage.orte.fassung(fassung)
     if not hier.is_file():
-        return 'Without our hand-written Metal versions of single shaders, they are not in this repo. That costs some speed.'
+        return 'Without our hand-written versions of single shaders, they are not in this repo. The picture is the same, it costs a little speed.'
     try:
         was, summe = (f.bruecke/'own-parts.txt').read_text().split('\n')[:2]
         passt_nicht = was == 'do not fit' and summe == hashlib.sha256(hier.read_bytes()).hexdigest()
     except (OSError, ValueError, TypeError):
         passt_nicht = False
-    return ('This version runs without your hand-written programs, they were made for another version: copy the folder nur-lokal from your first '
-            'Mac again, then run Setup.' if passt_nicht else 'Your hand-written programs (nur-lokal/nativ) are not built in yet. Run Setup, it adds them.')
+    return ('This version runs without your hand-written programs, they were made for another version: choose the private folder of your first Mac '
+            'again, then run Setup.' if passt_nicht else 'Your hand-written programs (nur-lokal/nativ) are not built in yet. Run Setup, it adds them.')
 
 
 def bauen(wahl, lage, lauf=None):
@@ -232,11 +232,11 @@ def unterschiede(lage, angaben):
     """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
     if lage.orte.da and not angaben['titel']:
-        saetze.append('Without the title notes from your private folder (nur-lokal) '+(
+        saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(
             'some speedups are off.' if angaben['konsole'] == 'series-s' else
             'the game uses its own upscaler with Series X, the menu text can have the wrong size, and some speedups are off.'))
     if lage.orte.da and not angaben['eigene_shader']:
         saetze.append(ohne_eigene(lage, angaben['fassung']))
     if lage.orte.da and not angaben['paket']:
-        saetze.append('Without the packed shader file. That costs some memory.')
+        saetze.append('Without the packed shader file of our test drives, it is not in this repo. That costs a little memory.')
     return saetze

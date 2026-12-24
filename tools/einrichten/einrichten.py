@@ -342,7 +342,7 @@ def shader_schluessel(exe, ziel):
 
 
 # ---- Was ist da? --------------------------------------------------------------------------------------------------------
-PRIVAT = {'titel': ('title', 'title notes'), 'ersatz': ('replacements', 'replacements'), 'fsr4': ('fsr4', 'FSR 4 runtime')}      # Feld in pfade.json: (Schalter, Name)
+PRIVAT = {'titel': ('title', 'title notes'), 'ersatz': ('replacements', 'ray tracing programs'), 'fsr4': ('fsr4', 'FSR 4 runtime')}      # Feld in pfade.json: (Schalter, Name)
 
 
 def nur_lokal(p):
@@ -1217,7 +1217,7 @@ class Setup:
             nur(a, lambda: self.bruecke(a, was, env, [wird/ordner/teil/'winmac_metal.so', wird/ordner/'x86_64-windows/winmac_metal.dll']))
             fremd = fremd or a in arten and eigene_teile(wird/ordner) == 'do not fit'
         if fremd:                                                     # der Starter sagt es danach bei jedem Oeffnen (kern/umgebung.py)
-            self.r.sag('you', 'This version runs without your hand-written programs: %s was made for another version. Copy the folder nur-lokal from your first Mac again.' %
+            self.r.sag('you', 'This version runs without your hand-written programs: %s was made for another version. Choose the private folder of your first Mac again.' %
                        kurz(self.m.eigene_shader), id='own-parts')
         exe = wird/'winmac.exe'
         for a in list(arten):
@@ -1494,7 +1494,7 @@ def tun(a, r, wahl):
             k, arten = s.bauen(nochmal=True)
             neu = s.umschalten(k)
             r.sag('done', 'Setup finished. %s ready, version %s.%s' % (' and '.join(NAME[x] for x in arten)+(' are' if len(arten) > 1 else ' is'), k,
-                  ' The shaders have to be prepared again.' if neu else ' Next, in the starter: choose your game, then prepare the shaders for this Mac.'), id=k, shaders_again=neu)
+                  ' The shaders have to be prepared again.' if neu else '' if s.m.spiel()[0] else ' Next, in the starter: choose your game, then prepare the shaders for this Mac.'), id=k, shaders_again=neu)
         elif a.tun in ('build', 'bauen'):
             k, _ = s.bauen()
             r.sag('done', 'Version %s is built and tested.%s' % (k, '' if k == s.m.pfade.get('fassung') else ' It is not in use yet.'), id=k, shaders_again=s.neue_shader(k))

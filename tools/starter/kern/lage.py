@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import optionen as o, original
-from .orte import OHNE_LAUFZEIT
+from .orte import NOTIZEN, OHNE_LAUFZEIT, WAEHLEN
 from .profile import NEUESTE
 
 REPO = Path(__file__).resolve().parents[3]
@@ -122,11 +122,11 @@ class Lage:
         if self.notizen or wahl['console'] != 'x':
             return ''
         if (name, wert) == ('fsr4', 'on'):
-            return 'With Series X this needs the title notes from your private folder (nur-lokal). Without them the game uses its own upscaler.'
+            return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, WAEHLEN)
         if (name, wert) == ('inner', '1472x828'):
-            return 'Needs the title notes from your private folder (nur-lokal).'
+            return 'Needs the %s.%s' % (NOTIZEN, WAEHLEN)
         if (name, wert) == ('output', '1440p') and wahl['inner'] == '1472x828':
-            return '1440p rendered at 1472 × 828 needs the title notes from your private folder (nur-lokal).'
+            return '1440p rendered at 1472 × 828 needs the %s.%s' % (NOTIZEN, WAEHLEN)
         return ''
 
     def _ohne_ordner(self, name, wert, wahl):
@@ -136,6 +136,8 @@ class Lage:
     def _von_den_teilen(self, name, wert, wahl):
         """Was auf diesem Mac noch nicht da ist."""
         teile = self.orte
+        if (name, wert) == ('version', 'hybrid') and self.hybrid_dazu:
+            return 'Not built on this Mac yet. "Add the Hybrid" builds it, or ./Start.command setup in Terminal.'
         if name == 'version':
             return self.einmal('version '+wert, teile.fassung(wert).fehlt)
         if (name, wert) == ('fsr4', 'on'):
@@ -155,6 +157,13 @@ class Lage:
         if wahl.get('version') == 'original' and name != 'version':
             return ''
         return self._vom_chip(name, wert) or self._ohne_ordner(name, wert, wahl) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')
+
+    @property
+    def hybrid_dazu(self):
+        """Eingerichtet, aber nur mit Classic, obwohl dieser Mac den Hybrid kann: So sieht jeder Mac aus, der vor dem 24.12.2026 abends ohne CrossOver
+        eingerichtet wurde. Das Update baut nur, was schon da war, darum bietet das Fenster ihn an."""
+        x = self.pruefung.get(KENNUNG['version', 'hybrid']) or {}
+        return bool(self.orte.da and self.orte.classic.wine and not self.orte.hybrid.wine and x and x.get('geht') != 'nein')
 
     def start_fehlt(self, wahl):
         """Warum der Knopf "Start game" grau ist, '' = es kann losgehen."""

@@ -12,7 +12,10 @@ struct WinMacHybrid: App {
         }
         .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("Choose Game…", action: starter.chooseGame).keyboardShortcut("o").disabled(starter.busy) }
+            CommandGroup(replacing: .newItem) {
+                Button("Choose Game…", action: starter.chooseGame).keyboardShortcut("o").disabled(starter.busy)
+                Button("Choose Private Folder…", action: starter.choosePrivateFolder).disabled(starter.busy)
+            }
             CommandGroup(replacing: .help) { GuideButton(title: "WinMac Hybrid Guide").keyboardShortcut("?") }
         }
         Window("Guide", id: "guide") { GuideWindow(repo: starter.core?.repo) }
