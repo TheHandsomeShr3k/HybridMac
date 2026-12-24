@@ -34,7 +34,7 @@ def baum(orte):
 def fehlt(orte):
     z = stand(orte)
     if not z:
-        return 'Not installed. You can add it under Updates.'
+        return 'Not installed. In Terminal: tools/update/update.py original install'
     if not z.get('fertig'):
         return 'Its setup has not finished yet.'
     for p in ('target/wine-cx/bin/wine', 'target/metal/x86_64-windows/winmac_metal.dll'):

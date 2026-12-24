@@ -17,7 +17,7 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
-from kern import haengt, kopie, lauf, optionen as o, wache, zaun                       # noqa: E402
+from kern import fenster, haengt, kopie, lauf, optionen as o, wache, zaun              # noqa: E402
 from kern.lage import Lage                                                              # noqa: E402
 from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
 
@@ -430,6 +430,14 @@ class Original(Basis):
         code, zeilen, run = self.starten()
         self.assertEqual(code, 1)
         self.assertIn('Not installed', zeilen[-1]['text'])
+
+    def test_nur_zur_wahl_wenn_es_da_ist(self):
+        def zur_wahl(version):
+            return [w['id'] for w in fenster.option(o.NACH_ID['version'], dict(o.STANDARD, version=version), self.lage)['values']]
+        self.assertEqual(zur_wahl('hybrid'), ['hybrid', 'classic', 'original'])
+        (self.w/'zustand/original/original.json').unlink()
+        self.assertEqual(zur_wahl('hybrid'), ['hybrid', 'classic'])
+        self.assertEqual(zur_wahl('original'), ['hybrid', 'classic', 'original'])        # gewaehlt und danach geloescht: grau, mit dem Grund
 
 
 class Wachen(Basis):

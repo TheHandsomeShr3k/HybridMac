@@ -35,7 +35,7 @@ read the script first: [install.sh](install.sh).
 |---|---|
 | **Hybrid** | Only the game and `winmac.exe` are translated from x86-64. Wine, sound, and everything that drives the graphics chip run natively on ARM64. Needs macOS 27. |
 | **Classic** | Everything runs through Rosetta 2, as in the original, with the changes of this fork. |
-| **Original** | The published WinMac, untouched, set up next to the other two if you want to compare. |
+| **Original** | The published WinMac, untouched, next to the other two. Only if you set it up in Terminal: `tools/update/update.py original install`. |
 
 On top of that: less work per frame for processor and graphics chip, a guard that closes the game before a hanging graphics chip freezes the
 whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; every other change

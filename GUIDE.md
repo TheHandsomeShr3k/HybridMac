@@ -133,7 +133,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 
 | Setting | What it does |
 |---|---|
-| **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author, which you can add under Updates. |
+| **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author. It appears here once `tools/update/update.py original install` has set it up in Terminal. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
 | **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. The keyboard always works. |
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. |

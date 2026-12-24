@@ -8,6 +8,11 @@ from .lage import REPO
 from .staende import Staende
 
 
+def zur_wahl(x, wahl, lage):
+    """Das Original steht nur da, wenn es hier eingerichtet wurde (oder noch gewaehlt ist, dann grau und mit dem Grund)."""
+    return [w for w in x.werte if w.id != 'original' or wahl['version'] == 'original' or original.stand(lage.orte)]
+
+
 def option(x, wahl, lage):
     wert = wahl[x.id]
     satz = o.stand(x.id, wert, wahl, lage)[1]
@@ -16,7 +21,7 @@ def option(x, wahl, lage):
     return dict(id=x.id, title=x.titel, card=x.karte, text=x.text, value=wert, shown=o.zeigen(x.id, wert), badge=o.marke(x.id, wert, wahl, lage), remark=satz,
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
                 values=[dict(id=w.id, name=w.name, text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
-                        for w in x.werte],
+                        for w in zur_wahl(x, wahl, lage)],
                 range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None)
 
 
