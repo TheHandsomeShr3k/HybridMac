@@ -1,0 +1,23 @@
+ntdll: every process of this Wine keeps Metal's compiled pipelines in a folder of its own.
+
+From:     WinMac Hybrid
+Changed:  new here
+Licence:  LGPL-2.1-or-later, like Wine
+
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -2094,6 +2094,14 @@
+ {
+     main_argc = argc;
+     main_argv = argv;
++
++#ifdef __APPLE__
++    /* Metal keeps compiled pipelines in a folder named after the program's identifier. Another Wine on the same Mac (an
++     * x86-64 one under Rosetta above all) can have the same identifier, and each throws the other's files away. With this
++     * suffix macOS puts the whole folder elsewhere. A program can start another one with an environment of its own, so it
++     * is set here, in every process, and not only by whoever starts the first one. */
++    setenv( "DIRHELPER_USER_DIR_SUFFIX", "winmac-arm64-wine", 0 );
++#endif
+ 
+     init_paths();
+     if (!getenv( "WINELOADERNOEXEC" ) || argc <= 1) check_command_line( argc, argv );

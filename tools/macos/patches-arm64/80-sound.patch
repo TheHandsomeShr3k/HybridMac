@@ -1,0 +1,1223 @@
+winecoreaudio: sound that follows the default output and breaks up less often.
+
+From:     WinMac Hybrid, tools/macos/patches/winmac-hybrid.patch (the switches WINMAC_TON_*), and the original WinMac (https://github.com/sahib453/WinMac),
+          tools/macos/patches-wine12/coreaudio-follow-default-output.patch
+Changed:  both written into the sound driver of Wine 11.23
+Licence:  LGPL-2.1-or-later, like Wine
+
+The switches are the ones the Classic mode has; the list is at the top of coreaudio.c, and without them the timer and the
+buffers are Wine's own. Three things are always so:
+- A playback stream opened on the default output follows it to another device (WINMAC_AUDIO_FOLLOW_DEFAULT=0: it does not).
+- The period of a shared stream is 10 ms, as on Windows. Wine 11.23 takes over whatever buffer size the device happens to
+  have (512 frames on a MacBook, that is 10.67 ms) and changes that size for the device.
+- A stream without an event has no timer thread that wakes 100 times a second for nobody.
+
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,13 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ #include <os/lock.h>
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <mach/thread_policy.h>
++#include <dispatch/dispatch.h>
++#include <pthread.h>
++#include <math.h>
++#include <time.h>
+ 
+ #undef LoadResource
+ #undef CompareString
+@@ -75,7 +82,103 @@
+ #endif
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
++
++/* WinMac sound switches. All of them are off unless set, and with all of them off every path below is Wine's own.
++ *
++ * WINMAC_TON_ZAEHLER=<s>      one line on stderr every <s> seconds (and at the end of a stream): how often the
++ *                             device found too little, how late the timer woke, ticks the client never saw, ...
++ *                             and whether what the client wrote has holes of its own (its mixer came too late)
++ * WINMAC_TON_STUMM=1          the whole path runs as usual, but the device is handed zeros (inaudible measurement)
++ * WINMAC_TON_POLSTER_MS=<ms>  0..100: frames kept in reserve for event-driven shared render streams; adds that latency
++ * WINMAC_TON_TAKT=1|2         1: the stream's timer sleeps on an absolute grid without Wine's yield before the sleep
++ *                             2: the same, and the grid follows the reserve in front of the device: a tick the client
++ *                                missed is made up for, and the timer neither runs dry nor full when the clocks drift
++ * WINMAC_TON_TAKT_RT=1        that timer thread on the real-time policy
++ * WINMAC_TON_VOLL=1           a full ring takes the new block and drops the oldest sound instead (10 ms). Without it the
++ *                             client is refused, and one that takes this for a lost stream opens a new one
++ * WINMAC_TON_WAISE=1          a stream that nobody has written to for 3 s, or whose event a newer stream has taken over,
++ *                             stops its audio unit and its ticks until somebody writes again. Wine keeps a released
++ *                             spatial stream alive for as long as one of its objects is held, with its unit running and
++ *                             its time-critical timer thread waking 100 times a second
++ * WINMAC_TON_WACHE=1          every render stream follows the default output, whatever endpoint it was opened on, and a
++ *                             unit that has not asked for sound for half a second (its device went away) is started again
++ * WINMAC_TON_IO_BILDER=<n>    frames per device callback of this process (64..4096), for tests
++ * WINMAC_TON_PROBE_MS=<ms>    stop each stream's unit once, that long after it was opened, for tests of WINMAC_TON_WACHE */
++struct ton_schalter
++{
++    BOOL an, stumm, takt_rt, voll, waise, wache;
++    int zaehler, polster_ms, takt, io_bilder, probe_ms;
++    double abs_je_ns;
++};
++static struct ton_schalter ton;
++
++#define TON_LISTE 48
++#define TON_WAISE_MS 3000
++#define TON_PLATZ 4096
++#define TON_SPUR 16384      /* frames of the client's own past that a new block is compared with (a third of a second) */
++
++struct ton_luecke
++{
++    UINT64 um;      /* host time of the first callback that found too little */
++    UINT32 bilder;  /* frames of silence it was given, up to the first complete callback */
++};
++
++/* Everything here is written under the stream's lock, except what the timer thread alone writes (takt_*). */
++struct ton_stand
++{
++    unsigned int nr;        /* the stream's number in this process, for the lines on stderr */
++    UINT32 kunde_frames;    /* the buffer size that the client is told */
++    UINT32 polster;         /* reserve asked for, frames */
++    BOOL halten, anlauf;    /* playback waits for the reserve; it is the wait at the stream's start */
++    UINT32 halt_ziel, gehalten;
++    UINT64 geschrieben_um;  /* host time of the client's last write */
++    double reserve;         /* smoothed: frames left when the next write is due */
++    BOOL reserve_gilt;
++
++    UINT64 rufe, leer_rufe, leer_bilder, luecken;
++    BOOL in_luecke;
++    UINT32 luecke_bilder, luecke_max;
++    UINT64 luecke_um, ruf_um, ruf_abstand_max;
++    UINT32 io_bilder, rest_min;
++    UINT64 rest_summe, rest_anzahl;
++    double reserve_min;
++    double zeit_probe0, zeit_probe1;
++    UINT64 zeit_host0, zeit_host1;
++
++    UINT64 holen, zu_voll, holen_max;
++    UINT64 takt_um, takte, takt_verloren, takt_spaet2, takt_spaet5, takt_spaet10;
++    INT64 takt_spaet_max;
++    UINT64 nachgeholt;
++
++    UINT64 geholt_um;       /* host time of the client's last request for a buffer (or of the start) */
++    BOOL wecken;            /* a parked stream is wanted again */
++    BOOL verwaist;          /* a newer stream uses this one's event */
++    BOOL geparkt, probe_getan;                  /* timer thread only */
++    pthread_mutex_t park_m;                     /* a parked timer thread sleeps on these */
++    pthread_cond_t park_c;
++    UINT64 wache_um, neustarts;                 /* timer thread only */
++    UINT32 wache_n, gleiches_ereignis;
++    INT64 vorlauf_min;      /* least time (host) between a callback and the moment its first frame plays */
++    BOOL angemeldet;
++    struct coreaudio_stream *naechster;         /* the process' render streams, under ton_liste_m */
++
++    struct ton_luecke liste[TON_LISTE];
++    UINT32 liste_n;
++
++    /* What the client itself wrote (float streams): holes of exact zeros inside sound, and blocks it had already written. */
++    UINT32 *spur;           /* one hash per frame, 0 = all channels zero */
++    UINT32 spur_n, null_lauf, laut_lauf, s_max;
++    float spitze, pegel, pegel_vor;
++    UINT64 s_null, s_hart, s_null_bilder, s_wieder, s_abstand;
+ 
++    UINT64 anfang_um, zeile_um;
++    UINT64 g_rufe, g_leer, g_luecken, g_verloren, g_takte, g_zu_voll, g_luecke_max, g_s_hart, g_s_wieder;
++    pthread_t melder;
++    pthread_mutex_t melder_m;
++    pthread_cond_t melder_c;
++    BOOL melder_laeuft, melder_ende;
++};
++
+ struct coreaudio_stream
+ {
+     os_unfair_lock lock;
+@@ -84,6 +187,7 @@
+     AudioConverterRef converter;
+     AudioStreamBasicDescription dev_desc; /* audio unit format, not necessarily the same as fmt */
+     AudioDeviceID dev_id;
++    BOOL follow_default;
+ 
+     EDataFlow flow;
+     DWORD flags;
+@@ -102,9 +206,19 @@
+     INT32 getbuf_last;
+     WAVEFORMATEX *fmt;
+     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
++
++    struct ton_stand ton;
+ };
+ 
+ static ULONG_PTR zero_bits = 0;
++
++static void ton_schalter_lesen(void);
++
++static NTSTATUS unix_process_attach(void *args)
++{
++    ton_schalter_lesen();
++    return STATUS_SUCCESS;
++}
+ 
+ static NTSTATUS unix_not_implemented(void *args)
+ {
+@@ -432,11 +546,647 @@
+             for(i = 0; i < src_frames; ++i){
+                 dst[i] = *src_i32 / 2147483648.0f;
+                 src_i32 += n_channels;
++            }
++        }
++    }
++}
++
++/* ---- WinMac sound switches (see struct ton_schalter) ---- */
++
++static UINT64 ton_ueberlast, ton_wechsel;   /* CoreAudio's own overload reports, changes of the default device */
++static pthread_mutex_t ton_liste_m = PTHREAD_MUTEX_INITIALIZER;
++static struct coreaudio_stream *ton_liste;  /* render streams that are open */
++static unsigned int ton_offen, ton_angelegt, ton_nummer;
++static int ton_geparkt;
++static AudioDeviceID default_output_dev_id(void);
++static AudioDeviceID current_stream_dev_id(const struct coreaudio_stream *stream);
++
++static int ton_zahl(const char *name, int von, int bis)
++{
++    const char *env = getenv(name);
++    int n = env ? atoi(env) : 0;
++    return n < von ? von : n > bis ? bis : n;
++}
++
++static void ton_schalter_lesen(void)
++{
++    mach_timebase_info_data_t tb;
++
++    ton.zaehler = ton_zahl("WINMAC_TON_ZAEHLER", 0, 3600);
++    ton.stumm = ton_zahl("WINMAC_TON_STUMM", 0, 1);
++    ton.polster_ms = ton_zahl("WINMAC_TON_POLSTER_MS", 0, 100);
++    ton.takt = ton_zahl("WINMAC_TON_TAKT", 0, 2);
++    ton.takt_rt = ton_zahl("WINMAC_TON_TAKT_RT", 0, 1);
++    ton.io_bilder = ton_zahl("WINMAC_TON_IO_BILDER", 0, 4096);
++    ton.voll = ton_zahl("WINMAC_TON_VOLL", 0, 1);
++    ton.waise = ton_zahl("WINMAC_TON_WAISE", 0, 1);
++    ton.wache = ton_zahl("WINMAC_TON_WACHE", 0, 1);
++    ton.probe_ms = ton_zahl("WINMAC_TON_PROBE_MS", 0, 3600000);
++    ton.an = ton.zaehler || ton.stumm || ton.polster_ms || ton.takt || ton.takt_rt || ton.io_bilder ||
++             ton.voll || ton.waise || ton.wache || ton.probe_ms;
++    mach_timebase_info(&tb);
++    ton.abs_je_ns = (double)tb.denom / tb.numer;
++    if(ton.an)
++        dprintf(2, "winmac_ton: zaehler=%d stumm=%d polster_ms=%d takt=%d takt_rt=%d voll=%d waise=%d wache=%d io_bilder=%d probe_ms=%d\n",
++                ton.zaehler, ton.stumm, ton.polster_ms, ton.takt, ton.takt_rt, ton.voll, ton.waise, ton.wache, ton.io_bilder, ton.probe_ms);
++}
++
++static double ton_ms(UINT64 abs)
++{
++    return abs / ton.abs_je_ns / 1e6;
++}
++
++/* Playback waits until the reserve is there. */
++static void ton_halten(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    t->halten = TRUE;
++    t->anlauf = !t->geschrieben_um || !t->reserve_gilt;
++    t->halt_ziel = t->anlauf || ton.takt != 2 ? t->polster : 0;
++    t->gehalten = 0;
++}
++
++/* Frames that the client's next write still has to cover: a whole period right after a write, nothing when the next
++ * one is due. What the buffer holds minus this is the reserve, whatever the phase between timer and device is. */
++static double ton_ausstehend(const struct coreaudio_stream *stream, UINT64 jetzt)
++{
++    double alt = ton_ms(jetzt - stream->ton.geschrieben_um) * 1e4 / stream->period;
++    return alt >= 1 ? 0 : stream->period_frames * (1 - alt);
++}
++
++static void ton_strom_anfang(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    t->nr = __atomic_add_fetch(&ton_nummer, 1, __ATOMIC_RELAXED);
++    t->anfang_um = t->zeile_um = t->geholt_um = t->wache_um = mach_absolute_time();
++    t->rest_min = ~0;
++    t->vorlauf_min = INT64_MAX;
++    pthread_mutex_init(&t->park_m, NULL);
++    pthread_cond_init(&t->park_c, NULL);
++    t->reserve_min = 1e9;
++    if(stream->flow != eRender || stream->share != AUDCLNT_SHAREMODE_SHARED) return;
++    if(ton.io_bilder){
++        static const AudioObjectPropertyAddress adr = { kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++        UInt32 bilder = max(ton.io_bilder, 64);
++        OSStatus sc = AudioObjectSetPropertyData(stream->dev_id, &adr, 0, NULL, sizeof(bilder), &bilder);
++        dprintf(2, "winmac_ton: %u Bilder je Rueckruf: %d\n", (unsigned)bilder, (int)sc);
++    }
++    if(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK){
++        t->polster = muldiv(ton.polster_ms, stream->fmt->nSamplesPerSec, 1000);
++        /* The client keeps the size it knows. The reserve comes on top, and room for a device that takes more at a time
++         * (AirPods with their microphone on: 1024 to 1536 frames): where the timer follows the reserve that costs no latency. */
++        stream->bufsize_frames += t->polster;
++        if(ton.takt == 2) stream->bufsize_frames += TON_PLATZ;
++        else if(t->polster) stream->bufsize_frames += 2 * stream->period_frames;
++    }
++    if(ton.zaehler)
++        dprintf(2, "winmac_ton strom=%u angelegt: %u Hz, %u Kanaele, %u Bit, Ereignis %d, Takt %u Bilder, Ring %u Bilder (dem Kunden gemeldet %u)\n",
++                stream->ton.nr, (unsigned)stream->fmt->nSamplesPerSec, stream->fmt->nChannels, stream->fmt->wBitsPerSample,
++                !!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK), (unsigned)stream->period_frames, (unsigned)stream->bufsize_frames, (unsigned)t->kunde_frames);
++}
++
++/* Before a callback copies: may it start? */
++static void ton_vor_ruf(struct coreaudio_stream *stream, UINT32 nframes)
++{
++    struct ton_stand *t = &stream->ton;
++
++    if(!t->halten || !stream->playing) return;
++    if(stream->held_frames >= nframes &&
++       (stream->held_frames - nframes >= t->halt_ziel + ton_ausstehend(stream, mach_absolute_time()) ||
++        t->gehalten > t->polster + 4 * stream->period_frames + 2 * nframes))
++        t->halten = t->anlauf = FALSE;
++    else
++        t->gehalten += nframes;
++}
++
++/* After a callback copied: count, and measure the reserve. */
++static void ton_nach_ruf(struct coreaudio_stream *stream, const AudioTimeStamp *ts, AudioBufferList *data, UINT32 nframes, UINT32 kopiert)
++{
++    struct ton_stand *t = &stream->ton;
++    UINT64 jetzt = mach_absolute_time();
++    UINT32 fehlt = nframes - kopiert;
++    double v;
++
++    t->rufe++;
++    t->io_bilder = nframes;
++    if(t->ruf_um && jetzt - t->ruf_um > t->ruf_abstand_max) t->ruf_abstand_max = jetzt - t->ruf_um;
++    t->ruf_um = jetzt;
++    if((ts->mFlags & (kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid)) ==
++       (kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid)){
++        if(!t->zeit_host0 || ts->mSampleTime < t->zeit_probe1){ t->zeit_probe0 = ts->mSampleTime; t->zeit_host0 = ts->mHostTime; }
++        t->zeit_probe1 = ts->mSampleTime;
++        t->zeit_host1 = ts->mHostTime;
++        if((INT64)(ts->mHostTime - jetzt) < t->vorlauf_min) t->vorlauf_min = ts->mHostTime - jetzt;
++    }
++
++    if(stream->playing && t->geschrieben_um && !(t->halten && t->anlauf)){
++        if(fehlt){
++            t->leer_rufe++;
++            t->leer_bilder += fehlt;
++            if(!t->in_luecke){
++                t->in_luecke = TRUE;
++                t->luecken++;
++                t->luecke_um = jetzt;
++                t->luecke_bilder = 0;
++            }
++            t->luecke_bilder += fehlt;
++            if(t->polster && !t->halten) ton_halten(stream);
++        }else if(t->in_luecke){
++            t->in_luecke = FALSE;
++            if(t->luecke_bilder > t->luecke_max) t->luecke_max = t->luecke_bilder;
++            if(t->liste_n < TON_LISTE){
++                t->liste[t->liste_n].um = t->luecke_um;
++                t->liste[t->liste_n].bilder = t->luecke_bilder;
++            }
++            t->liste_n++;
++        }
++        if(stream->held_frames < t->rest_min) t->rest_min = stream->held_frames;
++        t->rest_summe += stream->held_frames;
++        t->rest_anzahl++;
++        if(!t->halten){
++            v = stream->held_frames - ton_ausstehend(stream, jetzt) - fehlt;
++            if(!t->reserve_gilt) t->reserve = v;
++            else t->reserve += (v - t->reserve) / 16;
++            t->reserve_gilt = TRUE;
++            if(v < t->reserve_min) t->reserve_min = v;
++        }
++    }
++
++    if(ton.stumm) ca_silence_buffer(data, stream, 0, nframes);
++}
++
++/* The client's own holes. A mixer that comes too late hands over zeros in the middle of sound, or what it had already
++ * handed over; the device plays both without a complaint. "hart": the sound before the hole was cut off, not faded out. */
++static void ton_inhalt(struct coreaudio_stream *stream, const BYTE *puffer, UINT32 bilder)
++{
++    struct ton_stand *t = &stream->ton;
++    const UINT32 kanaele = stream->fmt->nChannels;
++    const float *f = (const float *)puffer;
++    const UINT32 *b = (const UINT32 *)puffer;
++    UINT32 i, k, m, von, zurueck;
++    float a;
++
++    if(stream->fmt->wBitsPerSample != 32 || !t->spur) return;
++    t->spitze *= 0.99f;     /* per 10 ms: half in 0.7 s */
++    for(i = 0; i < bilder; i++, f += kanaele, b += kanaele){
++        for(k = m = 0, a = 0; k < kanaele; k++){
++            if(b[k] << 1) m = m * 0x01000193 + b[k] + k + 1;
++            if(fabsf(f[k]) > a) a = fabsf(f[k]);
++        }
++        if(a > 0 && !m) m = 1;
++        t->spur[t->spur_n++ % TON_SPUR] = m;
++        if(!m){
++            t->null_lauf++;
++            continue;
++        }
++        if(t->null_lauf >= 24 && t->null_lauf <= stream->fmt->nSamplesPerSec / 2 && t->laut_lauf >= stream->period_frames){
++            t->s_null++;
++            t->s_null_bilder += t->null_lauf;
++            if(t->null_lauf > t->s_max) t->s_max = t->null_lauf;
++            if(t->pegel_vor > t->spitze * 0.1f) t->s_hart++;
++        }
++        if(t->null_lauf >= 24) t->laut_lauf = 0;
++        t->null_lauf = 0;
++        t->laut_lauf++;
++        t->pegel_vor = max(a, t->pegel_vor * 0.9f);
++        if(a > t->spitze) t->spitze = a;
++        if(a > t->pegel) t->pegel = a;
++    }
++
++    /* 64 frames from the middle of the block: are they in the past already, bit for bit? */
++    if(bilder < 128 || t->spur_n < 2 * TON_SPUR) return;
++    von = t->spur_n - bilder / 2;
++    m = t->spur[von % TON_SPUR];
++    for(k = 1; k < 64 && t->spur[(von + k) % TON_SPUR] == m; k++) ;
++    if(k == 64) return;     /* silence, or a constant */
++    for(zurueck = 64; zurueck < TON_SPUR - bilder; zurueck++){
++        if(t->spur[(von - zurueck) % TON_SPUR] != m) continue;
++        for(k = 1; k < 64 && t->spur[(von - zurueck + k) % TON_SPUR] == t->spur[(von + k) % TON_SPUR]; k++) ;
++        if(k < 64) continue;
++        t->s_wieder++;
++        t->s_abstand = zurueck;
++        break;
++    }
++}
++
++/* The timer thread of a parked stream shall look again. */
++static void ton_wecken(struct coreaudio_stream *stream)
++{
++    pthread_mutex_lock(&stream->ton.park_m);
++    pthread_cond_signal(&stream->ton.park_c);
++    pthread_mutex_unlock(&stream->ton.park_m);
++}
++
++/* The client asks for a buffer, or starts the stream. */
++static void ton_gebraucht(struct coreaudio_stream *stream, UINT64 jetzt)
++{
++    stream->ton.geholt_um = jetzt;
++    if(!stream->ton.geparkt) return;
++    stream->ton.wecken = TRUE;
++    ton_wecken(stream);
++}
++
++static void ton_beim_holen(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    UINT64 um = t->takt_um, jetzt = mach_absolute_time();
++
++    t->holen++;
++    ton_gebraucht(stream, jetzt);
++    if(um && jetzt > um && jetzt - um > t->holen_max) t->holen_max = jetzt - um;
++}
++
++/* The oldest frames make room for a new block. */
++static void ton_platz(struct coreaudio_stream *stream, UINT32 bilder)
++{
++    stream->lcl_offs_frames = (stream->lcl_offs_frames + bilder) % stream->bufsize_frames;
++    stream->held_frames -= bilder;
++}
++
++static void ton_anmelden(struct coreaudio_stream *stream)
++{
++    pthread_mutex_lock(&ton_liste_m);
++    stream->ton.angemeldet = TRUE;
++    stream->ton.naechster = ton_liste;
++    ton_liste = stream;
++    ton_offen++;
++    ton_angelegt++;
++    pthread_mutex_unlock(&ton_liste_m);
++}
++
++static void ton_abmelden(struct coreaudio_stream *stream)
++{
++    struct coreaudio_stream **s;
++
++    if(!stream->ton.angemeldet) return;
++    pthread_mutex_lock(&ton_liste_m);
++    for(s = &ton_liste; *s && *s != stream; s = &(*s)->ton.naechster) ;
++    if(*s) *s = stream->ton.naechster;
++    ton_offen--;
++    if(stream->ton.geparkt) ton_geparkt--;
++    pthread_mutex_unlock(&ton_liste_m);
++}
++
++/* A client that hands a new stream the event of an older one has given the older one up: two timers on one event wake it
++ * twice per period, and it writes twice of what the device takes. */
++static void ton_ereignis(struct coreaudio_stream *stream)
++{
++    struct coreaudio_stream *s;
++
++    pthread_mutex_lock(&ton_liste_m);
++    for(s = ton_liste; s; s = s->ton.naechster){
++        if(s == stream || !s->event || NtCompareObjects(s->event, stream->event)) continue;
++        s->ton.verwaist = TRUE;
++        stream->ton.gleiches_ereignis++;
++    }
++    pthread_mutex_unlock(&ton_liste_m);
++    if(ton.zaehler && stream->ton.gleiches_ereignis)
++        dprintf(2, "winmac_ton strom=%u: Ereignis gehoert auch %u aelteren Stroemen\n",
++                stream->ton.nr, stream->ton.gleiches_ereignis);
++}
++
++/* Looks after the unit: parks a stream nobody writes to, and starts a unit again that has stopped asking. Runs on the
++ * stream's timer thread and without its lock, because stopping a unit waits for its callback, which takes the lock. The
++ * unit is not disposed of before this thread has ended. TRUE while the stream is parked. */
++static BOOL ton_pflegen(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    const unsigned int nr = stream->ton.nr;
++    UINT64 jetzt, geholt, ruf;
++    BOOL spielt, wecken;
++    OSStatus sc;
++
++    os_unfair_lock_lock(&stream->lock);
++    jetzt = mach_absolute_time();
++    geholt = t->geholt_um;
++    ruf = t->ruf_um;
++    spielt = stream->playing;
++    wecken = t->wecken;
++    t->wecken = FALSE;
++    os_unfair_lock_unlock(&stream->lock);
++
++    if(t->geparkt){
++        if(!wecken) return TRUE;
++        sc = AudioOutputUnitStart(stream->unit);
++        pthread_mutex_lock(&ton_liste_m);
++        t->geparkt = t->verwaist = FALSE;
++        ton_geparkt--;
++        pthread_mutex_unlock(&ton_liste_m);
++        t->wache_um = mach_absolute_time();
++        if(ton.zaehler) dprintf(2, "winmac_ton strom=%u wieder gebraucht: %d\n", nr, (int)sc);
++        return FALSE;
++    }
++
++    if(ton.waise && (t->verwaist || ton_ms(jetzt - geholt) > TON_WAISE_MS)){
++        AudioOutputUnitStop(stream->unit);
++        pthread_mutex_lock(&ton_liste_m);
++        t->geparkt = TRUE;
++        ton_geparkt++;
++        pthread_mutex_unlock(&ton_liste_m);
++        if(ton.zaehler) dprintf(2, "winmac_ton strom=%u geparkt (%s), offen %u, davon geparkt %d\n", nr,
++                                t->verwaist ? "Ereignis hat ein neuerer Strom" : "niemand schreibt", ton_offen, ton_geparkt);
++        return TRUE;
++    }
++
++    if(ton.probe_ms && !t->probe_getan && ton_ms(jetzt - t->anfang_um) > ton.probe_ms){
++        t->probe_getan = TRUE;
++        sc = AudioOutputUnitStop(stream->unit);
++        dprintf(2, "winmac_ton strom=%u zur Probe angehalten: %d\n", nr, (int)sc);
++    }
++
++    if(ton.wache && spielt){
++        if(ruf > t->wache_um){
++            t->wache_um = ruf;
++            t->wache_n = 0;
++        }
++        if(ton_ms(jetzt - t->wache_um) > (500 << min(t->wache_n, 4))){
++            AudioOutputUnitStop(stream->unit);
++            if(t->wache_n){     /* starting alone did not help */
++                AudioUnitUninitialize(stream->unit);
++                AudioUnitInitialize(stream->unit);
+             }
++            sc = AudioOutputUnitStart(stream->unit);
++            t->wache_n++;
++            t->neustarts++;
++            t->wache_um = mach_absolute_time();
++            dprintf(2, "winmac_ton strom=%u holt keinen Ton mehr, neu gestartet: %d (Geraet %u)\n", nr, (int)sc,
++                    (unsigned)current_stream_dev_id(stream));
+         }
+     }
++    return FALSE;
+ }
+ 
++static void ton_echtzeit(UINT64 periode)
++{
++    thread_time_constraint_policy_data_t p;
++    static BOOL gemeldet;
++    kern_return_t kr;
++
++    p.period = periode;
++    p.computation = 200000 * ton.abs_je_ns;
++    p.constraint = 1000000 * ton.abs_je_ns;
++    p.preemptible = TRUE;
++    kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
++                           (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
++    if(!gemeldet) dprintf(2, "winmac_ton: Zeitgeber in Echtzeit: %s\n", kr == KERN_SUCCESS ? "ja" : "abgelehnt");
++    gemeldet = TRUE;
++}
++
++/* How much to add to the next period (host time) so that the reserve goes back to its goal within about a second. */
++static INT64 ton_regeln(struct coreaudio_stream *stream, UINT64 periode)
++{
++    struct ton_stand *t = &stream->ton;
++    double anteil = 0, ziel = max(t->polster, stream->fmt->nSamplesPerSec / 1000);
++
++    os_unfair_lock_lock(&stream->lock);
++    if(t->reserve_gilt && !t->halten && stream->playing)
++        anteil = (t->reserve - ziel) / stream->fmt->nSamplesPerSec;
++    os_unfair_lock_unlock(&stream->lock);
++    if(anteil > 0.05) anteil = 0.05;
++    if(anteil < -0.05) anteil = -0.05;
++    return (INT64)(anteil * periode);
++}
++
++/* The timer thread while its stream is parked. Somebody may be waiting for a tick before he writes again, so it goes on
++ * ticking twice a second for as long as the ticks are taken; one that stays is enough to bring him back. */
++static void ton_parken(struct coreaudio_stream *stream)
++{
++    static const struct timespec halbe_sekunde = { 0, 500000000 };
++    struct ton_stand *t = &stream->ton;
++    LONG liegt = 0;
++
++    while(!stream->please_quit && ton_pflegen(stream)){
++        if(!t->verwaist && !liegt) NtSetEvent(stream->event, &liegt);
++        pthread_mutex_lock(&t->park_m);
++        if(!stream->please_quit && !t->wecken){
++            if(t->verwaist || liegt) pthread_cond_wait(&t->park_c, &t->park_m);
++            else pthread_cond_timedwait_relative_np(&t->park_c, &t->park_m, &halbe_sekunde);
++        }
++        pthread_mutex_unlock(&t->park_m);
++    }
++}
++
++static void ton_takt_schleife(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++    const UINT64 periode = stream->period * 100 * ton.abs_je_ns;
++    UINT64 soll, jetzt, wecken, schritt, x, guthaben, n = 0;
++    LARGE_INTEGER delay, next, last;
++    INT64 spaet;
++    LONG vorher;
++    int adjust;
++
++anfang:
++    delay.QuadPart = -stream->period;
++    NtQueryPerformanceCounter(&last, NULL);
++    next.QuadPart = last.QuadPart + stream->period;
++    soll = mach_absolute_time();
++    guthaben = 0;
++
++    while(!stream->please_quit){
++        if((ton.waise || ton.wache || ton.probe_ms) && ton_pflegen(stream)){
++            ton_parken(stream);
++            goto anfang;
++        }
++        /* Not at once: the priority the client gives this thread arrives a moment after it starts. */
++        if(ton.takt_rt && (n == 3 || n == 30 || n % 500 == 499)) ton_echtzeit(periode);
++        n++;
++
++        vorher = 0;
++        t->takt_um = mach_absolute_time();
++        NtSetEvent(stream->event, &vorher);
++        t->takte++;
++        if(vorher) t->takt_verloren++;   /* the client had not seen the one before: that period is never written */
++
++        if(!ton.takt){
++            NtDelayExecution(FALSE, &delay);
++            NtQueryPerformanceCounter(&last, NULL);
++
++            adjust = next.QuadPart - last.QuadPart;
++            if(adjust > stream->period / 2)
++                adjust = stream->period / 2;
++            else if(adjust < -stream->period / 2)
++                adjust = -stream->period / 2;
++
++            spaet = last.QuadPart - next.QuadPart;
++            delay.QuadPart = -(stream->period + adjust);
++            next.QuadPart += stream->period;
++        }else{
++            schritt = periode;
++            if(ton.takt == 2){
++                if(vorher && guthaben < 2 * periode) guthaben += periode;
++                if(guthaben){
++                    x = min(guthaben, periode / 4);
++                    schritt -= x;
++                    if(!(guthaben -= x)) t->nachgeholt++;
++                }else
++                    schritt += ton_regeln(stream, periode);
++            }
++            soll += schritt;
++            jetzt = mach_absolute_time();
++            if(jetzt > soll + 3 * periode) soll = jetzt;
++            /* Late: catch up, but leave the client time to see each tick. */
++            wecken = max(soll, jetzt + periode / 4);
++            while((jetzt = mach_absolute_time()) < wecken && !stream->please_quit) mach_wait_until(wecken);
++            spaet = (INT64)(jetzt - soll) / ton.abs_je_ns / 100;
++        }
++        if(spaet > t->takt_spaet_max) t->takt_spaet_max = spaet;
++        if(spaet > 20000) t->takt_spaet2++;
++        if(spaet > 50000) t->takt_spaet5++;
++        if(spaet > 100000) t->takt_spaet10++;
++    }
++}
++
++static void ton_uhrzeit(char *text, size_t gross, UINT64 um)
++{
++    struct timespec ts;
++    struct tm tm;
++    double her = ton_ms(mach_absolute_time() - um) / 1e3;
++    double sek;
++
++    clock_gettime(CLOCK_REALTIME, &ts);
++    sek = ts.tv_sec + ts.tv_nsec / 1e9 - her;
++    ts.tv_sec = sek;
++    gmtime_r(&ts.tv_sec, &tm);
++    snprintf(text, gross, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, (int)((sek - ts.tv_sec) * 1000));
++}
++
++static void ton_zeile(struct coreaudio_stream *stream, BOOL ende)
++{
++    struct ton_stand *t = &stream->ton, a;
++    double sek, rate = stream->fmt->nSamplesPerSec, hz = 0;
++    char uhr[32], text[1800];
++    UINT64 jetzt = mach_absolute_time();
++    UINT32 i;
++    int n;
++
++    os_unfair_lock_lock(&stream->lock);
++    a = *t;
++    t->g_rufe += a.rufe; t->g_leer += a.leer_bilder; t->g_luecken += a.luecken; t->g_takte += a.takte;
++    t->g_verloren += a.takt_verloren; t->g_zu_voll += a.zu_voll;
++    if(a.luecke_max > t->g_luecke_max) t->g_luecke_max = a.luecke_max;
++    t->g_s_hart += a.s_hart; t->g_s_wieder += a.s_wieder;
++    t->rufe = t->leer_rufe = t->leer_bilder = t->luecken = t->luecke_max = t->ruf_abstand_max = 0;
++    t->rest_summe = t->rest_anzahl = t->holen = t->zu_voll = t->holen_max = 0;
++    t->rest_min = ~0; t->reserve_min = 1e9;
++    t->liste_n = 0;
++    t->zeit_host0 = 0;
++    t->zeile_um = jetzt;
++    t->s_null = t->s_hart = t->s_null_bilder = t->s_wieder = 0;
++    t->s_max = 0;
++    t->pegel = 0;
++    t->vorlauf_min = INT64_MAX;
++    t->takte = t->takt_verloren = t->takt_spaet2 = t->takt_spaet5 = t->takt_spaet10 = t->nachgeholt = 0;
++    t->takt_spaet_max = 0;
++    a.g_rufe = t->g_rufe; a.g_leer = t->g_leer; a.g_luecken = t->g_luecken; a.g_takte = t->g_takte;
++    a.g_s_hart = t->g_s_hart; a.g_s_wieder = t->g_s_wieder;
++    a.g_verloren = t->g_verloren; a.g_zu_voll = t->g_zu_voll; a.g_luecke_max = t->g_luecke_max;
++    os_unfair_lock_unlock(&stream->lock);
++
++    sek = ton_ms(jetzt - a.zeile_um) / 1e3;
++    if(a.zeit_host1 > a.zeit_host0 && a.zeit_host0)
++        hz = (a.zeit_probe1 - a.zeit_probe0) / (ton_ms(a.zeit_host1 - a.zeit_host0) / 1e3);
++    ton_uhrzeit(uhr, sizeof(uhr), jetzt);
++    n = snprintf(text, sizeof(text), "winmac_ton zeit=%s strom=%u sek=%.2f spielt=%d io=%u rufe=%lu luecken=%lu leer_ms=%.2f leer_rufe=%lu "
++        "luecke_max_ms=%.2f rest_min=%d rest_mittel=%.0f reserve=%.0f reserve_min=%.0f ruf_abstand_max_ms=%.2f takte=%lu verloren=%lu "
++        "nachgeholt=%lu spaet_max_ms=%.2f spaet2=%lu spaet5=%lu spaet10=%lu holen=%lu holen_max_ms=%.2f zu_voll=%lu "
++        "ueberlast=%lu wechsel=%lu geraet_hz=%.2f pegel=%.5f spiel_loecher=%lu spiel_hart=%lu spiel_loch_ms=%.2f spiel_loch_max_ms=%.2f spiel_wieder=%lu wieder_abstand=%lu "
++        "offen=%u angelegt=%u geparkt=%d neustart=%lu vorlauf_min_ms=%.2f geraet=%u"
++        " | gesamt sek=%.0f luecken=%lu leer_ms=%.2f luecke_max_ms=%.2f verloren=%lu/%lu zu_voll=%lu spiel_hart=%lu spiel_wieder=%lu%s\n",
++        uhr, stream->ton.nr, sek, stream->playing, a.io_bilder, a.rufe, a.luecken, a.leer_bilder * 1e3 / rate, a.leer_rufe,
++        a.luecke_max * 1e3 / rate, (int)a.rest_min, a.rest_anzahl ? (double)a.rest_summe / a.rest_anzahl : 0, a.reserve,
++        a.reserve_min < 1e8 ? a.reserve_min : 0, ton_ms(a.ruf_abstand_max), a.takte, a.takt_verloren, a.nachgeholt, a.takt_spaet_max / 1e4,
++        a.takt_spaet2, a.takt_spaet5, a.takt_spaet10, a.holen, ton_ms(a.holen_max), a.zu_voll, ton_ueberlast, ton_wechsel, hz,
++        a.pegel, a.s_null, a.s_hart, a.s_null_bilder * 1e3 / rate, a.s_max * 1e3 / rate, a.s_wieder, a.s_abstand,
++        ton_offen, ton_angelegt, ton_geparkt, a.neustarts, a.vorlauf_min == INT64_MAX ? 0 : (double)a.vorlauf_min / ton.abs_je_ns / 1e6,
++        (unsigned)current_stream_dev_id(stream),
++        ton_ms(jetzt - a.anfang_um) / 1e3, a.g_luecken, a.g_leer * 1e3 / rate, a.g_luecke_max * 1e3 / rate, a.g_verloren, a.g_takte, a.g_zu_voll,
++        a.g_s_hart, a.g_s_wieder, ende ? " ENDE" : "");
++    write(2, text, min(n, (int)sizeof(text) - 1));
++
++    if(!a.liste_n) return;
++    n = snprintf(text, sizeof(text), "winmac_ton luecken:");
++    for(i = 0; i < a.liste_n && i < TON_LISTE && n < (int)sizeof(text) - 40; i++){
++        ton_uhrzeit(uhr, sizeof(uhr), a.liste[i].um);
++        n += snprintf(text + n, sizeof(text) - n, " %s=%.2fms", uhr, a.liste[i].bilder * 1e3 / rate);
++    }
++    if(i < a.liste_n) n += snprintf(text + n, sizeof(text) - n, " (und %u weitere)", a.liste_n - i);
++    if(n > (int)sizeof(text) - 2) n = sizeof(text) - 2;
++    text[n++] = '\n';
++    write(2, text, n);
++}
++
++static void *ton_melder(void *arg)
++{
++    struct coreaudio_stream *stream = arg;
++    struct ton_stand *t = &stream->ton;
++    const struct timespec dauer = { ton.zaehler, 0 };
++
++    pthread_setname_np("winmac ton zaehler");
++    pthread_mutex_lock(&t->melder_m);
++    while(!t->melder_ende){
++        while(!t->melder_ende && pthread_cond_timedwait_relative_np(&t->melder_c, &t->melder_m, &dauer) != ETIMEDOUT) ;
++        ton_zeile(stream, t->melder_ende);
++    }
++    pthread_mutex_unlock(&t->melder_m);
++    return NULL;
++}
++
++/* CoreAudio's reports about cycles it had to skip, and changes of the default device. */
++static void ton_ohr(void)
++{
++    static const AudioObjectPropertyAddress ueber = { kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++    static const AudioObjectPropertyAddress standard = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
++    static dispatch_once_t einmal;
++    static AudioObjectID geraet;
++
++    dispatch_once(&einmal, ^{
++        dispatch_queue_t reihe = dispatch_queue_create("winmac.ton.ohr", DISPATCH_QUEUE_SERIAL);
++        AudioObjectPropertyListenerBlock last = Block_copy(^(UInt32 n, const AudioObjectPropertyAddress *a){ ton_ueberlast++; });
++        AudioObjectPropertyListenerBlock neu = ^(UInt32 n, const AudioObjectPropertyAddress *a){
++            AudioObjectID jetzt = default_output_dev_id();
++            if(jetzt == geraet) return;
++            ton_wechsel++;
++            AudioObjectRemovePropertyListenerBlock(geraet, &ueber, reihe, last);
++            geraet = jetzt;
++            AudioObjectAddPropertyListenerBlock(geraet, &ueber, reihe, last);
++        };
++        geraet = default_output_dev_id();
++        AudioObjectAddPropertyListenerBlock(geraet, &ueber, reihe, last);
++        AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &standard, reihe, neu);
++    });
++}
++
++static void ton_melder_start(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    ton_ohr();
++    if(stream->flow == eRender) t->spur = calloc(TON_SPUR, sizeof(*t->spur));
++    pthread_mutex_init(&t->melder_m, NULL);
++    pthread_cond_init(&t->melder_c, NULL);
++    t->melder_laeuft = !pthread_create(&t->melder, NULL, ton_melder, stream);
++}
++
++static void ton_melder_ende(struct coreaudio_stream *stream)
++{
++    struct ton_stand *t = &stream->ton;
++
++    if(!t->melder_laeuft) return;
++    pthread_mutex_lock(&t->melder_m);
++    t->melder_ende = TRUE;
++    pthread_cond_signal(&t->melder_c);
++    pthread_mutex_unlock(&t->melder_m);
++    pthread_join(t->melder, NULL);
++    free(t->spur);
++    t->spur = NULL;
++    pthread_mutex_destroy(&t->melder_m);
++    pthread_cond_destroy(&t->melder_c);
++}
++
++/* ---- end of the WinMac sound switches ---- */
++
+ /* CA is pulling data from us */
+ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+         const AudioTimeStamp *ts, UInt32 bus, UInt32 nframes,
+@@ -447,7 +1197,9 @@
+ 
+     os_unfair_lock_lock(&stream->lock);
+ 
+-    if(stream->playing){
++    if(ton.an) ton_vor_ruf(stream, nframes);
++
++    if(stream->playing && !stream->ton.halten){
+         lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
+         to_copy_frames = min(nframes, stream->held_frames);
+         to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
+@@ -478,6 +1230,8 @@
+     if(nframes > to_copy_frames)
+         ca_silence_buffer(data, stream, to_copy_frames, nframes - to_copy_frames);
+ 
++    if(ton.an) ton_nach_ruf(stream, ts, data, nframes, to_copy_frames);
++
+     os_unfair_lock_unlock(&stream->lock);
+ 
+     return noErr;
+@@ -556,8 +1310,45 @@
+     return noErr;
+ }
+ 
+-static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID adevid)
++static BOOL follow_default_output(void)
+ {
++    const char *env = getenv("WINMAC_AUDIO_FOLLOW_DEFAULT");
++    return !env || strcmp(env, "0") != 0;
++}
++
++static AudioDeviceID default_output_dev_id(void)
++{
++    AudioDeviceID cur = kAudioObjectUnknown;
++    UInt32 size = sizeof(cur);
++    const AudioObjectPropertyAddress addr = {
++        kAudioHardwarePropertyDefaultOutputDevice,
++        kAudioObjectPropertyScopeGlobal,
++        kAudioObjectPropertyElementMain
++    };
++    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &cur) == noErr)
++        return cur;
++    return kAudioObjectUnknown;
++}
++
++static AudioDeviceID current_stream_dev_id(const struct coreaudio_stream *stream)
++{
++    if (stream->follow_default) {
++        AudioDeviceID cur = kAudioObjectUnknown;
++        UInt32 size = sizeof(cur);
++        if (stream->unit &&
++            AudioUnitGetProperty(stream->unit, kAudioOutputUnitProperty_CurrentDevice,
++                                 kAudioUnitScope_Global, 0, &cur, &size) == noErr &&
++            cur != kAudioObjectUnknown)
++            return cur;
++        cur = default_output_dev_id();
++        if (cur != kAudioObjectUnknown)
++            return cur;
++    }
++    return stream->dev_id;
++}
++
++static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID adevid, BOOL follow_default)
++{
+     AudioComponentInstance unit;
+     AudioComponent comp;
+     AudioComponentDescription desc;
+@@ -565,7 +1356,9 @@
+ 
+     memset(&desc, 0, sizeof(desc));
+     desc.componentType = kAudioUnitType_Output;
+-    desc.componentSubType = kAudioUnitSubType_HALOutput;
++    desc.componentSubType = (dataflow == eRender && follow_default)
++        ? kAudioUnitSubType_DefaultOutput
++        : kAudioUnitSubType_HALOutput;
+     desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+ 
+     if(!(comp = AudioComponentFindNext(NULL, &desc))){
+@@ -601,12 +1394,14 @@
+         }
+     }
+ 
+-    sc = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+-            kAudioUnitScope_Global, 0, &adevid, sizeof(adevid));
+-    if(sc != noErr){
+-        WARN("Couldn't set audio unit device\n");
+-        AudioComponentInstanceDispose(unit);
+-        return NULL;
++    if(!(dataflow == eRender && follow_default)){
++        sc = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
++                kAudioUnitScope_Global, 0, &adevid, sizeof(adevid));
++        if(sc != noErr){
++            WARN("Couldn't set audio unit device\n");
++            AudioComponentInstanceDispose(unit);
++            return NULL;
++        }
+     }
+ 
+     return unit;
+@@ -691,6 +1486,13 @@
+     return id;
+ }
+ 
++/* WINMAC_TON_WACHE: a request for an output that is gone (AirPods put away) is one for the default output. */
++static AudioDeviceID device_for(const char *device, EDataFlow flow)
++{
++    AudioDeviceID id = dev_id_from_device(device);
++    return ton.wache && flow == eRender && id == kAudioObjectUnknown ? default_output_dev_id() : id;
++}
++
+ static UINT ca_channel_layout_to_channel_mask(const AudioChannelLayout *layout)
+ {
+     int i;
+@@ -1174,27 +1976,6 @@
+     return S_OK;
+ }
+ 
+-static HRESULT get_device_period_frame_size(AudioDeviceID dev_id, EDataFlow flow,
+-                                            unsigned int *period_frames)
+-{
+-    AudioObjectPropertyAddress addr;
+-    UInt32 size;
+-    OSStatus sc;
+-
+-    addr.mSelector = kAudioDevicePropertyBufferFrameSize;
+-    addr.mScope = get_scope(flow);
+-    addr.mElement = kAudioObjectPropertyElementMain;
+-    size = sizeof(*period_frames);
+-    sc = AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, period_frames);
+-    if (sc != noErr)
+-    {
+-        WARN("Failed to get device buffer frame size: %x\n", (int)sc);
+-        return osstatus_to_hresult(sc);
+-    }
+-
+-    return S_OK;
+-}
+-
+ static HRESULT set_device_period_frame_size(AudioDeviceID dev_id, EDataFlow flow,
+                                             unsigned int period_frames)
+ {
+@@ -1261,6 +2042,7 @@
+         goto end;
+     }
+ 
++    stream->period = params->period;
+     stream->period_frames = muldiv(params->period, stream->fmt->nSamplesPerSec, 10000000);
+     if (stream->period_frames == 0)
+     {
+@@ -1268,26 +2050,36 @@
+         goto end;
+     }
+ 
+-    stream->dev_id = dev_id_from_device(params->device);
++    stream->dev_id = device_for(params->device, params->flow);
+     stream->flow = params->flow;
+     stream->flags = params->flags;
+     stream->share = params->share;
+ 
+-    if (FAILED(params->result = get_device_period_frame_range(stream->dev_id, stream->flow,
+-                                                              &min_period_frames,
+-                                                              &max_period_frames)))
+-        goto end;
++    /* A shared stream keeps the period its client was told, and leaves the device's own buffer size alone: a headset
++     * that takes 1024 frames at a time would otherwise wake a client less often than it writes its 10 ms. */
++    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
++    {
++        if (FAILED(params->result = get_device_period_frame_range(stream->dev_id, stream->flow,
++                                                                  &min_period_frames,
++                                                                  &max_period_frames)))
++            goto end;
+ 
+-    stream->period_frames = max(min_period_frames, min(stream->period_frames, max_period_frames));
+-    stream->period = muldiv(stream->period_frames, 10000000, stream->fmt->nSamplesPerSec);
+-    if (FAILED(params->result = set_device_period_frame_size(stream->dev_id, stream->flow, stream->period_frames)))
+-        goto end;
++        stream->period_frames = max(min_period_frames, min(stream->period_frames, max_period_frames));
++        stream->period = muldiv(stream->period_frames, 10000000, stream->fmt->nSamplesPerSec);
++        if (FAILED(params->result = set_device_period_frame_size(stream->dev_id, stream->flow, stream->period_frames)))
++            goto end;
++    }
+ 
+     stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
+     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
++    stream->ton.kunde_frames = stream->bufsize_frames;
++    if(ton.an) ton_strom_anfang(stream);
+ 
+-    if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id))){
++    stream->follow_default = stream->flow == eRender
++        && follow_default_output()
++        && (ton.wache || stream->dev_id == default_output_dev_id());
++    if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id, stream->follow_default))){
+         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+         goto end;
+     }
+@@ -1354,6 +2146,8 @@
+     } else {
+         *params->channel_count = params->fmt->nChannels;
+         *params->stream = (stream_handle)(UINT_PTR)stream;
++        if(ton.an && stream->flow == eRender) ton_anmelden(stream);
++        if(ton.zaehler) ton_melder_start(stream);
+     }
+ 
+     return STATUS_SUCCESS;
+@@ -1367,9 +2161,12 @@
+ 
+     if(stream->timer_thread){
+         stream->please_quit = TRUE;
++        if(ton.an) ton_wecken(stream);
+         NtWaitForSingleObject(stream->timer_thread, FALSE, NULL);
+         NtClose(stream->timer_thread);
+     }
++    if(ton.an) ton_abmelden(stream);
++    if(ton.zaehler) ton_melder_ende(stream);
+ 
+     if(stream->unit){
+         AudioOutputUnitStop(stream->unit);
+@@ -1400,7 +2197,7 @@
+ static NTSTATUS unix_get_mix_format(void *args)
+ {
+     struct get_mix_format_params *params = args;
+-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
++    const AudioDeviceID dev_id = device_for(params->device, params->flow);
+ 
+     params->fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+ 
+@@ -1432,9 +2229,9 @@
+     AudioStreamBasicDescription dev_desc;
+     AudioConverterRef converter;
+     AudioComponentInstance unit, mixer_unit = NULL;
+-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
++    const AudioDeviceID dev_id = device_for(params->device, params->flow);
+ 
+-    unit = get_audiounit(params->flow, dev_id);
++    unit = get_audiounit(params->flow, dev_id, FALSE);
+ 
+     converter = NULL;
+     params->result = ca_setup_audiounit(dev_id, params->flow, params->share, unit, params->fmt_in,
+@@ -1452,20 +2249,14 @@
+     unsigned int n_samples_per_sec;
+     AudioDeviceID dev_id;
+ 
+-    dev_id = dev_id_from_device(params->device);
++    dev_id = device_for(params->device, params->flow);
+     if (FAILED(params->result = get_device_sample_rate(dev_id, params->flow, &n_samples_per_sec)))
+         return STATUS_SUCCESS;
+ 
+-    if (params->def_period)
+-    {
+-        unsigned int period_frames;
++    /* 10 ms like Windows, whatever buffer the device happens to use (512 frames on a MacBook, more on a headset):
++     * programs count on it. */
++    if (params->def_period) *params->def_period = 100000;
+ 
+-        if (FAILED(params->result = get_device_period_frame_size(dev_id, params->flow, &period_frames)))
+-            return STATUS_SUCCESS;
+-
+-        *params->def_period = muldiv(period_frames, 10000000, n_samples_per_sec);
+-    }
+-
+     if (params->min_period)
+     {
+         unsigned int min_period_frames, max_period_frames;
+@@ -1588,7 +2379,7 @@
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+ 
+     os_unfair_lock_lock(&stream->lock);
+-    *params->frames = stream->bufsize_frames;
++    *params->frames = stream->ton.kunde_frames;
+     os_unfair_lock_unlock(&stream->lock);
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+@@ -1598,6 +2389,7 @@
+ {
+     AudioObjectPropertyAddress addr;
+     AudioStreamID *ids;
++    AudioDeviceID dev_id;
+     UInt32 size;
+     OSStatus sc;
+     int nstreams, i;
+@@ -1606,7 +2398,8 @@
+     addr.mElement = 0;
+     addr.mSelector = kAudioDevicePropertyStreams;
+ 
+-    sc = AudioObjectGetPropertyDataSize(stream->dev_id, &addr, 0, NULL, &size);
++    dev_id = current_stream_dev_id(stream);
++    sc = AudioObjectGetPropertyDataSize(dev_id, &addr, 0, NULL, &size);
+     if(sc != noErr){
+         WARN("Unable to get size for _Streams property: %x\n", (int)sc);
+         return osstatus_to_hresult(sc);
+@@ -1616,7 +2409,7 @@
+     if(!ids)
+         return E_OUTOFMEMORY;
+ 
+-    sc = AudioObjectGetPropertyData(stream->dev_id, &addr, 0, NULL, &size, ids);
++    sc = AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, ids);
+     if(sc != noErr){
+         WARN("Unable to get _Streams property: %x\n", (int)sc);
+         free(ids);
+@@ -1661,7 +2454,7 @@
+     addr.mElement = 0;
+ 
+     size = sizeof(latency);
+-    sc = AudioObjectGetPropertyData(stream->dev_id, &addr, 0, NULL, &size, &latency);
++    sc = AudioObjectGetPropertyData(current_stream_dev_id(stream), &addr, 0, NULL, &size, &latency);
+     if(sc != noErr){
+         WARN("Couldn't get _Latency property: %x\n", (int)sc);
+         os_unfair_lock_unlock(&stream->lock);
+@@ -1698,6 +2491,7 @@
+ 
+     os_unfair_lock_lock(&stream->lock);
+     *params->padding = get_current_padding_nolock(stream);
++    if(stream->ton.polster) *params->padding -= min(*params->padding, stream->ton.polster);
+     os_unfair_lock_unlock(&stream->lock);
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+@@ -1708,6 +2502,12 @@
+     struct coreaudio_stream *stream = args;
+     LARGE_INTEGER delay, next, last;
+     int adjust;
++
++    if(!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return;    /* nobody waits for a tick */
++    if(ton.an){
++        ton_takt_schleife(stream);
++        return;
++    }
+ 
+     delay.QuadPart = -stream->period;
+     NtQueryPerformanceCounter(&last, NULL);
+@@ -1743,6 +2543,10 @@
+         params->result = AUDCLNT_E_NOT_STOPPED;
+     else{
+         stream->playing = TRUE;
++        if(ton.an){
++            ton_gebraucht(stream, mach_absolute_time());
++            if(stream->ton.polster) ton_halten(stream);
++        }
+         params->result = S_OK;
+     }
+ 
+@@ -1818,9 +2622,15 @@
+         params->result = S_OK;
+         goto end;
+     }
++    if(ton.an) ton_beim_holen(stream);
+     if(pad + params->frames > stream->bufsize_frames){
+-        params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
+-        goto end;
++        stream->ton.zu_voll++;
++        if(ton.voll && params->frames <= stream->bufsize_frames)
++            ton_platz(stream, pad + params->frames - stream->bufsize_frames);
++        else{
++            params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
++            goto end;
++        }
+     }
+ 
+     if(stream->wri_offs_frames + params->frames > stream->bufsize_frames){
+@@ -1891,6 +2701,8 @@
+         stream->held_frames += params->written_frames;
+         stream->written_frames += params->written_frames;
+         stream->getbuf_last = 0;
++        if(ton.an) stream->ton.geschrieben_um = mach_absolute_time();
++        if(stream->ton.spur) ton_inhalt(stream, buffer, params->written_frames);
+ 
+         params->result = S_OK;
+     }
+@@ -2147,7 +2959,8 @@
+         kAudioObjectPropertyElementMain
+     };
+ 
+-    sc = AudioObjectSetPropertyData(stream->dev_id, &prop_addr, 0, NULL, sizeof(float), &level);
++    const AudioDeviceID dev_id = current_stream_dev_id(stream);
++    sc = AudioObjectSetPropertyData(dev_id, &prop_addr, 0, NULL, sizeof(float), &level);
+     if (sc == noErr)
+         level = 1.0f;
+     else
+@@ -2158,7 +2971,7 @@
+ 
+         prop_addr.mElement = i;
+ 
+-        sc = AudioObjectSetPropertyData(stream->dev_id, &prop_addr, 0, NULL, sizeof(float), &vol);
++        sc = AudioObjectSetPropertyData(dev_id, &prop_addr, 0, NULL, sizeof(float), &vol);
+         if (sc != noErr) {
+             WARN("Couldn't set channel #%u volume: %x\n", i, (int)sc);
+         }
+@@ -2183,6 +2996,7 @@
+     else
+         stream->event = params->event;
+     os_unfair_lock_unlock(&stream->lock);
++    if(ton.an && hr == S_OK) ton_ereignis(stream);
+ 
+     params->result = hr;
+     return STATUS_SUCCESS;
+@@ -2190,7 +3004,7 @@
+ 
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+-    unix_not_implemented,
++    unix_process_attach,
+     unix_not_implemented,
+     unix_not_implemented,
+     unix_not_implemented,
+@@ -2241,7 +3055,7 @@
+ 
+     NtQuerySystemInformation(SystemEmulationBasicInformation, &info, sizeof(info), NULL);
+     zero_bits = (ULONG_PTR)info.HighestUserAddress | 0x7fffffff;
+-    return STATUS_SUCCESS;
++    return unix_process_attach(NULL);
+ }
+ 
+ static NTSTATUS unix_wow64_get_endpoint_ids(void *args)

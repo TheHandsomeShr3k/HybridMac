@@ -1,0 +1,30 @@
+ntdll: after an exception, a native handler must not leave Apple's translator believing that it still runs x86-64 code.
+
+From:     the original WinMac (https://github.com/sahib453/WinMac), tools/macos/patches-wine12/wine-ntdll-arm64ec-reset-insimulation.patch,
+          made for Wine 12.0-rc1
+Changed:  nothing
+Licence:  LGPL-2.1-or-later, like Wine
+
+The translator can leave InSimulation set when it brings the registers into a consistent state. A native handler that
+returns without going through x86-64 code would keep it, and the next signal would send the processor straight into
+x86-64 code. Going through the dispatcher in x86-64 form clears it.
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -1352,8 +1352,13 @@ static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD
+     if (rec->ExceptionCode == STATUS_EMULATION_SYSCALL) dispatch_syscall( arm_ctx );
+     init_xcontext( context, arm_ctx );
+     if (pResetToConsistentState) pResetToConsistentState( rec, &context->c.AMD64_Context, arm_ctx );
+-    /* call x64 dispatcher if the thunk or the function pointer was modified */
+-    if (pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,
++    /* call x64 dispatcher if the thunk or the function pointer was modified,
++     * or if the translator left InSimulation set after ResetToConsistentState
++     * (crossing ExitToX64 -> x64 ret -> host boundary clears both InSimulation
++     * and the translator's internal active-emulation state). */
++    if ((get_arm64ec_cpu_area() && get_arm64ec_cpu_area()->InSimulation &&
++         __os_arm64x_dispatch_call_no_redirect) ||
++        pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,
+                                              sizeof(KiUserExceptionDispatcher_orig) ))
+         return KiUserExceptionDispatcher_thunk;
+     return NULL;

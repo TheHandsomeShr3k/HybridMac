@@ -1,0 +1,687 @@
+winebus: without SDL, game controllers come from macOS' own GameController framework.
+
+From:     WinMac Hybrid
+Changed:  new here
+Licence:  LGPL-2.1-or-later, like Wine
+
+Wine knows controllers on a Mac through SDL, which this build does without. The driver calls the same two dozen functions
+that SDL's half of it calls, so XInput finds the controllers in the usual way, with rumble. It wakes up when a value
+changes and not a hundred times a second. SDL_JOYSTICK_MFI=0, which turns off SDL's driver for the same framework, turns
+this off as well: WinMac reads a DualSense by itself.
+
+--- a/dlls/winebus.sys/Makefile.in
++++ b/dlls/winebus.sys/Makefile.in
+@@ -1,7 +1,7 @@
+ MODULE    = winebus.sys
+ UNIXLIB   = winebus.so
+ IMPORTS   = ntoskrnl hidparse
+-UNIX_LIBS    = $(IOKIT_LIBS) $(UDEV_LIBS) $(PTHREAD_LIBS) $(INOTIFY_LIBS)
++UNIX_LIBS    = $(IOKIT_LIBS) -framework Foundation $(UDEV_LIBS) $(PTHREAD_LIBS) $(INOTIFY_LIBS)
+ UNIX_CFLAGS  = $(INOTIFY_CFLAGS) $(UDEV_CFLAGS) $(SDL2_CFLAGS)
+ 
+ EXTRADLLFLAGS = -Wl,--subsystem,native
+@@ -10,6 +10,7 @@
+ 	bus_iohid.c \
+ 	bus_sdl.c \
+ 	bus_udev.c \
++	gamecontroller.m \
+ 	hid.c \
+ 	main.c \
+ 	unixlib.c \
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -1226,10 +1226,231 @@
+         ERR("error pushing quit event\n");
+         return STATUS_UNSUCCESSFUL;
+     }
++
++    return STATUS_SUCCESS;
++}
++
++#elif defined(__APPLE__)
++
++/* winmac-macos: without SDL the controllers come from macOS itself (gamecontroller.m) and take SDL's place. */
++
++#include "gamecontroller.h"
++
++static pthread_mutex_t gc_cs = PTHREAD_MUTEX_INITIALIZER;
++static struct list event_queue = LIST_INIT(event_queue); /* used by the bus thread only */
++static struct list device_list = LIST_INIT(device_list);
++
++struct gc_device
++{
++    struct unix_device unix_device;
++    unsigned int id;
++    BOOL started;
++};
++
++static inline struct gc_device *impl_from_unix_device(struct unix_device *iface)
++{
++    return CONTAINING_RECORD(iface, struct gc_device, unix_device);
++}
++
++static void gc_device_destroy(struct unix_device *iface)
++{
++}
++
++static NTSTATUS gc_device_start(struct unix_device *iface)
++{
++    pthread_mutex_lock(&gc_cs);
++    impl_from_unix_device(iface)->started = TRUE;
++    pthread_mutex_unlock(&gc_cs);
++    return STATUS_SUCCESS;
++}
++
++static void gc_device_stop(struct unix_device *iface)
++{
++    pthread_mutex_lock(&gc_cs);
++    impl_from_unix_device(iface)->started = FALSE;
++    list_remove(&iface->entry);
++    pthread_mutex_unlock(&gc_cs);
++}
++
++static NTSTATUS gc_device_haptics_start(struct unix_device *iface, UINT duration_ms,
++                                        USHORT rumble_intensity, USHORT buzz_intensity,
++                                        USHORT left_intensity, USHORT right_intensity)
++{
++    const float level[GC_MOTORS] =
++    {
++        rumble_intensity / 65535.0f, buzz_intensity / 65535.0f, left_intensity / 65535.0f, right_intensity / 65535.0f
++    };
++
++    TRACE("iface %p, duration_ms %u, rumble_intensity %u, buzz_intensity %u, left_intensity %u, right_intensity %u.\n",
++          iface, duration_ms, rumble_intensity, buzz_intensity, left_intensity, right_intensity);
+ 
++    gc_rumble(impl_from_unix_device(iface)->id, level, duration_ms);
+     return STATUS_SUCCESS;
+ }
+ 
++static NTSTATUS gc_device_haptics_stop(struct unix_device *iface)
++{
++    static const float none[GC_MOTORS];
++
++    TRACE("iface %p.\n", iface);
++
++    gc_rumble(impl_from_unix_device(iface)->id, none, 0);
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS gc_device_physical_device_control(struct unix_device *iface, USAGE control)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS gc_device_physical_device_set_gain(struct unix_device *iface, BYTE percent)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS gc_device_physical_effect_control(struct unix_device *iface, BYTE index, USAGE control, BYTE iterations)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS gc_device_physical_effect_update(struct unix_device *iface, BYTE index, struct effect_params *params)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static const struct hid_device_vtbl gc_device_vtbl =
++{
++    gc_device_destroy,
++    gc_device_start,
++    gc_device_stop,
++    gc_device_haptics_start,
++    gc_device_haptics_stop,
++    gc_device_physical_device_control,
++    gc_device_physical_device_set_gain,
++    gc_device_physical_effect_control,
++    gc_device_physical_effect_update,
++};
++
++static void gc_device_set_state(struct unix_device *iface, const struct gc_state *state)
++{
++    const UINT buttons = state->buttons;
++    int i;
++
++    for (i = 0; i < GC_AXES; i++) hid_device_set_abs_axis(iface, i, state->axes[i]);
++    for (i = 0; i < GC_BUTTONS; i++) hid_device_set_button(iface, i, !!(buttons & (1u << i)));
++    hid_device_set_hatswitch_x(iface, 0, !!(buttons & (1u << GC_RIGHT)) - !!(buttons & (1u << GC_LEFT)));
++    hid_device_set_hatswitch_y(iface, 0, !!(buttons & (1u << GC_DOWN)) - !!(buttons & (1u << GC_UP)));
++}
++
++static BOOL gc_device_build_descriptor(struct unix_device *iface, BOOL rumble)
++{
++    const USAGE_AND_PAGE device_usage = {.UsagePage = HID_USAGE_PAGE_GENERIC, .Usage = HID_USAGE_GENERIC_GAMEPAD};
++
++    if (!hid_device_begin_report_descriptor(iface, &device_usage)) return FALSE;
++    if (!hid_device_add_gamepad(iface)) return FALSE;
++    if (rumble && !hid_device_add_haptics(iface)) return FALSE;
++    return hid_device_end_report_descriptor(iface);
++}
++
++static void gc_add_device(const struct gc_event *event)
++{
++    struct device_desc desc =
++    {
++        .vid = event->vid,
++        .pid = event->pid,
++        .interface = -1,
++        .bus_id = -1,
++        .is_gamepad = TRUE,
++        .index = event->id,
++        .manufacturer = {'G','a','m','e','C','o','n','t','r','o','l','l','e','r',0},
++        .parent = {'/','b','u','s','/','g','a','m','e','c','o','n','t','r','o','l','l','e','r',0},
++    };
++    struct gc_device *impl;
++
++    ntdll_umbstowcs(event->name, strlen(event->name) + 1, desc.product, ARRAY_SIZE(desc.product));
++
++    TRACE("controller %u, %s, rumble %d, desc %s.\n", event->id, debugstr_a(event->name), event->rumble, debugstr_device_desc(&desc));
++
++    if (!(impl = hid_device_create(&gc_device_vtbl, sizeof(*impl)))) return;
++    impl->id = event->id;
++    if (!gc_device_build_descriptor(&impl->unix_device, event->rumble))
++    {
++        impl->unix_device.vtbl->destroy(&impl->unix_device);
++        return;
++    }
++    gc_device_set_state(&impl->unix_device, &event->state);
++
++    pthread_mutex_lock(&gc_cs);
++    list_add_tail(&device_list, &impl->unix_device.entry);
++    pthread_mutex_unlock(&gc_cs);
++    bus_event_queue_device_created(&event_queue, &impl->unix_device, &desc);
++}
++
++static void gc_process_event(const struct gc_event *event)
++{
++    struct gc_device *impl;
++
++    if (event->type == GC_ADDED)
++    {
++        gc_add_device(event);
++        return;
++    }
++
++    pthread_mutex_lock(&gc_cs);
++    LIST_FOR_EACH_ENTRY(impl, &device_list, struct gc_device, unix_device.entry)
++    {
++        struct hid_device_state *state = &impl->unix_device.hid_device_state;
++
++        if (impl->id != event->id) continue;
++        if (event->type == GC_REMOVED) bus_event_queue_device_removed(&event_queue, &impl->unix_device);
++        else
++        {
++            gc_device_set_state(&impl->unix_device, &event->state);
++            if (impl->started) bus_event_queue_input_report(&event_queue, &impl->unix_device, state->report_buf, state->report_len);
++        }
++        break;
++    }
++    pthread_mutex_unlock(&gc_cs);
++}
++
++NTSTATUS sdl_bus_init(void *args)
++{
++    const char *off = getenv("SDL_JOYSTICK_MFI");
++
++    TRACE("args %p\n", args);
++
++    /* the variable that turns off SDL's own driver for this framework */
++    if (off && !strcmp(off, "0")) return STATUS_NOT_SUPPORTED;
++    return gc_start() ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
++}
++
++NTSTATUS sdl_bus_wait(void *args)
++{
++    struct bus_event *result = args;
++    struct gc_event event;
++
++    /* cleanup previously returned event */
++    bus_event_cleanup(result);
++
++    while (!bus_event_queue_pop(&event_queue, result))
++    {
++        gc_wait_event(&event);
++        if (event.type == GC_QUIT)
++        {
++            bus_event_queue_destroy(&event_queue);
++            return STATUS_SUCCESS;
++        }
++        gc_process_event(&event);
++    }
++    return STATUS_PENDING;
++}
++
++NTSTATUS sdl_bus_stop(void *args)
++{
++    gc_stop();
++    return STATUS_SUCCESS;
++}
++
+ #else
+ 
+ NTSTATUS sdl_bus_init(void *args)
+--- /dev/null
++++ b/dlls/winebus.sys/gamecontroller.h
+@@ -0,0 +1,56 @@
++/*
++ * Game controllers through macOS' own GameController framework
++ *
++ * Copyright 2026 the WinMac Hybrid project
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINEBUS_GAMECONTROLLER_H
++#define __WINEBUS_GAMECONTROLLER_H
++
++/* No Windows headers here and in gamecontroller.m: their BOOL is not the one of Objective-C. */
++
++/* the order of the axes and the numbers of the buttons in hid_device_add_gamepad() */
++enum gc_axis { GC_LEFT_X, GC_LEFT_Y, GC_RIGHT_X, GC_RIGHT_Y, GC_LEFT_TRIGGER, GC_RIGHT_TRIGGER, GC_AXES };
++enum gc_button
++{
++    GC_A, GC_B, GC_X, GC_Y, GC_LEFT_SHOULDER, GC_RIGHT_SHOULDER, GC_BACK, GC_START, GC_LEFT_STICK, GC_RIGHT_STICK,
++    GC_UP, GC_RIGHT, GC_DOWN, GC_LEFT, GC_GUIDE = 16, GC_BUTTONS
++};
++enum gc_motor { GC_MOTOR_LOW, GC_MOTOR_HIGH, GC_MOTOR_LEFT_TRIGGER, GC_MOTOR_RIGHT_TRIGGER, GC_MOTORS };
++
++struct gc_state
++{
++    int axes[GC_AXES];      /* sticks -32768 to 32767, up and right are positive; triggers 0 to 32767 */
++    unsigned int buttons;   /* 1 << enum gc_button */
++};
++
++struct gc_event
++{
++    enum { GC_QUIT, GC_ADDED, GC_REMOVED, GC_CHANGED } type;
++    unsigned int id;            /* never used again for another controller */
++    struct gc_state state;
++    unsigned short vid, pid;    /* GC_ADDED only, and the next two */
++    int rumble;
++    char name[64];
++};
++
++extern int gc_start(void);
++extern void gc_wait_event( struct gc_event *event );    /* sleeps until there is one */
++extern void gc_stop(void);
++extern void gc_rumble( unsigned int id, const float level[GC_MOTORS], unsigned int milliseconds );
++
++#endif /* __WINEBUS_GAMECONTROLLER_H */
+--- /dev/null
++++ b/dlls/winebus.sys/gamecontroller.m
+@@ -0,0 +1,361 @@
++/*
++ * Game controllers through macOS' own GameController framework
++ *
++ * Copyright 2026 the WinMac Hybrid project
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#import <Foundation/Foundation.h>
++#import <GameController/GameController.h>
++#import <CoreHaptics/CoreHaptics.h>
++#include <dlfcn.h>
++#include <math.h>
++#include <objc/runtime.h>
++#include <pthread.h>
++#include <string.h>
++
++#include "gamecontroller.h"
++
++/* The framework calls us on a queue of our own, on threads that are not Wine's: nothing here may use Wine. What it says is
++ * kept in pads[]; the bus thread sleeps in gc_wait_event() and takes it from there. Ten changes that arrive while it is
++ * busy make one event, and nobody wakes up while nobody touches a controller. */
++
++struct motor
++{
++    CHHapticEngine *engine;
++    id<CHHapticPatternPlayer> player;
++    bool running;
++};
++
++struct pad
++{
++    GCController *controller;   /* nil: a free place */
++    unsigned int id;
++    bool added, removed, changed;   /* not told yet */
++    struct gc_state state;
++    unsigned short vid, pid;
++    bool rumble;
++    char name[64];
++    /* used on the queue only */
++    struct motor motors[GC_MOTORS];
++    unsigned int rumble_count;
++};
++
++static struct pad pads[8];
++static unsigned int last_id;
++static bool quit;
++static pthread_mutex_t pads_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t pads_cond = PTHREAD_COND_INITIALIZER;
++static dispatch_queue_t queue;
++
++/* GameController and CoreHaptics are loaded by gc_start(), not together with this library */
++static NSString *framework_string( const char *name )
++{
++    NSString **string = dlsym( RTLD_DEFAULT, name );
++    return string ? *string : nil;
++}
++
++static int stick( float value )
++{
++    if (!(value > -1.0f)) return value == value ? -32768 : 0;
++    return value >= 1.0f ? 32767 : lroundf( value * (value < 0.0f ? 32768.0f : 32767.0f) );
++}
++
++static int trigger( float value )
++{
++    if (!(value > 0.0f)) return 0;
++    return value >= 1.0f ? 32767 : lroundf( value * 32767.0f );
++}
++
++static void read_state( GCExtendedGamepad *gamepad, struct gc_state *state )
++{
++    const struct { GCControllerButtonInput *input; enum gc_button button; } buttons[] =
++    {
++        { gamepad.buttonA, GC_A }, { gamepad.buttonB, GC_B }, { gamepad.buttonX, GC_X }, { gamepad.buttonY, GC_Y },
++        { gamepad.leftShoulder, GC_LEFT_SHOULDER }, { gamepad.rightShoulder, GC_RIGHT_SHOULDER },
++        { gamepad.buttonOptions, GC_BACK }, { gamepad.buttonMenu, GC_START }, { gamepad.buttonHome, GC_GUIDE },
++        { gamepad.leftThumbstickButton, GC_LEFT_STICK }, { gamepad.rightThumbstickButton, GC_RIGHT_STICK },
++        { gamepad.dpad.up, GC_UP }, { gamepad.dpad.right, GC_RIGHT }, { gamepad.dpad.down, GC_DOWN }, { gamepad.dpad.left, GC_LEFT },
++    };
++
++    state->axes[GC_LEFT_X] = stick( gamepad.leftThumbstick.xAxis.value );
++    state->axes[GC_LEFT_Y] = stick( gamepad.leftThumbstick.yAxis.value );
++    state->axes[GC_RIGHT_X] = stick( gamepad.rightThumbstick.xAxis.value );
++    state->axes[GC_RIGHT_Y] = stick( gamepad.rightThumbstick.yAxis.value );
++    state->axes[GC_LEFT_TRIGGER] = trigger( gamepad.leftTrigger.value );
++    state->axes[GC_RIGHT_TRIGGER] = trigger( gamepad.rightTrigger.value );
++    state->buttons = 0;
++    for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
++        if (buttons[i].input.pressed) state->buttons |= 1u << buttons[i].button;
++}
++
++static void pad_changed( struct pad *pad, unsigned int id, GCExtendedGamepad *gamepad )
++{
++    struct gc_state state;
++
++    read_state( gamepad, &state );
++    pthread_mutex_lock( &pads_lock );
++    if (pad->id == id && !pad->removed && memcmp( &pad->state, &state, sizeof(state) ))
++    {
++        pad->state = state;
++        if (!pad->changed) pthread_cond_signal( &pads_cond );
++        pad->changed = true;
++    }
++    pthread_mutex_unlock( &pads_lock );
++}
++
++static void add_controller( GCController *controller )
++{
++    GCExtendedGamepad *gamepad = controller.extendedGamepad;
++    NSString *category = controller.productCategory;
++    struct pad *pad = NULL;
++    struct gc_state state;
++    bool rumble = controller.haptics != nil;
++    unsigned int i, id;
++
++    if (!gamepad) return;   /* a remote control */
++    for (i = 0; i < sizeof(pads) / sizeof(pads[0]); i++) if (pads[i].controller == controller) return;
++
++    controller.handlerQueue = queue;
++    read_state( gamepad, &state );
++
++    pthread_mutex_lock( &pads_lock );
++    for (i = 0; i < sizeof(pads) / sizeof(pads[0]) && !pad; i++) if (!pads[i].controller && !pads[i].removed) pad = &pads[i];
++    if (!pad || quit)
++    {
++        pthread_mutex_unlock( &pads_lock );
++        return;
++    }
++    memset( pad, 0, sizeof(*pad) );
++    pad->controller = [controller retain];
++    pad->id = id = ++last_id;
++    pad->state = state;
++    pad->rumble = rumble;
++    /* the framework does not tell the numbers of the USB device: Sony's by their kind, and an Xbox 360 controller for all others */
++    pad->vid = 0x045e;
++    pad->pid = 0x028e;
++    if ([category isEqualToString:@"DualSense"] || [category isEqualToString:@"DualShock 4"])
++    {
++        pad->vid = 0x054c;
++        pad->pid = [category isEqualToString:@"DualSense"] ? 0x0ce6 : 0x09cc;
++    }
++    strlcpy( pad->name, controller.vendorName.UTF8String ?: "Controller", sizeof(pad->name) );
++    pad->added = true;
++    pthread_cond_signal( &pads_cond );
++    pthread_mutex_unlock( &pads_lock );
++
++    gamepad.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) { pad_changed( pad, id, changed ); };
++    pad_changed( pad, id, gamepad );   /* what happened in between */
++}
++
++static void stop_motor( struct motor *motor )
++{
++    CHHapticEngine *engine = motor->engine;
++    id<CHHapticPatternPlayer> player = motor->player;
++
++    if (!engine) return;
++    memset( motor, 0, sizeof(*motor) );
++    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {};
++    engine.resetHandler = ^{};
++    [player stopAtTime:0 error:nil];
++    [player release];
++    /* the block keeps the engine until it has come to rest */
++    [engine stopWithCompletionHandler:^(NSError *error) { (void)engine; }];
++    [engine release];
++}
++
++static void remove_controller( GCController *controller )
++{
++    for (unsigned int i = 0; i < sizeof(pads) / sizeof(pads[0]); i++)
++    {
++        struct pad *pad = &pads[i];
++
++        if (!controller || pad->controller != controller) continue;
++        controller.extendedGamepad.valueChangedHandler = nil;
++        for (unsigned int j = 0; j < GC_MOTORS; j++) stop_motor( &pad->motors[j] );
++        pthread_mutex_lock( &pads_lock );
++        pad->controller = nil;
++        pad->removed = !pad->added;   /* nobody needs to hear of one that came and went unnoticed */
++        pad->added = pad->changed = false;
++        pthread_cond_signal( &pads_cond );
++        pthread_mutex_unlock( &pads_lock );
++        [controller release];
++    }
++}
++
++static bool start_motor( struct motor *motor, GCController *controller, enum gc_motor which )
++{
++    static const char *const places[GC_MOTORS] =
++        { "GCHapticsLocalityLeftHandle", "GCHapticsLocalityRightHandle", "GCHapticsLocalityLeftTrigger", "GCHapticsLocalityRightTrigger" };
++    static const float sharpness[GC_MOTORS] = { 0.15f, 0.85f, 0.5f, 0.5f };
++    NSString *place = framework_string( places[which] );
++    CHHapticEngine *engine;
++    const void *this_engine;   /* not an object for the blocks: they would keep the engine that keeps them */
++    id<CHHapticPatternPlayer> player;
++    void (^stopped)(void);
++    Class parameter = objc_getClass( "CHHapticEventParameter" );
++    CHHapticEventParameter *intensity, *sharp;
++    CHHapticEvent *event;
++    CHHapticPattern *pattern;
++
++    if (motor->engine) return true;
++    if (!place || ![controller.haptics.supportedLocalities containsObject:place]) return false;
++    if (!(engine = [controller.haptics createEngineWithLocality:place])) return false;
++    engine.playsHapticsOnly = YES;
++
++    intensity = [[[parameter alloc] initWithParameterID:framework_string( "CHHapticEventParameterIDHapticIntensity" ) value:1.0f] autorelease];
++    sharp = [[[parameter alloc] initWithParameterID:framework_string( "CHHapticEventParameterIDHapticSharpness" ) value:sharpness[which]] autorelease];
++    event = [[[objc_getClass( "CHHapticEvent" ) alloc] initWithEventType:framework_string( "CHHapticEventTypeHapticContinuous" )
++                                                              parameters:@[intensity, sharp] relativeTime:0 duration:30.0] autorelease];
++    pattern = [[[objc_getClass( "CHHapticPattern" ) alloc] initWithEvents:@[event] parameters:@[] error:nil] autorelease];
++    if (!pattern || ![engine startAndReturnError:nil] || !(player = [engine createPlayerWithPattern:pattern error:nil])) return false;
++
++    motor->engine = [engine retain];
++    motor->player = [player retain];
++    /* it stops by itself when the controller sleeps, for instance: the next command starts a new one */
++    this_engine = engine;
++    stopped = ^{ dispatch_async( queue, ^{ if (motor->engine == this_engine) stop_motor( motor ); }); };
++    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { stopped(); };
++    engine.resetHandler = stopped;
++    return true;
++}
++
++static void set_motor( struct motor *motor, GCController *controller, enum gc_motor which, float level )
++{
++    CHHapticDynamicParameter *parameter;
++
++    if (level <= 0.0f)
++    {
++        if (motor->running) [motor->player stopAtTime:0 error:nil];
++        motor->running = false;
++        return;
++    }
++    if (!start_motor( motor, controller, which )) return;
++    parameter = [[[objc_getClass( "CHHapticDynamicParameter" ) alloc]
++                  initWithParameterID:framework_string( "CHHapticDynamicParameterIDHapticIntensityControl" )
++                                value:fminf( level, 1.0f ) relativeTime:0] autorelease];
++    if (!motor->running && ![motor->player startAtTime:0 error:nil])
++    {
++        stop_motor( motor );
++        return;
++    }
++    motor->running = true;
++    [motor->player sendParameters:@[parameter] atTime:0 error:nil];
++}
++
++static void set_motors( struct pad *pad, unsigned int id, const float *level )
++{
++    if (pad->id != id || !pad->controller) return;
++    for (unsigned int i = 0; i < GC_MOTORS; i++) set_motor( &pad->motors[i], pad->controller, i, level[i] );
++}
++
++/* the levels hold for the given time, or until the next call */
++void gc_rumble( unsigned int id, const float level[GC_MOTORS], unsigned int milliseconds )
++{
++    struct { float level[GC_MOTORS]; } wanted;
++
++    if (!queue) return;
++    memcpy( wanted.level, level, sizeof(wanted.level) );
++    dispatch_async( queue, ^{
++        for (unsigned int i = 0; i < sizeof(pads) / sizeof(pads[0]); i++)
++        {
++            struct pad *pad = &pads[i];
++            unsigned int count;
++
++            if (pad->id != id || !pad->controller) continue;
++            count = ++pad->rumble_count;
++            @autoreleasepool { set_motors( pad, id, wanted.level ); }
++            dispatch_after( dispatch_time( DISPATCH_TIME_NOW, (int64_t)milliseconds * NSEC_PER_MSEC ), queue, ^{
++                static const float none[GC_MOTORS];
++                if (pad->id == id && pad->rumble_count == count) @autoreleasepool { set_motors( pad, id, none ); }
++            });
++        }
++    });
++}
++
++int gc_start(void)
++{
++    Class controllers;
++    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++
++    if (!dlopen( "/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY )) return 0;
++    if (!dlopen( "/System/Library/Frameworks/CoreHaptics.framework/CoreHaptics", RTLD_LAZY )) return 0;
++    if (!(controllers = objc_getClass( "GCController" ))) return 0;
++
++    queue = dispatch_queue_create( "winebus.gamecontroller",
++                                   dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0 ));
++    @autoreleasepool
++    {
++        /* Wine's service has no window and is never the program in front */
++        [controllers setShouldMonitorBackgroundEvents:YES];
++        [center addObserverForName:framework_string( "GCControllerDidConnectNotification" ) object:nil queue:nil
++                        usingBlock:^(NSNotification *note) {
++                            GCController *controller = note.object;
++                            dispatch_async( queue, ^{ @autoreleasepool { add_controller( controller ); } });
++                        }];
++        [center addObserverForName:framework_string( "GCControllerDidDisconnectNotification" ) object:nil queue:nil
++                        usingBlock:^(NSNotification *note) {
++                            GCController *controller = note.object;
++                            dispatch_async( queue, ^{ @autoreleasepool { remove_controller( controller ); } });
++                        }];
++        /* the ones that are there already */
++        dispatch_async( queue, ^{ @autoreleasepool { for (GCController *controller in [controllers controllers]) add_controller( controller ); } });
++    }
++    return 1;
++}
++
++void gc_wait_event( struct gc_event *event )
++{
++    memset( event, 0, sizeof(*event) );
++    pthread_mutex_lock( &pads_lock );
++    for (;;)
++    {
++        if (quit)
++        {
++            event->type = GC_QUIT;
++            break;
++        }
++        for (unsigned int i = 0; i < sizeof(pads) / sizeof(pads[0]) && !event->id; i++)
++        {
++            struct pad *pad = &pads[i];
++
++            if (!pad->added && !pad->removed && !pad->changed) continue;
++            event->type = pad->added ? GC_ADDED : pad->removed ? GC_REMOVED : GC_CHANGED;
++            event->id = pad->id;
++            event->state = pad->state;
++            event->vid = pad->vid;
++            event->pid = pad->pid;
++            event->rumble = pad->rumble;
++            strlcpy( event->name, pad->name, sizeof(event->name) );
++            pad->added = pad->removed = pad->changed = false;
++        }
++        if (event->id) break;
++        pthread_cond_wait( &pads_cond, &pads_lock );
++    }
++    pthread_mutex_unlock( &pads_lock );
++}
++
++void gc_stop(void)
++{
++    pthread_mutex_lock( &pads_lock );
++    quit = true;
++    pthread_cond_signal( &pads_cond );
++    pthread_mutex_unlock( &pads_lock );
++}

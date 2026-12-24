@@ -1,0 +1,41 @@
+wineboot: take the name of this Mac as it is, without asking the name service about it.
+
+From:     WinMac Hybrid
+Changed:  new here
+Licence:  LGPL-2.1-or-later, like Wine
+
+Wine looks up its own computer name at every start. For macOS that is a program that searches the local network: the first
+time it shows a window with that question, and every start of Wine waits until somebody answers it.
+
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -849,22 +849,18 @@
+ /* create the ComputerName registry keys */
+ static void create_computer_name_keys(void)
+ {
+-    struct addrinfo hints = {0}, *res;
+-    char *dot, buffer[256], *name = buffer;
++    char *dot, buffer[256];
+     HKEY key, subkey;
+ 
+     if (gethostname( buffer, sizeof(buffer) )) return;
+-    hints.ai_flags = AI_CANONNAME | AI_DNS_ONLY;
+-    if (getaddrinfo( buffer, NULL, &hints, &res ) != 0)
+-        res = NULL;
+-    else if (res->ai_canonname && stricmp( res->ai_canonname, "localhost" ) != 0)
+-        name = res->ai_canonname;
+-    dot = strchr( name, '.' );
++    /* winmac-macos: the name as macOS gives it. Asking the name service about it
++     * makes macOS ask the user whether Wine may search the local network, and
++     * every start of Wine waits until that is answered. */
++    dot = strchr( buffer, '.' );
+     if (dot) *dot++ = 0;
+-    else dot = name + strlen(name);
++    else dot = buffer + strlen(buffer);
+     SetComputerNameExA( ComputerNamePhysicalDnsDomain, dot );
+-    SetComputerNameExA( ComputerNamePhysicalDnsHostname, name );
+-    if (res) freeaddrinfo( res );
++    SetComputerNameExA( ComputerNamePhysicalDnsHostname, buffer );
+ 
+     if (RegOpenKeyW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\ComputerName", &key ))
+         return;

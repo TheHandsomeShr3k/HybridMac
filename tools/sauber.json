@@ -8,6 +8,19 @@
   "tools/macos/fsr4/README.md": "from the public WinMac v0.1.4 and later, how to prepare an FSR 4 runtime of your own; no model in it",
   "tools/macos/fsr4/BENCHMARK.md": "from the public WinMac v0.1.4 and later, times of the FSR 4 runtime",
   "tools/macos/patches/winmac-hybrid.patch": "our changes to the source of Wine, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/10-msync.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/15-unix-call.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/16-user-name.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/20-skip-host-mappings.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/30-older-loader.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/40-arm64ec-after-exception.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/50-short-locks.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/60-metal-view.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/70-own-metal-cache.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/80-sound.patch": "our sound switches for Wine 11.23, as a patch (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/85-game-controllers.patch": "our game controller driver for Wine 11.23, as a patch (LGPL-2.1-or-later)",
+  "tools/macos/patches-arm64/90-spatial-stream-release.patch": "a change to Wine 11.23 from the original WinMac (LGPL-2.1-or-later), origin in its head",
+  "tools/macos/patches-arm64/95-no-name-lookup.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
   "tools/sauber.json": "this list itself",
   "GUIDE.md": "from an empty Mac to the running game, step by step",
   "tools/einrichten/README.md": "how to set up a Mac",
@@ -236,6 +249,18 @@
    "words": ["Copyright 2026 Stephen Berry", "Copyright 2026 restsend.com", "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,"],
    "in": "crates/winmac-hle/src/opus/LICENSE",
    "why": "the notices that belong to the Opus decoder, also in NOTICE"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright (C) 2018 Zebediah Figura", "Copyright (C) 2023 Marc-Aurel Zent"],
+   "in": "tools/macos/patches-arm64/10-msync.patch",
+   "why": "the authors of msync, whose notices stay in the files the patch adds to Wine (LGPL-2.1-or-later), also in NOTICE"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright 2026 the WinMac Hybrid project"],
+   "in": "tools/macos/patches-arm64/85-game-controllers.patch",
+   "why": "our own line, in the two files the patch adds to Wine (LGPL-2.1-or-later)"
   },
   {
    "rule": "email",

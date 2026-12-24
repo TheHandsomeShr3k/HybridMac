@@ -1,0 +1,39 @@
+ntdll: programs find __wine_unix_call by name again, the way from WinMac's Windows part into its Metal bridge. Wine 11.23 no
+longer hands it out; without it the bridge is not loaded and the game has no picture.
+
+From:     WinMac Hybrid
+Changed:  new here
+Licence:  LGPL-2.1-or-later, like Wine
+
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3405,6 +3405,19 @@
+ 
+ 
+ /***********************************************************************
++ *           __wine_unix_call   (NTDLL.@)
++ *
++ * winmac-macos: a program that brings a Unix library of its own asks for this
++ * function by name, as in older Wine and in CrossOver's. Wine's own modules
++ * have it built in (wine/unixlib.h).
++ */
++NTSTATUS WINAPI wine_unix_call( unixlib_handle_t handle, unsigned int code, void *args )
++{
++    return __wine_unix_call( handle, code, args );
++}
++
++
++/***********************************************************************
+  *           __wine_unix_spawnvp
+  */
+ NTSTATUS WINAPI __wine_unix_spawnvp( char * const argv[], int wait )
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1771,6 +1771,7 @@
+ @ cdecl wine_server_handle_to_fd(long long ptr ptr)
+ 
+ # Unix interface
++@ stdcall __wine_unix_call(int64 long ptr) wine_unix_call
+ @ stdcall __wine_unix_spawnvp(long ptr)
+ @ stdcall __wine_ctrl_routine(ptr)
+ @ extern -private __wine_syscall_dispatcher

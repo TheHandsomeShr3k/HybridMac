@@ -22,9 +22,10 @@ START HERE.txt, Build Launcher.command). Everything after it is changed or
 added here:
 
 - The Hybrid: the native parts of the layer run as ARM64 code under an ARM64
-  Wine, and only the title and winmac.exe are translated. tools/hybrid/, and
-  one text for both kinds of bridge in tools/macos/metal-bridge.sh
-  (WINMAC_BRIDGE_ARCH=arm64).
+  Wine, and only the title and winmac.exe are translated. tools/hybrid/, one
+  text for both kinds of bridge in tools/macos/metal-bridge.sh
+  (WINMAC_BRIDGE_ARCH=arm64), and that Wine, built from its published source
+  (tools/macos/build-wine-arm64.sh, tools/macos/patches-arm64/).
 - Less work per frame for processor and graphics chip, guards against a
   graphics chip that hangs, sound that breaks up less often, a small notice in
   the picture while shaders are prepared. Nearly every change has a switch and
@@ -90,6 +91,13 @@ Included third-party material
   UwUCammie against Wine 11.22 (LGPL-2.1-or-later, as Wine). The other
   patches in tools/macos/patches, winmac-hybrid.patch of this fork among them,
   apply to CodeWeavers' CrossOver Wine source and share its licence.
+- tools/macos/patches-arm64/: changes to Wine 11.23 for the Hybrid's own ARM64
+  Wine (LGPL-2.1-or-later, as Wine). 10, 20, 30, 40, 60 and 90 are patches of
+  the original WinMac v0.1.15 (tools/macos/patches-wine12/), 10 with the msync
+  of CodeWeavers' CrossOver (Zebediah Figura, Marc-Aurel Zent); 80 builds on
+  one of its sound patches; 15, 16, 50, 70, 85 and 95 are ours. The head of each
+  file names its origin and what was changed. tools/macos/build-wine-arm64.sh is
+  written new after the example of the original's script of that name.
 
 MIT licence, for the parts named above
   Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -110,10 +118,18 @@ MIT licence, for the parts named above
 Not included, and needed from their makers
 ------------------------------------------
 Setup looks for these on the Mac it runs on, or builds them there, and asks
-before it downloads anything. None of them is part of this repository:
-Apple's Game Porting Toolkit and Metal Shader Converter, CodeWeavers' CrossOver
-Preview (for the Hybrid) and the source of CrossOver's Wine, and an FSR 4
-runtime with AMD's model. Each has a licence of its own.
+before it downloads anything. None of them is part of this repository, and each
+has a licence of its own:
+- Apple's Game Porting Toolkit and Metal Shader Converter;
+- the source of Wine: CodeWeavers' for CrossOver (for Classic) and Wine 11.23
+  from dl.winehq.org (for the Hybrid), both LGPL-2.1-or-later;
+- the start program for the Hybrid's Wine, six files out of the release of
+  MetalSharp Wine 16.0 (https://github.com/metalsharp/MetalSharp-Wine). It is
+  Wine's loader (LGPL-2.1-or-later), signed by that project, whose own material
+  is under AGPL-3.0. Setup uses the files as published, signature included;
+- an FSR 4 runtime with AMD's model.
+CodeWeavers' CrossOver Preview is not needed. Who has it can let Setup take the
+Hybrid's Wine from there.
 
 No game files
 -------------
