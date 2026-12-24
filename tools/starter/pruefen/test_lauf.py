@@ -3,6 +3,7 @@
 log, Aufraeumen, Rettung nach einem Stromausfall und das Original.   /usr/bin/python3 -I -B test_lauf.py [Klasse]"""
 import json
 import os
+import shutil
 import signal
 import subprocess as sp
 import sys
@@ -293,6 +294,69 @@ class Abbruch(Basis):
                     pass
         with lauf.allein(self.lage.orte):
             pass
+
+
+class Gelernt(unittest.TestCase):
+    """Die Liste der gebrauchten Pipelines: ohne neue Dateien, bei voller Liste und mit einem spaeter neu vorbereiteten Speicher."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.w = Path(t.name).resolve()
+        self.warm, self.lauf, self.gelernt = self.w/'warm', self.w/'lauf', self.w/'gelernt'
+        self.schreiben(self.warm, range(3))
+
+    def schreiben(self, ordner, nummern):
+        p = ordner/kopie.LISTE
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(''.join('%032x\n' % n for n in nummern))
+
+    def lesen(self, p):
+        return [int(x, 16) for x in kopie.liste_lesen(p)]
+
+    def neuer_lauf(self, gespielt):
+        """Ein Start mit frischer Kopie. Das Spiel schreibt am Ende, was es brauchte, vor den Rest."""
+        if self.lauf.exists():
+            shutil.rmtree(self.lauf)
+        shutil.copytree(self.warm, self.lauf)
+        kopie.gelerntes_dazu(self.lauf, self.gelernt)
+        vorher = self.lesen(self.lauf/kopie.LISTE)
+        self.schreiben(self.lauf, list(dict.fromkeys([*gespielt, *vorher]))[:kopie.LISTE_MAX])
+        return vorher, kopie.lernen(self.lauf, self.warm, self.gelernt)
+
+    def test_liste_bleibt_ohne_neue_dateien(self):
+        self.assertEqual(self.neuer_lauf([50, 51, 1]), ([0, 1, 2], (0, '')))
+        self.assertEqual({p.name for p in self.gelernt.rglob('*')}, {'early-pipelines.txt'})
+        vorher, _ = self.neuer_lauf([60])
+        self.assertEqual(vorher, [50, 51, 1, 0, 2])                       # der zweite Start laedt gleich, was der erste brauchte
+        self.assertEqual(self.lesen(self.gelernt/'early-pipelines.txt'), [60, 50, 51, 1, 0, 2])
+        self.assertEqual(self.lesen(self.warm/kopie.LISTE), [0, 1, 2])
+
+    def test_nichts_neues_schreibt_nichts(self):
+        self.assertEqual(self.neuer_lauf([2, 0])[1], (0, ''))
+        self.assertFalse(self.gelernt.exists())
+
+    def test_volle_liste(self):
+        """Ist kein Platz mehr, geht das am laengsten Ungebrauchte, und die gelernte Liste gilt trotzdem."""
+        self.schreiben(self.warm, range(kopie.LISTE_MAX))
+        self.neuer_lauf(range(90000, 90010))
+        vorher, _ = self.neuer_lauf([90003])
+        self.assertEqual((len(vorher), vorher[:10]), (kopie.LISTE_MAX, list(range(90000, 90010))))
+
+    def test_neu_vorbereitete_shader(self):
+        """Der neue Speicher bringt eine laengere Liste mit: Nichts daraus geht verloren, das Gebrauchte bleibt vorn."""
+        self.neuer_lauf([50])
+        self.schreiben(self.warm, [0, 1, 2, 70, 71])
+        self.assertEqual(self.neuer_lauf([50])[0], [50, 0, 1, 2, 70, 71])
+
+    def test_kaputte_oder_leere_liste(self):
+        self.neuer_lauf([50])
+        (self.gelernt/'early-pipelines.txt').write_text('Unsinn\n%032x\n../x\n' % 5)
+        self.assertEqual(self.neuer_lauf([5])[0], [5, 0, 1, 2])
+        (self.gelernt/'early-pipelines.txt').write_text('')
+        self.assertEqual(self.neuer_lauf([9])[0], [0, 1, 2])
+        (self.lauf/kopie.LISTE).unlink()
+        self.assertEqual(kopie.lernen(self.lauf, self.warm, self.gelernt), (0, ''))
+        self.assertEqual(self.lesen(self.gelernt/'early-pipelines.txt'), [9, 0, 1, 2])
 
 
 class Hybrid(Basis):

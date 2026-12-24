@@ -44,6 +44,7 @@ for plan in "${WINMAC_FSR4_ROOT:-/nirgends}"/build/*/bindings.json; do
 done
 c="$WINMAC_METAL_CACHE/metal-cache-v1-f1010"; mkdir -p "$c/ir" "$WINMAC_METAL_CACHE/pipelines"
 echo neu > "$c/pipelines-delta-late-1-2.metallib"; echo neu > "$c/ir/neues"
+l="$WINMAC_METAL_CACHE/pipelines/early-pipelines.txt"; { printf '%032d\n' 7; cat "$l" 2>/dev/null; } > "$l.neu"; mv "$l.neu" "$l"
 for i in 1 2 3; do echo "GPUCLOCK p $i"; sleep 0.1; done
 bilder() { for i in $(seq $1 $2); do echo "GPUCLOCK p $i $((i*35))000000 $((i*35+1))000000 $((i*35+30))000000 $((i*35+31))000000 1"; done; }
 case "$art" in

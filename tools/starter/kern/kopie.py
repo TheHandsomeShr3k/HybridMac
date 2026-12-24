@@ -96,37 +96,46 @@ def gelernt_ordner(orte, fassung, familie):
     return orte.ordner/'Gelernt.noindex'/('%s-f%s' % (fassung, familie))
 
 
+def liste_lesen(p):
+    """Die Pipelines, die das Spiel schon beim Laden vorbereitet, die zuletzt gebrauchten vorn."""
+    if p.is_symlink() or not p.is_file():
+        return []
+    return list(dict.fromkeys(re.findall(r'(?m)^[0-9a-f]{32}$', p.read_text(encoding='utf-8', errors='replace'))))
+
+
 def gelerntes_dazu(speicher, gelernt):
-    """Grafikprogramme, die frühere saubere Läufe neu gebaut haben, kommen in den Speicher dieses Laufs."""
+    """Grafikprogramme, die frühere saubere Läufe neu gebaut haben, kommen in den Speicher dieses Laufs, und immer die Liste der
+    gebrauchten Pipelines: Ohne sie lädt das Spiel eine Pipeline erst dann, wenn es sie zum ersten Mal zeichnet."""
     if gelernt.is_symlink() or not gelernt.is_dir():
         return 0
     neu = neue_dateien(gelernt, (speicher,))
     for rel in neu:
         (speicher/rel).parent.mkdir(parents=True, exist_ok=True)
         datei_klonen(gelernt/rel, speicher/rel)
-    liste = gelernt/'early-pipelines.txt'
-    if neu and liste.is_file() and not liste.is_symlink():
-        alt, frisch = (speicher/LISTE).read_text().split(), liste.read_text().split()
-        if set(alt) <= set(frisch) and len(frisch) <= LISTE_MAX and all(re.fullmatch('[0-9a-f]{32}', x) for x in frisch):
-            (speicher/LISTE).write_text('\n'.join(frisch))
+    frisch, fest = liste_lesen(gelernt/'early-pipelines.txt'), liste_lesen(speicher/LISTE)
+    if frisch:                                              # was gebraucht wurde zuerst, dann der Rest der vorbereiteten Liste
+        (speicher/LISTE).write_text('\n'.join(list(dict.fromkeys(frisch+fest))[:LISTE_MAX])+'\n')
     return len(neu)
 
 
 def lernen(speicher, warm, gelernt):
-    """Hebt nach einem sauberen Lauf auf, was das Spiel neu gebaut hat. Der vorgewärmte Speicher selbst bleibt unverändert.
-    Rückgabe: (neu aufgehoben, Grund, warum nicht)"""
+    """Hebt nach einem sauberen Lauf auf, was das Spiel neu gebaut hat, und seine Liste der gebrauchten Pipelines, auch wenn es
+    nichts Neues gebaut hat. Der vorgewärmte Speicher selbst bleibt unverändert. Rückgabe: (neu aufgehoben, Grund, warum nicht)"""
     neu = neue_dateien(speicher, (warm, gelernt))
-    if not neu:
-        return 0, ''
     alt = [p for p in gelernt.rglob('*') if p.is_file()] if gelernt.is_dir() else []
-    if (len(alt)+len(neu) > GELERNT_MAX[0] or
-            sum(p.stat().st_size for p in alt)+sum((speicher/n).stat().st_size for n in neu) > GELERNT_MAX[1]):
-        return 0, 'Very many new shaders are kept already. "Make native" moves them into the fixed store.'
-    gelernt.mkdir(parents=True, mode=0o700, exist_ok=True)
-    for name, ziel in [(n, gelernt/n) for n in neu]+[(LISTE, gelernt/'early-pipelines.txt')]:
+    voll = bool(neu) and (len(alt)+len(neu) > GELERNT_MAX[0] or
+                          sum(p.stat().st_size for p in alt)+sum((speicher/n).stat().st_size for n in neu) > GELERNT_MAX[1])
+    if voll:
+        neu = []
+    gemerkt = gelernt/'early-pipelines.txt'
+    liste = liste_lesen(speicher/LISTE)
+    dazu = [(LISTE, gemerkt)] if liste and set(liste) != set(liste_lesen(gemerkt) or liste_lesen(warm/LISTE)) else []
+    if neu or dazu:
+        gelernt.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for name, ziel in [(n, gelernt/n) for n in neu]+dazu:
         ziel.parent.mkdir(parents=True, exist_ok=True)
         tmp = ziel.with_name(ziel.name+'.neu')
         tmp.unlink(missing_ok=True)
         datei_klonen(speicher/name, tmp)
         tmp.replace(ziel)
-    return len(neu), ''
+    return len(neu), 'Very many new shaders are kept already. "Make native" moves them into the fixed store.' if voll else ''
