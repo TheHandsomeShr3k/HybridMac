@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """install.sh: die eine Zeile aus dem README, in einem echten Terminal (pty), aber mit Attrappen fuer jeden Befehl, der etwas laedt oder aendert.
 Nichts wird geladen, nichts installiert.   /usr/bin/python3 -I -B tools/einrichten/pruefen/test_install.py"""
 import os

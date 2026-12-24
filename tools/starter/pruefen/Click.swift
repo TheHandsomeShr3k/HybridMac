@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
 //   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER
 import SwiftUI

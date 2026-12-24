@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die dritte Fassung: das unveraenderte WinMac seines Autors, daneben installiert (tools/update). Es laeuft mit seinen eigenen
 Vorgaben (nur Zwischenbilder sind aus, dieser Starter zeigt nur echte), eigenem Wine-Profil, eigenem Shader-Speicher und eigenem Ort
 fuer Spielstaende (eine Kopie, nie der echte). Nur das Netz ist zu, wie bei unseren Fassungen (zaun.py sagt, warum).

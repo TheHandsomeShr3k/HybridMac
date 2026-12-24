@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Jede Kombination der Optionen trocken durchgerechnet (Umgebung und Befehl), die Regeln je Chip und die Profile auf
 nachgestellten Macs. Startet nichts.   /usr/bin/python3 -I -B test_optionen.py"""
 import ast

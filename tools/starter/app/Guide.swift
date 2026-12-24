@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // The guide inside the app: the steps that are left before the first game, and GUIDE.md from this repo in a window of its own.
 // The window shows the very file, so there is one text to keep right.
 import SwiftUI

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Pruefungen fuer die Shader-Werkstatt, ohne Spiel, ohne Wine und ohne Grafikkarte: der ganze Ablauf an einem nachgebauten Wine.
 
   /usr/bin/python3 -I -B tools/shader-werkstatt/pruefen/test_werkstatt.py"""

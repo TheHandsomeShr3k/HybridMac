@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Steht zu jeder Option des Starters der genannte Schalter wirklich an der genannten Stelle im Quelltext? Und kommt jeder
 Schalter, den der Starter setzt, im Quelltext vor?   /usr/bin/python3 -I -B test_belege.py"""
 import json

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Ein Start des Spiels: prüfen, frische Kopien, Zaun, Wache, Aufzeichnung, Spielstand aufheben, Log packen, aufräumen.
 
 Jeder Start hat seinen eigenen Laufordner. Darin liegt alles, was das Spiel schreibt. Der Original-Spielstand, das

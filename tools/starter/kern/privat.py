@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Was ein Protokoll nie verlassen darf: Name, Benutzerordner, Name und Nummern des Macs, Netz- und Mailadressen, GitHub-Name,
 Zugangsschluessel, der Ort des Spiels. Vor dem Packen wird es ersetzt und danach noch einmal gesucht (pruefen/test_protokoll.py)."""
 import os

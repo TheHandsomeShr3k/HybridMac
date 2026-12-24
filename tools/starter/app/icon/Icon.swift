@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Draws the icon of WinMac Hybrid: the peak of the WinMac launcher (tools/macos/launcher/Icon.swift) in two halves.
 import AppKit
 

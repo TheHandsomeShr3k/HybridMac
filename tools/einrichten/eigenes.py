@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Den eigenen Ordner von einem anderen Mac uebernehmen: Angaben zum Spiel, Raytracing-Programme, FSR 4, eigene Fassungen einzelner Programme.
 
 Auswaehlen darf man den Ordner nur-lokal selbst, den Ordner WinMac-Hybrid, in dem er liegt, oder den Ordner aussen herum. Liegt daneben Apples

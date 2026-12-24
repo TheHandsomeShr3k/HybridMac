@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -IBS
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Ein Wine zum Pruefen: Es antwortet wie `winmac.exe translate --cache`, uebersetzt aber nichts und braucht weder Spiel noch
 Grafikkarte. Einstellungen und Aufrufzaehler liegen in schein.json neben dieser Datei."""
 import hashlib

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Everything the window shows and does. Each action is one call of the core, nothing here knows a switch or a rule.
 import AppKit
 import Observation

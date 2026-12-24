@@ -23,6 +23,7 @@
   "tools/macos/patches-arm64/95-no-name-lookup.patch": "our change to Wine 11.23, as a patch (LGPL-2.1-or-later)",
   "tools/sauber.json": "this list itself",
   "GUIDE.md": "from an empty Mac to the running game, step by step",
+  "AGENTS.md": "what AI tools have to keep when they copy from here, and the rules for a change",
   "tools/einrichten/README.md": "how to set up a Mac",
   "tools/einrichten/original.json": "which files of the published WinMac Setup gets on each Mac, with checksums and the reason",
   "tools/einrichten/mips.patch": "the six lines this fork adds to one of these files, without any line of the file itself",
@@ -240,9 +241,15 @@
   },
   {
    "rule": "copyright",
-   "words": ["Copyright (C) 2026 WinMac Hybrid contributors, for the changes", "Copyright (c) 2017-2018 Arm Limited, MIT licence (below).", "Copyright (C) 1993 by Sun Microsystems, Inc. All rights"],
+   "words": ["Copyright (C) 2026 bobaknabe (https://github.com/TheHandsomeShr3k), for the changes", "Copyright (C) 2026 WinMac Hybrid contributors, for the changes", "Copyright (c) 2017-2018 Arm Limited, MIT licence (below).", "Copyright (C) 1993 by Sun Microsystems, Inc. All rights"],
    "in": "NOTICE",
-   "why": "our own line, and the notices of the functions in crt_direct.rs"
+   "why": "our own line, now and in earlier versions, and the notices of the functions in crt_direct.rs"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright © 2026 bobaknabe, github.com/TheHandsomeShr3k. Based on WinMac by sahib453 and contributors. Fre"],
+   "in": "tools/starter/app/Info.plist",
+   "why": "our own line, which macOS shows under About WinMac Hybrid"
   },
   {
    "rule": "copyright",

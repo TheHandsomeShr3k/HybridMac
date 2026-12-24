@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Haelt das rohe Protokoll eines Laufs unter 200 MB, auch wenn jemand stundenlang spielt (rund 2,5 MB je Minute, gemessen am
 24.12.2026). Waehrend des Spiels gibt `kuerzen` die Mitte der Datei an die Platte zurueck. Ihre Laenge bleibt dabei gleich, darum
 schreibt das Spiel einfach weiter. Nach dem Spiel macht `glaetten` wieder eine gewoehnliche Textdatei daraus."""

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Bedient das Fenster ohne Fenster (Click.swift): jeder Klick mit dem echten Starter, aber an einem kleinen nachgebauten Mac mit
 einem Scheinprogramm statt Wine. Baut dafuer die Quellen der App, braucht also die Command Line Tools und etwa 20 Sekunden.
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""

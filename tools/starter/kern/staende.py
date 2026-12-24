@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Spielstände. Gespielt wird immer auf einer Kopie, das Original wird nie verändert. Was das Spiel dabei speichert, hebt der
 Starter danach auf und nimmt es beim nächsten Start:   <Ordner von pfade.json>/Saves/<Titelnummer>/current
 Der vorige Stand geht nie verloren, sondern wandert nach earlier/ (die letzten 10). Das Programm schreibt jeden Spielstand erst

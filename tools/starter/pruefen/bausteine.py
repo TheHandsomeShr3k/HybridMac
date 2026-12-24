@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Bausteine der Pruefungen: ein kleiner nachgebauter Mac in einem Ordner, mit einem Scheinprogramm statt Wine. Das Spiel, das
 echte Wine und die Grafikkarte sind nirgends beteiligt.
 Als Programm aufgerufen startet diese Datei den echten Starter, aber ohne das Systemprotokoll zu lesen, ohne Fenster nach vorn

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Das kleine Startprogramm fuer das eigene ARM64-Wine der Hybrid-Fassung.
 
 Ein natives Programm darf Apples Uebersetzer fuer x86-64 (CrossArchitecture) nur benutzen, wenn Apple es ihm erlaubt hat: Die Berechtigung

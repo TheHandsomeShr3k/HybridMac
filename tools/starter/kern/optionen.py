@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Was man im Starter einstellen kann: jede Option mit ihrem echten Schalter und der Stelle im Quelltext, dazu, was
 davon wirklich schon gefahren wurde und was sich ausschliesst. Die Profile stehen in profiles.json (profile.py).
 

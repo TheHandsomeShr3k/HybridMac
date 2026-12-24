@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Was neben dem Spiel los ist: andere Programme, knapper Speicher, die tägliche Schadsoftware-Prüfung von macOS.
 Alles nur Hinweise. Ohne sie startet das Spiel genauso."""
 import os

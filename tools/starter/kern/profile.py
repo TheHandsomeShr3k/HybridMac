@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die Profile aus profiles.json und welches davon zu diesem Mac passt. Neue Profile brauchen nur einen Eintrag dort."""
 import json
 import re

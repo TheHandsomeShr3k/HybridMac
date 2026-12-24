@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Wo auf diesem Mac alles liegt. Die Orte stehen in EINER Datei ausserhalb des Repos, geschrieben von tools/einrichten:
    ~/Library/Application Support/WinMac-Hybrid/pfade.json
 Hier wird nur gelesen und geprueft. Der Ordner der Datei ist auch der Ablageort fuer Auswahl, Spielstaende, Sperre und Merkdatei."""

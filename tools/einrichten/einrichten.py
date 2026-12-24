@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """WinMac Hybrid setup: checks this Mac, builds both versions (Hybrid and Classic) and remembers where everything is.
 
   einrichten.py check    [--json]            what is there and what is missing; changes nothing

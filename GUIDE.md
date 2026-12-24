@@ -185,3 +185,11 @@ In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
 ```
 
 More about each part: [Setup](tools/einrichten/README.md), [Starter](tools/starter/README.md), [Shaders](tools/shader-werkstatt/README.md).
+
+## About
+
+WinMac Hybrid is made by bobaknabe, [github.com/TheHandsomeShr3k/WinMac-Hybrid](https://github.com/TheHandsomeShr3k/WinMac-Hybrid). It is a changed
+version of [WinMac](https://github.com/sahib453/WinMac) by sahib453 and contributors.
+
+It is free software and comes without any warranty. You may share and change it under the [GPL-3.0-or-later](LICENSE). What you have to keep when
+you take something from it is in [NOTICE](NOTICE).

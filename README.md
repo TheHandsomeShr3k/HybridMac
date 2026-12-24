@@ -115,5 +115,10 @@ tools/bauen.sh test                   # tests that need no game
 
 ## Licence
 
-GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The patches in `tools/macos/patches` and
+Made by **bobaknabe** ([TheHandsomeShr3k](https://github.com/TheHandsomeShr3k)), based on [WinMac](https://github.com/sahib453/WinMac) by
+sahib453 and contributors.
+
+GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). You may use, change and share it. If you take something from
+here, name WinMac Hybrid by bobaknabe as its source, keep the notices, and pass your version on under the same licence with its complete source.
+[NOTICE](NOTICE) has the exact terms and the line to copy. The patches in `tools/macos/patches` and
 `tools/macos/patches-arm64` are under Wine's licence, LGPL-2.1-or-later.

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Wine fuer beide Fassungen, auf diesem Mac gemacht. Nichts davon kommt je ins Repo.
 
 klassisch()  CodeWeavers' veroeffentlichter Wine-Quelltext (LGPL) mit den Aenderungen aus tools/macos/patches, x86-64 unter Rosetta

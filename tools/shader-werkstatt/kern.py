@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Gemeinsame Teile der Shader-Werkstatt: Orte, Kennung der Grafikkarte, Schalter, Aufruf unseres Programms unter Wine.
 
 Alles, was hier entsteht (uebersetzte Shader, Pipelines, Listen), bleibt auf diesem Mac, ausserhalb des Repos:

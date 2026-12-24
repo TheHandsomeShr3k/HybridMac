@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die Regel, wann eine Grafikkarte hängt: 10 s lang kein fertiger Auftrag, und die Karte war dabei bei JEDEM Blick zu
 mindestens 90 % beschäftigt. Sie greift, falls die Notbremse in der Brücke (nach 6 s) selbst nicht mehr drankommt.
 

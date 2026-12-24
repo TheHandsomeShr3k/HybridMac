@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Verbindung zur Shader-Werkstatt (tools/shader-werkstatt). Sie uebersetzt die Shader der eigenen Spielkopie fuer genau die
 Grafikkarte dieses Macs. Hier wird nur ihr Stand gelesen und ihr Befehl weitergereicht. Neben dem Spiel laeuft sie nie: Beide
 nehmen dieselbe Sperre, starter.lock."""

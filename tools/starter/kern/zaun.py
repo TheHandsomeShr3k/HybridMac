@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Der Zaun von macOS um das Spiel: kein Netz, lesen nur, was es braucht, schreiben nur in die Kopien dieses Laufs.
 Zum Netz gehoert auch der Namensdienst: Wine fragt beim Start nach dem Namen des eigenen Macs. Ohne diese Zeile zeigt macOS beim
 ersten Start ein Fenster (Geraete im lokalen Netz suchen?), und Wine wartet eine halbe Minute auf eine Antwort."""

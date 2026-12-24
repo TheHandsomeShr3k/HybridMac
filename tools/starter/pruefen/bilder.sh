@@ -1,5 +1,6 @@
 #!/bin/zsh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 # Builds the drawing tool from the app's own source. It writes PNG files, no window appears.
 #   tools/starter/pruefen/bilder.sh FOLDER      then: FOLDER/Picture STATUS.json SHADERS.json OUT.png [scene] [dark]
 set -eu

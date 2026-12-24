@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Draws the window into a PNG file without showing it. Only for looking at it after a change, see bilder.sh.
 //   Picture STATUS.json SHADERS.json OUT.png [idle|playing|shaders|log|inside|update|guide=REPO] [dark] [small]
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Builds and runs beweis/beweis.m on this Mac and compares its answers with what the optimizers rely on.
 
   zeros       every kind of difference that never occurs on the chip the rules were written for must not occur here either

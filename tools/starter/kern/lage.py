@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Was dieser Mac kann: Geraet (tools/einrichten/geraet.py) und vorhandene Teile (orte.py). Daraus ergibt sich, welche
 Werte im Starter grau sind und warum."""
 import json

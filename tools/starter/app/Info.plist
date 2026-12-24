@@ -8,6 +8,7 @@
 <key>CFBundleIconFile</key><string>WinMac.icns</string>
 <key>CFBundleShortVersionString</key><string>0.1.1</string>
 <key>CFBundleVersion</key><string>1</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 bobaknabe, github.com/TheHandsomeShr3k. Based on WinMac by sahib453 and contributors. Free software under GPL-3.0-or-later, without any warranty.</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDownloadsFolderUsageDescription</key><string>WinMac Hybrid reads your own copy of the game from here.</string>

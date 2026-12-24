@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """What this Mac can do: chip, GPU, memory, macOS, and for every option whether it works here, why, and what proves it.
 
   python3 tools/einrichten/geraet.py                 readable table

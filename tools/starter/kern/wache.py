@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Schutz vor einer hängenden Grafikkarte. Ein Hänger ist eines von diesen Zeichen:
   - das Spiel endet mit Code 97 (Notbremse in der Brücke, nach 6 s),
   - eine Fehlerzeile der Karte im Protokoll,

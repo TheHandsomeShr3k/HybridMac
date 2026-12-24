@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Takt, Auslastung und Leistung der Grafikkarte, einmal je Aufruf. Quelle ist IOReport, dieselbe wie bei powermetrics, aber
 nur lesend und ohne Kennwort. Kennt ein Mac die Namen nicht, fehlen die Werte einfach. Die Leistung der CPU steht dort nur
 fuer den Systemverwalter, darum nimmt monitor.py dafuer die Zaehler des Spiels selbst."""

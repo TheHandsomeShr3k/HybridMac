@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """sauber.py ("clean"): the gate in front of every commit and every push.
 
 It keeps out of this repository what is not ours to share, or nobody else's business: shaders in any form, binary files,

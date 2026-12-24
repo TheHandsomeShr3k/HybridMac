@@ -1,5 +1,6 @@
 #!/bin/zsh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 # Puts "WinMac Hybrid.app" into the Applications folder, built anew only if its source has changed or this folder was moved.
 #   tools/starter/app/applications.sh      prints sentences for the user, and as the last line where the app is
 # It asks nothing and needs no password: where /Applications may not be written, the app goes to Applications in the home folder.

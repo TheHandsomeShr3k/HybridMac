@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Normal macOS controls for the options. Which values exist, which are grey and why comes from the core.
 import AppKit
 import SwiftUI

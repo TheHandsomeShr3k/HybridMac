@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // The window calculates nothing itself. It asks tools/starter/starter.py, the same program you can use in Terminal,
 // so both always say the same and start the game the same way.
 import Foundation
