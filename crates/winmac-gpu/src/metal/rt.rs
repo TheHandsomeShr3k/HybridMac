@@ -3753,6 +3753,7 @@ fn answer(stream: &mut Stream, asks: &[(u64, u64)], written: &mut Vec<u64>) -> V
     for (slot, place, ask) in copies {
         stream.copy((sizes.buffer.handle(), slot), (place.handle, place.offset), 4);
         stream.fix_place(2, 3, ask, 4);
+        stream.note_answer(ask);
         written.push(ask);
     }
     kept

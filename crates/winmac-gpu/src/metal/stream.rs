@@ -9,6 +9,7 @@
 //! addresses are written into the commands when the stream is sealed, so
 //! the area may grow while recording.
 
+use super::answers::{Freed, Note};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) mod room;
@@ -317,6 +318,11 @@ pub(crate) struct Stream {
     last_barrier: bool,
     /// Buffered barrier-free whitelisted early-compute dispatches (`WINMAC_M4_EARLY_COMPUTE_OPT=2`).
     epoch_dispatches: Vec<EpochDispatch>,
+    /// The answers of structure builds its commands write, and what the title's barriers let programs read
+    /// ([`super::answers`]). Empty unless the library asked for it.
+    notes: Vec<Note>,
+    /// Where the render pass begins that is open at its end.
+    open_pass: Option<usize>,
 }
 
 impl Stream {
@@ -326,6 +332,10 @@ impl Stream {
     /// bit 32 = 1): allows Metal 4 TBDR `TA || 3D` overlap (`beforeEncoderStages:MTLStageFragment`)
     /// under `WINMAC_METAL4_TBDR_OVERLAP=1`; Metal 3 ignores bits 32..63 automatically.
     pub(crate) const BARRIER_FRAG_WORD: u64 = Kind::Barrier as u64 | (1u64 << 16) | (1u64 << 32);
+    /// Set on the header word of a `Kind::Barrier` that lets the title read an answer ([`super::answers`]).
+    pub(crate) const BARRIER_FREES: u64 = 1u64 << 33;
+    /// The bits of a barrier that does not hold for every stage: bit 32, and `same_pass_safe`.
+    pub(crate) const BARRIER_PARTIAL: u64 = 1u64 << 32 | 1u64 << 34;
     /// Optional diagnostic metadata bits (`36..=63`) on a 1-word `Kind::Barrier` header word,
     /// emitted ONLY when `WINMAC_M4_CLAMP_HOIST_DIAG=1` (0 when off -> bit-identical to B15.2a).
     /// Bit 32 = `BARRIER_FRAG_WORD`, bit 34 = reserved `same_pass_safe`, bit 35 = reserved B-GPU-1.
@@ -892,6 +902,7 @@ impl Stream {
         }
         o[48..52].copy_from_slice(&[u64::from(size.0), u64::from(size.1), u64::from(samples), u64::from(layers)]);
         self.push(Kind::Pass, &o);
+        self.open_pass = Some(self.last_op - 1);
         self.last_op
     }
 
@@ -910,6 +921,7 @@ impl Stream {
 
     pub(crate) fn end_pass(&mut self) {
         self.push(Kind::EndPass, &[]);
+        self.open_pass = None;
     }
 
     pub(crate) fn render_pipeline(&mut self, pipeline: Handle, depth_stencil: Handle) {
@@ -1007,10 +1019,15 @@ impl Stream {
     pub(crate) fn append(&mut self, other: &Stream) {
         debug_assert!(other.epoch_dispatches.is_empty());
         self.flush_epoch_dispatches();
+        let (w, u) = (self.words.len(), self.bytes.len());
+        self.notes.extend(other.notes.iter().map(|&note| match note {
+            Note::Free { word, what } => Note::Free { word: word + w, what },
+            answer => answer,
+        }));
         if other.commands == 0 {
             return;
         }
-        let (w, u) = (self.words.len(), self.bytes.len());
+        self.open_pass = other.open_pass.map(|p| p + w).or(self.open_pass);
         self.words.extend_from_slice(&other.words);
         self.bytes.extend_from_slice(&other.bytes);
         self.patches.extend(other.patches.iter().map(|&(word, at)| (word + w, at + u)));
@@ -1030,6 +1047,35 @@ impl Stream {
         self.last_kept = other.last_kept + u;
         self.last_barrier = other.last_barrier;
 
+    }
+
+    /// The last command writes an answer to title address `at` ([`super::answers`]).
+    pub(crate) fn note_answer(&mut self, at: u64) {
+        if super::answers::on() {
+            self.notes.push(Note::Answer { at });
+        }
+    }
+
+    /// A barrier of the title lets programs or draws at `what` from here on: from the barrier the stream ends with, or from
+    /// its end. In a render pass from the pass on, since nothing can wait inside one.
+    pub(crate) fn note_free(&mut self, what: Freed) {
+        if !super::answers::on() {
+            return;
+        }
+        let end = self.words.len() - usize::from(self.last_barrier);
+        let note = Note::Free { word: self.open_pass.unwrap_or(end), what };
+        if self.notes.last() != Some(&note) {
+            self.notes.push(note);
+        }
+    }
+
+    pub(super) fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    /// Whether a command of it writes an answer.
+    pub(super) fn has_answer(&self) -> bool {
+        self.notes.iter().any(|note| matches!(note, Note::Answer { .. }))
     }
 
     /// The argument bytes, to keep alive while the sealed words that point into them are in use.

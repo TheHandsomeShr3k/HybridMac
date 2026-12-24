@@ -31,6 +31,7 @@ use super::{List, list_table};
 use crate::descriptor::RtvRecord;
 use crate::draw::{IndexView, VertexView};
 use crate::hold::ValueWait;
+use crate::metal::answers::{self, Freed};
 use crate::metal::stream::{Attachment, RenderStage};
 use crate::metal::texture::{MetalTexture, PoolHeapSpan};
 use crate::metal::{Handle, Stream, format};
@@ -205,6 +206,13 @@ pub(crate) struct Segment {
 }
 
 impl Segment {
+    /// No commands: what the lists before it in a call answered (`metal::answers`) may be read from here on.
+    pub(crate) fn end_of_call() -> Arc<Self> {
+        let mut s = Self::default();
+        s.stream.note_free(Freed::All);
+        Arc::new(s)
+    }
+
     /// Expands any recorded rectangle-list input-layout vertex buffers and fills
     /// any unwrapped buffer-to-texture staging uploads from live title memory
     /// before submission.
@@ -4126,6 +4134,101 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 }
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barrier) -> u32 {
+    record_barriers(this, count, barriers);
+    // SAFETY: the title passes `count` barriers.
+    free_answers(this, |free| unsafe { barriers_free(count, barriers, free) });
+    0
+}
+
+/// Notes in the stream what a call of the title lets its programs and draws at (`metal::answers`), behind what the call
+/// itself recorded: `found` names it to the function it is given.
+fn free_answers(this: This, found: impl FnOnce(&mut dyn FnMut(Freed))) {
+    if !answers::on() {
+        return;
+    }
+    // More than these are taken for everything.
+    let (mut freed, mut count) = ([Freed::All; 16], 0);
+    found(&mut |what| {
+        if what == Freed::All || count == freed.len() {
+            (freed[0], count) = (Freed::All, 1);
+        } else if freed[..count] != [Freed::All] {
+            freed[count] = what;
+            count += 1;
+        }
+    });
+    if count != 0 {
+        with_state(this, |r| freed[..count].iter().for_each(|&what| r.current.stream.note_free(what)));
+    }
+}
+
+/// The bytes of the buffer a barrier named, as its list is submitted; `None`: a texture. Everything for what is no
+/// resource of ours.
+pub(crate) fn named_bytes(resource: usize) -> Option<(u64, u64)> {
+    let resource = resource as This;
+    if !crate::resource::is_resource(resource) {
+        return Some((0, u64::MAX));
+    }
+    crate::resource::buffer_bytes(resource).map(|(at, len)| (at as u64, len))
+}
+
+/// What a call of `ResourceBarrier` frees: the resources it names, and everything if one names none.
+///
+/// # Safety
+/// `barriers` points to `count` barriers or is null.
+unsafe fn barriers_free(count: u32, barriers: *const super::Barrier, free: &mut dyn FnMut(Freed)) {
+    const BEGIN_ONLY: u32 = 1;
+    if count == 0 || barriers.is_null() {
+        return free(Freed::All);
+    }
+    // SAFETY: as the caller says.
+    for b in unsafe { std::slice::from_raw_parts(barriers, count as usize) } {
+        let transition = b.kind == 0;
+        if b.flags & BEGIN_ONLY != 0 || (transition && !answers::legacy_frees((b.last as u32) & 0x01ff_ffff)) {
+            continue;
+        }
+        free(if b.kind == 1 || b.first.is_null() { Freed::All } else { Freed::Named(b.first as usize) });
+    }
+}
+
+/// What a call of `Barrier` frees, as [`barriers_free`]. A texture barrier frees nothing; a call that is too long to be read
+/// or of a kind nobody knows everything. `WINMAC_METAL_BARRIER_GROUPS` does not count here: it says what a barrier orders for
+/// Metal, and this what the title may read.
+///
+/// # Safety
+/// `groups` points to `count` groups, each with its records, or is null.
+unsafe fn groups_free(count: u32, groups: *const u8, free: &mut dyn FnMut(Freed)) {
+    if count == 0 || count > GROUPS_READ || groups.is_null() {
+        return free(Freed::All);
+    }
+    // SAFETY: as the caller says.
+    for g in unsafe { std::slice::from_raw_parts(groups.cast::<BarrierGroup>(), count as usize) } {
+        let (len, at) = match g.kind {
+            GROUP_TEXTURE => continue,
+            GROUP_GLOBAL => (GLOBAL_RECORD_LEN, None),
+            GROUP_BUFFER => (BUFFER_RECORD.0, Some(BUFFER_RECORD.1)),
+            _ => return free(Freed::All),
+        };
+        if g.count == 0 {
+            continue;
+        }
+        if g.records.is_null() || g.count > RECORDS_READ {
+            return free(Freed::All);
+        }
+        for i in 0..g.count as usize {
+            // SAFETY: `g.count` records of `len` bytes: SyncAfter at 4, AccessAfter at 12, a buffer's resource at `at`.
+            let (sync, access, resource) = unsafe {
+                let record = g.records.add(i * len);
+                let word = |at: usize| record.add(at).cast::<u32>().read_unaligned();
+                (word(4), word(12), at.map_or(0, |at| record.add(at).cast::<usize>().read_unaligned()))
+            };
+            if answers::enhanced_frees(sync, access) {
+                free(if resource == 0 { Freed::All } else { Freed::Named(resource) });
+            }
+        }
+    }
+}
+
+fn record_barriers(this: This, count: u32, barriers: *const super::Barrier) {
     let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
     let mut touched: Vec<This> = Vec::new();
     let mut global_barrier = count == 0 || barriers.is_null();
@@ -4205,7 +4308,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         }
     }
     if !need_barrier && syncs.is_empty() {
-        return 0;
+        return;
     }
     const WHY: [&str; 9] = [
         "barrier",
@@ -4237,7 +4340,6 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         &[],
         diag_tag,
     );
-    0
 }
 
 /// What a barrier does to the recording: `global` (and why, for the log) when it may be about anything, else
@@ -5035,6 +5137,12 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
 }
 
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    record_barrier_groups(this, count, groups);
+    // SAFETY: the title passes `count` groups, each with its records.
+    free_answers(this, |free| unsafe { groups_free(count, groups, free) });
+}
+
+fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
     GROUP_COUNTS[0].fetch_add(1, Ordering::Relaxed);
     let enhanced_on = enhanced_barrier_opt();
     let discard_on = tbdr_discard_opt();
@@ -5140,7 +5248,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         return;
     }
     if !barrier_groups_read() || count == 0 || count > GROUPS_READ || groups.is_null() {
-        barrier(this, 0, std::ptr::null());
+        record_barriers(this, 0, std::ptr::null());
         return;
     }
     // SAFETY: the title passes `count` groups, each with its records.
@@ -6608,10 +6716,12 @@ extern "system" fn sync_top(this: This, flags: u32, _control: u32, _address: u64
     if rage_sync_clear_opt() && crate::title_programs::lists().sync_top_is_noop(flags) {
         RAGE_OPT_STATS[2].fetch_add(1, Ordering::Relaxed);
         ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        with_state(this, |r| r.current.stream.note_free(Freed::All)); // no barrier, but the title may read answers from here on
         return;
     }
     if enhanced_barrier_opt() && crate::title_programs::lists().sync_is_noop(flags) {
         ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        with_state(this, |r| r.current.stream.note_free(Freed::All)); // no barrier, but the title may read answers from here on
         return;
     }
     with_state(this, |r| {
@@ -6622,6 +6732,7 @@ extern "system" fn sync_top(this: This, flags: u32, _control: u32, _address: u64
         } else {
             r.current.stream.barrier();
         }
+        r.current.stream.note_free(Freed::All);
     });
 }
 
@@ -6633,6 +6744,7 @@ extern "system" fn sync(this: This, flags: u32, _control: u32, _address: u64, _s
     }
     if enhanced_barrier_opt() && crate::title_programs::lists().sync_is_noop(flags) {
         ENHANCED_ELIDED[2].fetch_add(1, Ordering::Relaxed);
+        with_state(this, |r| r.current.stream.note_free(Freed::All)); // no barrier, but the title may read answers from here on
         return;
     }
     with_state(this, |r| {
@@ -6643,6 +6755,7 @@ extern "system" fn sync(this: This, flags: u32, _control: u32, _address: u64, _s
         } else {
             r.current.stream.barrier();
         }
+        r.current.stream.note_free(Freed::All);
     });
 }
 
@@ -7043,6 +7156,58 @@ mod tests {
         let whole = unsafe { discard_range_from_region(0x7000 as This, std::ptr::null()) }.unwrap();
         assert_eq!(whole.planes, 0b11);
         assert_eq!((whole.mip_start, whole.mip_end), (0, u16::MAX));
+    }
+
+    #[test]
+    fn barriers_name_what_they_free() {
+        let named = |found: &dyn Fn(&mut dyn FnMut(Freed))| {
+            let mut out = Vec::new();
+            found(&mut |what| out.push(what));
+            out
+        };
+        let legacy = |kind: u32, flags: u32, first: usize, after: u32| {
+            super::super::Barrier { kind, flags, first: first as This, second: 0x8 << 32 | 0xffff_ffff, last: u64::from(after) }
+        };
+        let list = [
+            legacy(0, 0, 0x1000, 0x40),  // a transition for compute programs
+            legacy(0, 0, 0x2000, 0x800), // to a copy's source
+            legacy(0, 1, 0x3000, 0x40),  // only its beginning
+            legacy(0, 2, 0x3000, 0x40),  // and its end
+            legacy(2, 0, 0x4000, 0),     // UAV
+        ];
+        // SAFETY: the barriers above; the resources are only named.
+        let got = named(&|free| unsafe { barriers_free(list.len() as u32, list.as_ptr(), free) });
+        assert_eq!(got, [Freed::Named(0x1000), Freed::Named(0x3000), Freed::Named(0x4000)]);
+        for all in [legacy(1, 0, 0x5000, 0), legacy(2, 0, 0, 0)] {
+            // SAFETY: as above.
+            assert_eq!(named(&|free| unsafe { barriers_free(1, &all, free) }), [Freed::All], "aliasing, and no resource");
+        }
+        // SAFETY: nothing to read.
+        assert_eq!(named(&|free| unsafe { barriers_free(0, std::ptr::null(), free) }), [Freed::All]);
+
+        let record = |len: usize, sync_after: u32, access_after: u32, resource: usize| {
+            let mut r = vec![0u8; len];
+            r[4..8].copy_from_slice(&sync_after.to_le_bytes());
+            r[12..16].copy_from_slice(&access_after.to_le_bytes());
+            if len > 16 {
+                r[16..24].copy_from_slice(&resource.to_le_bytes());
+            }
+            r
+        };
+        let buffers = [record(40, 0x80, 0x80, 0x1000), record(40, 0x200, 0x800, 0x2000), record(40, 0x800, 0x200, 0x3000)].concat();
+        let (global, copies, texture) = (record(16, 1, 0x10, 0), record(16, 0x200, 0x800, 0), [0xffu8; 64]);
+        let group = |kind: u32, count: u32, records: &[u8]| BarrierGroup { kind, count, records: records.as_ptr() };
+        let of = |groups: &[BarrierGroup]| {
+            // SAFETY: the records above; the resources are only named.
+            named(&|free| unsafe { groups_free(groups.len() as u32, groups.as_ptr().cast(), free) })
+        };
+        assert!(of(&[group(GROUP_TEXTURE, 1, &texture)]).is_empty(), "a texture frees no answer");
+        let read = [Freed::Named(0x1000), Freed::Named(0x3000)];
+        assert_eq!(of(&[group(GROUP_TEXTURE, 1, &texture), group(GROUP_BUFFER, 3, &buffers), group(GROUP_GLOBAL, 1, &copies)]), read);
+        assert_eq!(of(&[group(GROUP_GLOBAL, 1, &global)]), [Freed::All]);
+        assert_eq!(of(&[group(GROUP_BUFFER, 1, &record(40, 1, 0, 0))]), [Freed::All], "no resource");
+        assert_eq!(of(&[group(7, 1, &global)]), [Freed::All], "a kind nobody knows");
+        assert_eq!(of(&[group(GROUP_BUFFER, RECORDS_READ + 1, &buffers)]), [Freed::All], "too many to read");
     }
 
     #[test]

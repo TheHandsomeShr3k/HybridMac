@@ -7,6 +7,7 @@
 //! zero-copy via `MTLResidencySet` / shared `MTLHeap`s, and command lists
 //! stream directly into Metal command buffers and `CAMetalLayer`.
 
+pub(crate) mod answers;
 pub(crate) mod bridge;
 pub(crate) mod format;
 pub(crate) mod governor;
@@ -104,7 +105,7 @@ fn make() -> Result<Metal, String> {
         max_buffer: 0,
         working_set: 0,
         unified: 0,
-        max_samplers: 0,
+        max_samplers: answers::ASK,
         name: [0; 64],
         err: [0; 128],
     };
@@ -113,6 +114,7 @@ fn make() -> Result<Metal, String> {
     if init.ok == 0 {
         return Err(bridge::text(&init.err));
     }
+    answers::told(init.ok);
     // The cost of one call into the library, for the rule of one call per
     // submission, present or batch and never one per draw.
     let calls = 10_000u32;

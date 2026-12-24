@@ -1784,6 +1784,101 @@ static void nb_pipe_neu(id pipeline)
     nb_tl = 0;
 }
 // ---- end neben_kopf.inc.m ----
+// ---- begin antwort_kopf.inc.m ----
+// WINMAC_M4_RT_ANTWORT (default 1; on top of WINMAC_M4_RT_NEBEN or WINMAC_M4_RT_QUEUE2): the order behind an answer. An answer is a size a build gives back, 4 bytes, which the block copies
+// into the title's memory. The barrier the title puts behind it orders the main queue only, and programs that trace no rays, indirect ones and render passes never waited for a block
+// (nb_befehl). Copies, fills, uploads and downloads look at the address, everything else waits for the last block anyway.
+//   0  as before: they do not wait
+//   1  they wait for exactly the block with the answer, from where the title may read it: behind a barrier that names its place for programs or for drawing, or names no buffer, and from the
+//      next ExecuteCommandLists on. Only the program file knows that, so it marks a barrier there: bit 33 of K_BARRIER (answers.rs). Every new submission counts as one
+//   2  they wait behind every answer, barrier or not. Holds in place of 1 as well if the program file sets no marks
+// Nothing here can hang: the main queue only waits for a block that has been committed, and a block only waits for what the main queue got before it.
+enum { AW_ZEICHEN = 33 };                           // the bit
+static int aw_marken;                               // the caller marks the barriers: it asked "answers?" in init_args.max_samplers and was told ok = 3. An older library overwrites the question unread
+static int aw_zweite, aw_hier;                      // the blocks of this submission go to the second queue; answers in it the title may not read yet. This line and the next one: under submit_lock
+static u64 aw_neu_n, aw_frei_n, aw_bis_n, aw_nr_n;  // signalled behind the block with the newest answer; with the newest one the title may read; what the main queue has waited for here; its command buffers
+static os_unfair_lock aw_lock = OS_UNFAIR_LOCK_INIT;
+static struct {                                     // under aw_lock
+    u64 antworten, frei, warte, gesehen, offen, zuletzt;
+    double zeit, laengste;
+    struct aw_auftrag { u64 nr; double ende; } auftrag[2][64];          // the last command buffers of the main queue, and blocks (by their value), that have ended
+    struct { u64 haupt, block; double ab; } paar[32];                   // waits not looked at yet: the command buffer in front, the block, when the main queue got the next command buffer
+    int paare;
+} aw;
+static int aw_schalter(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WINMAC_M4_RT_ANTWORT"); const int n = e && e[0] ? atoi(e) : 1; on = n < 1 || nb_schalter() < 1 ? 0 : n > 2 ? 2 : n; }
+    return on;
+}
+static int aw_art(void) { const int a = aw_schalter(); return a == 1 && !aw_marken ? 2 : a; }
+static int aw_aushandeln(u64 frage) { aw_marken = !memcmp(&frage, "answers?", sizeof frage) && aw_schalter() == 1; return aw_marken; }
+static void aw_start(void)
+{
+    if (aw_art()) fprintf(stderr, "winmac_metal: WINMAC_M4_RT_ANTWORT=%d: what may read an answer of the structure builds waits for its block, %s\n", aw_schalter(),
+                          aw_marken ? "from the title's barrier on" : aw_schalter() == 1 ? "barrier or not: the program file marks none" : "barrier or not");
+}
+// How long the block still ran when the main queue had come to a wait: its end against the end of the command buffer in front, or the time the main queue got the next one.
+static void aw_vergleiche(void)                     // under aw_lock
+{
+    for (int i = 0; i < aw.paare;) {
+        const struct aw_auftrag h = aw.auftrag[0][aw.paar[i].haupt % 64], b = aw.auftrag[1][aw.paar[i].block % 64];
+        const double ab = aw.paar[i].ab;
+        if (h.nr <= aw.paar[i].haupt && b.nr <= aw.paar[i].block && (h.nr != aw.paar[i].haupt || b.nr != aw.paar[i].block || !ab)) { i++; continue; }
+        if (h.nr == aw.paar[i].haupt && b.nr == aw.paar[i].block && h.ende > 0 && b.ende > 0) {
+            const double mehr = b.ende - (h.ende > ab ? h.ende : ab);
+            aw.gesehen++;
+            if (mehr > 0) { aw.offen++; aw.zeit += mehr; if (mehr > aw.laengste) aw.laengste = mehr; }
+        }
+        aw.paar[i] = aw.paar[--aw.paare];
+    }
+}
+static u64 aw_auftrag(double jetzt)                 // the main queue gets a command buffer: its number
+{
+    if (!aw_art()) return 0;
+    os_unfair_lock_lock(&aw_lock);
+    for (int i = 0; i < aw.paare; i++) if (!aw.paar[i].ab) aw.paar[i].ab = jetzt;
+    aw_vergleiche();
+    os_unfair_lock_unlock(&aw_lock);
+    return ++aw_nr_n;
+}
+static void aw_ende(int block, u64 nr, double ende) // one has ended
+{
+    if (!nr || !aw_art()) return;
+    os_unfair_lock_lock(&aw_lock);
+    if (aw.auftrag[block][nr % 64].nr < nr) aw.auftrag[block][nr % 64] = (struct aw_auftrag){ nr, ende };
+    aw_vergleiche();
+    os_unfair_lock_unlock(&aw_lock);
+}
+// What the main queue gets from here on waits for the answers the title may read. 1: with them for the last block.
+static int aw_warte(void) API_AVAILABLE(macos(26.0))
+{
+    const int alle = aw_frei_n >= nq_nach_n;        // a value that has not been given out belongs to a block that was thrown away
+    if (alle) nq_haupt_wartet();
+    else { [m4_queue waitForEvent:nq_nach value:aw_frei_n]; nq_z_warte++; }
+    aw_bis_n = alle ? nq_nach_n : aw_frei_n;
+    os_unfair_lock_lock(&aw_lock);
+    aw.warte++;
+    if (aw_nr_n && aw.paare < 32) { aw.paar[aw.paare].haupt = aw_nr_n; aw.paar[aw.paare].block = aw_bis_n; aw.paar[aw.paare++].ab = 0; }
+    os_unfair_lock_unlock(&aw_lock);
+    return alle;
+}
+static void aw_bericht(int schluss)                 // once a minute, and when the title ends
+{
+    if (!aw_art()) return;
+    const u64 t = now_ns();
+    char s[80] = "the barriers are not told apart";
+    os_unfair_lock_lock(&aw_lock);
+    const int nun = aw.zuletzt && (schluss || t - aw.zuletzt >= 60000000000ull);
+    if (nun || !aw.zuletzt) aw.zuletzt = t;
+    const typeof(aw) a = aw;
+    os_unfair_lock_unlock(&aw_lock);
+    if (!nun) return;
+    if (aw_marken) snprintf(s, sizeof s, "%llu free to read in the same submission", a.frei);
+    fprintf(stderr, "winmac_metal: answers of the structure builds (WINMAC_M4_RT_ANTWORT=%d): %llu answers, %s; the main queue waited %llu times; in %llu of %llu looked at the block still ran, %.3f ms together, %.3f ms at most\n",
+            aw_schalter(), a.antworten, s, a.warte, a.offen, a.gesehen, a.zeit * 1e3, a.laengste * 1e3);
+}
+// ---- end antwort_kopf.inc.m ----
 static id<MTLFence> m4_present_fence;
 static id<MTL4ArgumentTable> m4_pres_arg_c API_AVAILABLE(macos(26.0));
 static id<MTL4ArgumentTable> m4_pres_arg_f API_AVAILABLE(macos(26.0));
@@ -2812,6 +2907,7 @@ static void metal4_init_impl(void) API_AVAILABLE(macos(26.0))
         nq_da = nq_queue != nil;
         fprintf(stderr, "winmac_metal: WINMAC_M4_RT_QUEUE2=%d: %s\n", nq_schalter(), nq_da ? "ray tracing structures are built on a second queue" : "no second queue, ray tracing structures stay on the main one");
     }
+    aw_start();
     m4_handoff_event = hev;
     m4_drain_event = dev_ev;
     m4_arg_c = ac;
@@ -2925,6 +3021,7 @@ static NTSTATUS init(void *p)
             a->abi = ABI;
             return 0;
         }
+        const int aw_ja = aw_aushandeln(a->max_samplers);
         // WINMAC_METAL_NO_APP_NAP=1: a process activity for the game's process (App Nap off for it alone, not a system
         // setting): macOS logs "Set AppNap state ... cpu:Y" for wine in the runs that fall into the slow state
         // (docs/SLOW-RUNS.md). The activity lives as long as the process. play-main-mac.sh sets it for the native backend.
@@ -2971,7 +3068,7 @@ static NTSTATUS init(void *p)
         a->unified = device.hasUnifiedMemory;
         a->max_samplers = device.maxArgumentBufferSamplerCount;
         strncpy(a->name, device.name.UTF8String, sizeof(a->name) - 1);
-        a->ok = 1;
+        a->ok = aw_ja ? 3 : 1;                      // 2: the caller marks the barriers (antwort_kopf.inc.m)
     }
     return 0;
 }
@@ -10113,6 +10210,41 @@ static inline u64 kt_null(struct kt_becken *b, u64 h, int neu)
 static void kt_bericht(void);
 // The main queue has waited for all blocks so far.
 static inline void kt_weg(void) { kt_d.n = kt_d.voll = kt_d.antwort = kt_d.en = kt_d.b.n = 0; }
+// ---- begin antwort_kette.inc.m ----
+// kt_d.antwort: 1 a block has written an answer the main queue has not waited for, 2 the title may read one of them, 4 one was written by an encoder on the main queue (m4_fence_as).
+static u64 aw_groessen;                             // the buffer the builds write their sizes to. Under submit_lock
+static void aw_frei(void)                           // the title may read the answers so far
+{
+    if (!kt_d.antwort || !aw_art()) return;
+    kt_d.antwort |= 2;
+    aw_frei_n = aw_neu_n;
+    if (!aw_hier) return;
+    os_unfair_lock_lock(&aw_lock);
+    aw.frei += (u64)aw_hier;
+    os_unfair_lock_unlock(&aw_lock);
+    aw_hier = 0;
+}
+// The block that is being encoded writes one. eigen: the program file asked for it and knows its place. Else the title copies one on, and names the new place in its barriers: that one it may read at once.
+static void aw_neu(int eigen)
+{
+    const int art = aw_art();
+    if (!art) { kt_d.antwort = 1; return; }
+    kt_d.antwort |= aw_zweite ? 1 : 5;
+    aw_neu_n = nq_nach_n + 1;                       // the value the block will get; an encoder on the main queue: the next block starts behind it
+    aw_hier++;
+    os_unfair_lock_lock(&aw_lock);
+    aw.antworten++;
+    os_unfair_lock_unlock(&aw_lock);
+    if (art == 2 || !eigen) aw_frei();
+}
+static void aw_abgabe(int zweite)                   // a submission begins
+{
+    aw_zweite = zweite;
+    aw_hier = 0;
+    aw_frei();
+    aw_bericht(0);
+}
+// ---- end antwort_kette.inc.m ----
 static void kt_schreibt(u64 h)                      // a block writes this buffer
 {
     if (!(kt_schalter() & 18)) return;
@@ -10352,12 +10484,16 @@ static int nb_befehl(struct nb_lauf *l, const u64 *w, u64 words, u64 at, u64 k, 
     case K_RT_SIZE:
         if (len != 4 || !o[1] || !l->eigen) return r;
         nb_merk(o[1], o[2], 8);
+        aw_groessen = o[1];
         return r | NB_BAU;
     case K_COPY:                                                        // an answer (a size the build wrote) and copies of it stay in the build encoder
         l->pos_ab = 0;
         l->grund = 2;
         if (len != 6 || !neben) return len != 6 ? r : 0;
-        if (bau_an && nb_beruehrt(o[0], o[1], o[4])) { nb_merk(o[2], o[3], o[4]); kt_d.antwort = 1; return r | NB_BAU; }
+        if (bau_an && nb_beruehrt(o[0], o[1], o[4])) {
+            if (o[0] != aw_groessen) nb_merk(o[0], o[1], o[4]);         // the block reads here as well: who overwrites it on the main queue has to wait
+            nb_merk(o[2], o[3], o[4]); aw_neu(o[0] == aw_groessen); return r | NB_BAU;
+        }
         return nb_beruehrt(o[0], o[1], o[4]) || nb_beruehrt(o[2], o[3], o[4]) ? r : 0;
     case K_FILL:
         l->pos_ab = 0;
@@ -10591,7 +10727,7 @@ static int kt_weiter(struct kt_lauf *k, struct nb_lauf *l, const u64 *w, u64 wor
         }
     }
     const u64 h = w[*at];
-    if ((k->an & 8) && bau_an && (h & 0xffff) == K_BARRIER && *at < k->bis) { kt_d.z_schranke++; *at += (h >> 16) & 0xffff; return ((h >> 16) & 0xffff) != 0; }
+    if ((k->an & 8) && bau_an && (h & 0xffff) == K_BARRIER && *at < k->bis) { if (h >> AW_ZEICHEN & 1) aw_frei(); kt_d.z_schranke++; *at += (h >> 16) & 0xffff; return ((h >> 16) & 0xffff) != 0; }
     if (*at >= k->bis && (k->an & 5) && kt_baut(w, words, *at)) {
         kt_suche(k, l, w, words, *at);
         if (k->nv) {
@@ -12953,6 +13089,7 @@ static void m4_commit_cb(id<MTL4CommandAllocator> al, id<MTL4CommandBuffer> cb, 
     const int nq_block = nq_block_jetzt; // place + 1 if this is a block for the second queue
     const u64 nq_wert = nq_nach_n;
     nq_block_jetzt = 0;
+    const u64 aw_nr = nq_block ? nq_wert : aw_auftrag(tl_now());
     hw_bau = nq_block || cb_blas;
     m4_flush_residency(is_final ? "submit-m4" : "pre-mfx-m4");
     hw_bau = 0;
@@ -12968,7 +13105,7 @@ static void m4_commit_cb(id<MTL4CommandAllocator> al, id<MTL4CommandBuffer> cb, 
     double cb_commit_t = tl_now();
     double tl_commit = (is_final && tl_on()) ? cb_commit_t : 0;
     const u64 hf_um = atomic_load_explicit(&m4_rt_scratch_splits_n, memory_order_relaxed);   // set to 0 now and then by the 5 s line
-    hf_dazu = (struct hf_zusatz){ nq_block ? nq_vor_n : nq_offen ? 0 : nq_nach_n, hf_bau_byte, cb_blas ? keep_rt.length : 0, (uint32_t)(hf_um >= hf_bau_umbruch ? hf_um - hf_bau_umbruch : hf_um) };
+    hf_dazu = (struct hf_zusatz){ nq_block ? nq_vor_n : nq_offen ? aw_bis_n : nq_nach_n, hf_bau_byte, cb_blas ? keep_rt.length : 0, (uint32_t)(hf_um >= hf_bau_umbruch ? hf_um - hf_bau_umbruch : hf_um) };
     hf_bau_byte = 0;
     hf_bau_umbruch = hf_um;
     const int hf_platz = hf_neu(nq_block ? 'b' : is_final ? '4' : 'i', nq_block ? 1 : 0, serial ? serial : last_serial + 1, bb_slot, m4_cb_bb_ring, nq_block ? 0 : m4_q4_pres_waited);
@@ -13002,6 +13139,7 @@ static void m4_commit_cb(id<MTL4CommandAllocator> al, id<MTL4CommandBuffer> cb, 
         }
         double start = fb.GPUStartTime, end = fb.GPUEndTime;
         BOOL is_err = (fb.error != nil);
+        aw_ende(nq_block != 0, aw_nr, end);
         double raw_ms = (start > 0.0 && end > start && (end - start) < 60.0) ? (end - start) * 1000.0 : 0.0;
         BOOL timed = !is_err && raw_ms > 0.0;
         BOOL is_slow = (is_err || (timed && raw_ms >= m4_slow_cb_ms()));
@@ -13879,6 +14017,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         const u64 nb_scratch = nb_aktiv && rt_scratch ? rt_scratch.length : 0;
         struct kt_lauf kt;
         kt_anfang(&kt, nb_l.eigen && nb_l.an == 1);
+        aw_abgabe(nq_an);
+        int aw_zaun = 0;
         while (at < a->words || kt.um >= 0) {
             if (kt.an && kt_weiter(&kt, &nb_l, w, a->words, &at, ce4 && nb_enc)) continue;
             u64 header = w[at];
@@ -13912,6 +14052,18 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     }
                     if (kind == K_BUILD_TOP) nb_bericht();
                 }
+            }
+            // A program that traces no rays, an indirect one or a render pass, and an answer it may read (antwort_kopf.inc.m).
+            if ((kt_d.antwort & 2) && (kind == K_PASS || (kind == K_DISPATCH && nb_ohne_strahlen(o[0])) || (kind == K_INDIRECT && o[0] == 2 && nb_ohne_strahlen(o[8])))) {
+                M4_END_COMPUTE;                                         // ends and commits the block, if it is still open
+                M4_END_RENDER;
+                if (nq_offen) {                                         // whatever an encoder on the main queue has written came before the block
+                    NQ_TEILEN();
+                    const int rest = aw_frei_n < aw_neu_n;              // a newer answer the title may not read yet
+                    if (aw_warte()) { nb.offen = 0; nb.n = 0; nb.voll = 0; kt_weg(); }
+                    else kt_d.antwort = rest;
+                } else if (kt_d.antwort & 4) { nb_muss = 1; nb_l.grund = 3; aw_zaun = kind == K_PASS; }
+                else kt_d.antwort = 0;                                  // the main queue has waited for all blocks since
             }
             switch (kind) {
             case K_INDIRECT: {
@@ -14260,6 +14412,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
             }
             case K_BARRIER: {
                 int bar_frag_only = ((header >> 32) & 1ull) != 0;
+                if (header >> AW_ZEICHEN & 1) aw_frei();
                 if (ce4 && m4_c_dirty) {
                     if (lazy_bar) {
                         m4_c_bar_pending = 1;
@@ -15260,7 +15413,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 if (!re4) { ok = 0; break; }
                 bb.n_render++;
                 M4_RESET_RENDER_CACHE();
-                if (nb.offen && !nb_l.eigen) [re4 waitForFence:m4_fence_as beforeEncoderStages:M4_RENDER_ALL];
+                if (nb.offen && (!nb_l.eigen || aw_zaun)) [re4 waitForFence:m4_fence_as beforeEncoderStages:M4_RENDER_ALL];
+                aw_zaun = 0;
                 if (use_qbar) {
                     if (m4_queue_dirty) {
                         [re4 barrierAfterQueueStages:m4_queue_dirty beforeStages:M4_RENDER_ALL visibilityOptions:M4_VIS];
@@ -16793,6 +16947,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         if (!ok) {
             a->bad = at;
             if (nb_l.an) { nb.offen = 1; nb.voll = 1; }
+            if (aw_art()) kt_d.antwort = 7;                             // the waits in the buffer thrown away here never happen
             if (rt_scratch_standalone && rt_scratch) {
                 m4_defer_unresident_rt(rt_scratch);
                 if (atomic_load_explicit(&cb_inflight, memory_order_seq_cst) == 0) {
@@ -20020,6 +20175,9 @@ static NTSTATUS archive_flush_entry(void *p)
         a->ok = 0;
         a->dirty = 0;
         a->pending = 0;
+#if defined(__MAC_26_0)
+        aw_bericht(1);
+#endif
         archive_flush("exit-call", a->timeout_ms ? a->timeout_ms : 10000, &a->ok, &a->dirty, &a->pending);
     }
     return 0;

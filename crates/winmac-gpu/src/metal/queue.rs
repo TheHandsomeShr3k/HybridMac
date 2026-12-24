@@ -1235,7 +1235,7 @@ fn coalesce_batches_unlocked(
     };
     for (next_seq, next_words, next_keep, next_owed) in extras {
         seq = seq.max(next_seq);
-        words.push(super::Stream::BARRIER_WORD);
+        words.push(super::answers::between());
         words.extend_from_slice(&next_words);
         keep_bytes.extend(next_keep);
         owed.writes.extend(next_owed.writes);
@@ -1284,6 +1284,7 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
         let mut o = Owed::default();
         let mut any_commands = false;
         let mut pending_barrier = false;
+        let mut open = super::answers::Open::default();
         // Hold `BUILDING.read()` across `move_epoch` / address resolution AND
         // `enqueue_submit` so any concurrent `unwrap_deferred` (which takes
         // `BUILDING.write()` before sampling `pending_token()`) is guaranteed to
@@ -1295,9 +1296,13 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
             o.writes.extend_from_slice(&segment.after);
             super::wire_overlay::submitted(&segment.wire_captures);
             let has_commands = !segment.stream.is_empty();
+            if need_barrier && open.free_all() {
+                batch_words.push(super::answers::between());
+            }
             if step_barrier(any_commands, &mut pending_barrier, need_barrier, has_commands) {
                 batch_words.push(super::Stream::BARRIER_WORD);
             }
+            let mut from = batch_words.len();
             if has_commands {
                 // Depth/stencil textures with compute-writable twins: bring the side
                 // this segment's first use needs up to date in submission order.
@@ -1337,6 +1342,7 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
                 };
                 super::again::note(why, &segment.stream, resolved.as_ref());
                 segment.expand_rects();
+                from = batch_words.len();
                 if let Some((w, b)) = resolved {
                     batch_words.extend_from_slice(&w);
                     keep_bytes.push(b);
@@ -1345,6 +1351,7 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
                 }
                 any_commands = true;
             }
+            open.place(&segment.stream, &mut batch_words, from, crate::list::metal::named_bytes);
             // `WINMAC_WIRE_OVERLAY`: the wires kept so far, drawn over the output of the upscale this segment
             // ends with.
             if let Some(target) = segment.wire_replay
@@ -1561,6 +1568,24 @@ fn owe(owed: &mut VecDeque<(u64, Owed)>, serial: u64, o: Owed) {
     }
 }
 
+/// Holds the segments of `lists`, in order, behind their waits: how many there are.
+fn hold_lists(s: &mut State, queue: This, lists: &[This]) -> u64 {
+    let (mut count, mut answers) = (0, false);
+    for &list in lists {
+        for segment in crate::list::metal::segments(list) {
+            count += 1;
+            answers |= segment.stream.has_answer();
+            let waits = segment.waits.clone();
+            s.held.push(queue as usize, Item::Segment(segment, waits));
+        }
+    }
+    // The lists of the title's next call may read them without a barrier.
+    if answers {
+        s.held.push(queue as usize, Item::Segment(Segment::end_of_call(), Vec::new()));
+    }
+    count
+}
+
 /// `ExecuteCommandLists` on queue `queue`: the lists' segments, held in
 /// order behind their waits, then what may run.
 pub(crate) fn execute(queue: This, lists: &[This]) {
@@ -1593,12 +1618,7 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
         if crate::hold::borders() && s.held.holds_work(queue as usize) {
             s.held.push(queue as usize, Item::Border);
         }
-        for &list in lists {
-            for segment in crate::list::metal::segments(list) {
-                let waits = segment.waits.clone();
-                s.held.push(queue as usize, Item::Segment(segment, waits));
-            }
-        }
+        hold_lists(&mut s, queue, lists);
         steps.step();
         pump_with_prefix(&mut s, pending_uploads);
         steps.step();
@@ -1628,14 +1648,7 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
     if crate::hold::borders() && s.held.holds_work(queue as usize) {
         s.held.push(queue as usize, Item::Border);
     }
-    let mut seg_count = 0u64;
-    for &list in lists {
-        for segment in crate::list::metal::segments(list) {
-            seg_count += 1;
-            let waits = segment.waits.clone();
-            s.held.push(queue as usize, Item::Segment(segment, waits));
-        }
-    }
+    let seg_count = hold_lists(&mut s, queue, lists);
     let t7 = std::time::Instant::now();
     pump_with_prefix(&mut s, pending_uploads);
     let t8 = std::time::Instant::now();
@@ -2044,7 +2057,7 @@ fn workers() {
                                     unreachable!()
                                 };
                                 *seq = (*seq).max(next_seq);
-                                words.push(super::Stream::BARRIER_WORD);
+                                words.push(super::answers::between());
                                 words.extend_from_slice(&next_words);
                                 keep_bytes.extend(next_keep);
                                 owed.writes.extend(next_owed.writes);
@@ -2560,6 +2573,8 @@ mod tests {
 
     #[test]
     fn coalesced_batches_unlocked_matches_legacy_word_sequence_and_limits() {
+        // For a library that asks for no marks.
+        let _off = super::super::answers::Forced::new(false);
         let make_stream = || {
             let mut s = super::super::Stream::default();
             s.barrier();
