@@ -2,8 +2,10 @@
 """Wine fuer beide Fassungen, auf diesem Mac gemacht. Nichts davon kommt je ins Repo.
 
 klassisch()  CodeWeavers' veroeffentlichter Wine-Quelltext (LGPL) mit den Aenderungen aus tools/macos/patches, x86-64 unter Rosetta
-hybrid()     das ARM64-Wine aus der eigenen CrossOver Preview, dazu Apples Uebersetzer aus dem eigenen Game Porting Toolkit.
-             Kopien der eigenen Installation; in /Applications aendert sich nichts, und keine Datei wird neu unterschrieben
+eigen()      Wines eigener Quelltext (LGPL), hier fuer ARM64 gebaut mit den Aenderungen aus tools/macos/patches-arm64, dazu Apples
+             Uebersetzer aus dem eigenen Game Porting Toolkit und ein fertig unterschriebenes Startprogramm (lader.py)
+hybrid()     dasselbe aus einer eigenen CrossOver Preview, fuer alle, die sie haben und behalten wollen. Kopien der eigenen Installation;
+             in /Applications aendert sich nichts, und keine Datei wird neu unterschrieben
 profil()     ein leeres Wine-Profil mit den wenigen Einstellungen, die WinMac braucht"""
 import ctypes
 import filecmp
@@ -15,6 +17,8 @@ import shutil
 import subprocess as sp
 from pathlib import Path
 
+import lader
+
 REPO = Path(__file__).resolve().parents[2]
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
@@ -23,6 +27,10 @@ KENNUNG = 'com.codeweavers.CrossOver.wineloader'                     # so heisst
 BIBLIOTHEKEN = ('libinotify.0', 'libfreetype.6', 'libSDL2-2.0.0', 'libgnutls.30', 'libgmp.10', 'libintl.8', 'libffi.8')
 OHNE = ('lib/wine/aarch64-unix/cxcompatdb.so', 'lib/wine/aarch64-unix/libarm64ecfex.so', 'lib/wine/aarch64-unix/libwow64fex.so',
         'lib/wine/aarch64-unix/winegstreamer.so', 'lib/wine/aarch64-windows/xtajit64.dll', 'lib/wine/aarch64-windows/xtajit.dll')
+# Der Quelltext fuer das eigene ARM64-Wine, so wie WineHQ ihn veroeffentlicht. Das Bauskript laedt nichts, es bekommt das gepruefte Paket.
+QUELLTEXT = dict(version='11.23', datei='wine-11.23.tar.xz', adresse='https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz', byte=47026792,
+                 sha256='b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f')
+BAU_ARM, PATCHES_ARM = REPO/'tools/macos/build-wine-arm64.sh', REPO/'tools/macos/patches-arm64'
 EINSTELLUNGEN = '''REGEDIT4
 
 ; the game may not change the colours of the whole screen
@@ -47,7 +55,7 @@ class Kaputt(Exception):
 def stand(teil):
     """Der Teil dieses Quelltexts, von dem das Ergebnis abhaengt. Nur wenn er sich aendert, wird Wine oder ein Profil neu gemacht."""
     dinge = {'klassisch': (klassisch, spiel_plist, KENNUNG), 'hybrid': (hybrid, spiel_plist, KENNUNG, BIBLIOTHEKEN, OHNE),
-             'profil': (profil, sparen, EINSTELLUNGEN, UEBERSETZER)}[teil]
+             'eigen': (eigen, QUELLTEXT['sha256'], sorted(lader.DATEIEN.items())), 'profil': (profil, sparen, EINSTELLUNGEN, UEBERSETZER)}[teil]
     return '\0'.join(inspect.getsource(x) if callable(x) else repr(x) for x in dinge)
 
 
@@ -80,6 +88,11 @@ def quellen_da():
     """Schon geladene Quellpakete. Die Bauskripte pruefen ihre Pruefsummen und laden nur, was fehlt."""
     z = ziel_im_bau()
     return {p.name for o in (z/'deps-src', z/'crossover') if o.is_dir() for p in o.glob('*.tar.*')}
+
+
+def vorrat():
+    """Was fuer das eigene ARM64-Wine geladen wurde: Quelltext und Startprogramm. Bleibt liegen, damit ein Update nichts noch einmal laedt."""
+    return bauordner()/'quellen'
 
 
 def bibliotheken_da():
@@ -176,6 +189,40 @@ def hybrid(app, toolkit, helfer, ziel):
         r = lauf('/usr/bin/codesign', '--verify', p)
         if r.returncode:
             raise Kaputt('%s has no valid signature: %s' % (p.name, r.stderr.strip()[-200:]))
+
+
+def eigen(rufe, umgebung, toolkit, helfer, starter, quelle, bau, ziel):
+    """Baut Wine aus seinem Quelltext fuer ARM64 und legt dazu, was die Hybrid-Fassung braucht. `starter`: das gepruefte Startprogramm (lader.py),
+    `bau`: Arbeitsordner; nach einem Abbruch geht es dort weiter. Das Ergebnis liegt genauso da wie das von hybrid()."""
+    aus, unix, windows = bau/'fertig', 'lib/wine/aarch64-unix', 'lib/wine/aarch64-windows'
+    shutil.rmtree(aus, ignore_errors=True)
+    (bau/'bau').mkdir(parents=True, exist_ok=True)
+    rufe(['/bin/zsh', BAU_ARM, quelle, bau/'bau', aus], umgebung(), 'wine-arm64')
+    teile = {aus/n: n for n in ('bin/wineserver', unix, windows, 'share/wine/wine.inf', 'share/wine/nls', 'share/wine/fonts')}
+    muss = [*teile, aus/unix/'ntdll.so', aus/windows/'ntdll.dll']
+    teile.update({aus/n: n for n in ('share/wine/winmd', 'lib/aarch64') if (aus/n).is_dir()})
+    teile.update({toolkit/'external/CrossArchitecture.framework': 'lib/external/CrossArchitecture.framework',
+                  toolkit/'wine/aarch64-unix/libcrossarchitecture.so': unix+'/libcrossarchitecture.so',
+                  toolkit/'wine/aarch64-windows/libcrossarchitecture.dll': windows+'/libcrossarchitecture.dll',
+                  helfer/'wine': 'bin/wine', helfer/'wine-app': 'bin/wine-app',
+                  # Zweimal dasselbe Programm, wie bei hybrid(). Es nennt sich selbst schon ein Spiel, also bleibt auch seine Beschreibung, wie sie ist.
+                  starter: unix+'/wine.app'})
+    fehlt = [p.name for p in (*muss, *teile) if not p.exists()]
+    if fehlt:
+        raise Kaputt('The build of Wine or the toolkit is not complete (missing: %s).' % ', '.join(sorted(set(fehlt))[:4]))
+    shutil.rmtree(ziel, ignore_errors=True)
+    for q, name in teile.items():
+        klonen(q, ziel/name)
+    klonen(starter, ziel/'spiel/wine.app')
+    (ziel/'spiel/ntdll.so').symlink_to('../%s/ntdll.so' % unix)      # der Starter sucht sie neben wine.app
+    for app in (ziel/unix/'wine.app', ziel/'spiel/wine.app'):
+        grund = lader.pruefen(app)
+        if grund:
+            raise Kaputt('The start program of Wine was changed while it was copied: %s.' % grund)
+    r = lauf('/usr/bin/codesign', '--verify', ziel/'lib/external/CrossArchitecture.framework')
+    if r.returncode:
+        raise Kaputt('CrossArchitecture.framework has no valid signature: %s' % r.stderr.strip()[-200:])
+    shutil.rmtree(bau, ignore_errors=True)                           # die Quellen und Zwischenstuecke; das gepruefte Paket bleibt im Vorrat
 
 
 # ---- Profil -------------------------------------------------------------------------------------------------------------

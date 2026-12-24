@@ -26,6 +26,7 @@ sys.path.insert(0, str(HIER.parent))
 import einrichten as e                                               # noqa: E402
 import ersatz                                                        # noqa: E402
 import geraet                                                        # noqa: E402
+import lader                                                         # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 
@@ -232,9 +233,10 @@ class Einrichten(unittest.TestCase):
             self.assertTrue(adresse.startswith('https://') and adresse.endswith('/'+name) and byte, name)
 
     def test_nichts_laedt_ohne_frage(self):
-        """Ein Ladeprogramm gibt es nur an einer Stelle: bei den Dateien des Originals, und dort erst nach der Frage"""
-        for n, soll in (('einrichten.py', ['curl']), ('wine_bau.py', []), ('geraet.py', [])):
+        """Geladen wird nur an drei Stellen, jede erst nach ihrer Frage: die Dateien des Originals, Wines Quelltext und (lader.py) sein Startprogramm"""
+        for n, soll in (('einrichten.py', ['curl', 'curl']), ('wine_bau.py', []), ('geraet.py', []), ('ersatz.py', [])):
             self.assertEqual(re.findall(r'\bcurl\b|\bwget\b|urllib|http\.client|requests', (HIER.parent/n).read_text(encoding='utf-8')), soll, n)
+        self.assertEqual([(HIER.parent/n).read_text(encoding='utf-8').count('lader.holen(') for n in ('einrichten.py', 'wine_bau.py')], [1, 0])
 
     def test_keine_privaten_orte(self):
         for p in HIER.parent.rglob('*.py'):
@@ -242,7 +244,7 @@ class Einrichten(unittest.TestCase):
 
     def test_wine_wird_nur_neu_gebaut_wenn_noetig(self):
         """Wine neu zu bauen dauert zehn Minuten. Eine Aenderung am Profil oder am Zaun darf das nicht ausloesen."""
-        teile = {x: wine_bau.stand(x) for x in ('klassisch', 'hybrid', 'profil')}
+        teile = {x: wine_bau.stand(x) for x in ('klassisch', 'hybrid', 'eigen', 'profil')}
         self.assertEqual(teile, {x: wine_bau.stand(x) for x in teile})
         self.assertIn('build-crossover-wine.sh', teile['klassisch'])
         self.assertIn('CrossArchitecture.framework', teile['hybrid'])
@@ -250,6 +252,9 @@ class Einrichten(unittest.TestCase):
             self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['profil'])
         with mock.patch.object(wine_bau, 'OHNE', ()):
             self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['hybrid'])
+        for was in (mock.patch.dict(wine_bau.QUELLTEXT, sha256='anders'), mock.patch.dict(lader.DATEIEN, neu=(1, 'x'))):
+            with was:
+                self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['eigen'])
 
     def test_kennung_mit_eigenen_aenderungen(self):
         r = self.o/'repo'
@@ -286,7 +291,7 @@ class Ausgedacht(unittest.TestCase):
         """(Code, Meldungen, was gebaut wuerde) fuer einen ausgedachten Mac, auf dem alles da ist ausser `anders`"""
         g = geraet.angenommen(mac)
         da = dict(geraet=lambda s: dict(geraet=g, optionen=geraet.optionen(g)), sdk=lambda s: ('27.3', ''), rosetta=lambda s: True, rust=lambda s: '',
-                  brew=lambda s: Path('/opt/homebrew/bin/brew'), brew_fehlt=lambda s: [], frei_gb=lambda s: 100.0,
+                  brew=lambda s: Path('/opt/homebrew/bin/brew'), brew_fehlt=lambda s, eigen=False: [], frei_gb=lambda s: 100.0,
                   crossover=lambda s: (Path('/Applications/CrossOver Preview.app'), e.CROSSOVER_GEPRUEFT), toolkit=lambda s, o=None: (Path('/toolkit'), e.GPTK_GEPRUEFT))
         gebaut, aus = [], io.StringIO()
         with contextlib.ExitStack() as st:
@@ -326,13 +331,6 @@ class Fehlendes(Ausgedacht):
         code, z, _ = self.setup(sdk=lambda s: ('', 'x'), rosetta=lambda s: False, brew=lambda s: None)
         self.assertEqual((code, [x['id'] for x in z if x['art'] == 'you' and 'id' in x]), (4, ['xcode', 'rosetta', 'homebrew']))
 
-    def test_ohne_crossover_nur_classic(self):
-        ohne = dict(crossover=lambda s: (None, 'Hybrid needs CrossOver Preview.'))
-        code, z, gebaut = self.setup(**ohne)
-        self.assertEqual((code, gebaut), (0, [['klassisch']]))
-        self.assertTrue(any(x.get('id') == 'crossover' for x in z))
-        self.assertEqual(self.setup('--only', 'hybrid', **ohne)[0::2], (4, []))
-
     def test_ein_update_baut_nichts_dazu(self):
         """Wer nur Hybrid hat, bekommt bei einem Update keine Frage nach dem Quelltext fuer das Wine von Classic, und umgekehrt"""
         p = Path(os.environ['WINMAC_HYBRID_PFADE'])
@@ -359,7 +357,7 @@ class Fehlendes(Ausgedacht):
             self.assertEqual((code, gebaut), (0, [soll]) if soll else (4, []), (mac, z))
 
     def test_ohne_ja_wird_nichts_installiert(self):
-        for anders in (dict(brew_fehlt=lambda s: ['llvm']), dict(rust=lambda s: 'missing'), dict(rust=lambda s: 'target')):
+        for anders in (dict(brew_fehlt=lambda s, eigen=False: ['llvm']), dict(rust=lambda s: 'missing'), dict(rust=lambda s: 'target')):
             for antwort in ('', 'no\n'):
                 code, z, gebaut = self.setup(antwort=antwort, **anders)
                 self.assertEqual((code, gebaut), (4, []))
@@ -369,7 +367,7 @@ class Fehlendes(Ausgedacht):
     def test_alle_fragen_kommen_zuerst(self):
         """Erst wenn jede Frage ein Ja hat, wird das Erste installiert"""
         with mock.patch.object(e.Setup, 'werkzeuge', lambda s: self.fail('started too early')):
-            code, z, gebaut = self.setup(antwort='yes\nyes\nno\n', brew_fehlt=lambda s: ['llvm'], rust=lambda s: 'missing')
+            code, z, gebaut = self.setup(antwort='yes\nyes\nno\n', brew_fehlt=lambda s, eigen=False: ['llvm'], rust=lambda s: 'missing')
         self.assertEqual((code, gebaut, [x['id'] for x in z if x['art'] == 'question']), (4, [], ['packages', 'rust', 'crates']))
 
     def test_dateien_des_originals(self):
@@ -462,6 +460,283 @@ class Fehlendes(Ausgedacht):
                 self.assertEqual((code, gebaut), (1, []), wort)
                 self.assertIn(satz, z[-1]['text'])
         self.assertIn('nothing at the place', self.setup('--gptk', '/gibt/es/nicht.dmg')[1][-1]['text'])
+
+
+class EigenesWine(Ausgedacht):
+    """Hybrid ohne CrossOver: Wines Quelltext und ein kleines unterschriebenes Startprogramm, beides erst nach einer Frage"""
+    OHNE = dict(crossover=lambda s: (None, 'It is not on this Mac.'))
+
+    def setUp(self):
+        super().setUp()
+        self.heim, self.vorrat = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, None
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.t, self.quelle = Path(t.name).resolve(), b'Wines Quelltext'*1000
+        self.app = {n: ('%s hier' % n).encode() for n in lader.DATEIEN}
+        gleich = lambda *w: sp.CompletedProcess(w, 0, lader.BERECHTIGUNG, 'TeamIdentifier='+lader.TEAM)
+        for m in (mock.patch.object(wine_bau, 'bauordner', lambda: self.t/'cache'), mock.patch.object(lader, 'codesign', gleich),
+                  mock.patch.dict(wine_bau.QUELLTEXT, sha256=e.hashlib.sha256(self.quelle).hexdigest(), byte=len(self.quelle)),
+                  mock.patch.dict(lader.DATEIEN, {n: (len(x), e.hashlib.sha256(x).hexdigest()) for n, x in self.app.items()})):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def leg_app(self, ort, **anders):
+        for n, x in dict(self.app, **anders).items():
+            (ort/n).parent.mkdir(parents=True, exist_ok=True)
+            (ort/n).write_bytes(x)
+        return ort
+
+    def leg_vorrat(self):
+        self.leg_app(wine_bau.vorrat()/'wine.app')
+        (wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']).write_bytes(self.quelle)
+
+    def fragen(self, z):
+        return [x['id'] for x in z if x['art'] == 'question']
+
+    def test_ohne_crossover_geht_beides(self):
+        code, z, gebaut = self.setup(antwort='yes\nyes\n', **self.OHNE)
+        self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']), z)
+        self.assertNotIn('CrossOver', json.dumps(z))                                             # kein Satz, der wie ein Fehler klingt oder danach verlangt
+        fragen = [x for x in z if x['art'] == 'question']
+        for x, orte in zip(fragen, (('dl.winehq.org',), ('github.com', 'signature and checksums'))):
+            self.assertTrue(all(o in x['text'] for o in orte) and re.search(r'\d+ [MK]B', x['text']), x)
+            self.assertTrue(x['dateien'][0]['adresse'].startswith('https://') and x['dateien'][0]['byte'])
+        self.leg_vorrat()                                                                        # liegt beides schon da, fragt niemand
+        self.assertEqual(self.fragen(self.setup(**self.OHNE)[1]), [])
+        x = next(x for x in self.setup(tun='check', **self.OHNE)[1][0]['teile'] if x['id'] == 'wine-hybrid')
+        self.assertEqual((x['stand'], x['aus'], 'CrossOver' in x['text']), ('missing', 'own', False))
+
+    def test_nein_heisst_nein(self):
+        for antwort, n in (('no\n', 1), ('yes\nno\n', 2), ('', 1)):
+            code, z, gebaut = self.setup(antwort=antwort, **self.OHNE)
+            self.assertEqual((code, gebaut, len(self.fragen(z))), (4, [], n))
+            self.assertIn('Nothing was downloaded', z[-1]['text'])
+        self.assertEqual(self.setup('--only', 'classic', **self.OHNE)[2], [['klassisch']])       # Classic allein fragt nach nichts davon
+
+    def test_freetype_nur_dafuer(self):
+        fehlt = dict(brew_fehlt=lambda s, eigen=False: ['freetype']*eigen)
+        self.assertEqual(self.fragen(self.setup(antwort='no\n', **fehlt, **self.OHNE)[1]), ['packages'])
+        self.assertEqual(self.fragen(self.setup(**fehlt)[1]), [])
+
+    def test_wer_crossover_hat_behaelt_es(self):
+        """Die Wahl gilt bis zur naechsten, auch fuer das Update"""
+        aus = lambda **k: next(x for x in self.setup(tun='check', **k)[1][0]['teile'] if x['id'] == 'wine-hybrid')['aus']
+        self.leg_vorrat()
+        code, z, gebaut = self.setup()
+        self.assertEqual((code, gebaut, self.fragen(z), aus()), (0, [['klassisch', 'hybrid']], [], 'crossover'))
+        self.assertEqual((self.setup('--wine', 'own')[0], aus(), aus(**self.OHNE)), (0, 'own', 'own'))
+        self.assertEqual((self.setup('--wine', 'crossover')[0], aus(), aus(**self.OHNE)), (0, 'crossover', 'own'))
+        code, z, gebaut = self.setup('--wine', 'crossover', **self.OHNE)
+        self.assertEqual((code, gebaut), (1, []))
+        self.assertIn('Leave the option out', z[-1]['text'])
+
+    def test_crossover_darf_danach_weg(self):
+        """Das daraus gemachte Wine bleibt, solange es passt: Es weiss, aus welcher Fassung es kommt"""
+        mit = dict(crossover=lambda s: (Path('/gibt/es/nicht.app'), '20261211'), toolkit=lambda s, o=None: (Path('/toolkit'), '4'))
+        with mock.patch.multiple(e.Mac, **mit):
+            m = e.Mac()
+            o = m.wine_ordner('hybrid')
+            (o/'bin').mkdir(parents=True)
+            (o/'bin/wine').write_text('')
+            (o/'fertig.json').write_text('{"art": "hybrid"}')                                     # so sah sie bisher aus
+            self.assertEqual(e.Setup(e.Reden(True)).wine('hybrid'), o)                            # traegt die Fassung nach
+        with mock.patch.multiple(e.Mac, **dict(mit, **self.OHNE)):
+            self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('crossover', o))
+            (o/'fertig.json').write_text('{"art": "hybrid"}')
+            self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('own', None))
+
+    def test_update_mit_nur_classic(self):
+        """Wer vor diesem Tag ohne CrossOver eingerichtet hat, hat nur Classic. Das Update laesst es so und sagt, dass Hybrid jetzt geht; Setup baut ihn dazu."""
+        (self.heim/'fassungen/alt').mkdir(parents=True)
+        (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='alt')))
+        (self.heim/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True, hybrid=False)))
+        code, z, gebaut = self.setup(**self.OHNE)
+        self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch']], []))
+        self.assertEqual([x['text'] for x in z if x.get('id') == 'add-hybrid'], [e.HYBRID_DAZU])
+        code, z, gebaut = self.setup(tun='run', antwort='yes\nyes\n', **self.OHNE)
+        self.assertEqual((code, gebaut, self.fragen(z)), (1, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']))      # 1: diese ausgedachte Fassung gibt es nicht wirklich
+        self.assertEqual([x for x in self.setup(mac='Apple M3 Max,36,26.4', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])      # wo er nicht geht, sagt es niemand
+        (self.heim/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True, hybrid=True)))
+        self.assertEqual([x for x in self.setup(antwort='yes\nyes\n', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])
+
+    def holen(self, *stuecke):
+        """wine_holen() mit einem Netz, das je Aufruf eins der Stuecke liefert. Rueckgabe: was curl jedes Mal schon vorfand"""
+        da, liste = [], list(stuecke)
+
+        def rufe(s, cmd, env, was):
+            ziel = Path(cmd[cmd.index('--output')+1])
+            self.assertEqual((cmd[-1], cmd[cmd.index('--proto')+1], '--continue-at' in cmd), (wine_bau.QUELLTEXT['adresse'], '=https', True))
+            da.append(ziel.stat().st_size if ziel.is_file() else 0)
+            x = liste.pop(0)
+            with open(ziel, 'ab') as f:
+                f.write(x or b'')
+            if x is None:
+                raise e.Abbruch('no net')
+        with mock.patch.object(e.Setup, 'rufe', rufe), mock.patch.object(lader, 'holen', self.leg_app), redirect_stdout(io.StringIO()):
+            e.Setup(e.Reden(True)).wine_holen()
+        return da
+
+    def test_abgebrochener_download_geht_weiter(self):
+        s, q, ziel = e.Setup(e.Reden(True)), self.quelle, wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']
+        teil = ziel.with_name(ziel.name+'.teil')
+        with self.assertRaises(e.Abbruch):
+            self.holen(None)
+        teil.write_bytes(q[:4000])
+        self.assertEqual((self.holen(q[4000:]), s.quelltext_da(), teil.exists()), ([4000], ziel, False))
+        self.assertEqual(self.holen(), [])                                                       # nichts wird zweimal geladen
+        ziel.unlink()
+        teil.write_bytes(b'x'*4000)                                                              # ein altes halbes Stueck, das nicht mehr passt
+        self.assertEqual((self.holen(q[4000:], q), s.quelltext_da()), ([4000, 0], ziel))
+        ziel.unlink()
+        with self.assertRaisesRegex(e.Abbruch, 'wrong checksum'):
+            self.holen(b'x'*len(q), b'y'*len(q))
+        self.assertFalse(ziel.exists() or teil.exists())
+
+    def test_startprogramm_von_vorhandenem_wine(self):
+        """Wurde der Vorrat geleert, liegt das Startprogramm noch im gebauten Wine. Ein veraendertes nimmt niemand."""
+        s, o = e.Setup(e.Reden(True)), self.heim/'wine-arm/w1/lib/wine/aarch64-unix/wine.app'
+        self.leg_app(o)
+        self.assertEqual(s.starter_da(), o)
+        self.leg_app(o, **{lader.PROGRAMM: b'anders'})
+        self.assertIsNone(s.starter_da())
+
+    def test_zusammensetzen(self):
+        """eigen() mit einem Bauskript, das nur Dateien anlegt. Ein Abbruch laesst den Arbeitsordner liegen, ein guter Bau raeumt ihn weg."""
+        self.leg_vorrat()
+        tk, bau = self.t/'toolkit', self.t/'bau.sh'
+        for n in ('external/CrossArchitecture.framework/x', 'wine/aarch64-unix/libcrossarchitecture.so', 'wine/aarch64-windows/libcrossarchitecture.dll'):
+            (tk/n).parent.mkdir(parents=True, exist_ok=True)
+            (tk/n).write_text(n)
+        ganz = ('echo "building Wine"; mkdir -p "$3"/bin "$3"/lib/wine/aarch64-unix "$3"/lib/wine/aarch64-windows "$3"/share/wine/nls "$3"/share/wine/fonts\n'
+                'touch "$3"/bin/wineserver "$3"/lib/wine/aarch64-unix/ntdll.so "$3"/share/wine/wine.inf; [ -f "$1" ] && echo weiter >> "$2/stand"; %s\ntouch "$3"/lib/wine/aarch64-windows/ntdll.dll\n')
+
+        def rufe(s, cmd, env, was, echt=e.Setup.rufe):
+            if was != 'helpers':
+                return echt(s, cmd, env, was)
+            for n in ('wine', 'wine-app'):
+                (Path(env['AUS'])/'helfer').mkdir(parents=True, exist_ok=True)
+                (Path(env['AUS'])/'helfer'/n).write_text(n)
+        with mock.patch.multiple(e.Mac, toolkit=lambda s, o=None: (tk, '4'), **self.OHNE), mock.patch.object(wine_bau, 'BAU_ARM', bau), mock.patch.object(e.Setup, 'rufe', rufe), \
+                mock.patch.object(wine_bau, 'lauf', lambda *a, echt=wine_bau.lauf: echt(*a) if 'codesign' not in a[0] else sp.CompletedProcess(a, 0, '', '')), redirect_stdout(io.StringIO()) as aus:
+            s = e.Setup(e.Reden(True))
+            for ende, grund, laeufe in (('exit 0', 'not complete', 1), ('exit 3', 'failed', 1), ('exit 3', 'failed', 2)):
+                bau.write_text(ganz % ende)
+                with self.assertRaisesRegex(e.Abbruch, grund):
+                    s.wine('hybrid')
+                self.assertIsNone(s.m.wine_da('hybrid'))
+                stand = list((self.t/'cache/wine-arm64').glob('*/bau/stand'))                     # anderes Bauskript: neuer Arbeitsordner, der alte ist weg. Dasselbe: es geht weiter
+                self.assertEqual([p.read_text() for p in stand], ['weiter\n'*laeufe])
+            bau.write_text(ganz % '')
+            o = s.wine('hybrid')
+            self.assertEqual((s.m.wine_da('hybrid'), s.wine('hybrid')), (o, o))
+        self.assertIn('building Wine', aus.getvalue())
+        self.assertFalse((self.t/'cache/wine-arm64').exists() and any((self.t/'cache/wine-arm64').iterdir()))
+        self.assertTrue((wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']).is_file())                # fuer das naechste Mal
+        for app in ('lib/wine/aarch64-unix/wine.app', 'spiel/wine.app'):
+            self.assertEqual(lader.pruefen(o/app), '')
+        self.assertTrue((o/'spiel/ntdll.so').samefile(o/'lib/wine/aarch64-unix/ntdll.so'))
+        self.assertTrue(all((o/n).exists() for n in ('bin/wine', 'bin/wine-app', 'bin/wineserver', 'lib/external/CrossArchitecture.framework', 'lib/wine/aarch64-unix/libcrossarchitecture.so',
+                                                     'lib/wine/aarch64-windows/libcrossarchitecture.dll', 'share/wine/wine.inf', 'share/wine/nls')))
+
+
+class Startprogramm(unittest.TestCase):
+    """lader.py: nur die sechs Dateien, nur geprueft, nie etwas anderes"""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.t = Path(t.name).resolve()
+        self.app = {n: os.urandom(3000)+n.encode() for n in lader.DATEIEN}
+        self.zeichen = dict(verify=0, team=lader.TEAM, recht=lader.BERECHTIGUNG)
+        for m in (mock.patch.dict(lader.DATEIEN, {n: (len(x), e.hashlib.sha256(x).hexdigest()) for n, x in self.app.items()}), mock.patch.object(lader.time, 'sleep', lambda s: None),
+                  mock.patch.object(lader, 'codesign', lambda *w: sp.CompletedProcess(w, self.zeichen['verify'] if w[0] == '--verify' else 0, self.zeichen['recht'], 'TeamIdentifier=%s' % self.zeichen['team']))):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def archiv(self, **anders):
+        import zipfile
+        with zipfile.ZipFile(self.t/'a.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+            for i in range(40):
+                z.writestr('MetalSharp-Wine.app/Contents/anderes/%d.bin' % i, os.urandom(100000))
+            for n, x in dict(self.app, **{'Contents/MacOS/._wine': b'finder'}, **anders).items():
+                z.writestr(lader.INNEN+n, x)
+        return (self.t/'a.zip').read_bytes()
+
+    def netz(self, inhalt, stoerung=()):
+        """Ein Server, der Teile liefert und weiterleitet. `stoerung`: was er bei den naechsten Anfragen stattdessen tut"""
+        import http.server
+        import threading
+        stoerung, gefragt = list(stoerung), []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.0'
+
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self.do_GET()
+
+            def do_GET(self):
+                if self.path == '/weiter':
+                    self.send_response(302)
+                    self.send_header('Location', '/datei')
+                    return self.end_headers()
+                was = stoerung.pop(0) if stoerung else ''
+                r = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers.get('Range') or '')
+                if was == 'fehler':
+                    return self.send_error(503)
+                a, b = (int(r[1]), int(r[2])+1) if r and was != 'ganz' else (0, len(inhalt))
+                self.send_response(206 if r and was != 'ganz' else 200)
+                self.send_header('Content-Length', str(b-a))
+                self.end_headers()
+                if self.command == 'GET':
+                    gefragt.append(b-a)
+                    self.wfile.write(inhalt[a:b][:10 if was == 'abgerissen' else None])
+        s = http.server.HTTPServer(('127.0.0.1', 0), Server)
+        s.handle_error = lambda *a: None                                                          # wer mitten im Satz auflegt, ist hier kein Fehler
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (s.shutdown(), s.server_close()))
+        return lader.Fern('http://127.0.0.1:%d/weiter' % s.server_port), gefragt
+
+    def test_nur_die_teile(self):
+        x = self.archiv()
+        f, gefragt = self.netz(x, ['', 'abgerissen', 'fehler'])
+        n = lader.holen(self.t/'neu/wine.app', f)
+        self.assertEqual((n, lader.pruefen(self.t/'neu/wine.app')), (f.geladen, ''))
+        self.assertLess(n, len(x)/4)                                                              # von rund 4 MB nur ein Stueck
+        self.assertEqual({p.relative_to(self.t/'neu/wine.app').as_posix(): p.read_bytes() for p in (self.t/'neu/wine.app').rglob('*') if p.is_file()}, self.app)
+        self.assertTrue(os.access(self.t/'neu/wine.app'/lader.PROGRAMM, os.X_OK))
+        self.assertEqual([p.name for p in (self.t/'neu').iterdir()], ['wine.app'])
+
+    def test_stoerungen(self):
+        x = self.archiv()
+        for stoerung, grund in ((['']+['fehler']*9, 'could not be loaded'), (['']+['abgerissen']*9, 'cut off'), (['', 'ganz'], 'single parts')):
+            with self.assertRaisesRegex(lader.Fehler, grund):
+                lader.holen(self.t/'neu/wine.app', self.netz(x, stoerung)[0])
+        self.assertFalse(any((self.t/'neu').glob('*')))
+
+    def test_etwas_anderes_wird_nie_genommen(self):
+        gut, ort = self.archiv(), self.t/'neu/wine.app'
+        faelle = [({lader.PROGRAMM: self.app[lader.PROGRAMM][:-1]+b'!'}, {}, 'wrong checksum'), ({lader.PROGRAMM: b'kurz'}, {}, 'other files'), ({'Contents/mehr': b'x'}, {}, 'other files'),
+                  ({}, dict(verify=1), 'signature'), ({}, dict(team='ANDERE'), 'somebody else'), ({}, dict(recht=''), 'permission')]
+        for anders, zeichen, grund in faelle:
+            with mock.patch.dict(self.zeichen, zeichen), self.assertRaisesRegex(lader.Fehler, grund):
+                lader.holen(ort, io.BytesIO(self.archiv(**anders)))
+            self.assertFalse(ort.exists() or any(ort.parent.glob('*')), grund)
+        with self.assertRaisesRegex(lader.Fehler, 'could not be read'):
+            lader.holen(ort, io.BytesIO(gut[:-3000]))
+        self.assertTrue(all(b and re.fullmatch('[0-9a-f]{64}', s) for b, s in lader.DATEIEN.values()))
+
+    def test_verweise(self):
+        f = io.BytesIO(self.archiv())
+        f.geladen = 0
+        lader.holen(self.t/'wine.app', f)
+        (self.t/'wine.app/Contents/Info.plist').rename(self.t/'plist')
+        (self.t/'wine.app/Contents/Info.plist').symlink_to(self.t/'plist')
+        self.assertIn('other files', lader.pruefen(self.t/'wine.app'))
+        (self.t/'verweis.app').symlink_to(self.t/'wine.app')
+        self.assertIsNone(lader.finden(self.t/'verweis.app', self.t/'gibt es nicht'))
 
 
 class Bruecke(unittest.TestCase):

@@ -11,7 +11,9 @@
 
 Options for run:
   --gptk PATH          Apple's Game Porting Toolkit you downloaded yourself: the .dmg, or the opened folder with redist/lib
-  --crossover PATH     your own CrossOver Preview app, if it is not in /Applications (only needed for Hybrid)
+  --wine own|crossover where Hybrid gets its Wine from: built here from Wine's own source code, or taken from your CrossOver Preview.
+                       Without it: CrossOver Preview if you have it, otherwise the source code. Your choice is remembered.
+  --crossover PATH     a CrossOver Preview app that is not in /Applications (optional; Hybrid does not need it)
   --fsr4 PATH          a prepared FSR 4 runtime folder of your own (optional, M5 or newer)
   --title PATH         a private folder with titel.toml of your own (optional, never part of this repository)
   --replacements PATH  a private folder with replacement programs of your own (optional, never part of this repository)
@@ -19,8 +21,8 @@ Options for run:
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download.
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal (README.md).
 
-Nothing is downloaded without a question that names what, from where and how big. Programs of Apple, CodeWeavers and others
-are not part of this repository; they come from your own installations. You choose your copy of the game in the starter.
+Nothing is downloaded without a question that names what, from where and how big. Programs of Apple and others are not part
+of this repository; they come from their makers or from your own installations. You choose your copy of the game in the starter.
 With --json every line is one JSON object; a line with "art":"question" waits for "yes" or "no" on standard input.
 Exit codes: 0 done, 1 error, 3 stopped, 4 there is a step only you can do."""
 import argparse
@@ -45,6 +47,7 @@ HIER = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER))
 import ersatz                                                        # noqa: E402
+import lader                                                         # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 REPO = HIER.parents[1]
@@ -56,6 +59,7 @@ SDK = 26                                                             # die Bruec
 PLATZ_GB, PLATZ_BAU_GB = 20, 10                                      # beim ersten Mal, und fuer eine weitere Fassung
 # MB auf der Platte, gemessen auf einem Mac am 24.12.2026. Wie viel davon geladen wird, zeigt Homebrew beim Laden.
 BREW = {'rustup': 11, 'llvm': 1900, 'lld': 6, 'mingw-w64': 1400, 'bison': 4, 'flex': 2, 'pkgconf': 1}
+BREW_EIGEN = {'freetype': 3}                                         # nur fuer das eigene ARM64-Wine der Hybrid-Fassung
 RUST_MB, RUST_ZIEL_MB, KISTEN_MB = 706, 137, 22
 # Groesse der Quellpakete in Byte. Namen, Adressen und Pruefsummen stehen in tools/macos/build-*.sh.
 GROESSE = {'crossover-sources-26.3.0.tar.gz': 149054023, 'gmp-6.3.0.tar.xz': 2094196, 'nettle-3.10.tar.gz': 2640485,
@@ -64,6 +68,8 @@ GROESSE = {'crossover-sources-26.3.0.tar.gz': 149054023, 'gmp-6.3.0.tar.xz': 209
 # als Patch; Git uebersieht die Dateien im Baum. [{path, bytes, sha256, patch, sha256_danach}]
 ORIGINAL, URSPRUNG = HIER/'original.json', REPO/'tools/update/base.json'
 NAME = {'klassisch': 'Classic', 'hybrid': 'Hybrid'}
+HYBRID_DAZU = 'This Mac can also run the faster Hybrid version now: Setup builds everything it needs. Choose "Add the Hybrid" in the starter, or run ./Start.command setup.'
+WINE_AUS = {'own': 'Wine built here from its source code', 'crossover': 'Wine from your CrossOver Preview'}      # woher die Hybrid-Fassung ihr Wine hat
 GEBAUT = 'gebaut.json'                                                # liegt neben den Raytracing-Programmen, die wir selbst gebaut haben, mit ihren Pruefsummen
 STRAHLEN = 64                                                        # so viele Programme braucht Raytracing, wie im Starter (kern/orte.py, ERSATZ_STRAHLEN)
 SATZ = ('.dxil', '.views', '.interface')                             # nur diese Dateien machen den Satz aus
@@ -233,7 +239,7 @@ def baum_kennung():
 def pruefsumme(*teile):
     h = hashlib.sha256()
     for t in teile:
-        for p in (sorted(x for x in ([t] if t.is_file() else t.rglob('*')) if x.is_file()) if isinstance(t, Path) else []):
+        for p in (sorted(x for x in ([t] if t.is_file() else t.rglob('*')) if x.is_file() and x.name != '.DS_Store') if isinstance(t, Path) else []):
             h.update(p.name.encode()+b'\0'+p.read_bytes())
         if not isinstance(t, Path):
             h.update(str(t).encode()+b'\0')
@@ -289,6 +295,7 @@ class Mac:
         p = self.heim/'nur-lokal/nativ/bridge.patch.gz'          # eigene Metal-Fassungen einzelner Programme, kommen in die Bruecken
         self.eigene_shader = p if p.is_file() else None
         self.pfade = lies_json(self.heim/'pfade.json', {}) or {}
+        self.gemerkt = lies_json(self.heim/'einrichten.json', {}) or {}
         self.apple = self.heim/'apple/gptk/lib'
 
     def geraet(self):
@@ -302,9 +309,10 @@ class Mac:
         p = Path(os.environ.get('HOMEBREW_PREFIX') or '/opt/homebrew')/'bin/brew'
         return p if p.is_file() else None
 
-    def brew_fehlt(self):
+    def brew_fehlt(self, eigen=False):
+        """`eigen`: auch, was nur der Bau des eigenen ARM64-Wine braucht"""
         b = self.brew()
-        return [f for f in BREW if not b or not (b.parents[1]/'opt'/f).exists()]
+        return [f for f in (*BREW, *(BREW_EIGEN if eigen else ())) if not b or not (b.parents[1]/'opt'/f).exists()]
 
     def rust(self):
         o = rust_ordner()
@@ -323,15 +331,36 @@ class Mac:
         return Path('/Library/Apple/usr/libexec/oah/libRosettaRuntime').exists()
 
     def crossover(self):
-        """(App, Version) der eigenen CrossOver-Installation mit ARM64-Wine, sonst (None, Grund)"""
-        braucht = 'Hybrid needs CrossOver Preview from CodeWeavers (tested with %s).' % CROSSOVER_GEPRUEFT
-        for o in map(Path, [self.wahl['crossover']] if self.wahl.get('crossover') else ['/Applications/CrossOver Preview.app', '/Applications/CrossOver.app']):
+        """(App, Version) der eigenen CrossOver-Installation mit ARM64-Wine, sonst (None, was dazu zu sagen ist). Niemand braucht sie."""
+        orte, grund = ['/Applications/CrossOver Preview.app', '/Applications/CrossOver.app'], 'It is not on this Mac.'
+        if self.gemerkt.get('crossover'):
+            orte.insert(0, self.gemerkt['crossover'])
+        for o in map(Path, [self.wahl['crossover']] if self.wahl.get('crossover') else orte):
             if (o/'Contents/Info.plist').is_file():
                 v = lauf('/usr/bin/plutil', '-extract', 'CFBundleShortVersionString', 'raw', o/'Contents/Info.plist').stdout.strip()
                 if (o/'Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix').is_dir():
                     return o, v
-                braucht = '%s %s has no ARM64 Wine. %s' % (o.name, v, braucht)
-        return None, braucht
+                grund = '%s %s has no ARM64 Wine in it.' % (o.name, v)
+        return None, grund
+
+    def crossover_stand(self):
+        """(Version, Bau) des CrossOver, aus dem das Wine kommt. Ist die App weg, gilt das Wine, das hier schon daraus gemacht wurde."""
+        app, v = self.crossover()
+        if app:
+            return v, lies_plist(app/'Contents/Info.plist').get('CFBundleVersion', '')
+        for p in sorted((self.heim/'wine-arm').glob('*/fertig.json')):
+            x = (lies_json(p, {}) or {}).get('crossover')
+            if isinstance(x, list) and p.parent.name == self.kennung_crossover(x):
+                return tuple(x)
+        return None
+
+    def wine_aus(self):
+        """Woher die Hybrid-Fassung ihr Wine bekommt: 'own' (hier aus Wines Quelltext gebaut) oder 'crossover' (aus der eigenen CrossOver Preview).
+        Der Schalter --wine gilt, und zwar auch beim naechsten Mal und beim Update. Ohne ihn behaelt CrossOvers Wine, wer CrossOver Preview hat."""
+        wahl = self.wahl.get('wine') or ('crossover' if self.wahl.get('crossover') else self.gemerkt.get('wine'))
+        if wahl == 'own' or self.wahl.get('wine') or self.wahl.get('crossover'):
+            return wahl
+        return 'crossover' if self.crossover_stand() else 'own'      # ein CrossOver, das nicht mehr da ist, haelt niemanden auf
 
     def toolkit(self, o=None):
         """(Ordner mit external/D3DMetal.framework, Version) des schon uebernommenen Toolkits, sonst (None, '')"""
@@ -354,12 +383,14 @@ class Mac:
 
     def wine_kennung(self, art):
         """Gleiche Kennung = das vorhandene Wine passt noch"""
-        gemeinsam = (wine_bau.stand(art), self.toolkit()[1])
         if art == 'klassisch':
-            return pruefsumme(*gemeinsam, *(REPO/'tools/macos'/n for n in ('patches', 'build-crossover-wine.sh', 'build-deps.sh')))
-        app, v = self.crossover()
-        info = lies_plist(app/'Contents/Info.plist') if app else {}
-        return pruefsumme(*gemeinsam, REPO/'tools/hybrid', v, info.get('CFBundleVersion', ''))
+            return pruefsumme(wine_bau.stand(art), self.toolkit()[1], *(REPO/'tools/macos'/n for n in ('patches', 'build-crossover-wine.sh', 'build-deps.sh')))
+        if self.wine_aus() == 'own':
+            return pruefsumme(wine_bau.stand('eigen'), self.toolkit()[1], REPO/'tools/hybrid', wine_bau.PATCHES_ARM, wine_bau.BAU_ARM)
+        return self.kennung_crossover(self.crossover_stand() or ('', ''))
+
+    def kennung_crossover(self, stand):
+        return pruefsumme(wine_bau.stand('hybrid'), self.toolkit()[1], REPO/'tools/hybrid', *stand)
 
     def wine_ordner(self, art, kennung=None):
         return self.heim/('wine' if art == 'klassisch' else 'wine-arm')/(kennung or self.wine_kennung(art))
@@ -423,21 +454,21 @@ class Mac:
         dazu('xcode', 'Xcode command line tools', 'ok' if v else 'you', tun or 'SDK for macOS %s.' % v)
         dazu('rosetta', 'Rosetta 2', 'ok' if self.rosetta() else 'you', 'Installed.' if self.rosetta() else
              'Run in Terminal: softwareupdate --install-rosetta   (Apple shows its licence there)')
-        b, fehlt = self.brew(), self.brew_fehlt()
+        aus_wine, hybrid = self.wine_aus(), o['hybrid']['geht'] != 'nein'
+        b, fehlt = self.brew(), self.brew_fehlt(hybrid and aus_wine == 'own' and not self.wine_da('hybrid'))
         dazu('homebrew', 'Homebrew', 'ok' if b else 'you', str(b) if b else 'Install it yourself from https://brew.sh (it asks for your password).')
         dazu('packages', 'Build tools from Homebrew', 'missing' if fehlt else 'ok', 'All there.' if not fehlt else
-             'Missing: %s (about %.1f GB on disk).' % (', '.join(fehlt), sum(BREW[n] for n in fehlt)/1000))
+             'Missing: %s (about %s on disk).' % (', '.join(fehlt), platz(fehlt)))
         r = self.rust()
         dazu('rust', 'Rust %s' % rust_version(), 'missing' if r else 'ok', {'': 'Installed, with the Windows target.', 'target': 'The Windows target is missing (about %d MB on disk).' % RUST_ZIEL_MB,
              'missing': 'Missing (about %d MB on disk).' % RUST_MB}[r])
-        a, v = self.crossover()
-        dazu('crossover', 'CrossOver Preview (only for Hybrid)', 'ok' if a else 'you', v if not a else 'Version %s%s.' % (v, '' if v == CROSSOVER_GEPRUEFT else ', not tested (we used %s)' % CROSSOVER_GEPRUEFT))
         t, v = self.toolkit()
         dazu('gptk', "Apple's Game Porting Toolkit", 'ok' if t else 'you', 'Version %s%s.' % (v, '' if v == GPTK_GEPRUEFT else ', not tested (we used %s)' % GPTK_GEPRUEFT) if t else
              'Download it yourself (any Apple account) from https://developer.apple.com/games/game-porting-toolkit/ (tested with %s). Setup then asks for the file.' % GPTK_GEPRUEFT)
         for n in ('klassisch', 'hybrid'):
-            da = self.wine_da(n)
-            dazu('wine-'+n, 'Wine for '+NAME[n], 'ok' if da else 'missing', 'Built.' if da else 'Not built yet.')
+            if n == 'klassisch' or hybrid:
+                da = self.wine_da(n)
+                dazu('wine-'+n, 'Wine for '+NAME[n], 'ok' if da else 'missing', ('Built.' if da else 'Not built yet.')+(' '+self.wine_satz(aus_wine) if n == 'hybrid' else ''), **({'aus': aus_wine} if n == 'hybrid' else {}))
         dazu('version', 'WinMac Hybrid itself', 'ok' if ganz else 'missing', 'Version %s is in use.' % an if ganz else 'Not built yet.')
         ok, text = self.spiel()
         dazu('game', 'Your copy of the game', 'ok' if ok else 'you', text)
@@ -455,6 +486,19 @@ class Mac:
         dazu('fsr4', 'FSR 4 (optional)', 'blocked' if o['fsr4']['geht'] == 'nein' else 'ok' if self.fsr4_ok(fsr) else 'optional', o['fsr4']['grund'] if o['fsr4']['geht'] == 'nein' else
              'Your runtime folder is there.' if self.fsr4_ok(fsr) else 'Uses a prepared runtime folder of your own (--fsr4 PATH). Without it the starter uses MetalFX.')
         return dict(v=1, geraet=g, optionen=d['optionen'], teile=aus)
+
+    def wine_satz(self, aus):
+        """Woher das Wine der Hybrid-Fassung kommt, und was die andere Wahl waere (nur, wenn es sie auf diesem Mac gibt)"""
+        app, v = self.crossover()
+        if aus == 'own':
+            return "Setup builds it from Wine's own source code (%s).%s" % (wine_bau.QUELLTEXT['version'], ' You also have CrossOver Preview: --wine crossover takes the one in there.' if app else '')
+        neu = '' if not app or v == CROSSOVER_GEPRUEFT else ', which we have not tested (we used %s)' % CROSSOVER_GEPRUEFT
+        return "Taken from your CrossOver Preview%s%s. With --wine own Setup builds it from Wine's own source code instead." % (' '+v if app else '', neu)
+
+
+def platz(pakete):
+    mb = sum(dict(BREW, **BREW_EIGEN)[n] for n in pakete)
+    return '%.1f GB' % (mb/1000) if mb >= 100 else '%d MB' % mb
 
 
 def lies_plist(p):
@@ -478,14 +522,24 @@ def fassung_ganz(o):
     return (o/'fassung.json').is_file() and (o/'winmac.exe').is_file()
 
 
+def wine_herkunft(f):
+    """'own', 'crossover' oder None (kein Hybrid). Fassungen von vor dem 24.12.2026 abends nennen es nicht: Damals gab es nur CrossOvers."""
+    return (f.get('wine_aus') or 'crossover') if f.get('hybrid') else None
+
+
 def fassungen(m):
     an, aus = m.pfade.get('fassung'), []
     for o in (m.heim/'fassungen').glob('*'):
         if o.is_dir() and not o.name.endswith('.wird'):
             f = lies_json(o/'fassung.json', {}) or {}
             aus.append(dict(id=o.name, an=o.name == an, ganz=fassung_ganz(o), gebaut=f.get('gebaut') or '', hybrid=bool(f.get('hybrid')),
-                            klassisch=bool(f.get('klassisch')), fsr4=bool(f.get('fsr4')), shader_schluessel=f.get('shader_schluessel')))
+                            klassisch=bool(f.get('klassisch')), fsr4=bool(f.get('fsr4')), shader_schluessel=f.get('shader_schluessel'),
+                            wine_aus=wine_herkunft(f)))
     return sorted(aus, key=lambda x: x['gebaut'], reverse=True)
+
+
+def fassung_satz(f):
+    return ', '.join(['Hybrid (%s)' % WINE_AUS[f['wine_aus']]]*f['hybrid']+['Classic']*f['klassisch'])
 
 
 def vorfahren():
@@ -542,7 +596,7 @@ class Setup:
         t = time.monotonic()
         try:
             x = tun()
-        except wine_bau.Kaputt as e:
+        except (wine_bau.Kaputt, lader.Fehler) as e:
             raise Abbruch(str(e)) from e
         sek = time.monotonic()-t
         d = lies_json(p, {}) or {}
@@ -600,6 +654,8 @@ class Setup:
         self.r.sag('note', lage['mac']['text'])
         if lage['mac']['stand'] == 'blocked':
             raise Abbruch('This Mac has no Apple graphics chip that WinMac Hybrid can use.')
+        if self.m.wine_aus() == 'crossover' and not self.m.crossover_stand():
+            raise Abbruch('--wine crossover needs a CrossOver Preview with an ARM64 Wine. %s Leave the option out: Setup then builds Wine from its own source code.' % self.m.crossover()[1])
         if self.wahl.get('fsr4') and not self.m.fsr4_ok(self.wahl['fsr4']):
             raise Abbruch('The FSR 4 folder is not a prepared runtime (it needs src and build/*/bindings.json).')
         dran = [lage[k] for k in ('xcode', 'rosetta', 'homebrew') if lage[k]['stand'] == 'you']
@@ -613,11 +669,12 @@ class Setup:
 
     def fragen(self, arten):
         """Alle Fragen zuerst, danach muss niemand mehr daneben sitzen. Jede nennt, was geladen wird, woher und wie viel."""
-        self.brew_fehlt, self.rust_fehlt, self.online = self.m.brew_fehlt(), self.m.rust(), {}
+        eigen = 'hybrid' in arten and self.m.wine_aus() == 'own' and not self.m.wine_da('hybrid')
+        self.brew_noetig = lambda: self.m.brew_fehlt(eigen)
+        self.brew_fehlt, self.rust_fehlt, self.online = self.brew_noetig(), self.m.rust(), {}
         if self.brew_fehlt:
-            platz = sum(BREW[n] for n in self.brew_fehlt)
-            self.r.erlaubt('packages', 'Install %s and what they need with Homebrew? Source: Homebrew (formulae.brew.sh, ghcr.io), about %.1f GB on disk.' % (
-                ', '.join(self.brew_fehlt), platz/1000), dateien=self.brew_fehlt, quelle='Homebrew', platz_mb=platz)
+            self.r.erlaubt('packages', 'Install %s and what they need with Homebrew? Source: Homebrew (formulae.brew.sh, ghcr.io), about %s on disk.' % (
+                ', '.join(self.brew_fehlt), platz(self.brew_fehlt)), dateien=self.brew_fehlt, quelle='Homebrew')
         if self.rust_fehlt:
             self.r.erlaubt('rust', 'Install %s? Source: static.rust-lang.org, about %d MB on disk.' % (
                 ('Rust %s with the Windows target' % rust_version(), RUST_MB) if self.rust_fehlt == 'missing' else ("Rust's Windows target", RUST_ZIEL_MB)), quelle='static.rust-lang.org')
@@ -634,6 +691,50 @@ class Setup:
         if holen:
             self.r.erlaubt('wine-source', 'Download the published source code of Wine and its libraries? '+'; '.join(
                 '%s (%s, %s)' % (d, a.split('/')[2], groesse(g) if g else 'size unknown') for d, a, g in holen), dateien=[dict(datei=d, adresse=a, byte=g) for d, a, g in holen])
+        if eigen:
+            self.wine_fragen()
+
+    def wine_fragen(self):
+        """Was das eigene Wine der Hybrid-Fassung aus dem Netz braucht: Wines Quelltext und das unterschriebene Startprogramm. Beides bleibt liegen."""
+        q = wine_bau.QUELLTEXT
+        if not self.quelltext_da():
+            self.r.erlaubt('wine-source-arm', 'Download the source code of Wine %s for Hybrid? Source: dl.winehq.org, %s. It is built on this Mac.' % (q['version'], groesse(q['byte'])),
+                           dateien=[dict(datei=q['datei'], adresse=q['adresse'], byte=q['byte'])])
+        if not self.starter_da():
+            self.r.erlaubt('wine-loader', 'Download the small start program for that Wine? macOS only lets a program that is signed with a special permission from Apple run Intel code this way, so it cannot be built here. '
+                           'Setup takes the one %s publishes and checks its signature and checksums. Source: %s, about %d MB.' % (lader.NAME, lader.QUELLE, lader.LADEN_MB),
+                           dateien=[dict(datei='wine.app', adresse=lader.ADRESSE, byte=sum(b for b, _ in lader.DATEIEN.values()))])
+
+    def quelltext_da(self):
+        p = wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']
+        return p if summe(p) == wine_bau.QUELLTEXT['sha256'] else None
+
+    def starter_da(self):
+        return lader.finden(wine_bau.vorrat()/'wine.app', *sorted((self.heim/'wine-arm').glob('*/lib/wine/aarch64-unix/wine.app')))
+
+    def wine_holen(self):
+        """Laedt, was wine_fragen() gefragt hat. Der Quelltext geht nach einem Abbruch dort weiter, wo er war."""
+        o, q = wine_bau.vorrat(), wine_bau.QUELLTEXT
+        o.mkdir(parents=True, exist_ok=True)
+        ziel = o/q['datei']
+        teil = ziel.with_name(ziel.name+'.teil')
+        if not self.quelltext_da():
+            self.r.sag('note', 'loading %s (%s)' % (q['datei'], groesse(q['byte'])))
+            for nochmal in (True, False):
+                if teil.is_file() and teil.stat().st_size > q['byte']:
+                    teil.unlink()
+                if not teil.is_file() or teil.stat().st_size < q['byte']:
+                    self.rufe(['/usr/bin/curl', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--max-filesize', q['byte'], '--connect-timeout', '20',
+                               '--speed-limit', '1000', '--speed-time', '60', '--retry', '3', '--continue-at', '-', '--output', teil, q['adresse']], SYSENV, 'wine-source')
+                if summe(teil) == q['sha256']:
+                    os.replace(teil, ziel)
+                    break
+                teil.unlink(missing_ok=True)                         # ein altes halbes Stueck passt nicht mehr: einmal ganz von vorn
+                if not nochmal:
+                    raise Abbruch('The loaded %s is not the expected file (wrong checksum). It is not used.' % q['datei'])
+        if not self.starter_da():
+            self.r.sag('note', 'loading the start program of %s (about %d MB)' % (lader.NAME, lader.LADEN_MB))
+            lader.holen(o/'wine.app')
 
     def kisten_da(self):
         return not lauf(rust_ordner()/'bin/cargo', 'metadata', '--locked', '--offline', '--format-version', '1', '--filter-platform', ZIEL, cwd=REPO, timeout=300,
@@ -785,8 +886,8 @@ class Setup:
             def holen():
                 with contextlib.suppress(Abbruch):                    # Homebrew meldet auch Fehler, wenn nur ein Nachschritt klemmt; entscheidend ist, was danach da ist
                     self.rufe([self.m.brew(), 'install', *self.brew_fehlt], env, 'homebrew')
-                if self.m.brew_fehlt():
-                    raise Abbruch('Homebrew could not install %s. See %s' % (', '.join(self.m.brew_fehlt()), self.heim/'protokolle/homebrew.log'))
+                if self.brew_noetig():
+                    raise Abbruch('Homebrew could not install %s. See %s' % (', '.join(self.brew_noetig()), self.heim/'protokolle/homebrew.log'))
             self.schritt('packages', 'Installing build tools', holen)
         if self.rust_fehlt:
             v, up = rust_version(), self.m.brew().parents[1]/'opt/rustup/bin/rustup'
@@ -854,9 +955,13 @@ class Setup:
 
     # -- Bauen --
     def wine(self, art):
-        """Wine fuer eine der beiden Fassungen. Bleibt liegen, solange sich an Bauskripten, Toolkit und CrossOver nichts aendert."""
-        da = self.m.wine_da(art)
+        """Wine fuer eine der beiden Fassungen. Bleibt liegen, solange sich an Bauskripten, Quelltext, Toolkit und CrossOver nichts aendert."""
+        da, aus_crossover = self.m.wine_da(art), art == 'hybrid' and self.m.wine_aus() == 'crossover'
+        merke = dict(crossover=list(self.m.crossover_stand())) if aus_crossover else {}      # damit es auch ohne die App noch erkannt wird
         if da:
+            alt = lies_json(da/'fertig.json', {}) or {}
+            if merke and 'crossover' not in alt:
+                schreib_json(da/'fertig.json', dict(alt, **merke))
             return da
         ziel = self.m.wine_ordner(art)
         wird = ziel.with_name(ziel.name+'.wird')
@@ -870,10 +975,22 @@ class Setup:
             def bauen():
                 shutil.rmtree(aus, ignore_errors=True)
                 self.rufe([BAUEN, 'helfer'], self.umgebung(AUS=aus), 'helpers')
-                wine_bau.hybrid(self.m.crossover()[0], self.m.toolkit()[0], aus/'helfer', wird)
+                if aus_crossover:
+                    wine_bau.hybrid(self.m.crossover()[0], self.m.toolkit()[0], aus/'helfer', wird)
+                else:
+                    bau = wine_bau.bauordner()/'wine-arm64'/ziel.name      # nur fuer genau diese Fassung von Quelltext und Patches geht es darin weiter
+                    for alt in bau.parent.glob('*'):
+                        if alt != bau:
+                            shutil.rmtree(alt, ignore_errors=True)
+                    wine_bau.eigen(self.rufe, self.umgebung, self.m.toolkit()[0], aus/'helfer', self.starter_da(), self.quelltext_da(), bau, wird)
                 shutil.rmtree(aus, ignore_errors=True)
-            self.schritt('wine-hybrid', 'Putting together ARM64 Wine for Hybrid from your CrossOver Preview', bauen)
-        schreib_json(wird/'fertig.json', dict(art=art, am=time.strftime('%Y-%m-%d %H:%M')))
+            if aus_crossover:
+                self.schritt('wine-hybrid', 'Putting together ARM64 Wine for Hybrid from your CrossOver Preview', bauen)
+            else:
+                if not self.quelltext_da() or not self.starter_da():
+                    self.schritt('wine-load', "Loading Wine's source code and its start program", self.wine_holen)
+                self.schritt('wine-own', 'Building ARM64 Wine for Hybrid from its source code (this takes a while the first time)', bauen)
+        schreib_json(wird/'fertig.json', dict(art=art, am=time.strftime('%Y-%m-%d %H:%M'), **merke))
         shutil.rmtree(ziel, ignore_errors=True)
         os.replace(wird, ziel)
         return ziel
@@ -929,7 +1046,8 @@ class Setup:
             if grund:
                 raise Abbruch('%s starts, but WinMac does not answer in it (%s).' % (NAME[a], grund))
         schreib_json(wird/'fassung.json', dict(v=1, commit=k, gebaut=time.strftime('%Y-%m-%d %H:%M'), shader_schluessel=shader_schluessel(exe, self.ziel),
-                                               wine={a: w.name for a, w in wine.items()}, fsr4=bool(self.fsr4()), eigene_shader=self.eigene_summe(), **{a: a in arten for a in NAME}))
+                                               wine={a: w.name for a, w in wine.items()}, wine_aus=self.m.wine_aus() if 'hybrid' in arten else None, fsr4=bool(self.fsr4()),
+                                               eigene_shader=self.eigene_summe(), **{a: a in arten for a in NAME}))
         shutil.rmtree(ziel, ignore_errors=True)
         os.replace(wird, ziel)
         return k
@@ -986,17 +1104,26 @@ class Setup:
         for a in wunsch:
             if lage[a]['stand'] == 'blocked':
                 self.r.sag('note', '%s: %s' % (lage[a]['name'], lage[a]['text']))
-            elif a == 'hybrid' and lage['crossover']['stand'] != 'ok':
-                self.r.sag('you', 'Hybrid is left out for now. '+lage['crossover']['text'], id='crossover')
             else:
                 aus.append(a)
         if not aus:
             raise DuBistDran('Nothing can be built yet. See the notes above.')
+        if da and not self.wahl.get('only') and 'hybrid' not in aus and lage['hybrid']['stand'] != 'blocked':
+            self.r.sag('note', HYBRID_DAZU, id='add-hybrid')
         return aus
+
+    def merke_wahl(self):
+        """--wine und --crossover gelten von jetzt an, auch beim Update"""
+        neu = {k: self.wahl[k] for k in ('wine', 'crossover') if self.wahl.get(k)}
+        if 'crossover' in neu:
+            neu.setdefault('wine', 'crossover')
+        if neu:
+            schreib_json(self.heim/'einrichten.json', dict(lies_json(self.heim/'einrichten.json', {}) or {}, **neu))
 
     def bauen(self, nochmal=False):
         self.haken()
         lage = self.voraussetzungen()
+        self.merke_wahl()
         self.privates()
         arten = self.arten(lage, alles=nochmal)
         self.toolkit()
@@ -1058,7 +1185,7 @@ def tun(a, r, wahl):
         if a.json:
             print(json.dumps(dict(v=1, fassungen=x), ensure_ascii=False))
         else:
-            print('\n'.join('%s %-20s %s' % ('*' if f['an'] else ' ', f['id'], f['gebaut'] if f['ganz'] else 'incomplete') for f in x) or 'No version is built yet.')
+            print('\n'.join('%s %-20s %-17s %s' % ('*' if f['an'] else ' ', f['id'], f['gebaut'], fassung_satz(f) if f['ganz'] else 'incomplete') for f in x) or 'No version is built yet.')
         return
     if a.tun in ('switch', 'umschalten', 'remove') and not a.id:
         raise Abbruch('Which version? "versions" lists them.')
@@ -1090,10 +1217,10 @@ def main():
     for n in orte:
         ap.add_argument('--'+n, metavar='PATH')
     ap.add_argument('--only', choices=['classic', 'hybrid'])
+    ap.add_argument('--wine', choices=['own', 'crossover'])
     a = ap.parse_args()
     r, wahl = Reden(a.json), {n: str(Path(getattr(a, n)).expanduser().absolute()) for n in orte if getattr(a, n)}
-    if a.only:
-        wahl['only'] = a.only
+    wahl.update({n: getattr(a, n) for n in ('only', 'wine') if getattr(a, n)})
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         for n in orte:
