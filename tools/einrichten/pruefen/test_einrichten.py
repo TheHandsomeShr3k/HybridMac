@@ -333,6 +333,20 @@ class Fehlendes(Ausgedacht):
         self.assertTrue(any(x.get('id') == 'crossover' for x in z))
         self.assertEqual(self.setup('--only', 'hybrid', **ohne)[0::2], (4, []))
 
+    def test_ein_update_baut_nichts_dazu(self):
+        """Wer nur Hybrid hat, bekommt bei einem Update keine Frage nach dem Quelltext fuer das Wine von Classic, und umgekehrt"""
+        p = Path(os.environ['WINMAC_HYBRID_PFADE'])
+        (p.parent/'fassungen/alt').mkdir(parents=True)
+        p.write_text(json.dumps(dict(v=1, fassung='alt')))
+        for da, soll in ((['hybrid'], ['hybrid']), (['klassisch'], ['klassisch']), (['klassisch', 'hybrid'], ['klassisch', 'hybrid']), ([], ['klassisch', 'hybrid'])):
+            (p.parent/'fassungen/alt/fassung.json').write_text(json.dumps({a: a in da for a in e.NAME}))
+            code, z, gebaut = self.setup()
+            self.assertEqual((code, gebaut, [x for x in z if x['art'] == 'you']), (0, [soll], []), z)
+            self.assertEqual(self.setup(tun='run')[2], [['klassisch', 'hybrid']])              # Setup baut weiter alles, was hier geht
+        (p.parent/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True)))
+        self.assertEqual(self.setup('--only', 'hybrid')[2], [['hybrid']])
+        self.assertEqual(self.setup(mac='Apple M6 Max,64,28.0')[2], [['hybrid']])              # was dieses macOS nicht mehr kann, haelt kein Update auf
+
     def test_zu_wenig_platz(self):
         code, z, gebaut = self.setup(frei_gb=lambda s: 10.0)
         self.assertEqual((code, gebaut), (1, []))

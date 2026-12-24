@@ -64,7 +64,8 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
 ## Versions and going back
 
 Each version has its own folder, named after its commit. `build` makes a new one and leaves the one in use alone, `switch` only changes
-`pfade.json`, and the old version and its Wine stay until you `remove` it.
+`pfade.json`, and the old version and its Wine stay until you `remove` it. An update uses `build` too: it builds Classic, Hybrid or both,
+the same as the version in use. `run` adds what is missing.
 
 ```sh
 einrichten.py versions

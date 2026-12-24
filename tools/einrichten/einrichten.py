@@ -954,8 +954,12 @@ class Setup:
             if p and not any(Path(p).glob(muster)):
                 raise Abbruch('The folder given with --%s has no %s in it.' % (wort, muster))
 
-    def arten(self, lage):
-        wunsch = {'classic': ['klassisch'], 'hybrid': ['hybrid']}.get(self.wahl.get('only'), ['klassisch', 'hybrid'])
+    def arten(self, lage, alles):
+        """Was gebaut wird. `run` nimmt alles, was dieser Mac kann. `build`, so ruft uns das Update, nimmt, was die benutzte Fassung hat:
+        Ein Update baut und laedt nichts dazu, was der Mensch nicht wollte."""
+        da = {} if alles else lies_json(self.heim/'fassungen'/str(self.m.pfade.get('fassung'))/'fassung.json', {}) or {}
+        wunsch = ({'classic': ['klassisch'], 'hybrid': ['hybrid']}.get(self.wahl.get('only')) or
+                  [a for a in ('klassisch', 'hybrid') if da.get(a) and lage[a]['stand'] != 'blocked'] or ['klassisch', 'hybrid'])
         aus = []
         for a in wunsch:
             if lage[a]['stand'] == 'blocked':
@@ -972,7 +976,7 @@ class Setup:
         self.haken()
         lage = self.voraussetzungen()
         self.privates()
-        arten = self.arten(lage)
+        arten = self.arten(lage, alles=nochmal)
         self.toolkit()
         k = self.fertig(arten)
         if not k:
