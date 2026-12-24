@@ -456,6 +456,88 @@ class Bruecke(unittest.TestCase):
             self.assertEqual(stand(), vorher)
 
 
+class Haken(unittest.TestCase):
+    """Ein privater Ordner, der in den Klon geraten ist, laesst sich weder einchecken noch hochladen. Alles auf diesem Mac, mit einem nackten Repo als Gegenstelle."""
+    PRIVAT = {'titel.toml': b'a = 1\n', 'ersatz/x.compute.dxil': b'DXBC', 'ersatz/x.compute.views': b'1 2 3\n', 'nativ/bridge.patch.gz': gzip.compress(b'x'), 'mein.hlsl': b'float4 main() { return 1; }'}
+
+    def setUp(self):
+        if not (REPO/'.git').exists():
+            self.skipTest('not a Git checkout')
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.t = Path(t.name).resolve()
+        self.heim, self.klon, self.fern = self.t/'heim', self.t/'klon', self.t/'fern.git'
+        self.heim.mkdir()
+        self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.heim), GIT_CONFIG_NOSYSTEM='1')
+        for m in (mock.patch.object(e, 'REPO', self.klon), mock.patch.dict(os.environ, HOME=str(self.heim), WINMAC_HYBRID_PFADE=str(self.t/'zustand/pfade.json'))):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def git(self, *worte, ort=None, ok=True):
+        r = sp.run(['/usr/bin/git', '-c', 'user.name=WinMac-Hybrid', '-c', 'user.email=winmac-hybrid@localhost', '-c', 'commit.gpgsign=false', '-C', str(ort or self.klon), *worte],
+                   env=self.env, capture_output=True, text=True, stdin=sp.DEVNULL)
+        self.assertEqual(r.returncode == 0, ok, (worte, r.stdout, r.stderr))
+        return (r.stdout if ok else r.stdout+r.stderr).strip()
+
+    def haken(self):
+        """Was Setup dazu sagt"""
+        aus = io.StringIO()
+        with redirect_stdout(aus):
+            e.Setup(e.Reden(True)).haken()
+        return [json.loads(z)['text'] for z in aus.getvalue().splitlines()]
+
+    def test_nur_hier_und_nur_wo_nichts_steht(self):
+        self.git('init', '--quiet', str(self.klon), ort=self.t)
+        wert = lambda *wo: self.git('config', *wo, '--default', '-', '--get', 'core.hooksPath')
+        self.assertIn('checks every commit', self.haken()[0])
+        self.assertEqual((wert('--local'), self.haken(), (self.heim/'.gitconfig').exists()), ('.githooks', [], False))
+        for vorher in (lambda: self.git('config', 'core.hooksPath', 'meine'), lambda: (self.heim/'.gitconfig').write_text('[core]\nhooksPath = /meine\n'),
+                       lambda: (self.klon/'.git/hooks/pre-commit').write_text('#!/bin/sh\n')):
+            self.git('config', '--unset', 'core.hooksPath')
+            vorher()
+            alt = wert('--local')
+            self.assertIn('hooks of your own', self.haken()[0])
+            self.assertEqual(wert('--local'), alt)
+            (self.heim/'.gitconfig').unlink(missing_ok=True)
+            self.git('config', 'core.hooksPath', 'x')
+        with mock.patch.object(e, 'REPO', self.heim):                                                      # kein Klon: nichts zu tun
+            self.assertEqual(self.haken(), [])
+
+    def test_privates_bleibt_hier(self):
+        self.git('clone', '--quiet', '--bare', '--no-local', REPO.as_uri(), str(self.fern), ort=self.t)
+        self.git('clone', '--quiet', self.fern.as_uri(), str(self.klon), ort=self.t)
+        self.git('checkout', '--quiet', '-B', 'main')
+        for n in ('.gitignore', '.githooks/pre-commit', '.githooks/pre-push', 'tools/sauber.py', 'tools/sauber.json'):      # der Stand, der hier geprueft wird
+            e.shutil.copy(REPO/n, self.klon/n)
+        self.haken()
+
+        def lege(ordner):
+            for n, x in self.PRIVAT.items():
+                (self.klon/ordner/n).parent.mkdir(parents=True, exist_ok=True)
+                (self.klon/ordner/n).write_bytes(x)
+        kopf, fern = lambda: self.git('rev-parse', 'HEAD'), lambda: self.git('for-each-ref', ort=self.fern)
+        self.git('add', '-A')
+        if self.git('status', '--porcelain'):
+            self.git('commit', '--quiet', '-m', 'The state under test')
+        (self.klon/'docs/macos.md').write_text((self.klon/'docs/macos.md').read_text()+'\nOne more sentence.\n')
+        self.git('commit', '--quiet', '-a', '-m', 'Something harmless goes through')
+        self.git('push', '--quiet', 'origin', 'main')
+        da, oben = kopf(), fern()
+        self.assertIn(da, oben)
+        for ordner in ('nur-lokal', 'nur-lokal 2', 'tools/nur-lokal'):                                     # Git sieht ihn gar nicht erst
+            lege(ordner)
+            self.git('add', '-A')
+            self.assertEqual(self.git('status', '--porcelain'), '', ordner)
+        lege('mein Ordner')                                                                                # unter anderem Namen, und mit Gewalt
+        for worte in (('mein Ordner',), ('-f', 'nur-lokal')):
+            self.git('add', *worte)
+            self.assertIn('NOT clean', self.git('commit', '-m', 'private', ok=False), worte)
+            self.assertEqual(kopf(), da)
+        self.git('commit', '--quiet', '--no-verify', '-m', 'private')
+        self.assertIn('NOT clean', self.git('push', 'origin', 'HEAD:refs/heads/other', ok=False))
+        self.assertEqual((fern(), kopf() == da), (oben, False))
+
+
 class Strahlen(Ausgedacht):
     """Die Raytracing-Programme des Originals: eine Frage, eine Pruefsumme fuer den ganzen Ordner, hier gebaut. Eigenes bleibt unangetastet."""
     A, B, strahlen_da = 'a'*16+'.compute', 'b'*16+'.compute', False

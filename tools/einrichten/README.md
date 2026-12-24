@@ -75,7 +75,8 @@ einrichten.py remove 0123456789ab
 
 After a switch Setup says when the shaders have to be prepared again. That is the case only when the shader translator itself changed.
 Setup refuses to work while the game or the shader workshop is running. In this repository
-it only adds the files listed in `original.json`, which Git ignores, and it never overwrites one you changed.
+it only adds the files listed in `original.json`, which Git ignores, and it never overwrites one you changed. It also switches on the check
+in `.githooks` for this copy, if no other hooks are set: a commit or a push that holds something private is refused.
 
 ## Your private folder (optional)
 

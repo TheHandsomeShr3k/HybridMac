@@ -67,6 +67,7 @@ NAME = {'klassisch': 'Classic', 'hybrid': 'Hybrid'}
 GEBAUT = 'gebaut.json'                                                # liegt neben den Raytracing-Programmen, die wir selbst gebaut haben, mit ihren Pruefsummen
 STRAHLEN = 64                                                        # so viele Programme braucht Raytracing, wie im Starter (kern/orte.py, ERSATZ_STRAHLEN)
 SATZ = ('.dxil', '.views', '.interface')                             # nur diese Dateien machen den Satz aus
+HAKEN = '.githooks'
 
 
 class Abbruch(Exception):
@@ -615,6 +616,20 @@ class Setup:
         return not lauf(rust_ordner()/'bin/cargo', 'metadata', '--locked', '--offline', '--format-version', '1', '--filter-platform', ZIEL, cwd=REPO, timeout=300,
                         env=self.umgebung(PATH='%s:/usr/bin:/bin' % (rust_ordner()/'bin'))).returncode
 
+    def haken(self):
+        """In diesem Klon vor jedem Einchecken und Hochladen tools/sauber.py laufen lassen, damit nichts Privates hinausgeht. Nur hier, nie fuer
+        den ganzen Mac, und nur wo noch keine Haken eingestellt sind."""
+        hier = lambda *worte: lauf('/usr/bin/git', '-C', REPO, *worte, env=dict(SYSENV, HOME=str(Path.home())))      # mit HOME: sieht auch, was fuer alle Klone gilt
+        da, ort = hier('config', '--get', 'core.hooksPath'), hier('rev-parse', '--git-common-dir')
+        if ort.returncode or da.stdout.strip() == HAKEN:
+            return
+        eigene = [p.name for p in (REPO/ort.stdout.strip()/'hooks').glob('*') if p.suffix != '.sample']
+        if da.returncode == 1 and not eigene:
+            if not hier('config', '--local', 'core.hooksPath', HAKEN).returncode:
+                self.r.sag('note', 'From now on this copy of the repository checks every commit and every push, so that nothing private is uploaded by accident.')
+        elif da.stdout.strip() or eigene:
+            self.r.sag('note', 'Git runs hooks of your own in this copy, so they stay. Run tools/sauber.py yourself before you commit or push something.')
+
     def original_offen(self):
         """[(Eintrag, Quelle)] fuer jede Datei des Originals, die im Baum noch fehlt. Quelle: der private Ordner, ein schon geladenes Original oder None"""
         offen, bekannt = [], (lies_json(self.heim/'einrichten.json', {}) or {}).get('original') or {}
@@ -942,6 +957,7 @@ class Setup:
         return aus
 
     def bauen(self, nochmal=False):
+        self.haken()
         lage = self.voraussetzungen()
         self.privates()
         arten = self.arten(lage)

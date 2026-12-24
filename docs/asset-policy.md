@@ -91,7 +91,7 @@ What it finds although it is ours is entered in `tools/sauber.json` with the
 reason. Its own counter-tests run before every check.
 
 ```sh
-git config core.hooksPath .githooks   # once per copy of the repository
+git config core.hooksPath .githooks   # once per copy of the repository; Setup does it for you
 tools/sauber.py                       # everything Git tracks or would add
 ```
 

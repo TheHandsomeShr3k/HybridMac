@@ -89,7 +89,7 @@ where in it. They stay outside of this repository: [docs/asset-policy.md](docs/a
 ## Working on it
 
 ```sh
-git config core.hooksPath .githooks   # once per copy: checks every commit and every push
+git config core.hooksPath .githooks   # Setup does this once per copy: checks every commit and every push
 tools/sauber.py                       # is everything clean?
 tools/bauen.sh test                   # tests that need no game
 ```

@@ -14,6 +14,19 @@
 # Local configuration (contains paths to YOUR files)
 /winmac.toml
 
+# Your private folder, if a copy of it lies here, and what shader tools write
+nur-lokal*/
+/shaders/replace/
+titel.toml
+schattenliste.txt
+bridge.patch.gz
+code.pack
+*.metallib
+*.air
+*.views
+*.interface
+*.gputrace
+
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
 /games/
@@ -83,6 +96,7 @@ Thumbs.db
 HANDOFF.md
 
 # Game logs and memory records from the Mac tools (bench-native.sh, memwatch.sh): they come from the game.
+*.log
 /bench-logs/
 /WinMac.app/
 
