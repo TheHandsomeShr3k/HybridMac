@@ -37,6 +37,8 @@ const VISIBLE: usize = 14;
 const LABEL_AT: u16 = 2;
 const VALUE_AT: u16 = 34;
 const WHEN_AT: u16 = 60;
+/// The second column of the Controls page's keys.
+const KEYS_AT: u16 = 40;
 /// Rows of the selected option's description.
 const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
@@ -275,6 +277,25 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
+/// The Controls page's free rows: the keys for a pad's buttons.
+fn key_rows(keys: &[(&'static str, String)]) -> Vec<Vec<Span>> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let half = keys.len().div_ceil(2);
+    let mut rows = vec![Vec::new(), vec![span(LABEL_AT, "The game shows a controller's buttons. Their keys, as on a US keyboard:", Tone::Dim)]];
+    for n in 0..half {
+        let mut spans = Vec::new();
+        for (column, i) in [(LABEL_AT, n), (KEYS_AT, n + half)] {
+            if let Some((button, key)) = keys.get(i) {
+                spans.extend([span(column, *button, Tone::Value), span(column + 10, key.as_str(), Tone::Text)]);
+            }
+        }
+        rows.push(spans);
+    }
+    rows
+}
+
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &State) {
     let page = s.menu.page;
@@ -299,9 +320,11 @@ fn show(s: &State) {
         ],
     ));
     rows.push(rule());
+    let keys = if PAGES[page] == Page::Controls { crate::modules::gameinput::button_keys() } else { Vec::new() };
+    let mut free = key_rows(&keys).into_iter();
     for slot in 0..VISIBLE {
         let Some(&o) = list.get(top + slot) else {
-            rows.push(row(Band::Plain, Vec::new()));
+            rows.push(row(Band::Plain, free.next().unwrap_or_default()));
             continue;
         };
         let opt = &s.opts[o];
@@ -366,6 +389,25 @@ mod page_tests {
             let lines = wrap(s.about, (COLUMNS - 2) as usize);
             assert!(lines.len() <= ABOUT_ROWS && lines.iter().all(|l| l.len() <= (COLUMNS - 2) as usize), "{}: {lines:?}", s.key);
         }
+    }
+
+    /// The keys fit into the rows the Controls page has left, and each into its column.
+    #[test]
+    fn the_keys_fit_the_controls_page() {
+        let options = super::super::SETTINGS.iter().filter(|s| s.page == Page::Controls).count();
+        for classic in [false, true] {
+            let keys = crate::modules::gameinput::keys_of_buttons(classic);
+            let rows = key_rows(&keys);
+            assert!(options + rows.len() <= VISIBLE, "{} rows", rows.len());
+            assert_eq!(rows.iter().flatten().count(), 1 + 2 * keys.len());
+            for spans in &rows {
+                for (n, s) in spans.iter().enumerate() {
+                    let end = s.column + s.text.len() as u16;
+                    assert!(end < spans.get(n + 1).map_or(COLUMNS, |next| next.column), "{}", s.text);
+                }
+            }
+        }
+        assert!(key_rows(&[]).is_empty());
     }
 
     #[test]

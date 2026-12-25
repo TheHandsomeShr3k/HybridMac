@@ -66,6 +66,8 @@ makes no picture, the log says why once, in a line starting `winmac_metal: frame
 | Mouse look speed | 0.5x to 3x | Camera speed for the mouse and trackpad |
 | Control scheme in the game | classic | Set it when the title's own control scheme is "Classic", so that the keys keep their actions. `default` is for the title's "Default" |
 
+Below them the page lists the keys for a pad's buttons, because the title's own hints only show the buttons.
+
 ---
 
 ## 3. Ray-traced lighting (`RAYS`)

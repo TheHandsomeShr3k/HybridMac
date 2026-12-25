@@ -239,6 +239,43 @@ fn pc_buttons(classic: bool, driving: bool) -> impl Iterator<Item = (u8, u32)> {
     PC_BUTTONS.into_iter().map(move |(vk, bit)| (vk, moved.iter().find(|k| k.0 == vk).map_or(bit, |k| k.1)))
 }
 
+/// mac: a pad's buttons and the PC layout's keys for them on foot, for the Controls page: the title's own hints only
+/// show the buttons. Empty without that layout.
+pub(crate) fn button_keys() -> Vec<(&'static str, String)> {
+    if pc_keymap_enabled() { keys_of_buttons(controls::classic_scheme()) } else { Vec::new() }
+}
+
+pub(crate) fn keys_of_buttons(classic: bool) -> Vec<(&'static str, String)> {
+    const NAMES: [(u8, &str); 8] =
+        [(0x1B, "Esc"), (0xA0, "Shift"), (0xA1, "Shift"), (0x20, "Space"), (0x0D, "Return"), (0xA2, "Control"), (0x08, "Delete"), (0x09, "Tab")];
+    let keys = |button: u32| {
+        let mut names: Vec<String> = Vec::new();
+        for (vk, _) in pc_buttons(classic, false).filter(|k| k.1 == button) {
+            let name = NAMES.iter().find(|n| n.0 == vk).map_or_else(|| char::from(vk).to_string(), |n| n.1.to_owned());
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(", ")
+    };
+    vec![
+        ("A", keys(A)),
+        ("B", keys(B)),
+        ("X", keys(X)),
+        ("Y", keys(Y)),
+        ("LS", keys(LEFT_STICK)),
+        ("RS", keys(RIGHT_STICK) + ", middle mouse button"),
+        ("D-pad", "Arrow keys".to_owned()),
+        ("LB", keys(LEFT_SHOULDER) + ", mouse wheel down"),
+        ("RB", keys(RIGHT_SHOULDER) + ", mouse wheel up"),
+        ("LT", "Right mouse button, U".to_owned()),
+        ("RT", "Left mouse button, O".to_owned()),
+        ("View", keys(VIEW)),
+        ("Menu", keys(MENU)),
+        ("In a car", "G: W gas, S brake".to_owned()),
+    ]
+}
+
 /// mac: the key a US keyboard has where `k` is. The PC layout is about where the fingers rest: on a French keyboard
 /// the letters W, A, S and D are apart, on a German one Y and Z are swapped.
 fn us_key(k: &KeyState) -> u8 {
@@ -778,6 +815,8 @@ struct State {
     last_steer_us: u64,
     driving: Driving,
     notice: Notice,
+    /// The keyboard's player was told where the keys are.
+    greeted: bool,
     /// Per-device post-F10 menu release guard.
     menu_release: dualsense::MenuRelease,
 }
@@ -837,6 +876,7 @@ impl Hub {
                 last_steer_us: 0,
                 driving: Driving::default(),
                 notice: Notice::default(),
+                greeted: false,
                 menu_release: dualsense::MenuRelease::default(),
             }),
             returned: Condvar::new(),
@@ -1072,6 +1112,10 @@ impl State {
         }
         let mut kb = fallback_with(&host, map);
         if pc.is_some() {
+            if !self.greeted && kb != PadState::default() {
+                self.greeted = true;
+                self.notice.say(&["Click into the game once, then the mouse moves the camera", "F10 (fn+F10) shows which key is which button"], now);
+            }
             if steer_ramp_enabled() {
                 let dt_s = if self.last_steer_us != 0 {
                     (now.saturating_sub(self.last_steer_us) as f32 * 1e-6).clamp(0.001, 0.1)
@@ -3212,6 +3256,38 @@ mod tests {
         host.lock().unwrap().pads[1] = Some(PadState { buttons: A, ..none });
         hub.poll();
         assert!(!hub.state().driving.on);
+    }
+
+    #[test]
+    fn the_first_key_says_where_the_keys_are_once() {
+        let (hub, _host) = fake();
+        let mut state = hub.state();
+        let none = PadState::default();
+        // Scripted keys press through the first screens with nobody at the Mac.
+        state.keyboard_pad_as(&[key(0x0D)], &[0x0D], none, 1, Some(false));
+        // Nor does Command, on the way to another app.
+        state.keyboard_pad_as(&[key(0xA4)], &[], none, 1, Some(false));
+        assert_eq!(state.notice.until, 0);
+        state.keyboard_pad_as(&[key(0x0D)], &[], none, 2, Some(false));
+        assert!(state.notice.until > 0);
+        state.notice.step(u64::MAX);
+        state.keyboard_pad_as(&[key(b'W')], &[], none, 3, Some(false));
+        assert_eq!(state.notice.until, 0);
+    }
+
+    /// The Controls page's list is the tables': the keys of a button, under either scheme, and every key once.
+    #[test]
+    fn the_list_of_keys_is_the_tables() {
+        let of = |classic, button| keys_of_buttons(classic).into_iter().find(|k| k.0 == button).unwrap().1;
+        assert_eq!([of(false, "A"), of(true, "A")], ["Space, Return", "Shift, Return"]);
+        assert_eq!([of(false, "LS"), of(true, "LS")], ["Shift", "Control, C"]);
+        assert_eq!([of(false, "B"), of(false, "Y"), of(false, "View")], ["Control, C, Delete", "F, E", "V, M"]);
+        for classic in [false, true] {
+            let all = keys_of_buttons(classic).into_iter().map(|k| k.1).collect::<Vec<_>>().join(", ");
+            for (vk, _) in PC_BUTTONS.iter().filter(|k| k.0.is_ascii_uppercase()) {
+                assert_eq!(all.split(", ").filter(|n| *n == char::from(*vk).to_string()).count(), 1, "{vk:#x} in {all}");
+            }
+        }
     }
 
     /// The PC layout's keys are where a US keyboard has them, whatever is printed on them.
