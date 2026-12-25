@@ -292,6 +292,13 @@ fn us_key(k: &KeyState) -> u8 {
     }
 }
 
+/// mac: whether the title gets the keys typed into `window`, one of ours. Not those of its text entry
+/// (`super::xgameui`): there Space, Esc and the letters are the text, and no buttons.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn keys_for_title(window: usize) -> bool {
+    super::xgameui::ENTRY.load(Ordering::Relaxed) != window
+}
+
 /// Which table the host's keys go through.
 #[derive(Clone, Copy)]
 enum Keymap {
@@ -2348,7 +2355,7 @@ mod host {
         down
     }
 
-    /// Returns the foreground window if it belongs to our process.
+    /// Returns the foreground window if it belongs to our process and the title gets its keys.
     fn focused_window() -> Option<HWND> {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
@@ -2358,7 +2365,7 @@ mod host {
                 return None;
             }
             GetWindowThreadProcessId(hwnd, &mut process);
-            (process == GetCurrentProcessId()).then_some(hwnd)
+            (process == GetCurrentProcessId() && super::keys_for_title(hwnd as usize)).then_some(hwnd)
         }
     }
 
@@ -3311,6 +3318,17 @@ mod tests {
         state.told = [false; 3];
         state.keyboard_pad_as(&[], &[], moved, 4, Some(false));
         assert_eq!(state.told, [true, true, false]);
+    }
+
+    /// What is typed into a text entry is its text, as long as it is open.
+    #[test]
+    fn a_text_entry_has_its_keys_to_itself() {
+        let entry = &crate::modules::xgameui::ENTRY;
+        assert!(keys_for_title(0x51));
+        entry.store(0x51, Ordering::Relaxed);
+        assert!(!keys_for_title(0x51) && keys_for_title(0x52));
+        entry.store(0, Ordering::Relaxed);
+        assert!(keys_for_title(0x51));
     }
 
     /// Whoever gets into a car for the first time is told of G, unless G was found before.

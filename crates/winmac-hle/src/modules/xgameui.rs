@@ -6,6 +6,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
+use std::sync::atomic::AtomicUsize;
 
 use super::xasync::{self, AsyncBlock, E_ABORT};
 use super::xgameruntime::{
@@ -124,6 +125,10 @@ fn limit(typed: &str, max: u32) -> String {
     typed.chars().take(max as usize).collect()
 }
 
+/// mac: the window of the text entry that is open, 0 with none.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) static ENTRY: AtomicUsize = AtomicUsize::new(0);
+
 /// Asks the user in a modal host dialog; `None` if dismissed.
 #[cfg(all(not(test), windows))]
 fn ask(title: &str, description: &str, default: &str, max: u32, password: bool) -> Option<String> {
@@ -147,10 +152,14 @@ fn ask(title: &str, _: &str, _: &str, _: u32, _: bool) -> Option<String> {
 
 #[cfg(windows)]
 mod dialog {
+    use std::sync::atomic::Ordering;
+
     use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, DLGTEMPLATE};
+
+    use super::ENTRY;
 
     const EDIT: i32 = 100;
     // Edit control messages (the controls headers).
@@ -245,6 +254,7 @@ mod dialog {
                 (&raw mut entry) as LPARAM,
             );
         }
+        ENTRY.store(0, Ordering::Relaxed);
         entry.typed
     }
 
@@ -260,6 +270,7 @@ mod dialog {
             let edit = wm::GetDlgItem(dialog, EDIT);
             match message {
                 wm::WM_INITDIALOG => {
+                    ENTRY.store(dialog as usize, Ordering::Relaxed);
                     wm::SetWindowLongPtrW(dialog, wm::GWLP_USERDATA, lparam);
                     let entry = &*(lparam as *const Entry);
                     wm::SendMessageW(edit, EM_LIMITTEXT, entry.max as WPARAM, 0);
@@ -305,6 +316,38 @@ mod dialog {
                 procedure(std::ptr::null_mut(), wm::WM_COMMAND, wm::IDOK as WPARAM, 0,),
                 0
             );
+        }
+
+        /// mac: the dialog in front is known as the text entry while it is open, and no longer.
+        #[test]
+        #[ignore = "opens a window"]
+        fn the_dialog_in_front_is_the_text_entry() {
+            let types = std::thread::spawn(|| {
+                for _ in 0..500 {
+                    let window = ENTRY.load(Ordering::Relaxed);
+                    // SAFETY: a query, and messages to our own dialog.
+                    unsafe {
+                        if window != 0 && wm::GetForegroundWindow() as usize == window {
+                            let edit = wm::GetDlgItem(window as HWND, EDIT);
+                            for c in "typed".encode_utf16() {
+                                wm::SendMessageW(edit, wm::WM_CHAR, c as WPARAM, 0);
+                            }
+                            wm::SendMessageW(window as HWND, wm::WM_COMMAND, wm::IDOK as WPARAM, 0);
+                            return true;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // SAFETY: a message to our own dialog, which would stay open.
+                unsafe {
+                    let window = wm::FindWindowW(std::ptr::null(), windows_sys::core::w!("A title"));
+                    wm::PostMessageW(window, wm::WM_COMMAND, wm::IDCANCEL as WPARAM, 0);
+                }
+                false
+            });
+            let text = ask("A title", "What it asks", "before", 4, false);
+            assert!(types.join().unwrap());
+            assert_eq!((text.as_deref(), ENTRY.load(Ordering::Relaxed)), (Some("type"), 0));
         }
     }
 }
