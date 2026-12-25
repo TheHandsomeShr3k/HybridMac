@@ -49,6 +49,11 @@ struct MainWindow: View {
             Button(question.yes ?? "Download") { starter.answer(true) }
             Button(question.no ?? "Don't download", role: .cancel) { starter.answer(false) }
         } message: { Text($0.text ?? "") }
+        .confirmationDialog("Start from the copied save?", isPresented: Binding { starter.newSave != nil } set: { if !$0 { starter.newSave = nil } },
+                            presenting: starter.newSave) { _ in
+            Button("Start from the copied save") { starter.useSave("original") }
+            Button("Keep my last session", role: .cancel) {}
+        } message: { Text($0 + " If you switch, that session is not lost: it moves to “Go back…”.") }
     }
 }
 
@@ -246,14 +251,15 @@ struct PlayButton: View {
                     Text(since, style: .timer).monospacedDigit()
                 }
                 .foregroundStyle(.secondary)
-                Button("Quit game", action: starter.stop).controlSize(.extraLarge).disabled(starter.stopping)
+                Button("Quit game", action: starter.stop).controlSize(.extraLarge).fixedSize().disabled(starter.stopping)
             case .starting:
                 ProgressView().controlSize(.small)
-                Button("Stop", action: starter.stop).controlSize(.extraLarge).disabled(starter.stopping)
+                Button("Stop", action: starter.stop).controlSize(.extraLarge).fixedSize().disabled(starter.stopping)
             default:
                 if !reason.isEmpty { Text(reason).font(.callout).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 260, alignment: .trailing) }
                 Button(action: starter.play) { Label("Start game", systemImage: "play.fill").padding(.horizontal, 8) }
                     .buttonStyle(.borderedProminent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
+                    .fixedSize()                    // in a narrow window the reason beside it gives way, not its title
                     .disabled(!reason.isEmpty)
             }
         }

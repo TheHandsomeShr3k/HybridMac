@@ -48,7 +48,9 @@ struct Status: Decodable, Sendable {
         let buttons: [Remedy]
     }
     struct Earlier: Decodable, Sendable, Identifiable { let id, label: String }
-    struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier] }
+    /// The save of a WinMac on this Mac that nobody has taken yet
+    struct Offer: Decodable, Sendable { let path, label: String }
+    struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier]; let offer: Offer?; let note: String? }
     struct Guard: Decodable, Sendable { let on: Bool; let text: String }
     struct Start: Decodable, Sendable { let ok: Bool; let reason: String }
     struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }

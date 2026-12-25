@@ -22,6 +22,7 @@ final class Starter {
     private(set) var uploads = false                // may logs go to the own private repo?
     var openLog: SessionLog?
     var notice: Notice?
+    var newSave: String?                            // a copied save, while the next start still goes on with the last session
     var switchTo: Message?                          // a built version that waits for a yes
     var question: Message?                          // waits for a yes, mostly about a download
 
@@ -136,6 +137,23 @@ final class Starter {
     func useSave(_ words: String...) {
         Task {
             do { _ = try await core?.ask(["saves"] + words + ["--json"], as: Status.Saves.self) } catch { show("The save was not changed", error) }
+            await load()
+        }
+    }
+
+    func chooseSave() {
+        if let url = folder("Choose the folder of a save, the folder of a WinMac you have played with, or the folder Saves of another HybridMac. It is only read, and copied.") {
+            take(save: url.path)
+        }
+    }
+
+    /// The core copies it. Whoever has already played here keeps that session, unless the answer is yes.
+    func take(save path: String) {
+        Task {
+            do {
+                let saves = try await core?.ask(["saves", "take", path, "--json"], as: Status.Saves.self)
+                if saves?.kind == "session" { newSave = saves?.note } else { notice = Notice(title: "Your save is here", text: saves?.note ?? "") }
+            } catch { show("The save was not copied", error) }
             await load()
         }
     }

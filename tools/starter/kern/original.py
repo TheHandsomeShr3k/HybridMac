@@ -10,6 +10,7 @@ import pwd
 from pathlib import Path
 
 from . import spiel, zaun
+from .staende import Staende
 
 OHNE_SCHUTZ = 'The original has no protection against a hanging graphics chip. The starter only closes it when it reports an error itself.'
 
@@ -58,5 +59,5 @@ def befehl(orte):
 
 def spielstand(orte):
     """(Quelle, Ziel): Beim ersten Mal bekommt das Original eine Kopie des Spielstands, danach gehoert der Ort ihm allein."""
-    ziel = ordner(orte)/'data'/spiel.spielstand_ort(orte.spiel)
-    return (orte.spielstand, ziel) if orte.spielstand and not ziel.exists() else (None, ziel)
+    ziel, quelle = ordner(orte)/'data'/spiel.spielstand_ort(orte.spiel), Staende(orte).original
+    return (quelle, ziel) if quelle and not ziel.exists() else (None, ziel)

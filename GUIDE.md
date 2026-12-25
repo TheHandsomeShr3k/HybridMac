@@ -71,9 +71,9 @@ project, open `Start.command` in it once; then the app finds it again.
 
 ## How to remove it
 
-Copy `Saves` to another place first if you want to keep your progress. Then quit the app and move the three things in the table to the Trash.
-Setup's work files in `~/Library/Caches/winmac-hybrid` can go too. The build tools from Homebrew stay, because other programs may use them. Your
-copy of the game was never changed.
+Copy `Saves` to another place first if you want to keep your progress; **Choose save…** takes it back later. Then quit the app and move the three
+things in the table to the Trash. Setup's work files in `~/Library/Caches/winmac-hybrid` can go too. The build tools from Homebrew stay, because other
+programs may use them. Your copy of the game was never changed.
 
 ## A private folder from another Mac
 
@@ -136,6 +136,9 @@ This is needed once per Mac. Results from another Mac do not help, because they 
 The profile that suits this Mac is already chosen. The game opens full screen in Game Mode.
 
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
+- You already have a save, from WinMac or from another Mac? Click **Choose save…** and pick its folder, the folder of that WinMac, or the folder `Saves`
+  of the other HybridMac. It is copied, and the folder you pick is never changed. If a WinMac in your home folder or in its folder Applications has
+  one, the window offers it by itself. If you have already played here, it asks before it switches, and the session you had stays under **Go back…**.
 - Connect the controller before the start, and choose **DualSense** for a DualSense or **Xbox** for any other one. In the Hybrid an Xbox or other
   controller goes through Apple's GameController. That was tried with an artificial controller only, not with a real one yet.
 - Without a controller you play with keyboard and mouse, see "Keyboard and mouse" below.
@@ -233,6 +236,7 @@ In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
 ./Start.command private "/path/to/folder" # take over a private folder from another Mac
 ./Start.command fsr4 "/path/to/folder"    # take over an FSR 4 runtime; without a folder, the one of a WinMac on this Mac
 ./Start.command game "/path/to/the.exe"   # choose the game
+./Start.command saves take "/path/folder" # take over a save; without a folder, the one of a WinMac in your home folder
 ./Start.command shaders all               # prepare the shaders
 ./Start.command check                     # is everything ready? starts nothing
 ./Start.command start                     # play

@@ -5,7 +5,7 @@ import time
 
 from . import lauf, optionen as o, original, profile, protokoll, spiel, umgebung, wache
 from .lage import REPO
-from .staende import Staende
+from .staende import Staende, datum
 
 
 def zur_wahl(x, wahl, lage):
@@ -33,7 +33,9 @@ def spielstaende(orte):
     if spiel.pruefen(orte.spiel_exe):
         return None
     s = Staende(orte)
-    return dict(kind=s.quelle()[1], text=s.satz(), original=bool(s.original), earlier=[dict(id=n, label=zeit(n)) for n in s.liste()])
+    da = s.angebot()
+    return dict(kind=s.quelle()[1], text=s.satz(), original=bool(s.original), earlier=[dict(id=n, label=zeit(n)) for n in s.liste()],
+                offer=dict(path=str(da), label=datum(da)) if da else None)
 
 
 def groessentext(wahl):

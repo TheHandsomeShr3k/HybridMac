@@ -13,6 +13,7 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import STARTER, mac_bauen, programm_bauen, uebrig      # noqa: E402
+from kern.spiel import spielstand_ort                                # noqa: E402
 
 RUFEN = '''import json, os, sys
 if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden und bauen
@@ -77,7 +78,11 @@ class Fenster(unittest.TestCase):
             for ort, text in ((pfade.parent/'nur-lokal/titel.toml', 'hier'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/titel.toml', 'dort'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/schattenliste.txt', 'dort')):
                 ort.parent.mkdir(parents=True, exist_ok=True)
                 ort.write_text(text)
-            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs')], capture_output=True, text=True, timeout=300)
+            fassung = w/'WinMac/target/wineprefix-play/drive_c/users/player/AppData/Local/winmac/data'/spielstand_ort(spiel.parent)/'Slot~1/v1'
+            fassung.mkdir(parents=True)
+            for name in ('manifest', '0'):
+                (fassung/name).write_text('erfunden')
+            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'WinMac')], capture_output=True, text=True, timeout=300)
             self.assertEqual({p.name: p.read_text() for p in (pfade.parent/'nur-lokal').iterdir()}, {'titel.toml': 'hier', 'schattenliste.txt': 'dort'})
             self.assertEqual(r.returncode, 0, r.stdout[-3000:]+r.stderr[-2000:])
             self.assertIn('everything works', r.stdout)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
-//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER
+//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE
 import SwiftUI
 
 extension GuidePage.Kind {
@@ -81,6 +81,19 @@ struct Click {
         check("without a game there is no start", starter.status?.start.ok == false)
         starter.choose(game: game)
         await wait("the right file is taken") { starter.status?.game.ok == true && starter.status?.start.ok == true }
+        let big = NSHostingController(rootView: PlayButton(status: starter.status!).environment(starter))
+        let widths = [60, 1000].map { big.sizeThatFits(in: CGSize(width: $0, height: 200)).width }
+        check("the title of the big button is never cut off \(widths)", widths[0] == widths[1] && widths[1] > 60)
+
+        // A save from somewhere else
+        check("nothing is offered to somebody who has a save", starter.status?.saves?.kind == "original" && starter.status?.saves?.offer == nil)
+        starter.take(save: words[5])
+        await wait("a folder without a save is refused") { starter.notice?.title == "The save was not copied" && starter.notice?.text.hasPrefix("There is no save of this game") == true }
+        starter.notice = nil
+        starter.take(save: words[6])
+        await wait("the save of a WinMac is copied, and it says what comes next") { starter.notice?.title == "Your save is here" && starter.notice?.text.hasSuffix("The next start begins with it.") == true }
+        check("without a session nobody is asked", starter.newSave == nil && starter.status?.saves?.kind == "original")
+        starter.notice = nil
         starter.set("traffic", to: .number(0.8))
         check("a slider moves at once", starter.status?.option("traffic").map { starter.value($0) } == .number(0.8))
         await wait("a change makes the profile Custom") { starter.status?.choice["traffic"] == .number(0.8) && starter.status?.profile == "custom" }
@@ -98,6 +111,13 @@ struct Click {
         let noted = await starter.note("It ran fine.", on: starter.openLog!)
         check("a note goes into the log", noted?.note == "It ran fine." && noted?.summary.contains("It ran fine.") == true)
         starter.openLog = nil
+        check("the session is where the next start goes on", starter.status?.saves?.kind == "session")
+        starter.take(save: words[6])
+        await wait("whoever has played is asked first") { starter.newSave?.contains("the next start still continues from your last session") == true }
+        check("until then the session stays", starter.notice == nil && starter.status?.saves?.kind == "session")
+        starter.newSave = nil
+        starter.useSave("original")
+        await wait("a yes switches, and the session can come back") { starter.status?.saves?.kind == "original" && starter.status?.saves?.earlier.count == 1 }
 
         try script("laeuft")
         starter.play()

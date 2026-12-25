@@ -54,6 +54,10 @@ The FSR 4 runtime names the place of its weights with a full path. The starter c
    restart the Mac. This cannot be switched off. Only the original WinMac has no such guard.
 4. After the game your progress is kept as a copy, with the last ten sessions to go back to. Your original save is never changed.
 
+A save from somewhere else, for example from WinMac, comes in with **Choose save…** or `./Start.command saves take "/path/to/folder"`. It is copied to
+`Saves/<title>/original`; one that was there before stays beside it. The next start begins with it, but only if there is no session yet: until you say
+so, that one goes on.
+
 ## Session log
 
 Off by default. Low, Medium and High record more and more; the starter says what each level costs. The result is one ZIP file. Names, paths,

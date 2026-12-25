@@ -9,7 +9,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py start   [options]         start the game
   starter.py game    [PATH TO .exe]    show or choose your copy of the game
   starter.py shaders status|all|warm   shaders for exactly this graphics chip: progress, prepare all, only prewarm
-  starter.py saves   list|original|restore ID
+  starter.py saves   list|original|restore ID|take [FOLDER]      which save the next start uses; take copies one, for example of a WinMac on this Mac
   starter.py logs    list|show|pack|note|upload|delete
   starter.py update  status|check|install|switch|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
@@ -226,11 +226,13 @@ def staende(args):
         satz = s.satz()
     else:
         with lauf.allein(orte):
-            satz = s.zuruecksetzen() if args.what == 'original' else s.holen(args.id or '')
+            satz = s.zuruecksetzen() if args.what == 'original' else s.uebernehmen(args.id) if args.what == 'take' else s.holen(args.id or '')
     if args.json:
-        json_zeile(fenster.spielstaende(orte))
+        json_zeile(dict(fenster.spielstaende(orte), note=satz if args.what == 'take' else ''))
     else:
         sagen(satz)
+        if args.what == 'take' and s.quelle()[1] == 'session':
+            sagen('To begin with the copied one:  ./Start.command saves original')
         for n in s.liste():
             sagen('  %s   %s' % (n, fenster.zeit(n)))
     return 0
@@ -329,8 +331,8 @@ def parser():
     q.add_argument('what', choices=('status', 'all', 'warm'))
     q.set_defaults(los=shader)
     q = u.add_parser('saves', help='which save the next start uses')
-    q.add_argument('what', choices=('list', 'original', 'restore'), nargs='?', default='list')
-    q.add_argument('id', nargs='?')
+    q.add_argument('what', choices=('list', 'original', 'restore', 'take'), nargs='?', default='list')
+    q.add_argument('id', nargs='?', metavar='ID or FOLDER')
     q.set_defaults(los=staende)
     q = u.add_parser('logs', help='session logs')
     q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
