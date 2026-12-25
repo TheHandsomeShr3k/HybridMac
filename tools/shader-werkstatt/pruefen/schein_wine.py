@@ -16,6 +16,7 @@ S = json.loads((HIER/'schein.json').read_text())
 E = os.environ
 mac = lambda p: Path(p[2:].replace('\\', '/'))
 schluessel = lambda n, art: hashlib.md5(('%s%d' % (art, n)).encode()).hexdigest()
+SATZ = 'ohne-pruefung' if E.get('WINMAC_METAL_BOUNDS') == '0' else ''     # "M5 shader speedups": Damit ist jeder Shader ein anderer
 FIXES = {}                                                            # Korrekturen einzelner Programme (WINMAC_CODE_FIXES): {Programm: ihre Zeilen}
 for z in mac(E['WINMAC_CODE_FIXES']).read_text().splitlines() if E.get('WINMAC_CODE_FIXES', '0') != '0' else ():
     if z.startswith('program '):
@@ -26,7 +27,7 @@ for z in mac(E['WINMAC_CODE_FIXES']).read_text().splitlines() if E.get('WINMAC_C
 
 def ergebnis(k):
     """Was aus einer Pipeline wird. Mit einer Korrektur kommt etwas anderes heraus, je nach ihrem Inhalt"""
-    return k+'+'+hashlib.md5('\n'.join(FIXES[k[:16]]).encode()).hexdigest() if k[:16] in FIXES else k
+    return k+SATZ+('+'+hashlib.md5('\n'.join(FIXES[k[:16]]).encode()).hexdigest() if k[:16] in FIXES else '')
 
 
 def aufruf(was):
@@ -60,7 +61,7 @@ elif 'WINMAC_WARM_SHADERS' in E:
     teil = range(n) if E['WINMAC_WARM_SHADERS'] == 'all' else range(0, n, int(E['WINMAC_WARM_SHADERS'].split('/')[1]))
     print('STAGE BEGIN v=1 index=0 total=1 workers=1', file=sys.stderr, flush=True)
     for i in teil:
-        f = neu(cache/('shaders/0123456789abcdef/%016x.dxil' % i), 'dxil')
+        f = neu(cache/('shaders/0123456789abcdef%s/%016x.dxil' % (SATZ, i)), 'dxil')
         frisch += f
         print('STAGE ITEM %016x compute %d 1' % (i, not f), file=sys.stderr, flush=True)
         time.sleep(S['langsam'] if f else 0)

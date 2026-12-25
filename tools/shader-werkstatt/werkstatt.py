@@ -84,6 +84,11 @@ def zeilen(p):
         return []
 
 
+def gilt_fuer(speicher):
+    """Wozu ein fertiger Speicher ohne Korrekturen gehoert (sein WERKSTATT.json). Bevor es Korrekturen gab, stand dort nur die Kennung"""
+    return speicher.get('basis') or speicher.get('kennung')
+
+
 class Merkliste:
     """Erledigtes, eine Zeile je Stueck. Der Kopf nennt, wofuer es gilt; passt er nicht mehr, beginnt die Liste neu."""
 
@@ -169,10 +174,13 @@ class Lauf:
         msc = w.pfade.get('msc')
         from verbessern import optimierer_kennung
         teile, war = (enden(paket), bau.get('shader_schluessel') or datei_kennung(exe)), self.schritt_stand('translate').get('kennung')
-        k = {'translate': kurz(*teile, w.schalter_kennung(), self.probe)}
+        schalter = w.schalter_kennung()
+        k = {'translate': kurz(*teile, schalter, self.probe)}
         if war not in (None, k['translate']) and war in [kurz(*teile, w.schalter_kennung(**s), self.probe) for s in (dict(alle=True), dict(WINMAC_MOUSE_PAD='1'))]:
             k['translate'] = war                                       # vorbereitet, als versteckte Dateien oder der Schalter der Maus noch mitzaehlten: Das gilt weiter
-        k['collect'] = kurz(k['translate'], bau.get('commit') or datei_kennung(exe))      # jede neue Fassung liest die Liste neu (15 s); bleibt sie gleich, ist der Rest noch gut
+        # Die Liste gilt mit und ohne "M5 shader speedups": Es aendert die Shader, nicht, welche Pipelines das Paket beschreibt
+        liste = kurz(*teile, dict(schalter, WINMAC_METAL_BOUNDS='1'), self.probe) if schalter.get('WINMAC_METAL_BOUNDS') == '0' else k['translate']
+        k['collect'] = kurz(liste, bau.get('commit') or datei_kennung(exe))      # jede neue Fassung liest die Liste neu (15 s); bleibt sie gleich, ist der Rest noch gut
         k['umwandler'] = kurz(w.familie, datei_kennung(Path(msc).expanduser()) if msc else '')
         k['optik'] = kurz(k['umwandler'], optimierer_kennung(), sorted(self.beweise()))
         k['archiv'] = kurz(k['optik'], w.geraet.get('build'), w.kennung)
@@ -543,13 +551,21 @@ class Lauf:
         schreib_json(neu/'WERKSTATT.json', dict(v=1, gpu=w.kennung, familie=w.familie, build=w.geraet.get('build'), kennung=k if ohne else basis,
                                                 basis=basis, ohne=ohne, mit=sorted(x for x in da if '.' in x), pipelines=n,      # siehe passt()
                                                 gelernt=dazu, am=time.strftime('%Y-%m-%d %H:%M'), beweise=list(self.beweise()),
-                                                verbessert=s.get('verbessert')))
+                                                verbessert=s.get('verbessert'), auch=self.auch(neu, basis)))
         if w.fertig.exists():
             os.replace(w.fertig, alt)
         os.replace(neu, w.fertig)
         shutil.rmtree(alt, ignore_errors=True)
         self.eintragen()
         return n, n
+
+    def auch(self, neu, basis):
+        """[Wofuer der Speicher bisher galt], wenn der neue noch alle seine Dateien hat. Wer "M5 shader speedups" (M3 und M4) umstellt, findet so die Shader
+        von vorher sofort wieder: Beide Saetze liegen nebeneinander, und keine Datei des einen heisst wie eine des anderen."""
+        alt = lies_json(self.w.fertig/'WERKSTATT.json', {}) or {}
+        andere = [{f: x.get(f) for f in ('basis', 'kennung', 'ohne', 'mit')} for x in (alt, *(alt.get('auch') or ())) if gilt_fuer(x) not in (None, basis)]
+        namen = lambda ordner: {p.relative_to(ordner) for p in ordner.rglob('*') if p.suffix in ('.dxil', '.ir', '.metallib')}
+        return andere[:1] if andere and namen(self.w.fertig) <= namen(neu) else []
 
     def geprueft(self):
         """Jede Pipeline (als marke), die geprueft im Speicher liegt oder hier gar nicht geht, mit und ohne Korrekturen"""
@@ -560,7 +576,8 @@ class Lauf:
     def passt(self, fertig):
         """(Hat der fertige Speicher alles? Fehlt ihm hoechstens, was die Korrekturen aendern?) `fertig`: sein WERKSTATT.json. `basis` sagt, wozu er ohne
         Korrekturen gehoert, `ohne` nennt die Pipelines, die er nur mit einer hat, `mit` die, die er auch mit einer hat."""
-        if self.basis['publish'] != (fertig.get('basis') or fertig.get('kennung')):      # bevor es Korrekturen gab, stand dort nur die Kennung
+        fertig = next((x for x in (fertig, *(fertig.get('auch') or ())) if gilt_fuer(x) == self.basis['publish']), None)
+        if fertig is None:
             return False, False
         v, ohne = self.varianten, set(fertig.get('ohne') or ())
         ganz = v is not None and ohne <= set(v) and {self.marke(x) for x in v} <= set(fertig.get('mit') or ())
@@ -665,9 +682,9 @@ def status(l):
         im_bau = Merkliste.kopf(w.werk/'warm.fertig') == k['gewaermt']      # was je Pipeline erledigt ist, zaehlt auch mit neuen Korrekturen und mit einer laengeren Liste
         liste, offen = set(map(l.marke, l.alle_pipelines())), l.offen()
         nein, warm = (sum(z.endswith(e) and z.split('\t', 1)[0] in liste for z in zeilen(w.werk/n)[1:]) for n, e in (('convert.fertig', '\tno'), ('warm.fertig', '\tyes')))
-        warm = warm if im_bau or aus['klein'] else 0
+        warm = warm if im_bau else 0
         aus['gesamt'] = gesamt-nein if gesamt else fertig_da.get('pipelines') or 0
-        aus['fertig'] = aus['gesamt'] if aktuell else None if aus['klein'] and l.varianten is None else warm      # None: Wie viele es sind, sagt erst das Paket
+        aus['fertig'] = aus['gesamt'] if aktuell else None if aus['klein'] and (l.varianten is None or not im_bau) else warm      # None: Wie viele es sind, sagt erst das Paket
         aus['bereit'] = aktuell
         if aktuell:
             text = FERTIG_NEU if aus['ungelesen'] else FERTIG
@@ -676,12 +693,12 @@ def status(l):
         elif fertig_da and fertig_da.get('build') != w.geraet.get('build'):
             text = 'macOS was updated. The pipelines have to be prepared again.'
         elif fertig_da and not warm:
-            text = 'The program or the game changed. The shaders have to be prepared again.'
+            text = 'The program%s changed. The shaders have to be prepared again.' % (', the game or "M5 shader speedups"' if w.familie == 1009 else ' or the game')
         else:
             text = 'Preparation is running.' if laeuft else 'Preparation was stopped and can continue.' if s.get('schritte') else 'Shaders are not prepared for this graphics chip yet.'
     aus['text'] = text
     if aus['klein']:                                                   # wie lange noch, aus den Messungen auf diesem Mac
-        rest = None if aus['ungelesen'] else l.rest_klein(len(offen))
+        rest = None if aus['ungelesen'] or not im_bau else l.rest_klein(len(offen))      # zuletzt der andere Satz (siehe auch()): Dann geht sie einmal alles durch
         if rest:
             aus['rest_s'] = round(rest)
     elif k and not aus['bereit'] and gesamt:

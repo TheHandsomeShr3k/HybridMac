@@ -81,7 +81,7 @@ class Ablauf(unittest.TestCase):
     @staticmethod
     def wie_frueher(d):
         """WERKSTATT.json, wie die Werkstatt sie schrieb, bevor es Korrekturen einzelner Programme gab"""
-        return {n: x for n, x in d.items() if n not in ('basis', 'ohne', 'mit')}
+        return {n: x for n, x in d.items() if n not in ('basis', 'ohne', 'mit', 'auch')}
 
     def gemerkt(self):
         """(kennung, basis) des fertigen Speichers. Eine Version, die noch keine Korrekturen kennt, vergleicht nur die Kennung: Sie ist die ohne, sobald auch ohne alles da ist"""
@@ -463,6 +463,31 @@ class Ablauf(unittest.TestCase):
             l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
             kern.schreib_json(p, dict(self.wie_frueher(kern.lies_json(p)), kennung=k['publish']))
         self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
+
+    def test_zwei_saetze_nebeneinander(self):
+        """Auf M3 und M4 aendert "M5 shader speedups" (WINMAC_METAL_BOUNDS) fast jeden Shader. Wer es einschaltet, dem fehlt alles, nur die Liste der Pipelines gilt
+        weiter. Danach liegen beide Saetze da: Zurueck und wieder hin kostet nichts, bis dem Speicher etwas von einem fehlt"""
+        def um(wert):
+            p = self.o/'schalter.json'
+            p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_METAL_BOUNDS=wert)))
+            return self.lage()
+        um('1')
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        self.assertEqual((um('0'), self.stand()['ungelesen']), ((False, False, 0, 90), False))
+        self.assertIn('changed. The shaders have to be prepared again.', self.stand()['text'])
+        self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['shaders all', 'convert 90', 'warm 90', 'warm 90']))
+        for wert in '0101':
+            self.assertEqual((um(wert), self.stand()['text']), ((True, False, 90, 90), werkstatt.FERTIG), wert)
+        w = self.speicher/'Warmcache'
+        self.assertEqual((len(list(w.glob('shaders/*/*.dxil'))), len(list(w.glob('metal-cache-v1-f*/ir/*.ir')))), (2*700, 2*90))
+        self.korrigiert(c3=1)                                          # was dann noch fehlt, gilt fuer jeden Satz einzeln
+        self.assertEqual((self.ruf('all')[0], self.lage(), um('0'), self.stand().get('rest_s')), (0, (True, False, 90, 90), (False, True, None, 90), None))
+        self.korrigiert()
+        self.assertEqual(um('0'), (True, False, 90, 90))
+        next((self.speicher/'werkstatt').rglob('shaders/*ohne-pruefung/*.dxil')).unlink()
+        um('1')
+        self.assertEqual((self.ruf('all')[0], self.lage()[0], um('0')[0]), (0, True, False))
 
     def test_was_nicht_geht_haelt_nichts_auf(self):
         self.schein(geht_nicht=[hashlib.md5(b'c3').hexdigest(), hashlib.md5(b'g7').hexdigest()])

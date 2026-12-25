@@ -29,6 +29,8 @@ its own.
 Ctrl+C stops at any time. The next call goes on where it stopped; only the block it was working on is done again. A finished step runs again
 only if something it depends on changed: the game's pack, our translator, Apple's converter, the optimizers, macOS or the chip.
 After a macOS update only the last three steps are needed.
+On an M3 or M4 the option **M5 shader speedups** counts too: almost every shader is another one with it. Turning it on makes a second set, which takes as
+long as the first one and up to 6 GB more (calculated). Both sets stay side by side, so turning it off, or on again, needs no work.
 A new version of HybridMac reads the list of pipelines again, about 15 seconds, and makes only what is new in it. Until then `status` and the
 starter say that this version may know more.
 
@@ -91,8 +93,9 @@ is not used here. `rezepte.json` says which steps run for which kind of program.
   outdoor scene; not measured in the game). A private folder can hold them ([../einrichten/README.md](../einrichten/README.md)). A later step is meant to produce such versions on your own Mac. Its place is prepared (`nativ.py`).
 - **Ray tracing** uses 64 replacement programs, and 8 more replace ordinary ones. They are not here for the same reason. Setup builds them on your Mac from the
   source the original's author publishes ([../einrichten/README.md](../einrichten/README.md)); without them ray tracing stays off.
-- **Both settings of ray tracing** at once. It prepares for ray tracing where this Mac can do it and the replacements are there, otherwise without. No other
-  option in the starter changes a shader. If you switch ray tracing off, the game makes the programs that differ (at most 74) when it first needs them.
+- **Both settings of ray tracing** at once. It prepares for ray tracing where this Mac can do it and the replacements are there, otherwise without. If you
+  switch ray tracing off, the game makes the programs that differ (at most 74) when it first needs them. No other option in the starter changes a shader,
+  only **M5 shader speedups** on an M3 or M4, see above.
 - **Every pipeline** cannot be known in advance. The pack describes about 28,000. For 31 of them it lacks a shader or this version cannot name a state,
   and Apple's converter refuses 13 more; the others are all prepared. The game also draws with the same shaders in ways the pack does not describe.
   The three we saw most often are prepared too: the scene's surfaces in a shadow map that keeps their colour, masks that add up, and glass that tints
