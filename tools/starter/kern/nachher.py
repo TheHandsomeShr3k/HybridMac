@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Nach dem Spiel: Bildrate, was das Protokoll über die gewählten Optionen beweist, und der Blick auf die Karte nach einem
 Hänger. Eine Einstellung zu verlangen beweist nicht, dass sie gewirkt hat; deshalb wird hier nachgesehen."""
+import heapq
 import mmap
 import re
+import statistics
 import time
 
 from . import haengt, optionen as o, rohlog, wache
@@ -12,6 +14,8 @@ FARBE = re.compile(rb'\x1b\[[0-9;]*m')
 FERTIG = re.compile(rb'(?m)^(?:GPUCLOCK p \d+ \d+ \d+ (\d+) |'+b'|'.join(map(re.escape, rohlog.LUECKEN))+rb')')
 ERZEUGT = re.compile(rb'(?m)^GPUCLOCK g ')      # Zwischenbilder (Frame generation), nie Teil der Bildrate
 KEINES = re.compile(rb'(?m)^winmac_metal: frame generation makes no frame: (.+)$')
+AUFTRAG = re.compile(rb'(?m)^GPUCLOCK (\w) \d+ \d+ (\d+) (\d+) \d+ 1$')
+FENSTER, VORRAT = 10*10**9, 256
 
 
 def bildrate(protokoll, ab=wache.GELADEN):
@@ -31,6 +35,51 @@ def bildrate(protokoll, ab=wache.GELADEN):
     ms = lambda anteil: round(abstand[int((len(abstand)-1)*anteil)]/1e6, 1)
     return dict(bilder=len(abstand), sekunden=round(sum(abstand)/1e9), fps=round(len(abstand)/(sum(abstand)/1e9), 2),
                 median_ms=ms(.5), p95_ms=ms(.95), p99_ms=ms(.99), erzeugt=erzeugt, erzeugt_fps=round(erzeugt/(sum(abstand)/1e9), 2))
+
+
+def auftraege(protokoll):
+    """Jede Arbeit der Grafikkarte: (Anfang, Ende, ist es die Ausgabe eines Bildes?), nach dem Anfang geordnet. Im Protokoll stehen sie nach dem Ende."""
+    with protokoll.open('rb') as h:
+        if not h.seek(0, 2):
+            return
+        with mmap.mmap(h.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            vorrat = []
+            for x in AUFTRAG.finditer(m):
+                a = int(x[2]), int(x[3]), x[1] == b'p'
+                if a[1] > a[0] > 0:
+                    if len(vorrat) < VORRAT:
+                        heapq.heappush(vorrat, a)
+                    else:
+                        yield heapq.heappushpop(vorrat, a)
+            yield from sorted(vorrat)
+
+
+def gebremst(liste):
+    """Brauchte die Grafikkarte irgendwann fuer dieselbe Arbeit viel laenger als sonst? {} = nein, sonst {ab_s, mal}. Massstab ist die Ausgabe des Bildes: 30 s
+    am Stueck mindestens 1,6-mal so lang wie im besten Fenster, und das ganze Bild mindestens 1,4-mal, beides in etwa gleichem Mass. Sonst liegt es an etwas
+    anderem: an Zwischenbildern (F10), einem groesseren Fenster oder einem zweiten Programm auf der Karte. Es zaehlen nur Fenster von 10 s, in denen sie zu
+    80 % beschaeftigt war: Beim Laden und im Menue taktet sie immer herunter. Nachgesehen an 15 Fahrten: keine falsche Meldung."""
+    fenster, bis, null = {}, 0, None
+    for von, ende, ausgabe in liste:
+        null = von if null is None else null
+        f = fenster.setdefault((von-null)//FENSTER, [0, []])
+        f[0] += max(0, ende-max(von, bis))
+        bis = max(bis, ende)
+        if ausgabe:
+            f[1].append(ende-von)
+    aus = ganz = None
+    reihe = 0
+    for nr in range(max(fenster, default=-1)+1):
+        voll, dauer = fenster.get(nr, (0, ()))      # wo ein langes Protokoll gekuerzt ist, fehlen Fenster: Dort beginnt die Reihe neu
+        if voll < .8*FENSTER or len(dauer) < 10:
+            reihe = 0
+            continue
+        x, y = statistics.median(dauer), voll/len(dauer)
+        aus, ganz = min(aus or x, x), min(ganz or y, y)
+        reihe = reihe+1 if x >= 1.6*aus and y >= 1.4*ganz and x/aus < 1.5*y/ganz else 0
+        if reihe == 3:
+            return dict(ab_s=(nr-2)*FENSTER//10**9, mal=round(x/aus, 1))
+    return {}
 
 
 def belege(protokoll, wahl):

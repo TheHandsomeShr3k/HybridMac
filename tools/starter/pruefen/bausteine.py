@@ -62,6 +62,7 @@ case "$art" in
     [ "$art" = kurz ] && exit 0
     welt 3001 9500 5; while :; do sleep 0.2; done ;;
   lang) bilder 1600 2400; exit 0 ;;
+  gebremst) bilder 1 1800; for i in $(seq 901 1800); do echo "GPUCLOCK p $i $((i*70))000000 $((i*70+1))000000 $((i*70+59))000000 $((i*70+60))000000 1"; done; exit 0 ;;
   viel) for k in 1 2 3 4 5 6 7 8; do bilder $((k*5000)) $((k*5000+4999)); sleep .3; done; exit 0 ;;
   absturz) echo "Fehler im Spiel"; exit 5 ;;
   bremse) echo "WINMAC-NOTBREMSE: Seit 6.0 s ist kein Auftrag fertig geworden"; sleep 0.5; exit 97 ;;

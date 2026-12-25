@@ -6,13 +6,14 @@ import json
 import re
 import subprocess as sp
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 STARTER = Path(__file__).resolve().parents[1]
 REPO = STARTER.parents[1]
 sys.path.insert(0, str(STARTER))
-from kern import optionen as o, profile, umgebung as u         # noqa: E402
+from kern import nachher, optionen as o, profile, umgebung as u         # noqa: E402
 from kern.lage import Lage                                      # noqa: E402
 from kern.orte import SCHUTZ, Orte                              # noqa: E402
 
@@ -59,6 +60,39 @@ class Belege(unittest.TestCase):
     def test_schutz_steht_in_der_bruecke(self):
         text = lesen('tools/macos', endung='metal-bridge.sh')
         self.assertEqual([n for n in (*SCHUTZ, 'WINMAC_SHADER_HINWEIS') if n not in text], [])
+
+    def test_jeder_kartenfehler_kommt_an(self):
+        """Scheitert Arbeit an der Grafikkarte, steht es im Protokoll, sonst merken Notbremse und Wache nichts davon, und das Bild bleibt einfach stehen.
+        Geprueft wird jede Stelle der Bruecke, an der sie Arbeit abgibt."""
+        text = (REPO/'tools/macos/metal-bridge.sh').read_text(encoding='utf-8')
+
+        def block(ab):
+            tief = 0
+            for k in range(text.index('{', ab), len(text)):
+                tief += (text[k] == '{')-(text[k] == '}')
+                if not tief:
+                    return text[ab:k+1]
+        rumpf = lambda name: block(re.search(r'(?m)^static void %s\([^;{]*\)\s*\{' % name, text).start())
+        stumm, stellen = [], [*re.finditer(r'\[(\w*(?:cb\w*|commands)) commit\]|\[\w*queue commit:', text)]
+        for m in stellen:
+            name = m[1] or 'co'
+            neu = [h.start() for h in re.finditer(r'\b%s = \[(?:\w+ commandBuffer|MTL4CommitOptions new)|\b_pre_cb = commands' % name, text[:m.start()])]
+            ab = neu[-1] if neu else 0          # ab hier gehoert alles zu genau diesem Auftrag
+            sagt = ''.join(block(h.start()) for h in re.finditer(r'\[%s add(?:Completed|Feedback)Handler:' % name, text) if ab < h.start() < m.start())
+            sagt += rumpf('tm_alt') if re.search(r'\btm_alt\(%s,' % name, text[ab:m.start()]) else ''
+            if 'report_error(' not in sagt and 'failed: code' not in sagt and 'hf_fehler(' not in sagt:
+                stumm.append('line %d: %s' % (text.count('\n', 0, m.start())+1, m[0]))
+        self.assertEqual(stumm, [])
+        self.assertGreater(len(stellen), 10)
+
+    def test_metalfx_steht_im_protokoll(self):
+        """Beide Wege der Bruecke sagen es, wenn sie den Hochrechner anlegen, und mit den Worten, die der Starter nach dem Spiel sucht."""
+        text = (REPO/'tools/macos/metal-bridge.sh').read_text(encoding='utf-8')
+        self.assertEqual(len(re.findall(r'mfx_temporal = \[md newTemporalScalerWithDevice:device\]', text)), len(re.findall(r'say_mfx_temporal\(auto_exp, dyn_res\);', text)))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'Spiel.log'
+            p.write_text(re.search(r'"(winmac_metal: MetalFX temporal scaler created .*?) \(cfmt', text)[1].replace('%lu', '1280')+'\n')
+            self.assertEqual(nachher.belege(p, o.STANDARD)[1]['skalierer'], 'MetalFX')
 
     def test_zwischenbilder_nur_auf_wunsch(self):
         """Das Menue im Spiel (F10) bietet beide Schalter an, aber von sich aus sind Zwischenbilder ueberall aus: im Startskript, in der Bruecke und im Starter.

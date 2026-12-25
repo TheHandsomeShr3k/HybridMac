@@ -262,6 +262,13 @@ class Lauf(Basis):
         self.assertAlmostEqual(s['performance']['average_fps'], 1000/35, 1)
         self.assertFalse([x for x in zeilen if x['art'] == 'hang'])
 
+    def test_gebremste_karte_steht_da(self):
+        code, zeilen, run = self.starten('--log', 'on', art='gebremst')
+        self.assertIn('From minute 2 on the graphics chip needed 2.0 times as long', ' '.join(self.art(zeilen, 'note')))
+        with zipfile.ZipFile(next(x for x in zeilen if x['art'] == 'log')['log']['path']) as paket:
+            self.assertEqual(json.loads(paket.read('summary.json'))['slowed_down'], dict(ab_s=60, mal=2.0))
+            self.assertIn('Slowed down: from minute 2 on', paket.read('summary.txt').decode())
+
     def test_absturz_ist_kein_haenger(self):
         code, zeilen, run = self.starten(art='absturz')
         self.assertEqual(code, 5)

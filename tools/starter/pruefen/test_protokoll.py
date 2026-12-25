@@ -15,6 +15,7 @@ import unittest
 import urllib.parse
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
@@ -471,6 +472,54 @@ class LangeSitzung(MitLauf):
         with zipfile.ZipFile(protokoll.packen(run, self.orte)['path']) as z:
             alt = json.loads(z.read('summary.json'))
         self.assertEqual((alt['left_out_MB'], alt['performance']), (s['left_out_MB'], s['performance']))
+
+
+class Gebremst(unittest.TestCase):
+    """Hat macOS die Grafikkarte im Spiel gebremst, steht es nach dem Spiel da"""
+
+    def liste(self, langsam, weg=()):
+        """100 Fenster zu 10 s, 30 Bilder je Sekunde. In den Fenstern `langsam` dauert alles doppelt so lang, die Fenster `weg` fehlen."""
+        aus = []
+        for nr in (nr for nr in range(100) if nr not in weg):
+            mal = 2 if nr in langsam else 1
+            for i in range(300//mal):
+                a = 1+(nr*300+i*mal)*10**9//30
+                aus += [(a, a+30*10**6*mal, False), (a+30*10**6*mal, a+30_700_000*mal, True)]
+        return aus
+
+    def test_die_regel(self):
+        r = nachher.gebremst
+        self.assertEqual(r(self.liste({60, 61, 62})), dict(ab_s=600, mal=2.0))
+        self.assertEqual(r(self.liste(range(60, 100))), dict(ab_s=600, mal=2.0))
+        for langsam, weg in (((), ()), ({60, 61}, ()), ({49, 60, 61}, range(50, 60)), (range(100), ())):      # kurz; um eine Luecke herum; von Anfang an gleich
+            self.assertEqual(r(self.liste(langsam, weg)), {}, (langsam, weg))
+        self.assertEqual(r([]), {})
+        # Nur eine wirkliche Bremse verlaengert alles im selben Mass. Zwischenbilder (F10), ein groesseres Fenster oder ein zweites Programm tun es nicht.
+        laenger = lambda langsam: [(a, b+20*10**6*(p and 600 <= a//10**9 < 630), p) for a, b, p in self.liste(langsam)]
+        self.assertEqual((r(laenger(())), r(laenger({60, 61, 62}))), ({}, {}))
+        self.assertEqual(r([(a, a+(b-a)*(1 if p else 2)//(1 if p else 4), p) for a, b, p in self.liste({60, 61, 62})]), {})      # die Karte hatte nichts zu tun
+
+    def test_aus_dem_protokoll(self):
+        """Dort stehen die Auftraege nach ihrem Ende, manche ueberschneiden sich, und einer kann misslungen sein."""
+        with tempfile.TemporaryDirectory() as d:
+            p, liste = Path(d)/'Spiel.log', self.liste({60, 61, 62})
+            zeile = lambda a, b, art, gut=1: 'GPUCLOCK %s 7 %d %d %d %d %d\n' % (art, a, a, b, b, gut)
+            p.write_text('etwas anderes\n'+zeile(1, 9, 'x', 0)+''.join(zeile(a, b, 'p' if q else '4') for a, b, q in sorted(liste, key=lambda x: x[1])))
+            self.assertEqual(list(nachher.auftraege(p)), liste)
+            self.assertEqual(nachher.gebremst(nachher.auftraege(p)), dict(ab_s=600, mal=2.0))
+            p.write_text(zeile(20, 25, '4')+zeile(10, 30, '4'))
+            self.assertEqual(list(nachher.auftraege(p)), [(10, 30, False), (20, 25, False)])
+            p.write_text('')
+            self.assertEqual(list(nachher.auftraege(p)), [])
+
+    def test_der_satz(self):
+        def saetze(**mehr):
+            with mock.patch.object(lauf.wache, 'sagen') as s:
+                lauf.abschluss(None, dict(o.STANDARD, **mehr), dict(wache=dict(bilder=9), gebremst=dict(ab_s=130, mal=1.8)))
+            return ' '.join(x[0][0] for x in s.call_args_list)
+        self.assertIn('From minute 3 on the graphics chip needed 1.8 times as long', saetze())
+        self.assertIn('choose Screen: Window', saetze())
+        self.assertNotIn('choose Screen', saetze(display='window')+saetze(display='fullscreen'))
 
 
 class Hochladen(unittest.TestCase):

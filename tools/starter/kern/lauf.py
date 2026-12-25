@@ -247,6 +247,7 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
                 try:
                     end['belege'], end['protokoll'] = nachher.belege(run/'Spiel.log', wahl)
                     end['bildrate'] = nachher.bildrate(run/'Spiel.log')
+                    end['gebremst'] = nachher.gebremst(nachher.auftraege(run/'Spiel.log'))
                 except (OSError, ValueError) as ex:
                     end['belege_fehler'] = str(ex)
             end['end_utc'] = jetzt()
@@ -279,6 +280,11 @@ def abschluss(run, wahl, end):
                 round(r['sekunden']/60), r['fps'], r['p99_ms']), 'note')
             if r.get('erzeugt'):
                 wache.sagen('Frame generation showed %.1f more per second in between. They are not in this number.' % r['erzeugt_fps'], 'note')
+        t = end.get('gebremst')
+        if t:
+            wache.sagen('From minute %d on the graphics chip needed %.1f times as long for the same work. macOS slows it down when the Mac gets hot, in Low Power '
+                        'Mode, and on some Macs in Game Mode.%s' % (t['ab_s']//60+1, t['mal'], ' To play without Game Mode, choose Screen: Window.'*(wahl['display'] == 'gamemode')),
+                        'note')
         ja, p = end.get('belege') or {}, end.get('protokoll') or {}
         fehlt = [o.NACH_ID[n].titel for n, ok in ja.items() if not ok]
         if fehlt:

@@ -293,7 +293,7 @@ def zusammenfassung(run, orte, d, notiz):
         output=angaben.get('ausgabe'), upscaler=p.get('skalierer', ''), confirmed_by_log=end.get('belege') or {},
         performance=werte(strecke) if strecke else kennzahlen(d['bilder'], d['fuenfer']), benchmark=messung,
         benchmark_run=dict(bench, finished=bool(strecke), front_pct=(end.get('benchmark') or {}).get('vorn_pct')) if bench else {},
-        gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1),
+        gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1), slowed_down=end.get('gebremst') or {},
         stutters=dict(over_ms=RUCKELER_MS, count=len(geladen), by_cause=dict(collections.Counter(x[3] for x in geladen).most_common()),
                       worst=[dict(zip(('ms', 'frame', 'gpu_ms', 'cause', 'new_pipelines'), x)) for x in geladen[:20]])
         if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
@@ -339,6 +339,8 @@ def als_text(s):
             z.append('  These are real frames. Frame generation showed %.1f more per second in between.' % p['generated_fps'])
     else:
         z.append('Speed: the game did not run long enough after loading.')
+    if s.get('slowed_down'):
+        z.append('  Slowed down: from minute %d on the graphics chip needed %.1f times as long for the same work.' % (s['slowed_down']['ab_s']//60+1, s['slowed_down']['mal']))
     if s.get('left_out_MB'):
         z.append('  A long session: %.0f MB from the middle of its log were left out, so these numbers are from its beginning and its end.' % s['left_out_MB'])
     if st:
