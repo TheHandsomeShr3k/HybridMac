@@ -53,8 +53,10 @@
 //!   of its own that never ends (Wine cancels a thread's reads when it ends),
 //!   and XInput is not asked while it runs (it holds XInput's pad locks).
 //! - No new packet `REARM_WAIT` after the re-arm, and the second module finds
-//!   no pad in that slot (or the re-arm never returned: Wine's input stack
-//!   does not answer): the slot reads at rest until a reading moves again.
+//!   no pad in that slot: the slot reads at rest until a reading moves again.
+//! - The re-arm has not returned after `REARM_HUNG` (Wine's input stack does
+//!   not answer): until it does the second module alone says which pads there
+//!   are, and a pad reads at rest until its reading moves there.
 //!
 //! Reports that stop below XInput (Wine's HID bus, SDL, the pad's radio)
 //! reach neither module, look like a pad held still, and are kept. One
@@ -391,13 +393,19 @@ const REARM_STILL: u64 = 3_000_000;
 /// After a re-arm, this long (µs) without a new packet before the second
 /// module decides.
 const REARM_WAIT: u64 = 2_000_000;
-/// The second module's packet moved this long ago (µs) and ours has not
+/// The second module's packet first moved this long ago (µs) and ours has not
 /// since: our read is behind. Both modules get each report within
 /// milliseconds of each other.
 const REARM_BEHIND: u64 = 500_000;
-/// A re-arm still running after this long (µs) never returns. It cancels and
-/// reissues up to four reads, a few milliseconds.
+/// A re-arm still running after this long (µs) hangs. It cancels and reissues
+/// up to four reads, `REARM_PAUSE` apart.
 const REARM_HUNG: u64 = 2_000_000;
+/// Between off and on in a re-arm. Wine's read thread wakes for a cancelled
+/// read and takes its result holding XInput's lock; with the next read issued
+/// before that it waits there for the next report, and until that pad moves
+/// each question about an empty slot and each rumble waits too. Without a
+/// pause that was 69 of 100 re-arms, with 0.2 ms or more none.
+const REARM_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// What the second XInput module says about a slot.
 #[cfg(any(windows, test))]
@@ -433,8 +441,9 @@ struct RearmSlot {
     /// Our module's last reading, and when its packet number moved (µs).
     main: Option<(PadState, u32)>,
     moved: u64,
-    /// The second module's last reading, and when its packet number moved
-    /// (not counting the first one seen).
+    /// The second module's last reading, and when its packet number first moved
+    /// after ours did (not counting the first one seen). Not when it last
+    /// moved: a stick that never stands still moves it all the time.
     second: Option<(PadState, u32)>,
     second_moved: Option<u64>,
     /// The second module's packet number when ours last moved: the same
@@ -447,8 +456,17 @@ struct RearmSlot {
     stage: Stage,
     /// When this still spell's re-arm was asked (one per spell).
     rearmed: Option<u64>,
-    /// Rumble last set: when (µs), low and high speed.
+    /// Rumble last set: when (µs), low and high speed; to be said again.
     rumble: Option<(u64, u16, u16)>,
+    again: bool,
+}
+
+/// A re-arm; `enable` is `XInputEnable`.
+#[cfg(any(windows, test))]
+fn rearm_reads(enable: impl Fn(bool)) {
+    enable(false);
+    std::thread::sleep(REARM_PAUSE);
+    enable(true);
 }
 
 /// The `WINMAC_PAD_REARM` decisions, apart from XInput; see the module notes.
@@ -461,7 +479,7 @@ pub(super) struct Rearm {
     asked_at: u64,
     /// A slot wants a re-arm.
     wanted: bool,
-    /// A re-arm never returned: our module is not asked again.
+    /// A re-arm has not returned: our module is not asked until it does.
     hung: bool,
     /// `WINMAC_PAD_STALE_REST` (µs).
     stale: Option<u64>,
@@ -491,22 +509,32 @@ fn secs(us: u64) -> f64 {
 #[cfg(any(windows, test))]
 impl Rearm {
     /// Whether our module may be asked about pads: not while a re-arm runs
-    /// (`finished` of `asked` done), and never again after one did not return.
+    /// (`finished` of `asked` done).
     pub(super) fn may_ask(&mut self, finished: u64, now: u64) -> bool {
-        if !self.hung && finished < self.asked && now.saturating_sub(self.asked_at) >= REARM_HUNG {
+        let runs = finished < self.asked;
+        if !self.hung && runs && now.saturating_sub(self.asked_at) >= REARM_HUNG {
             self.hung = true;
             tracing::warn!(
-                "pad frozen: the re-arm (XInputEnable off and on) has not returned after {:.1} s, so Wine's input stack does not answer; XInput is not asked again, pads read through the second module or at rest",
+                "pad frozen: the re-arm (XInputEnable off and on) has not returned after {:.1} s, so Wine's input stack does not answer; XInput is not asked until it does, the second module says which pads there are",
                 secs(now - self.asked_at)
             );
+        } else if self.hung && !runs {
+            self.hung = false;
+            self.afresh();
+            tracing::info!("pad frozen: the re-arm returned after {:.1} s; XInput is asked again", secs(now.saturating_sub(self.asked_at)));
         }
-        !self.hung && finished >= self.asked
+        !runs
+    }
+
+    /// Each slot as with no pad seen yet.
+    fn afresh(&mut self) {
+        self.slots = std::array::from_fn(|i| RearmSlot { rumble: self.slots[i].rumble, ..RearmSlot::default() });
     }
 
     /// A request of our own to the helper thread (`WINMAC_CONTROLLER=auto`), counted as asked at `now`; the slots
     /// start afresh after it.
     pub(super) fn ordered(&mut self, now: u64) {
-        self.slots = std::array::from_fn(|i| RearmSlot { rumble: self.slots[i].rumble, ..RearmSlot::default() });
+        self.afresh();
         self.wanted = false;
         self.asked += 1;
         self.asked_at = now;
@@ -519,7 +547,19 @@ impl Rearm {
         }
         self.asked += 1;
         self.asked_at = now;
+        for s in &mut self.slots {
+            s.again = true;
+        }
         true
+    }
+
+    /// Slot `slot`'s rumble when XInput must hear it again after a re-arm:
+    /// Wine stops the motors with `XInputEnable(FALSE)` and forgets their
+    /// speeds, and what the title set meanwhile was not passed on.
+    pub(super) fn rumble_again(&mut self, slot: usize) -> Option<(u16, u16)> {
+        let s = self.slots.get_mut(slot)?;
+        let (_, low, high) = s.rumble.filter(|_| std::mem::take(&mut s.again))?;
+        Some((low, high))
     }
 
     /// The title set slot `slot`'s rumble (for the log lines).
@@ -541,6 +581,22 @@ impl Rearm {
     ) -> Option<PadState> {
         let (hung, stale) = (self.hung, self.stale);
         let s = self.slots.get_mut(slot)?;
+        if hung {
+            // The second module is the only one that answers: its "no pad" is
+            // one, and its reading counts once it moves. Until then the slot
+            // rests, so that no trigger stays down on an old report.
+            let Probe::Reading(p, k) = second else {
+                *s = RearmSlot { rumble: s.rumble, ..RearmSlot::default() };
+                return None;
+            };
+            if s.second.is_some_and(|(_, old)| old != k) {
+                s.stage = Stage::Second;
+            } else if s.stage != Stage::Second {
+                s.stage = Stage::Rest;
+            }
+            s.second = Some((p, k));
+            return Some(if s.stage == Stage::Second { p } else { PadState::default() });
+        }
         match main {
             Some(None) => {
                 *s = RearmSlot {
@@ -578,7 +634,7 @@ impl Rearm {
         let (pad, packet) = s.main?;
         match second {
             Probe::Reading(p, k) => {
-                if s.second.is_some_and(|(_, old)| old != k) {
+                if s.second.is_some_and(|(_, old)| old != k) && s.second_moved.is_none_or(|t| t <= s.moved) {
                     s.second_moved = Some(now);
                 }
                 s.second = Some((p, k));
@@ -593,8 +649,8 @@ impl Rearm {
             }
             Probe::Off => {}
         }
-        // Decisions need a fresh answer from our module, or know it is dead.
-        if main.is_some() || hung {
+        // Decisions need a fresh answer from our module.
+        if main.is_some() {
             let gone = s.second_error.filter(|_| s.second_seen);
             // Newer input in the second module: it moved after ours, a while
             // ago, to another reading or by two reports or more.
@@ -619,12 +675,6 @@ impl Rearm {
                     tracing::warn!(
                         "pad frozen: pad {slot} still packet {packet}, and the second XInput module finds no pad there (error {}); reported at rest until a reading moves",
                         gone.unwrap_or_default()
-                    );
-                    Some(Stage::Rest)
-                }
-                Stage::Watching | Stage::Rearmed | Stage::Kept if hung => {
-                    tracing::warn!(
-                        "pad frozen: pad {slot} at packet {packet}: XInput does not answer; reported at rest until the second XInput module reads newer input"
                     );
                     Some(Stage::Rest)
                 }
@@ -684,7 +734,7 @@ impl Rearm {
                 _ => None,
             };
             if let Some(next) = next {
-                if matches!(next, Stage::Rearmed | Stage::Second) && s.rearmed.is_none() && !hung {
+                if matches!(next, Stage::Rearmed | Stage::Second) && s.rearmed.is_none() {
                     s.rearmed = Some(now);
                     self.wanted = true;
                 }
@@ -724,7 +774,7 @@ pub(super) fn rumble_dropped() -> bool {
 /// Maximum wait for the main XInput module's first `XInputGetState` return
 /// before the pad-rearm helper stops waiting (bounded fallback when host pads
 /// are disabled, e.g. `WINMAC_HOST_PADS=0`).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const SECOND_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Serialises the second XInput module's initial `SetupDiGetClassDevsW`
@@ -786,6 +836,23 @@ impl SecondGate {
             }
         }
         s.ready
+    }
+}
+
+/// The helper thread's work until nobody can ask any more: `load` the second
+/// module once `gate` says so, and `answer` each request, without the second
+/// module too (a request nobody answers looks like XInput hanging).
+#[cfg(any(windows, test))]
+fn serve<A>(asked: &std::sync::mpsc::Receiver<A>, gate: Option<&SecondGate>, load: impl FnOnce(), mut answer: impl FnMut(A)) {
+    if let Some(gate) = gate {
+        if gate.wait(SECOND_GATE_TIMEOUT) {
+            load();
+        } else {
+            tracing::info!("pad rearm: the main XInput module was not polled in time; no second module");
+        }
+    }
+    while let Ok(ask) = asked.recv() {
+        answer(ask);
     }
 }
 
@@ -893,6 +960,11 @@ impl PadRearm {
             self.rearm.rumble(slot, low, high, now);
         }
         self.may_ask(now)
+    }
+
+    /// See [`Rearm::rumble_again`].
+    pub(super) fn rumble_again(&mut self, slot: usize) -> Option<(u16, u16)> {
+        self.rearm.rumble_again(slot)
     }
 
     /// What host slot `slot` reports, from XInput's answer (`Some(None)`: no
@@ -1005,35 +1077,20 @@ mod helper {
             std::thread::Builder::new()
                 .name("pad rearm".into())
                 .spawn(move || {
-                    let mut second_enable = None;
-                    if !second_too {
-                        let _ = module.set(None);
-                    } else if !gate_bg.wait(super::SECOND_GATE_TIMEOUT) {
-                        tracing::info!(
-                            "pad rearm: main XInput never polled before gate closed/timed out; skipping second module"
-                        );
-                        return;
-                    } else {
+                    let second_enable = std::cell::Cell::new(None);
+                    let load = || {
                         let second = load_second();
-                        second_enable = second.and_then(|(_, enable)| enable);
+                        second_enable.set(second.and_then(|(_, enable)| enable));
                         let _ = module.set(second.map(|(get, _)| get));
-                    }
-                    // `XInputEnable(TRUE)` issues each pad's next read from
-                    // this thread, and Wine cancels the reads of a thread
-                    // that ends: this one never does.
-                    loop {
-                        let Ok(ask) = asked.recv() else {
-                            loop {
-                                std::thread::park();
-                            }
-                        };
+                    };
+                    super::serve(&asked, second_too.then_some(&*gate_bg), load, |ask: Ask| {
                         let start = Instant::now();
                         if let Some(order) = ask {
                             let on = i32::from(order == Order::Wake);
                             // SAFETY: plain calls.
                             unsafe {
                                 XInputEnable(on);
-                                if let Some(enable) = second_enable {
+                                if let Some(enable) = second_enable.get() {
                                     enable(on);
                                 }
                             }
@@ -1043,18 +1100,21 @@ mod helper {
                                 ms = start.elapsed().as_secs_f64() * 1e3,
                                 "controller: XInput's read threads"
                             );
-                            continue;
+                            return;
                         }
-                        // SAFETY: plain calls.
-                        unsafe {
-                            XInputEnable(0);
-                            XInputEnable(1);
-                        }
+                        // SAFETY: a plain call.
+                        super::rearm_reads(|on| unsafe { XInputEnable(i32::from(on)) });
                         done.fetch_add(1, Ordering::Release);
                         tracing::info!(
                             ms = start.elapsed().as_secs_f64() * 1e3,
                             "pad frozen: reads re-armed (XInputEnable off and on)"
                         );
+                    });
+                    // `XInputEnable(TRUE)` issues each pad's next read from
+                    // this thread, and Wine cancels the reads of a thread
+                    // that ends: this one never does.
+                    loop {
+                        std::thread::park();
                     }
                 })?;
             Ok(Helper {
@@ -1621,6 +1681,22 @@ mod tests {
     }
 
     #[test]
+    fn a_read_behind_is_noticed_while_the_pad_never_stands_still() {
+        let mut rearm = Rearm::default();
+        run(&mut rearm, 0, S, Some((held(), 78)), Probe::Reading(held(), 9));
+        // Ours stops; the second module reads on, a new value each poll.
+        let (mut t, mut packet, mut shown) = (S, 9, None);
+        while t < 3 * S {
+            packet += 1;
+            let wobble = PadState { left_x: if packet % 2 == 0 { 0.5 } else { 0.51 }, ..Default::default() };
+            shown = rearm.slot(0, Some(Some((held(), 78))), Probe::Reading(wobble, packet), t);
+            assert_eq!(shown, Some(if t < S + REARM_BEHIND { held() } else { wobble }), "at {t}");
+            t += 8_000;
+        }
+        assert!(shown.is_some() && rearm.wanted, "and re-armed");
+    }
+
+    #[test]
     fn a_report_the_second_module_takes_a_poll_later_is_not_newer() {
         let mut rearm = Rearm::default();
         // A stick nudged, inside the drift bound: no re-arm of its own.
@@ -1756,6 +1832,88 @@ mod tests {
             t += 8_000;
         }
         assert_eq!(last, Some(a));
+    }
+
+    /// Slot 0 held still until its re-arm is asked, which then hangs; the time
+    /// (µs) at which `hung` is set.
+    fn hang(rearm: &mut Rearm, second: Probe) -> u64 {
+        let mut t = 0;
+        while !rearm.take_wanted(t) {
+            rearm.slot(0, Some(Some((held(), 78))), second, t);
+            t += 8_000;
+        }
+        while !rearm.hung {
+            assert!(!rearm.may_ask(0, t));
+            t += 8_000;
+        }
+        t
+    }
+
+    #[test]
+    fn a_rearm_that_returns_late_lets_our_module_be_asked_again() {
+        let mut rearm = Rearm::default();
+        let t = hang(&mut rearm, Probe::Off);
+        // It returns after all; the pad was off and on again meanwhile.
+        assert!(rearm.may_ask(1, t + 60 * S), "asked again");
+        let a = PadState { buttons: A, ..Default::default() };
+        assert_eq!(rearm.slot(0, Some(Some((a, 2))), Probe::Off, t + 60 * S), Some(a));
+        // And the watchdog works as before: the next still spell is re-armed.
+        let (asked, _) = run(&mut rearm, t + 61 * S, t + 70 * S, Some((held(), 3)), Probe::Off);
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn while_a_rearm_hangs_the_second_module_says_which_pads_there_are() {
+        let mut rearm = Rearm::default();
+        let mut t = hang(&mut rearm, Probe::Reading(held(), 9));
+        let mut poll = |rearm: &mut Rearm, slot, second| {
+            t += 8_000;
+            assert!(!rearm.may_ask(0, t));
+            rearm.slot(slot, None, second, t)
+        };
+        assert_eq!(poll(&mut rearm, 0, Probe::Reading(held(), 9)), Some(PadState::default()), "at rest until it moves");
+        assert_eq!(poll(&mut rearm, 0, Probe::Error(1167)), None, "switched off");
+        // On again: there, and its first press shows at once.
+        assert_eq!(poll(&mut rearm, 0, Probe::Reading(PadState::default(), 1)), Some(PadState::default()));
+        let a = PadState { buttons: A, ..Default::default() };
+        assert_eq!(poll(&mut rearm, 0, Probe::Reading(a, 2)), Some(a));
+        // A pad in a slot that was empty when the re-arm hung.
+        assert_eq!(poll(&mut rearm, 1, Probe::Error(1167)), None);
+        assert_eq!(poll(&mut rearm, 1, Probe::Reading(PadState::default(), 1)), Some(PadState::default()));
+        assert_eq!(poll(&mut rearm, 1, Probe::Reading(a, 2)), Some(a));
+    }
+
+    #[test]
+    fn rumble_is_said_again_after_a_rearm() {
+        let mut rearm = Rearm::default();
+        rearm.rumble(0, 7, 9, 0);
+        assert_eq!(rearm.rumble_again(0), None, "XInput has it");
+        let (asked, _) = run(&mut rearm, 0, 4 * S, Some((held(), 78)), Probe::Off);
+        // Set while it ran: the latest counts, once.
+        rearm.rumble(0, 0, 0, 4 * S);
+        assert_eq!((asked, rearm.rumble_again(0), rearm.rumble_again(0)), (1, Some((0, 0)), None));
+        assert_eq!(rearm.rumble_again(1), None, "never set");
+    }
+
+    #[test]
+    fn the_read_thread_gets_its_turn_between_off_and_on() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        rearm_reads(|on| calls.borrow_mut().push((on, std::time::Instant::now())));
+        let calls = calls.into_inner();
+        assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), [false, true]);
+        assert!(calls[1].1 - calls[0].1 >= REARM_PAUSE);
+    }
+
+    #[test]
+    fn without_the_second_module_requests_are_answered_all_the_same() {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let gate = SecondGate::default();
+        gate.close();
+        ask.send(7).unwrap();
+        drop(ask);
+        let mut answered = Vec::new();
+        serve(&asked, Some(&gate), || panic!("not before the main module's first answer"), |a| answered.push(a));
+        assert_eq!(answered, [7]);
     }
 
     #[test]

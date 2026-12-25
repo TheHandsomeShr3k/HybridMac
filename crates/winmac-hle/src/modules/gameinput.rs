@@ -2224,6 +2224,9 @@ mod host {
                 return self.rearm.pad(slot, Some(None), now());
             }
             self.empty_until[slot] = None;
+            if let Some((low, high)) = self.rearm.rumble_again(slot) {
+                self.rumble(slot, low, high);
+            }
             let pad = convert(&state.Gamepad);
             let packet = state.dwPacketNumber;
             self.watch.pad(slot, Some((pad, packet)), now());
