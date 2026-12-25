@@ -32,7 +32,7 @@ def darf_lesen(lage, wahl):
         ordner.append(orte.fsr4)
     if wahl['raytracing'] == 'on':
         ordner.append(orte.ersatz)
-    eigene = [p for p in (orte.notizen, orte.titel_datei('schattenliste.txt'), orte.korrekturen) if p]
+    eigene = [p for p in (orte.notizen, orte.ueberlappung(), orte.korrekturen) if p]
     return ordner, [f.exe, orte.msc]+([orte.paket] if orte.paket_da() else [])+eigene
 
 

@@ -175,8 +175,8 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINMAC_TITLE_PROFILE'] = win(orte.notizen)
     if not orte.titel_datei('titel.toml'):
         e['WINMAC_METAL_SERIAL_COMPUTE'] = rechenschritte(orte.geholte_notizen, f.exe)
-    if orte.titel_datei('schattenliste.txt'):
-        e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
+    if orte.ueberlappung():
+        e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.ueberlappung())
     if orte.korrekturen and lage.einmal('korrekturen', f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung
         e['WINMAC_CODE_FIXES'] = win(orte.korrekturen)
     if lauf:

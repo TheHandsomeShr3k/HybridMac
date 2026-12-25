@@ -43,6 +43,12 @@ those without the fix stay beside them. So on a Mac that is ready only these few
 new set (`gebaut.json`) which set the prepared shaders belong to. The workshop compares the two file by file, and only the programs that differ are
 prepared again. A set of your own has no such note: if you change a file in it, every shader counts as changed, as before.
 
+**Programs the next work need not wait for.** The graphics bridge can let the work behind a drawing pass begin early if no pixel program of that pass
+writes memory (`WINMAC_M4_SHADOW_OVERLAP`). `werkstatt.py overlap` finds such programs with a rule, among those this Mac has translated already, and writes
+their list beside the store. The rule reads what a program is able to do. It cannot see what two programs do to the same memory, and somebody has to
+look at that once. So the starter uses a list only if its checksum is in `ueberlappung.py`: the same version of the game gives the same list on every
+Mac. No checksum is in there yet, so no list made here is used, and `all` makes none.
+
 ## How long it takes
 
 Measured on one MacBook Pro with M5 Pro (15 processor cores, 16 graphics cores, macOS 27.2.1), at low priority and with other work running
@@ -79,6 +85,7 @@ steps that are left were measured once on the same Mac. A sample (`trial`) is to
     Warmcache/     the finished store; the starter copies it for each session
     werkstatt/     intermediate files and logs; `werkstatt.py tidy` deletes what is not needed any more
     beweis.json    what was proven about the optimizers on this chip
+    overlap.txt    the list `werkstatt.py overlap` makes
     tempo.json     measured speeds of this Mac
 ```
 
@@ -123,7 +130,7 @@ With `--json` every line is one object: `{"v":1, "art":..., "text":...}`.
 |---|---|---|
 | `progress` | at most twice a second | `schritt`, `name`, `fertig`, `gesamt`, `rest_s` (seconds or null) |
 | `note` | something worth reading | `schritt` |
-| `done` | finished | `sekunden` |
+| `done` | finished | `sekunden`, or `checksum` after `overlap` |
 | `paused` | stopped by the user, can continue | |
 | `error` | the reason in one sentence | |
 
@@ -139,5 +146,6 @@ Exit codes: 0 finished, 1 error, 3 stopped. The workshop holds `werkstatt/sperre
 | `werkstatt.py` | the steps, status, stopping and continuing |
 | `kern.py` | places, settings, and the call of our program under Wine: without a window, without network, writing only into the workshop folder |
 | `verbessern.py`, `rezepte.json`, `optimierer/` | the optimizers |
+| `ueberlappung.py` | which programs the next work need not wait for |
 | `beweisen.py`, `beweis/` | the checks on the graphics chip |
 | `pruefen/` | tests; they need no game, no Wine and no graphics card |

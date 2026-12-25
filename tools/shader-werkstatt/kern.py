@@ -242,6 +242,8 @@ class Werkstatt:
             raise Abbruch('The settings returned by the starter are not usable.')
         if mac_pfad(str(alle.get('WINMAC_TITLE_PROFILE') or '0')) == (self.heim/'nur-lokal/notizen/titel.toml').resolve():
             del alle['WINMAC_TITLE_PROFILE']      # von Setup geholt (einrichten/notizen.py), nennt keinen Shader. Mit ihr in der Kennung muesste jeder Mac alle noch einmal vorbereiten
+        if alle.get('WINMAC_M4_SHADOW_LISTEN') and mac_pfad(str(alle['WINMAC_M4_SHADOW_LISTEN'])) == self.ordner/'overlap.txt':
+            del alle['WINMAC_M4_SHADOW_LISTEN']      # hier entstanden (ueberlappung.py), aendert auch keinen
         return {k: str(v) for k, v in alle.items()
                 if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
 

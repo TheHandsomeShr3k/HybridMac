@@ -8,6 +8,7 @@
   werkstatt.py warm   [--json]    only prepare the pipelines again, for example after a macOS update
   werkstatt.py trial  [--json]    all steps on a small sample: does it work here, and how long will everything take?
   werkstatt.py proof  [--json]    only check on this graphics chip that the optimizers' arithmetic holds
+  werkstatt.py overlap [--json]   list the programs behind which the next work may begin early (ueberlappung.py)
   werkstatt.py tidy   [--json]    delete the workshop's intermediate files; the finished shaders stay
 
 Ctrl+C stops at any time; the next call continues where it stopped. The game folder is only read. Nothing is downloaded or
@@ -32,6 +33,7 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER))
+import ueberlappung                                                   # noqa: E402
 from kern import (Abbruch, Anzeige, METAL_ORDNER, Pause, STILLE, SYSENV, Werkstatt, allein, datei_klonen, dauer, fensterpfad,  # noqa: E402
                   frei_gb, gesperrt, kerne, klon, lies_json, schreib_json, zahl)
 
@@ -663,6 +665,40 @@ class Lauf:
                 self.a.fortschritt(name, titel, fertig, gesamt, 0, immer=True)
         return time.monotonic()-t0
 
+    def overlap_offen(self):
+        """Fehlt eine Liste, die das Spiel nehmen koennte? Nie, solange noch niemand eine angesehen hat"""
+        return bool(ueberlappung.PROVEN) and self.w.stand().get('overlap') != kurz(self.k['translate'], datei_kennung(HIER/'ueberlappung.py'))
+
+    def overlap(self):
+        """Die Liste fuer WINMAC_M4_SHADOW_LISTEN (ueberlappung.py). Uebersetzt ist schon alles, unser Programm sagt nur noch einmal, welche Datei zu welchem
+        Programm gehoert. Der Starter nimmt die Liste nur, wenn sie eine angesehene ist. Rueckgabe: (ein Satz, Pruefsumme)"""
+        k, dateien = self.kennungen()['translate'], {}
+        if self.schritt_stand('translate').get('kennung') != k or not self.schritt_stand('translate').get('ende'):
+            raise Abbruch('The shaders are not translated yet. Please run "all" first.')
+
+        def zeile(z):
+            x = ueberlappung.mapping(z)
+            if x:
+                dateien.setdefault(x[0], set()).add(x[1])
+        r, log = self.programm('overlap', {'WINMAC_WARM_SHADERS': 'all', 'WINMAC_SHADER_CACHE_MAP_LOG': '1', 'WINMAC_LOG': 'winmac_gpu::metal=info'}, zeile, pipelines=False)
+        if r or not dateien:
+            raise self.fehler('translate', log, r)
+        arten = {}
+        pool = mp.get_context('spawn').Pool(self.faeden, initializer=still)
+        try:
+            for x, art in pool.imap_unordered(ueberlappung.one, [(x, str(self.w.cache/'shaders'/d)) for x, ds in dateien.items() for d in ds], 32):
+                arten.setdefault(x, set()).add(art)
+            pool.close()
+            pool.join()                                                # nicht gleich terminate(): Wer gerade erst startet, hoert das Signal vielleicht nicht, und dann wartet es ewig
+        finally:
+            pool.terminate()
+        liste = {x: next(iter(a)) for x, a in arten.items() if len(a) == 1 and a <= set(ueberlappung.KINDS)}
+        summe, kaputt = ueberlappung.write(self.w.ordner/ueberlappung.NAME, liste), sum(any((a or '').startswith('error') for a in x) for x in arten.values())
+        self.w.merke(overlap=kurz(k, datei_kennung(HIER/'ueberlappung.py')))
+        return '%s of %s programs are listed as ones the next work need not wait for%s. %s' % (
+            zahl(len(liste)), zahl(len(dateien)), ', %s could not be read' % zahl(kaputt) if kaputt else '', 'The game uses this list.'
+            if summe in ueberlappung.PROVEN else 'Nobody has looked at this list yet, so the game does not use it.'), summe
+
     def aufraeumen(self):
         """Nur Eigenes: Wine-Profil, Zwischenspeicher von Apple mit unserem Namen."""
         for art in ('DARWIN_USER_CACHE_DIR', 'DARWIN_USER_TEMP_DIR'):
@@ -737,7 +773,7 @@ def bericht(l):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('tun', choices=['status', 'stand', 'all', 'alles', 'warm', 'vorwaermen', 'trial', 'proof', 'tidy'], metavar='status|all|warm|trial|proof|tidy')
+    ap.add_argument('tun', choices=['status', 'stand', 'all', 'alles', 'warm', 'vorwaermen', 'trial', 'proof', 'overlap', 'tidy'], metavar='status|all|warm|trial|proof|overlap|tidy')
     ap.add_argument('--json', action='store_true', help='one JSON object per line')
     ap.add_argument('--count', type=int, default=240, help='trial: number of pipelines (default 240)')
     args = ap.parse_args()
@@ -756,6 +792,11 @@ def main():
             if tun == 'proof':
                 l.beweis()
                 return 0
+            if tun == 'overlap':
+                text, summe = l.overlap()
+                l.aufraeumen()
+                a.sag('done', text, checksum=summe)
+                return 0
             if tun == 'tidy':
                 vorher = frei_gb(l.w.ordner)
                 if not status(l)['bereit']:
@@ -767,6 +808,11 @@ def main():
                 return 0
             sek = l.los('warm' if tun == 'warm' else '')
             teile, extra = bericht(l)
+            if tun == 'all' and l.overlap_offen():
+                try:
+                    extra.append(l.overlap()[0])
+                except Abbruch as e:                                       # die Shader sind fertig, nur eine Ersparnis fehlt
+                    extra.append('There is no list of programs the next work need not wait for. %s' % e)
             l.aufraeumen()
             if tun == 'trial':
                 extra.append('The whole game has %s pipelines. A sample is too small to say how long they take' % zahl(l.w.stand().get('im_paket')))

@@ -58,7 +58,7 @@ if 'WINMAC_PREBUILD_KEYS' in E:
     z += ['{0}\tGraphics({1}, 1, Own)\t["mesh {0:.16}", "pixel {2:.16}"]\tstate'.format(schluessel(i, 'g'), i, schluessel(i % S['pixel'], 'p')) for i in range(S['doppelt'])]
     mac(E['WINMAC_PREBUILD_KEYS']).write_text('\n'.join(z+['-\tGraphics\tno name for its state']*S['ohne'])+'\n')
 elif 'WINMAC_WARM_SHADERS' in E:
-    aufruf('shaders '+E['WINMAC_WARM_SHADERS'])
+    aufruf('list' if E.get('WINMAC_SHADER_CACHE_MAP_LOG') == '1' else 'shaders '+E['WINMAC_WARM_SHADERS'])
     n, frisch = S['programme'], 0
     teil = range(n) if E['WINMAC_WARM_SHADERS'] == 'all' else range(0, n, int(E['WINMAC_WARM_SHADERS'].split('/')[1]))
     print('STAGE BEGIN v=1 index=0 total=1 workers=1', file=sys.stderr, flush=True)
@@ -66,6 +66,9 @@ elif 'WINMAC_WARM_SHADERS' in E:
         f = neu(cache/('shaders/0123456789abcdef%s/%016x.dxil' % (SATZ, i)), 'dxil')
         frisch += f
         print('STAGE ITEM %016x compute %d 1' % (i, not f), file=sys.stderr, flush=True)
+        if E.get('WINMAC_SHADER_CACHE_MAP_LOG') == '1' and 'winmac_gpu::metal=info' in E.get('WINMAC_LOG', ''):      # mit den Farben, die unser Programm schreibt
+            print('\x1b[32m INFO\x1b[0m winmac_gpu::metal: WINMAC_SHADER_CACHE_MAP_LOG: guest->cache mapping \x1b[3mkind\x1b[0m="VSH2" guest_hash="%016x" pixel_guest="" stage="Cs" '
+                  'cache_path=Z:%s\\shaders\\0123456789abcdef\\%016x.dxil from_cache=true' % (i, str(cache).replace('/', '\\'), i), file=sys.stderr, flush=True)
         time.sleep(S['langsam'] if f else 0)
     print('STAGE END v=1 unique=%d hits=%d translated=%d refused=0' % (n, len(teil)-frisch, frisch), file=sys.stderr, flush=True)
 elif E.get('WINMAC_WARM_METAL') == 'part':

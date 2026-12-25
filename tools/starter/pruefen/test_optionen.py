@@ -611,6 +611,33 @@ class Profile(unittest.TestCase):
                 gesagt = [s for s in u.unterschiede(lage, a) if 'water and fog' in s]
                 self.assertEqual((len(gesagt), all(satz in s and 'coloured specks' in s for s in gesagt)), (int(bool(satz)), True), gesagt)
 
+    def test_liste_zum_ueberlappen(self):
+        """Welche Programme sich ueberlappen duerfen: eine eigene Liste geht vor, die der Werkstatt gilt nur, wenn jemand genau sie angesehen hat"""
+        sys.path.append(str(HIER.parents[1]/'shader-werkstatt'))
+        import ueberlappung
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            eigene, liste = d/'nur-lokal/schattenliste.txt', d/'speicher/chip'/ueberlappung.NAME
+            (liste.parent/'Warmcache').mkdir(parents=True)
+            eigene.parent.mkdir()
+            (eigene.parent/'titel.toml').touch()
+
+            def nimmt():
+                lage = Lage(Orte(dict(hybrid=dict(warmcache=str(liste.parent/'Warmcache'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                x = u.bauen(o.STANDARD, lage)[0].get('WINMAC_M4_SHADOW_LISTEN')
+                self.assertEqual([str(p) for p in zaun.darf_lesen(lage, o.STANDARD)[1] if p in (eigene, liste)], [x] if x else [])
+                return x
+            self.assertIsNone(nimmt())
+            summe = ueberlappung.write(liste, {'a'*16: 'depth', 'b'*16: 'pick'})
+            self.assertIsNone(nimmt())
+            with mock.patch.object(ueberlappung, 'PROVEN', (summe,)):
+                self.assertEqual(nimmt(), str(liste))
+                eigene.write_text('')
+                self.assertEqual(nimmt(), str(eigene))
+                eigene.unlink()
+                ueberlappung.write(liste, {'a'*16: 'depth'})
+                self.assertIsNone(nimmt())
+
     def test_ohne_den_privaten_ordner(self):
         """Die meisten haben ihn nicht. Dann darf kein Profil und kein Satz etwas versprechen, was ohne ihn nicht geht: kein FSR 4, kein 1440p aus
         1472x828 und mit Series X kein MetalFX. Der Wunsch bleibt gemerkt, mit dem Ordner gilt er wieder ganz."""

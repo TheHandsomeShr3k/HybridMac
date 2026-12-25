@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -23,8 +24,10 @@ WERK = HIER.parent
 REPO = HIER.parents[2]
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(WERK/'optimierer'), str(WERK), str(REPO/'tools/einrichten')]
+import bitstrom                                                      # noqa: E402
 import kern                                                          # noqa: E402
 import korrekturen                                                   # noqa: E402
+import ueberlappung                                                  # noqa: E402
 import werkstatt                                                     # noqa: E402
 
 
@@ -70,11 +73,13 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(r.stderr, '')
         return r.returncode, [json.loads(z) for z in r.stdout.splitlines()]
 
-    def aufrufe(self, ort='werkstatt'):
+    def aufrufe(self, ort='werkstatt', liste=False):
+        """Was das Programm tun sollte. Der Aufruf fuer die Liste zum Ueberlappen kommt nur mit, wo es um ihn geht: `all` macht ihn erst, wenn es eine
+        angesehene gibt (ueberlappung.PROVEN)"""
         p = self.speicher/ort/'aufrufe.txt'
         t = p.read_text().splitlines() if p.is_file() else []
         p.unlink(missing_ok=True)
-        return t
+        return [x for x in t if liste or x != 'list']
 
     def stand(self):
         return self.ruf('status')[1][0]
@@ -685,6 +690,45 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.aufrufe()[0], 'convert 90')
         self.assertEqual(len(list((self.speicher/'werkstatt/original').glob('*.ir'))), 90)
 
+    def test_liste_zum_ueberlappen(self):
+        """`overlap` schreibt, was die Regel unter den uebersetzten Programmen findet. Das Spiel bekommt die Liste erst, wenn jemand sie angesehen hat, und auch
+        dann bleibt der fertige Speicher gueltig"""
+        self.assertEqual(self.ruf('overlap')[1][-1]['text'], 'The shaders are not translated yet. Please run "all" first.')
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
+        p, programme = self.speicher/'overlap.txt', self.speicher/'werkstatt/cache/shaders/0123456789abcdef'
+        self.assertEqual(p.exists(), bool(ueberlappung.PROVEN))        # solange niemand eine angesehen hat, macht `all` keine
+        for i, inhalt in ((3, erfunden(5, ['storeOutput.f32', 'rawBufferLoad.f32'], farben=1)), (4, erfunden(5, ['textureStore.f32'], farben=1)),
+                          (5, erfunden(7, WAEHLT)), (6, erfunden(5, ['sample.f32']))):
+            (programme/('%016x.dxil' % i)).write_bytes(inhalt)
+        code, z = self.ruf('overlap')
+        self.assertEqual((code, z[-1]['art']), (0, 'done'), z)
+        self.assertRegex(z[-1]['text'], r'^3 of 700 programs .*\. Nobody has looked at this list yet, so the game does not use it\.$')
+        self.assertEqual([x for x in p.read_text().splitlines() if x[0] != '#'], ['color %016x' % 3, 'depth %016x' % 6, 'pick %016x' % 5])
+        self.assertEqual(z[-1]['checksum'], ueberlappung.checksum(p.read_text()))
+        self.assertEqual(self.aufrufe(liste=True), ['list'])
+        s = json.loads((self.o/'schalter.json').read_text())
+        (self.o/'schalter.json').write_text(json.dumps(dict(s, WINMAC_M4_SHADOW_LISTEN=str(p))))
+        self.assertTrue(self.stand()['bereit'])                        # sie aendert keinen Shader
+        (self.o/'eigene.txt').write_text('')
+        (self.o/'schalter.json').write_text(json.dumps(dict(s, WINMAC_M4_SHADOW_LISTEN=str(self.o/'eigene.txt'))))
+        self.assertFalse(self.stand()['bereit'])                       # eine eigene zaehlt wie bisher
+        (self.o/'schalter.json').write_text(json.dumps(s))
+        (programme/('%016x.dxil' % 7)).write_bytes(erfunden(7, WAEHLT)[:200])
+        self.assertIn(', 1 could not be read.', self.ruf('overlap')[1][-1]['text'])
+
+    def test_all_macht_die_liste_wenn_es_eine_angesehene_gibt(self):
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(ueberlappung, 'PROVEN', ('x',)):
+            l = werkstatt.Lauf(True)
+            l.kennungen()
+            self.assertTrue(l.overlap_offen())
+            l.w.merke(overlap=werkstatt.kurz(l.k['translate'], werkstatt.datei_kennung(WERK/'ueberlappung.py')))
+            self.assertFalse(l.overlap_offen())
+            l.k['translate'] = 'andere Programme'
+            self.assertTrue(l.overlap_offen())
+            with unittest.mock.patch.object(ueberlappung, 'PROVEN', ()):
+                self.assertFalse(l.overlap_offen())
+
     def test_nie_zweimal_und_nie_neben_dem_spiel(self):
         for sperre, text in ((self.speicher/'werkstatt/sperre', 'already running'), (self.o/'zustand/starter.lock', 'game is running')):
             sperre.parent.mkdir(parents=True, exist_ok=True)
@@ -729,6 +773,115 @@ class Ablauf(unittest.TestCase):
                 self.assertFalse([x for x in z if 'graphics chip' in x['text']], z)
             self.assertIn(satz, self.stand()['text'])
         self.assertFalse((self.speicher/'beweis.json').exists())
+
+
+WAEHLT = ['atomicBinOp.i32', 'bufferStore.f32', 'bufferStore.i32', 'getDimensions', 'textureLoad.f32', 'rawBufferLoad.f32', 'cbufferLoadLegacy.i32']
+
+
+def erfunden(stufe, arbeit, farben=0, worte=None, dazu=()):
+    """Eine Datei des Shader-Speichers um ein Programm, das es nicht gibt: Es nennt diese Arbeitsschritte. Mit `worte` speichert sein Rumpf sie einmal, mit
+    `dazu` stehen auch diese Befehle darin."""
+    B, S = bitstrom.Block, lambda code, *v: bitstrom.Satz(3, code, list(v))
+    namen, m, t = ['main', *('dx.op.'+x for x in arbeit)], B(8, 3), B(17, 4)
+    t.teile = [S(1, 4), S(2), S(7, 32), S(21, 0, 0), S(21, 0, 0, *[1]*10)]                  # nichts, eine ganze Zahl, main, ein Speichern
+    m.teile = [S(1, 1), t]+[S(8, 3 if i else 2, 0, i > 0, 0, 0, 0, 0, 0) for i in range(len(namen))]
+    if worte is not None:
+        zahlen, n = [140, 9, *worte, 15, 4], len(namen)
+        c, f = B(11, 4), B(12, 4)
+        c.teile = [S(1, 1)]+[S(4, x*2) for x in zahlen]
+        n += len(zahlen)
+        speichern = S(34, 0, 1 << 15, 3, n-1, *(n-len(namen)-x for x in (0, 1, 1, 1, 2, 3, 4, 5, 6, 7)))
+        f.teile = [S(1, 1), speichern, *(S(*x) for x in dazu), S(10)]
+        m.teile += [c, f]
+    v = B(14, 4)
+    v.teile = [S(1, i, *x.encode()) for i, x in enumerate(namen)]
+    m.teile.append(v)
+    code = bitstrom.bytes_(bitstrom.schreibe([m]))
+    aus = b''.join(struct.pack('<8I', 0, 8+32*farben, i, 0, 3, i, 15, 0) for i in range(farben))+b'SV_TARGET\0'
+    beide = ((b'DXIL', struct.pack('<2I4s3I', 0x60, len(code)//4+6, b'DXIL', 0x102, 16, len(code))+code), (b'OSG1', struct.pack('<2I', farben, 8)+aus))
+    anfang, tafel, inhalt = 32+4*len(beide), [], b''
+    for name, x in beide:
+        tafel.append(anfang+len(inhalt))
+        inhalt += name+struct.pack('<I', len(x))+x
+    alles = b'DXBC'+bytes(16)+struct.pack('<3I', 1, anfang+len(inhalt), len(beide))+struct.pack('<%dI' % len(beide), *tafel)+inhalt
+    return b'VSH2'+struct.pack('<2I', stufe, len(alles))+alles
+
+
+class Ueberlappung(unittest.TestCase):
+    """Die Regel, hinter welchen Programmen die naechste Arbeit frueher anfangen darf (ueberlappung.py), an erfundenen Programmen"""
+    def test_zeichnen(self):
+        for soll, arbeit, farben in (('depth', [], 0), ('color', ['storeOutput.f32'], 1), ('color', ['sample.f32', 'rawBufferLoad.f32', 'textureLoad.f32'], 8),
+                                     (None, ['bufferLoad.f32'], 1), (None, ['textureStore.f32'], 1), (None, ['rawBufferStore.i32'], 0), (None, ['bufferStore.f32'], 1),
+                                     (None, ['atomicBinOp.i32'], 1), (None, ['atomicCompareExchange.i32'], 0), (None, ['bufferUpdateCounter'], 0),
+                                     (None, ['textureStoreSample.f32'], 1), (None, ['writeSamplerFeedback'], 0)):
+            self.assertEqual(ueberlappung.kind(erfunden(5, arbeit, farben)), soll, arbeit)
+
+    def test_auswaehlen(self):
+        self.assertEqual(ueberlappung.kind(erfunden(7, WAEHLT)), 'pick')
+        for zu in ('sampleLevel.f32', 'textureGather.f32', 'bufferLoad.i32', 'rawBufferStore.i32', 'textureStore.f32', 'atomicCompareExchange.i32'):
+            self.assertIsNone(ueberlappung.kind(erfunden(7, WAEHLT+[zu])), zu)
+        for x in WAEHLT[:5]:
+            self.assertIsNone(ueberlappung.kind(erfunden(7, [y for y in WAEHLT if y != x])), x)
+        for stufe in (4, 5, 6):                                        # dieselbe Arbeit an anderer Stelle
+            self.assertIsNone(ueberlappung.kind(erfunden(stufe, WAEHLT)), stufe)
+
+    def test_zaehler_zuruecksetzen(self):
+        speichert = ['rawBufferStore.i32']
+        self.assertEqual(ueberlappung.kind(erfunden(7, speichert, worte=(0, 1, 1, 0))), 'pick')
+        self.assertEqual(ueberlappung.kind(erfunden(7, speichert+['cbufferLoadLegacy.i32'], worte=(0, 1, 1, 0))), 'pick')
+        for worte in ((0, 0, 0, 0), (1, 1, 1, 0), (0, 1, 1, 1), (0, 1, 2, 0)):
+            self.assertIsNone(ueberlappung.kind(erfunden(7, speichert, worte=worte)), worte)
+        self.assertIsNone(ueberlappung.kind(erfunden(7, speichert)))   # ohne Rumpf
+        self.assertIsNone(ueberlappung.kind(erfunden(7, speichert+['rawBufferLoad.i32'], worte=(0, 1, 1, 0))))
+        self.assertIsNone(ueberlappung.kind(erfunden(7, speichert, worte=(0, 1, 1, 0), dazu=[(11, 0)])))      # es kann springen
+        n = 1+8+1                                                      # main, das Speichern, seine Zahlen
+        self.assertIsNone(ueberlappung.kind(erfunden(7, speichert, worte=(0, 1, 1, 0), dazu=[(34, 0, 1 << 15, 3, n-1, *[n-2]*10)])))      # es speichert zweimal
+
+    def test_alles_andere(self):
+        for stufe in (4, 6):
+            self.assertIsNone(ueberlappung.kind(erfunden(stufe, [])))
+        self.assertIsNone(ueberlappung.kind(b'VSL1'+bytes(40)))        # zwei Programme in einer Datei
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)/'x'
+            p.write_bytes(erfunden(5, [])[:150])
+            self.assertTrue(ueberlappung.one(('a', p))[1].startswith('error'))
+            self.assertTrue(ueberlappung.one(('a', p.with_name('y')))[1].startswith('error'))
+
+    def test_eine_beschaedigte_datei_haelt_nichts_auf(self):
+        """Sie kann jede Anzahl nennen. Der Leser lehnt sie dann ab und zaehlt nicht bis dahin"""
+        def strom(*worte):
+            zahl = lage = 0
+            for wert, breite in ((0xdec04342, 32), (1, 2), (8, 8), (3, 4), (0, 50), *worte):      # der Anfang eines Moduls, dann 3 Bit je Befehl
+                zahl, lage = zahl | wert << lage, lage+breite
+            return zahl.to_bytes(lage//8+9, 'little')
+        viele = lambda bit: [(1 << bit-1, bit)]*8+[(1, bit)]           # 2 hoch 32 oder mehr, in Haeppchen
+        for name, worte in (('Bauplan', [(2, 3), *viele(5)]), ('Zahlen', [(3, 3), (1, 6), *viele(6)]),
+                            ('Reihe', [(2, 3), (2, 5), (0, 1), (3, 3), (0, 1), (1, 3), (8, 5), (4, 3), *viele(6)]),
+                            ('Breite', [(2, 3), (1, 5), (0, 1), (1, 3), *viele(5)]), ('Breite des Blocks', [(1, 3), (14, 8), *viele(4), (0, 128)]),
+                            ('Reihen ohne Inhalt', [(2, 3), (2, 5), (0, 1), (3, 3), (0, 1), (1, 3), (0, 5), *[(4, 3), (63, 6), (20, 6)]*60, (0, 6000)])):
+            with self.assertRaisesRegex(ValueError, 'past the end|too wide|too many numbers', msg=name):
+                ueberlappung.module(strom(*worte), ueberlappung.NAMES)
+
+    def test_nur_eine_angesehene_liste(self):
+        with tempfile.TemporaryDirectory() as t:
+            p, arten = Path(t)/ueberlappung.NAME, {'a'*16: 'depth', 'b'*16: 'pick'}
+            summe = ueberlappung.write(p, arten)
+            self.assertFalse(ueberlappung.proven(p))
+            with unittest.mock.patch.object(ueberlappung, 'PROVEN', (summe,)):
+                self.assertTrue(ueberlappung.proven(p))
+                p.write_text('\n'.join(reversed(p.read_text().splitlines())))      # die Reihenfolge ist gleich
+                self.assertTrue(ueberlappung.proven(p))
+                for andere in ({'a'*16: 'depth'}, dict(arten, **{'c'*16: 'color'}), {'a'*16: 'color', 'b'*16: 'pick'}, {}):
+                    ueberlappung.write(p, andere)
+                    self.assertFalse(ueberlappung.proven(p), andere)
+                self.assertFalse(ueberlappung.proven(p.with_name('nichts')))
+
+    def test_welche_datei_wem_gehoert(self):
+        z = ' INFO winmac_gpu::metal: WINMAC_SHADER_CACHE_MAP_LOG: guest->cache mapping kind="%s" guest_hash="0123456789abcdef" pixel_guest="" stage="Ps" cache_path=%s from_cache=true'
+        for ort in (r'Z:\A Folder\cache\shaders\0f\1a\2b', '/A Folder/cache/shaders/0f/1a/2b'):
+            self.assertEqual(ueberlappung.mapping(z % ('VSH2', ort)), ('0123456789abcdef', '0f/1a/2b'))
+        self.assertIsNone(ueberlappung.mapping(z % ('VSL1', ort)))     # die zwei Programme einer Pipeline in einer Datei
+        self.assertIsNone(ueberlappung.mapping('STAGE ITEM 0123456789abcdef pixel 1 1'))
 
 
 class Einzelnes(unittest.TestCase):

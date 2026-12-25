@@ -9,11 +9,13 @@ import mmap
 import os
 import re
 import struct
+import sys
 from pathlib import Path
 
 from . import spiel
 
 ORDNER = Path.home()/'Library/Application Support/WinMac-Hybrid'
+WERKSTATT = Path(__file__).resolve().parents[2]/'shader-werkstatt'
 SCHUTZ = ('WINMAC_M4_RESID_WARTEN', 'WINMAC_M4_FLUG', 'WINMAC_M4_NOTBREMSE')
 ERSATZ_STRAHLEN = 64      # Programme mit eigener Sicht auf die Strahlenstrukturen (*.compute.views)
 FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'hybrid', 'fsr4', 'msc', 'ersatz', 'titel', 'paket',
@@ -219,6 +221,18 @@ class Orte:
         """Eine Datei aus dem privaten Ordner mit den Angaben zum Spiel, None = nicht da. Er kommt nie aus dem Repo."""
         p = self.titel/name if self.titel else None
         return p if p and p.is_file() else None
+
+    def ueberlappung(self):
+        """Hinter welchen Programmen darf die naechste Arbeit frueher anfangen (WINMAC_M4_SHADOW_LISTEN)? Die eigene Liste, sonst die der Werkstatt fuer
+        diese Grafikkarte, wenn jemand genau sie angesehen hat. None = keine, dann wartet alles wie immer."""
+        eigene, warm = self.titel_datei('schattenliste.txt'), self.hybrid.warmcache
+        liste = warm and warm.parent/'overlap.txt'
+        if eigene or not liste or not liste.is_file():
+            return eigene
+        if str(WERKSTATT) not in sys.path:
+            sys.path.append(str(WERKSTATT))
+        import ueberlappung
+        return liste if ueberlappung.proven(liste) else None
 
     @property
     def geholte_notizen(self):

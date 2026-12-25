@@ -119,6 +119,9 @@ could be such a place in our own `title_fixes.rs`.
 
 `WINMAC_M4_SHADOW_LISTEN=<file>` is a list of the same kind for
 `WINMAC_M4_SHADOW_OVERLAP`. No profile and no such list is ever committed.
+The shader workshop can make such a list on each Mac from the programs of its
+own copy of the game (`tools/shader-werkstatt/ueberlappung.py`). Only the rule
+is here, and room for the checksums of lists somebody has looked at.
 
 ## Enforcement
 
