@@ -101,7 +101,7 @@ def aufbauen(lage, wunsch, updates=None):
         profile=dieses, recommended=empfohlen, recommendation=warum,
         profiles=[dict(id=k, name=p['name'], note=profile.notiz(k, lage.notizen), tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
         game=dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name),
-        wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN],
+        wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN if o.gibt_es(x.id, lage.familie)],
         size='' if fuer_original else groessenhinweis(wahl), saves=None if fuer_original else spielstaende(orte),
         guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
         start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=wache.gesperrt(orte), running=lauf.belegt(orte),

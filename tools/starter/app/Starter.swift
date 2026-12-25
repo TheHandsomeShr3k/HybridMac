@@ -133,8 +133,11 @@ final class Starter {
 
     func load(_ more: [String] = []) async {
         guard let core else { return }
+        let before = status?.option("m5_shaders")?.value
         do {
             status = try await core.ask(["state", "--json"] + more, as: Status.self)
+            // It has shaders of its own, so what is ready changes with it. The core may also have turned it off after a hang.
+            if let before, before != status?.option("m5_shaders")?.value { await loadShaders() }
         } catch {
             show("HybridMac cannot read its settings", error)
         }

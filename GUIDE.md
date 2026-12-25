@@ -260,7 +260,8 @@ not, click into the picture once. Control with an arrow key is a shortcut too an
 
 A profile sets all of them at once. "Tested" on the card **Profile** means that we drove with it on an M5 Pro; every other profile says that it is an
 estimate or not tested. Next to a single option stands "untested" or "older build" where that is so. The table follows the order of the tabs: **Version**
-to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start prewarmed** on **Shaders**, and the last three on **Performance**.
+to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start prewarmed** and **M5 shader speedups** on **Shaders**, and the last three
+on **Performance**.
 
 | Setting | What it does |
 |---|---|
@@ -279,6 +280,7 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 | **Draw distance** | How far away the world keeps its detail. 100 % is the game's own setting. |
 | **Pedestrians**, **Traffic** | How many are out. 100 % is the game's own setting. Costs CPU time above all. |
 | **Start prewarmed** | Starts with the shaders this Mac has already prepared. Leave it on. |
+| **M5 shader speedups** | Only there on an M3 or M4, and off. Nobody has tried it on these chips yet. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. The picture can be wrong, and the game can close. At worst the graphics chip hangs and the Mac has to be restarted; then HybridMac turns the setting off by itself. Click **Make native** once after you turn it on. You can go back at any time. |
 | **Performance display** | macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge, which counts real frames and names generated ones separately. |
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
 | **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. If the chip only drops out for a moment and goes on working, the game goes on too. |

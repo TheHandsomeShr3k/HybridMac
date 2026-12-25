@@ -242,8 +242,8 @@ def bauen(wahl, lage, lauf=None):
     e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
     if familie(lage):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
-        if familie(lage) < 1010:            # Apple 7 bis 9 brauchen die Grenzpruefung in den Shadern
-            e['WINMAC_METAL_BOUNDS'] = '1'
+        if familie(lage) < 1010:            # Apple 7 bis 9 behalten die Grenzpruefung in den Shadern. Auf M3 und M4 darf man sie herausnehmen
+            e['WINMAC_METAL_BOUNDS'] = '0' if wahl['m5_shaders'] == 'on' else '1'
     orte_eintragen(e, wahl, lage, lauf, bruecke)
     e.update(zwischenbilder(wahl))
     e.update(SCHUTZ)

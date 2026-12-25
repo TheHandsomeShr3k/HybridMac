@@ -157,10 +157,10 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
     else:
         (ab, ah), (ib, ih) = angaben['ausgabe'], angaben['innen']
         ziel = bericht.ziel(wahl)
-        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s' % (
+        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s%s' % (
             o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ib, ih, ab, ah, wahl['fsr4'], wahl['raytracing'],
             *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic')),
-            '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit'))
+            '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', M5 shader speedups on'*(wahl['m5_shaders'] == 'on')))
         wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
     for satz in saetze:
         wache.sagen(satz, 'note')
@@ -377,7 +377,9 @@ def aufheben(run, orte, wahl, meta, end):
 
 def nachholen(orte):
     """Was frühere Läufe liegen ließen, weil der Mac ausging oder der Starter beendet wurde: Spielstand retten, dann aufräumen.
-    Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten."""
+    Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten. Rückgabe: Ging der Mac mit "M5 shader speedups" aus? Dann kam
+    die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier."""
+    ausgeschaltet = False
     for alt in orte.laeufe.glob('.alt-*') if orte.laeufe.is_dir() else ():
         shutil.rmtree(alt, ignore_errors=True)
     laeufe = protokoll.unsere_laeufe(orte)
@@ -394,8 +396,13 @@ def nachholen(orte):
         try:
             meta = json.loads((run/'Start.json').read_text(encoding='utf-8'))
             end = json.loads((run/'Ende.json').read_text(encoding='utf-8')) if (run/'Ende.json').is_file() else {}
-            if i == 0 and not end:
-                wache.sagen('Your last session was cut off. Checking what can be saved …', 'step')
+            if not end:
+                if i == 0:
+                    wache.sagen('Your last session was cut off. Checking what can be saved …', 'step')
+                satz = wache.zurueck(orte, run)
+                if satz:
+                    ausgeschaltet = True
+                    wache.sagen(satz.strip(), 'note')
             if i:       # nur der neueste Lauf kann noch den neuesten Spielstand haben
                 (run/'fertig').touch()
                 wegwerfen(orte, run/'Spielkopie')
@@ -403,6 +410,7 @@ def nachholen(orte):
                 aufheben(run, orte, o.fertig(o.gemerkt(meta['wahl'])), meta, end)
         except (OSError, ValueError, KeyError) as err:
             wache.sagen('An older session folder could not be tidied up: %s' % wache.klartext(err), 'note')
+    return ausgeschaltet
 
 
 def starten(lage, wahl, saetze=(), melden=False, bench=None):
@@ -418,7 +426,8 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None):
     fehlt = benchmark.fehlt(bench, wahl, lage) if bench else lage.start_fehlt(wahl)
     muss(not fehlt, fehlt)
     with allein(orte):
-        nachholen(orte)
+        if nachholen(orte):
+            wahl = dict(wahl, m5_shaders='off')         # gleich für diesen Start
         vorbedingungen(lage, wahl, bench)
         run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
         e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})

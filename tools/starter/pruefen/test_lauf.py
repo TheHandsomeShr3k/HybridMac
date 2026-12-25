@@ -338,6 +338,41 @@ class Lauf(Basis):
         self.assertNotEqual(code, 0)
         self.assertIn('graphics error', json.loads((run/'Ende.json').read_text())['wache']['haenger'])
         self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
+        self.assertNotIn('M5 shader', str(zeilen))
+
+    def test_ein_fehler_der_karte_schaltet_die_m5_beschleunigungen_aus(self):
+        """Auf M3 und M4: Endete das Spiel damit mit einem Fehler der Karte, oder ging der Mac dabei aus, ist "M5 shader speedups" danach aus, und ein Satz sagt es.
+        Nach einem gewoehnlichen Ende bleibt es an. Gesperrt wird wie immer"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        satz, gemerkt = '"M5 shader speedups" was on. It is off again now.', lambda: json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders']
+
+        def protokolliert(zeilen):
+            with zipfile.ZipFile([z for z in zeilen if z['art'] == 'log'][-1]['log']['path']) as paket:      # davor kann noch das der abgerissenen Sitzung kommen
+                s = json.loads(paket.read('summary.json'))
+            return s['settings']['m5_shaders'], s['confirmed_by_log'].get('m5_shaders')
+        code, zeilen, _ = self.starten('--m5-shaders', 'on', '--log', 'on')
+        self.assertEqual((code, gemerkt(), protokolliert(zeilen), satz in str(zeilen)), (0, 'on', ('on', True), False))
+        self.assertIn(', M5 shader speedups on', str(zeilen))
+        self.drehbuch('laeuft')
+        p = sp.Popen(self.befehl('start', '--for-app'), stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, start_new_session=True)
+        while '"running"' not in p.stdout.readline():
+            pass
+        os.killpg(p.pid, signal.SIGKILL)                # der Strom ist weg
+        p.communicate()
+        uebrig(self.w)
+        self.assertEqual(gemerkt(), 'on')
+        code, zeilen, _ = self.starten('--log', 'on')   # schon dieser Start laeuft ohne
+        self.assertEqual((code, gemerkt(), protokolliert(zeilen)), (0, 'off', ('off', None)))
+        self.assertIn(satz, self.art(zeilen, 'note'))
+        code, zeilen, _ = self.starten('--m5-shaders', 'on', art='karte')
+        self.assertNotEqual(code, 0)
+        self.assertEqual((gemerkt(), self.art(zeilen, 'hang')[-1].count(satz)), ('off', 1))
+        code, zeilen, _ = self.starten()
+        self.assertEqual((code, satz in str(zeilen)), (wache.GESPERRT, False))
+        # Einmal je Sitzung: Bleibt ihr Ordner liegen, weil der Fortschritt nicht zu retten war, darf man es trotzdem wieder einschalten
+        (self.w/'env.json').write_text('{"WINMAC_METAL_BOUNDS": "0"}')
+        self.assertEqual([wache.zurueck(self.lage.orte, self.w).strip() for _ in 'ab'], [satz, ''])
 
     def test_die_grenze_steht_in_der_uebersicht(self):
         """Nur wenn sie eine andere ist als die des Spiels."""
@@ -693,6 +728,11 @@ class Benchmark(Basis):
         self.assertRegex(x['blocked'], r'^Series X: Needs \d+ GB of memory')
         self.assertNotIn('FSR 4', s['text'])        # auch vor dem M5 dieselben Einstellungen, wenn die Laufzeit da ist
         self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['Start prewarmed Off'])
+        self.assertNotIn('M5 shader', s['text'])
+        # Wer "M5 shader speedups" an hat, faehrt auch den Benchmark damit. Das steht vorher da und im Ergebnis
+        an = dict(self.wahl, m5_shaders='on')
+        self.assertIn('"M5 shader speedups" is on, and the result will say so.', benchmark.anzeige(klein, an)['values'][1]['text'])
+        self.assertIn('M5 shader speedups On', benchmark.anders('s', o.angepasst(benchmark.wunsch('s', an), klein)[0]))
         alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Metal says this Mac has no Metal 4.'))))
         self.assertIn('needs Metal 4', benchmark.anzeige(alt, self.wahl)['reason'])
         self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %, at most 30 frames per second.')

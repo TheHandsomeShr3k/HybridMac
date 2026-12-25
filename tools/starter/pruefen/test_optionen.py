@@ -64,8 +64,9 @@ def werte(x):
 def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht. Ebenso die Groessen
-    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele."""
-    haupt = [x for x in o.OPTIONEN if x.id not in REGLER]
+    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M5 shader speedups" aendert ueberall denselben einen Schalter und hat seine
+    eigene Pruefung."""
+    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id != 'm5_shaders']
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
     erste = dict(output=('1080p', '1440p'), inner=('1280x720', '1472x828', 'game'), frame_rate=('30',))
     for spaeter, nur in ((False, erste), (True, {n: (o.STANDARD[n],) for n in egal})):
@@ -131,7 +132,7 @@ class Alle(unittest.TestCase):
         self.assertEqual('WINMAC_METAL_RT' in e, wahl['raytracing'] == 'on')
         self.assertTrue(wahl['raytracing'] == 'off' or lage.familie >= M3)
         self.assertEqual('WINMAC_FULLSCREEN' in e, wahl['display'] != 'window')
-        self.assertEqual('WINMAC_METAL_BOUNDS' in e, lage.familie < M5)
+        self.assertEqual(e.get('WINMAC_METAL_BOUNDS'), '1' if lage.familie < M5 else None)
         self.assertEqual(e.get('WINMAC_METAL_FRAME_LEVELS') == '1', wahl['log'] == 'on' and wahl['log_level'] == 'high')
         self.assertEqual(float(e['WINMAC_CROWD_DENSITY']), wahl['pedestrians'])
         self.assertEqual(e.get('WINMAC_METAL_BUDGET_GB'), {24: '12', 16: '7.2', 48: None}[lage.geraet['ram_gib']])
@@ -188,19 +189,42 @@ class Alle(unittest.TestCase):
     def test_die_umgebung_von_vorher_bleibt(self):
         """Wer nichts Neues waehlt, startet Zeichen fuer Zeichen mit denselben Schaltern wie vor den neuen Groessen und Bildraten: Aendert sich bei der Vorgabe auch
         nur einer, muss jeder Mac seine Shader noch einmal vorbereiten, und die alten Fahrten belegen nichts mehr. Ist eine andere Aenderung gewollt, gehoeren
-        hier die neuen Summen hin. Der eine Schalter, der seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen"""
+        hier die neuen Summen hin. Der eine Schalter, der seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen. Die der anderen Macs
+        sind aus der letzten Fassung, die "M5 shader speedups" noch nicht kannte"""
         spiel = dict(o.STANDARD, output='1440p', inner='game')
-        for privat, wahl, soll in ((True, 'standard', (374, 6098)),
-                                   (True, 'max', (374, 39722)),
-                                   (True, 'compact', (376, 21275)),
-                                   (True, spiel, (374, 435)),
-                                   (False, 'standard', (372, 93971)),
-                                   (False, 'compact', (374, 25244)),
-                                   (False, spiel, (372, 58656))):
-            e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(privat=privat))[0]
+        for name, privat, wahl, soll in (('M5 Pro 24', True, 'standard', (374, 6098)),
+                                         ('M5 Pro 24', True, 'max', (374, 39722)),
+                                         ('M5 Pro 24', True, 'compact', (376, 21275)),
+                                         ('M5 Pro 24', True, spiel, (374, 435)),
+                                         ('M5 Pro 24', False, 'standard', (372, 93971)),
+                                         ('M5 Pro 24', False, 'compact', (374, 25244)),
+                                         ('M5 Pro 24', False, spiel, (372, 58656)),
+                                         ('M5 Max 64', True, 'max', (373, 62658)),
+                                         ('M4 Max 48', True, 'metalfx-max', (373, 2154)),
+                                         ('M4 16', True, 'metalfx', (381, 68939)),
+                                         ('M3 Pro 18', True, 'metalfx', (381, 19009)),
+                                         ('M2 Max 32', True, 'basic', (344, 67443)),
+                                         ('M1 16', True, 'basic', (349, 87584))):
+            e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(name, privat=privat))[0]
             self.assertEqual(e.pop('WINMAC_NATIVE_PADS'), 'any')
             e = {n: 'Ort' if v[:2] == 'Z:' or v.startswith('/') else v for n, v in e.items() if n not in ('USER', 'LOGNAME')}
-            self.assertEqual((len(e), int(hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest(), 16) % 99991), soll, (privat, wahl))
+            self.assertEqual((len(e), int(hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest(), 16) % 99991), soll, (name, privat, wahl))
+
+    def test_m5_beschleunigungen(self):
+        """Zu sehen nur auf M3 und M4, von sich aus aus, in keinem Profil. An aendert genau einen Schalter. Steht "an" in der Datei von einem anderen Mac, bleibt es
+        ohne Wirkung, und wer es dort verlangt, erfaehrt den Grund"""
+        for name, (_, familie, _, _) in MACS.items():
+            with tempfile.TemporaryDirectory() as d:
+                lage, da = mac(name, ordner=d), familie == 1009
+                self.assertEqual([x['value'] for x in fenster.aufbauen(lage, o.STANDARD)['options'] if x['id'] == 'm5_shaders'], ['off']*da, name)
+                (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, m5_shaders='on', traffic=1.0)))
+                gelesen = starter.auswahl_lesen(lage)
+                self.assertEqual((gelesen['m5_shaders'], gelesen['traffic']), ('on' if da else 'off', 1.0), name)
+            grund = 'An M5 always runs like this.' if (familie or 0) >= M5 else 'Only for M3 and M4.'
+            self.assertEqual(o.sperre('m5_shaders', 'on', o.STANDARD, lage), '' if da else grund, name)
+            aus, an = (u.bauen(o.angepasst(dict(o.STANDARD, m5_shaders=x), lage)[0], lage)[0] for x in ('off', 'on'))
+            self.assertEqual({n: (aus.get(n), an.get(n)) for n in {*aus, *an} if aus.get(n) != an.get(n)}, {'WINMAC_METAL_BOUNDS': ('1', '0')} if da else {}, name)
+        self.assertFalse([k for k, p in profile.PROFILE.items() if 'm5_shaders' in p['settings']])
 
     def test_dieselben_groessen_wie_im_programm(self):
         """hooks.rs prueft das Paar noch einmal selbst. Nimmt es eines nicht, liefe das Spiel still in einer anderen Groesse als im Fenster steht"""
@@ -679,8 +703,10 @@ class Profile(unittest.TestCase):
 class Werkstatt(unittest.TestCase):
     """Die Shader-Werkstatt uebersetzt mit den Schaltern aus `starter.py env --json`. Sie muessen zu dem passen, was hier wirklich startet."""
 
-    def schalter(self, name, programme, *worte):
+    def schalter(self, name, programme, *worte, gemerkt=None):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as aus:
+            if gemerkt:
+                (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, **gemerkt)))
             ort = Path(d).resolve()/'nur-lokal/ersatz'
             ort.mkdir(parents=True)
             for i in range(programme):
@@ -723,17 +749,19 @@ class Werkstatt(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('werkstatt_kern', HIER.parents[2]/'tools/shader-werkstatt/kern.py')
         werkstatt = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(werkstatt)
-        ist = {}
-        for name in ('M1 16', 'M5 Pro 24'):
-            e = {k: 'Ort' if str(v)[:2] in ('Z:', 'z:') or str(v).startswith('/') else str(v) for k, v in self.schalter(name, 64, '--fitted').items()}
+        soll, ist, gewaehlt = {'M1 16': 65509, 'M3 Pro 18': 93716, 'M4 16': 36471, 'M4 Max 48': 85112, 'M5 Pro 24': 4204}, {}, dict(m5_shaders='on', traffic=1.5)
+        for name, gemerkt in itertools.product(soll, (None, gewaehlt)):
+            e = {k: 'Ort' if str(v)[:2] in ('Z:', 'z:') or str(v).startswith('/') else str(v) for k, v in self.schalter(name, 64, '--fitted', gemerkt=gemerkt).items()}
             with tempfile.TemporaryDirectory() as d:
                 w = object.__new__(werkstatt.Werkstatt)
                 w.heim = Path(d)
                 (w.heim/'schalter.json').write_text(json.dumps(e))
                 with mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=str(w.heim/'schalter.json')):
                     zaehlt = w.schalter_kennung()
-            ist[name] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
-        self.assertEqual(ist, {'M1 16': 65509, 'M5 Pro 24': 4204})
+            ist[name, bool(gemerkt)] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
+        self.assertEqual({n: ist[n, False] for n in soll}, soll)
+        # Von dem, was jemand im Fenster gewaehlt hat, zaehlt nur "M5 shader speedups", und das nur, wo es das gibt: Dann sind es andere Shader
+        self.assertEqual([n for n in soll if ist[n, True] != soll[n]], ['M3 Pro 18', 'M4 16', 'M4 Max 48'])
         # Einen Schalter bekam eine fruehere Fassung vor macOS 27.2 anders. Er zaehlt weiter wie damals.
         kennung = lambda e: w.schalter_kennung() if (w.heim/'schalter.json').write_text(json.dumps(e)) else None
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=d+'/schalter.json'):

@@ -46,9 +46,11 @@ def json_zeile(wert):
 
 
 def auswahl_lesen(lage, klar=()):
-    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt. `klar`: was jemand gerade selbst verlangt."""
+    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt. `klar`: was jemand gerade selbst verlangt. Was dieser Mac gar
+    nicht zeigt, zählt nicht: Die Datei kann von einem anderen kommen."""
     try:
-        wunsch = o.fertig(o.gemerkt(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))))
+        gemerkt = o.gemerkt(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8')))
+        wunsch = o.fertig({n: w for n, w in gemerkt.items() if o.gibt_es(n, lage.familie)})
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.anwenden(profile.empfehlung(lage.geraet)[0], o.STANDARD)
     return wunsch if 'controller' in klar else umstieg.gelesen(lage, wunsch)
@@ -98,7 +100,7 @@ def kopf(lage, wunsch, wahl):
 
 
 def tabelle(wahl, lage):
-    for x in (x for x in o.OPTIONEN if o.gilt(x.id, wahl)):
+    for x in (x for x in o.OPTIONEN if o.gilt(x.id, wahl) and o.gibt_es(x.id, lage.familie)):
         wort = o.marke(x.id, wahl[x.id], wahl, lage)
         grau = {}
         for w in x.werte:
@@ -184,10 +186,11 @@ def starten(args):
 
 def umgebung_zeigen(args):
     """Für andere Werkzeuge: genau die Schalter, mit denen das Spiel hier startet. Grundlage ist das Profil "Standard", nicht die
-    letzte Wahl, damit das Ergebnis immer gleich ist. Was dieser Mac nicht kann, ist schon heraus: Dafür soll die Werkstatt
-    auch keine Shader vorbereiten."""
+    letzte Wahl, damit das Ergebnis immer gleich ist. Nur "M5 shader speedups" kommt aus der letzten Wahl, denn davon hängt
+    fast jeder Shader ab. Was dieser Mac nicht kann, ist schon heraus: Dafür soll die Werkstatt auch keine Shader vorbereiten."""
     lage = Lage.lesen(args.pfade)
-    e = umgebung.bauen(wuenschen(args, lage, grund=o.STANDARD)[1], lage)[0]
+    grund = dict(o.STANDARD, m5_shaders=auswahl_lesen(lage)['m5_shaders'])
+    e = umgebung.bauen(wuenschen(args, lage, grund=grund)[1], lage)[0]
     if args.json:
         json_zeile(e)
     else:

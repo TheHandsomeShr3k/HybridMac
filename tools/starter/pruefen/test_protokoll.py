@@ -250,6 +250,7 @@ class Paket(MitLauf):
     def test_ordner_der_ersten_fassung(self):
         """Nach einem Absturz und einem Update liegt noch ein Laufordner der Fassung davor da. Der Knopf und der naechste Start packen auch ihn.
         Was es damals nicht gab, gilt als Vorgabe."""
+        soll = {n: x for n, x in dict(o.STANDARD, log='on', log_level='high').items() if n != 'm5_shaders'}      # die Einstellung hat ein M5 nicht
         for packen in (lambda run: protokoll.packen(run, self.orte), lambda run: lauf.nachholen(self.orte)):
             run = self.lauf(bilder=400, code=5)
             start = json.loads((run/'Start.json').read_text())
@@ -258,7 +259,7 @@ class Paket(MitLauf):
             (log,) = protokoll.alle(self.orte)
             with zipfile.ZipFile(log) as z:
                 s = json.loads(z.read('summary.json'))
-            self.assertEqual((s['profile'], s['settings']), ('Standard', dict(o.STANDARD, log='on', log_level='high')))
+            self.assertEqual((s['profile'], s['settings']), ('Standard', soll))
             log.unlink()
             shutil.rmtree(run, ignore_errors=True)
 
@@ -474,6 +475,21 @@ class Benchmark(MitLauf):
         p = Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path'])
         self.zip_aendern(p, lambda s, teile: s.update(upscaler='game'))
         self.assertIn("1920x1080, the game's own upscaler, draw", bericht.machen(p, self.orte, 'world')['text'])
+
+    def test_m5_beschleunigungen_stehen_dabei(self):
+        """Im Log nur auf M3 und M4, denn sonst gibt es die Einstellung nicht. Im Text fuer andere nur, wenn sie an ist. In aelteren Logs fehlt sie, dort war sie aus"""
+        pfade = []
+        for nr, (familie, wert, soll) in enumerate(((1010, 'off', None), (1009, 'off', 'off'), (1009, 'on', 'on'))):
+            run = self.lauf(bilder=9000, stufe='low', name='20261224-10000%d-000001_Hybrid_1' % nr, m5_shaders=wert)
+            p = run/'Start.json'
+            p.write_text(json.dumps(dict(json.loads(p.read_text()), geraet=dict(GERAET, familie=familie))))
+            a = protokoll.packen(run, self.orte)
+            pfade.append(Path(a['path']))
+            self.assertEqual(protokoll.lesen(pfade[-1])[0]['settings'].get('m5_shaders'), soll)
+            self.assertEqual('M5 shader speedups' in a['summary'], soll is not None)
+            self.assertEqual('prepared shaders, M5 shader speedups on\n' in bericht.machen(pfade[-1], self.orte, 'world')['text'], wert == 'on')
+        self.zip_aendern(pfade[1], lambda s, teile: s['settings'].pop('m5_shaders'))
+        self.assertRegex(self.auswerten(*pfade[1:]), r'm5_shaders +off -> on')
 
     def test_logs_der_fassung_davor(self):
         """Sie haben die Zahlen nicht in der Zusammenfassung und keine Spalte fuer erzeugte Bilder, aber eine Zeile je Bild."""

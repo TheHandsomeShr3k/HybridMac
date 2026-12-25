@@ -32,6 +32,7 @@ echo "resolution     on: the title's output is $WINMAC_OUTPUT (WINMAC_OUTPUT, bu
 [ "$6" = series-s ] && echo "console        Xbox Series S" || echo "console        Xbox Series X"
 echo "population     crowd density $WINMAC_CROWD_DENSITY, traffic density $WINMAC_TRAFFIC_DENSITY (WINMAC_CROWD_DENSITY, WINMAC_TRAFFIC_DENSITY)"
 echo "winmac_metal: Waechter an: WINMAC_M4_RESID_WARTEN=5, Flugschreiber an, Notbremse nach 6 s, Auslastung der Karte lesbar"
+[ "${WINMAC_METAL_BOUNDS:-}" != 0 ] || echo "WINMAC_M5_WIDE_WINDOW: coalescing same-handle RO rawBufferLoad ops into load4 gap=8"
 echo "2026-12-24T10:00:00.000Z  WARN probe: Koeder @KOEDER@ in $WINMAC_GAME_DIR und $HOME"
 printf '%s\n' "$@" > "$HOME/aufruf"
 stand="$WINEPREFIX/drive_c/users/crossover/AppData/Local/winmac/data/@STAND@"
@@ -216,6 +217,8 @@ if __name__ == '__main__':
         wache.NACHSICHT = 3
     if os.environ.get('WINMAC_PRUEFUNG_ROHLOG'):
         rohlog.HOECHSTENS, rohlog.KOPF, rohlog.ENDE, rohlog.TAKT = 2**20, 2**18, 2**18, .1
+    if os.environ.get('WINMAC_PRUEFUNG_M4'):
+        GERAET.update(chip='Apple M4 Max', klasse='max', familie=1009)
     nebenbei.Fremdlast.pruefung_holen = lambda self: None
     zettel = Path(sys.argv[sys.argv.index('--pfade')+1]).parents[1]/'nach vorn'
     nebenbei.starter_nach_vorn = lambda: zettel.open('a').write('.') and 'test'       # ein Punkt je Mal

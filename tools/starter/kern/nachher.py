@@ -129,6 +129,8 @@ def belege(protokoll, wahl):
             mehr['frueh_gestartet'] = int(frueh[1]) if frueh else 0
             if wahl['prewarmed'] == 'on':
                 ja['prewarmed'] = mehr['frueh_gestartet'] > 0
+            if wahl.get('m5_shaders') == 'on':          # mit den Pruefungen in den Shadern stuende hier "suppressed" (mac_switches.rs)
+                ja['m5_shaders'] = da(b'WINMAC_M5_WIDE_WINDOW: coalescing')
             mehr['schutz'] = da(b'winmac_metal: Waechter an: WINMAC_M4_RESID_WARTEN=5, Flugschreiber an, Notbremse nach 6 s')
             mehr['titel'] = not da(b'no [series_x_temporal] in a title profile')
             mehr['paket_offen'] = da(b'DXIL pack opened')

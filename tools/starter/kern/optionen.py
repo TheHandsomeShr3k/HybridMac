@@ -136,6 +136,13 @@ OPTIONEN = (
            'program: every start gets a copy of the shader cache. Off starts with an empty cache and builds everything while you play.',
            (Beleg('', 'crates/winmac-gpu/src/pipeline/library.rs', 'early-pipelines.txt'),
             Beleg('', 'tools/starter/kern/lauf.py', 'def bereiten'))),
+    # Nimmt die Grenzpruefung aus den Shadern. Erst ohne sie wirken WINMAC_M5_WIDE_WINDOW, _ADDR_WIDE_V2, _RAW_COALESCE_V2 und _GATHER_OPT ganz
+    Option('m5_shaders', 'M5 shader speedups', 'shaders', AN_AUS,
+           'Only for M3 and M4. Nobody has tried it on these chips yet. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. '
+           'The picture can be wrong, and the game can close. At worst the graphics chip hangs and the Mac has to be restarted. Then this turns itself off. '
+           'Click "Make native" once after you turn it on. You can go back at any time.',
+           (Beleg('WINMAC_METAL_BOUNDS', BRUECKE, 'getenv("WINMAC_METAL_BOUNDS")'),
+            Beleg('WINMAC_METAL_BOUNDS', 'crates/winmac-gpu/src/mac_switches.rs', 'fn metal_bounds_off_for_family'))),
     Option('hud', 'Performance display', 'footer', (Wert('off', 'Off'), Wert('apple', 'macOS'), Wert('bridge', 'WinMac')),
            "macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge. It counts real frames, generated ones stand next to them.",
            (Beleg('', 'tools/starter/kern/umgebung.py', 'MTL_HUD_ENABLED'),
@@ -162,7 +169,7 @@ FRUEHER = {'classic': 'Classic'}                    # bis zum 25.12.2026 gab es 
 # So lief der Hybrid am 24.12.2026 ab 11:27. Dort lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
                 fsr4='on', sharpness='game', frame_rate='30', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
-                pedestrians=0.5, traffic=0.5, prewarmed='on', hud='apple', log='off', log_level='medium')
+                pedestrians=0.5, traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='off', log_level='medium')
 
 
 def fertig(wahl, grund=STANDARD):
@@ -221,6 +228,12 @@ def marke(name, wert, wahl, lage=None):
     if name == 'log':       # gemeint ist das Spielen ohne Log, nicht das Log
         return {TESTED: '', OLDER: 'Playing without a log was only tested with an older build.', UNTESTED: 'Playing without a log is untested.'}[s]
     return {TESTED: '', OLDER: 'older build', UNTESTED: 'untested'}[s]
+
+
+def gibt_es(id, familie):
+    """Gibt es diese Option auf einem Chip dieser GPU-Familie ueberhaupt? "M5 shader speedups" nur auf M3 und M4 (Apple9): Ein M5 laeuft immer so, und fuer M1
+    und M2 spricht nichts dafuer."""
+    return id != 'm5_shaders' or familie == 1009
 
 
 def zeigen(name, wert):
@@ -305,7 +318,7 @@ def moeglich(name, wahl, lage=None):
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
 REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'raytracing', 'sharpness', 'controller',
-         'display', 'prewarmed', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
+         'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
 def angepasst(wahl, lage=None):
@@ -406,6 +419,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Only 50 % and 100 % were run.'
     if name == 'prewarmed' and wert == 'off':
         return UNTESTED, 'Every run started with a prepared cache.'
+    if (name, wert) == ('m5_shaders', 'on'):
+        return UNTESTED, 'Nobody has run it on an M3 or M4 yet.'
     if name == 'controller' and wert == 'xbox' and neues_wine:
         return UNTESTED, "It goes through Apple's GameController here. That was tried with an artificial controller only, not with a real one yet."
     if name == 'controller' and wert == 'keyboard':

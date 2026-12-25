@@ -5,8 +5,9 @@
   - eine Fehlerzeile der Karte im Protokoll,
   - 10 s lang kein fertiger Auftrag bei voller Karte (haengt.py),
   - ein Bericht von macOS über einen Fehler der Karte (gpuEvent-*).
-Dann wird das Spiel beendet, und bis zum nächsten Mac-Start startet hier nichts mehr. Kommt nur kein Bild (Laden, Fenster
-verdeckt) oder ist die Lage unklar, sagt die Wache höchstens Bescheid und beendet nichts.
+Dann wird das Spiel beendet, und bis zum nächsten Mac-Start startet hier nichts mehr. War "M5 shader speedups" an, ist es
+danach aus. Kommt nur kein Bild (Laden, Fenster verdeckt) oder ist die Lage unklar, sagt die Wache höchstens Bescheid und
+beendet nichts.
 Kann die Brücke selbst urteilen (WINMAC_M4_WEITER, sie sagt es am Anfang im Protokoll), ist ein Fehler allein noch kein Hänger:
 Sie sieht nach, ob die Karte danach weiterarbeitet, und sagt es oder beendet das Spiel. Neu starten muss man den Mac dann nur, wenn
 die Karte danach nicht frei wird oder vom Spiel etwas übrig bleibt (nachher.py)."""
@@ -93,22 +94,43 @@ def gesperrt(orte):
     return ''
 
 
-def merken(orte, lauf, grund, allen=True):
-    """Merkdatei für diesen Mac-Start. Der Eintrag in den gemeinsamen Dateien (`allen`) hält auch andere Pakete auf diesem Mac auf."""
-    ziel = merkdatei(orte)
+def ablegen(ziel, wert):
+    """In einem Zug und gleich auf die Platte: Der Mac kann im nächsten Augenblick stehen."""
     neu = ziel.with_name(ziel.name+'.neu')
     with neu.open('w', encoding='utf-8') as h:
-        json.dump(dict(mac_start=mac_start()[1], zeit=time.strftime('%d.%m.%Y %H:%M:%S'), lauf=lauf, grund=grund), h,
-                  ensure_ascii=False, indent=1)
+        json.dump(wert, h, ensure_ascii=False, indent=1)
         h.flush()
         os.fsync(h.fileno())
     os.replace(neu, ziel)
+
+
+def merken(orte, lauf, grund, allen=True):
+    """Merkdatei für diesen Mac-Start. Der Eintrag in den gemeinsamen Dateien (`allen`) hält auch andere Pakete auf diesem Mac auf."""
+    ablegen(merkdatei(orte), dict(mac_start=mac_start()[1], zeit=time.strftime('%d.%m.%Y %H:%M:%S'), lauf=lauf, grund=grund))
     for p in orte.neustart_merker if allen else ():
         try:
             with p.open('a', encoding='utf-8') as h:
                 h.write(time.strftime('%F %T ')+'Starter '+lauf+': '+grund+'\n')
         except OSError:
             pass
+
+
+def zurueck(orte, run):
+    """Lief das Spiel hier mit "M5 shader speedups"? Dann wird es ausgeschaltet, und zurück kommt der Satz dazu, zum Anhängen. '' = nein.
+    Einmal je Lauf: Wer es danach wieder einschaltet, will es so."""
+    erledigt = run/'m5_aus'
+    try:
+        if erledigt.exists() or json.loads((run/'env.json').read_text(encoding='utf-8')).get('WINMAC_METAL_BOUNDS') != '0':     # nur damit nennt umgebung.py die 0
+            return ''
+    except (OSError, ValueError, AttributeError):
+        return ''
+    datei, satz = orte.ordner/'auswahl.json', ' "M5 shader speedups" was on. '
+    try:
+        ablegen(datei, dict(json.loads(datei.read_text(encoding='utf-8')), m5_shaders='off'))
+        erledigt.touch()
+    except (OSError, ValueError, TypeError):
+        return satz+'Please turn it off.'
+    return satz+'It is off again now.'
 
 
 def sichern(run):
@@ -222,7 +244,7 @@ class Wache(threading.Thread):
         self.ab, self.rest = 0, b''
         self.haenger = self.verdacht = self.gemeldet = None
         self.voll = 0       # Auslastung in der letzten Zeile des Flugschreibers
-        self.gemerkt = False
+        self.gemerkt, self.zurueck = False, ''
         self.seit = time.time()
         self.bilder, self.bild, self.pause, self.hinweis = 0, None, 0., False
         self.buch = (run/'Wache.txt').open('x', encoding='utf-8')
@@ -336,7 +358,7 @@ class Wache(threading.Thread):
             self.merk('the guard failed: %r' % err)
 
     def festhalten(self):
-        """Merkdatei, einmal je Lauf. Ein Fehler dabei darf das Beenden nicht aufhalten."""
+        """Merkdatei und "M5 shader speedups" aus, einmal je Lauf. Ein Fehler dabei darf das Beenden nicht aufhalten."""
         if self.gemerkt:
             return
         self.gemerkt = True
@@ -345,6 +367,7 @@ class Wache(threading.Thread):
             merken(self.orte, self.ordner.name, self.haenger, not self.nachsicht)      # mit Nachsicht entscheidet nachher.py, ob es dabei bleibt
         except OSError as err:
             self.merk('the restart note could not be written: %r' % err)
+        self.zurueck = zurueck(self.orte, self.ordner)
 
     def eingreifen(self):
         selbst = bool(self.regel.bremse)
@@ -361,7 +384,7 @@ class Wache(threading.Thread):
             self.merk('the game cannot be closed')
             sichern(self.ordner)
             sagen('\nThe game cannot be closed. Please restart your Mac now (Apple menu, Restart…).\nIf that does not work, hold '
-                  'the power button for 10 seconds. Your original save is safe.', 'hang')
+                  'the power button for 10 seconds. Your original save is safe.'+self.zurueck, 'hang')
 
     def fehler(self):
         """War es ein Fehler der Karte und kein Stillstand ohne Fehler?"""
@@ -399,7 +422,7 @@ class Wache(threading.Thread):
         self.merk('ended with code %s: %d frames, %d finished command buffers, longest gap between two frames %.1f s' % (
             code, self.bilder, self.regel.n, self.pause))
         self.buch.close()
-        return dict(haenger=self.haenger, fehler=bool(self.haenger) and self.fehler(), nur_bericht=nur_bericht, berichte=berichte, weiter=self.weiter,
+        return dict(haenger=self.haenger, fehler=bool(self.haenger) and self.fehler(), nur_bericht=nur_bericht, berichte=berichte, weiter=self.weiter, zurueck=self.zurueck,
                     ohne_strahlen=self.ohne_strahlen, bilder=self.bilder,
                     auftraege=self.regel.n, laengste_pause_s=round(self.pause, 1), schutz_gemeldet=self.regel.schreiber)
 
@@ -422,10 +445,10 @@ def schlusswort(run, end):
         was = ('The graphics chip had an error. macOS reported it.' if wache.get('nur_bericht') else
                'The graphics chip %s. The game was closed right away so that the Mac does not freeze with it.' % ('had an error' if wache.get('fehler') else 'hung'))
         if wache.get('gesperrt', True):
-            sagen('\n'+was+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '
+            sagen('\n'+was+wache.get('zurueck', '')+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '
                   'here. Your original save is safe.', 'hang')
         else:
-            sagen('\n'+was+'\n\nThe chip is free again, so you can start the game again right away. If this happens again, restart your Mac '
+            sagen('\n'+was+wache.get('zurueck', '')+'\n\nThe chip is free again, so you can start the game again right away. If this happens again, restart your Mac '
                   'first. Your original save is safe.', 'end', code=code or 1)
     elif code not in (0, None) and not end.get('abbruch'):
         sagen('\nThe game did not end normally (code %s). According to its log the graphics chip did not hang. You can start it '

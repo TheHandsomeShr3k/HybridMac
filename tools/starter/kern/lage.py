@@ -109,6 +109,8 @@ class Lage:
         """Was der Chip nicht kann. Unabhaengig davon, ob schon eingerichtet ist."""
         if self.familie and name == 'raytracing' and wert == 'on' and self.familie < M3:
             return 'Needs an M3 chip or newer.'
+        if wert == 'on' and not o.gibt_es(name, self.familie):
+            return 'An M5 always runs like this.' if (self.familie or 0) >= M5 else 'Only for M3 and M4.'
         if name == 'console' and wert == 'x' and (self.geraet.get('ram_gib') or RAM_X) < RAM_X:
             return 'Needs %d GB of memory.' % RAM_X
         x = self.pruefung.get(KENNUNG.get((name, wert)), {})
