@@ -1,7 +1,7 @@
 # Tuning guide
 
-> This guide comes from the original WinMac and is about its scripts and switches, which this fork still has. In WinMac
-> Hybrid you choose the common settings in the window of `Start.command`. Replacement shaders are not part of this fork:
+> This guide comes from the original WinMac and is about its scripts and switches, which this fork still has. In
+> HybridMac you choose the common settings in the window of `Start.command`. Replacement shaders are not part of this fork:
 > where the guide speaks of bundled ones, think of a folder of your own ([asset-policy.md](asset-policy.md)).
 
 How to set WinMac up for your Mac before the first start, and what to change while you play. Every setting has a working default; this page says what each one trades.
