@@ -815,8 +815,9 @@ struct State {
     last_steer_us: u64,
     driving: Driving,
     notice: Notice,
-    /// The keyboard's player was told: with the first key how to begin, with the mouse how the pointer comes back.
-    told: [bool; 2],
+    /// The keyboard's player was told: with the first key how to begin, with the mouse how the pointer comes back, with
+    /// the key for getting in how to drive.
+    told: [bool; 3],
     /// Per-device post-F10 menu release guard.
     menu_release: dualsense::MenuRelease,
 }
@@ -876,7 +877,7 @@ impl Hub {
                 last_steer_us: 0,
                 driving: Driving::default(),
                 notice: Notice::default(),
-                told: [false; 2],
+                told: [false; 3],
                 menu_release: dualsense::MenuRelease::default(),
             }),
             returned: Condvar::new(),
@@ -1100,7 +1101,12 @@ impl State {
         if let Some(classic) = pc {
             let on = |key: u8| host.iter().any(|k| us_key(k) == key);
             if self.driving.step(on(b'G'), on(b'F')) {
+                self.told[2] = true;
                 self.notice.say(self.driving.lines(), now);
+            } else if self.told[0] && !self.told[2] && self.notice.until == 0 && on(b'F') {
+                // Not with the very first key, which has its own lines below.
+                self.told[2] = true;
+                self.notice.say(&["In a car press G: W is gas, S brakes, Space is the handbrake", "Without G the left mouse button or O is gas, the right one or U brakes"], now);
             }
             map = Keymap::Pc { classic, driving: self.driving.on };
             if self.driving.on {
@@ -1114,7 +1120,7 @@ impl State {
         if pc.is_some() {
             const KEYS: &str = "F10 (fn+F10) shows which key is which button";
             if !self.told[1] && mouse != PadState::default() {
-                self.told = [true; 2];
+                (self.told[0], self.told[1]) = (true, true);
                 self.notice.say(&["The mouse moves the camera, and F8 (fn+F8) gives the pointer back", KEYS], now);
             } else if !self.told[0] && kb != PadState::default() {
                 self.told[0] = true;
@@ -3295,16 +3301,38 @@ mod tests {
         let mut state = hub.state();
         let moved = PadState { right_x: 0.5, ..Default::default() };
         state.keyboard_pad_as(&[key(b'W')], &[], PadState::default(), 1, Some(false));
-        assert_eq!(state.told, [true, false]);
+        assert_eq!(state.told, [true, false, false]);
         state.notice.step(u64::MAX);
         state.keyboard_pad_as(&[], &[], moved, 2, Some(false));
-        assert!(state.notice.until > 0 && state.told == [true; 2]);
+        assert!(state.notice.until > 0 && state.told == [true, true, false]);
         state.notice.step(u64::MAX);
         state.keyboard_pad_as(&[key(b'W')], &[], moved, 3, Some(false));
         assert_eq!(state.notice.until, 0);
-        state.told = [false; 2];
+        state.told = [false; 3];
         state.keyboard_pad_as(&[], &[], moved, 4, Some(false));
-        assert_eq!(state.told, [true; 2]);
+        assert_eq!(state.told, [true, true, false]);
+    }
+
+    /// Whoever gets into a car for the first time is told of G, unless G was found before.
+    #[test]
+    fn getting_in_says_how_to_drive_once() {
+        let (hub, _host) = fake();
+        let mut state = hub.state();
+        let mut shown = |keys: &[KeyState], told: [bool; 3]| {
+            (state.told, state.driving) = (told, Driving::default());
+            state.notice.step(u64::MAX);
+            state.keyboard_pad_as(keys, &[], PadState::default(), 1, Some(false));
+            let shown = state.notice.until > 0;
+            // Held on, the key takes no lines away.
+            state.keyboard_pad_as(keys, &[], PadState::default(), 2, Some(false));
+            (shown, state.told[2])
+        };
+        assert_eq!(shown(&[key(b'W')], [true, true, false]), (false, false));
+        assert_eq!(shown(&[key(b'F')], [true, true, false]), (true, true));
+        assert_eq!(shown(&[key(b'F')], [true; 3]), (false, true));
+        assert_eq!(shown(&[key(b'G')], [true, true, false]), (true, true));
+        // The very first key of all: how to begin comes first.
+        assert_eq!(shown(&[key(b'F')], [false; 3]), (true, false));
     }
 
     /// The Controls page's list is the tables': the keys of a button, under either scheme, and every key once.
