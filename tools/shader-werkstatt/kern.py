@@ -206,6 +206,8 @@ class Werkstatt:
                 raise Abbruch('The starter did not return its settings: %s' % r.stderr.strip()[-200:]) from e
         if not isinstance(alle, dict) or alle.get('WINMAC_GPU') != 'metal':
             raise Abbruch('The settings returned by the starter are not usable.')
+        if mac_pfad(str(alle.get('WINMAC_TITLE_PROFILE') or '0')) == (self.heim/'nur-lokal/notizen/titel.toml').resolve():
+            del alle['WINMAC_TITLE_PROFILE']      # von Setup geholt (einrichten/notizen.py), nennt keinen Shader. Mit ihr in der Kennung muesste jeder Mac alle noch einmal vorbereiten
         return {k: str(v) for k, v in alle.items()
                 if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
 

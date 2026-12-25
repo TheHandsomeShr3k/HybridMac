@@ -336,6 +336,27 @@ class Ablauf(unittest.TestCase):
             else:
                 self.assertEqual(self.stand()['bereit'], bereit, inhalt)
 
+    def test_notizen_von_setup_zaehlen_nicht(self):
+        """Die Angaben zum Spiel, die Setup holt (einrichten/notizen.py), nennen keinen Shader. Kommen sie mit einem Update dazu oder aendern sie sich, bleibt alles
+        Vorbereitete gueltig, und der Uebersetzer bekommt sie auch nicht zu sehen. Eine eigene titel.toml zaehlt wie immer"""
+        geholt, eigen = self.o/'zustand/nur-lokal/notizen/titel.toml', self.o/'zustand/nur-lokal/titel.toml'
+        geholt.parent.mkdir(parents=True)
+        schalter = lambda p: (self.o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', **{'WINMAC_TITLE_PROFILE': kern.fensterpfad(p)} if p else {})))
+        schalter(None)
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        schalter(geholt)
+        for inhalt in ('eins', 'zwei'):
+            geholt.write_text(inhalt)
+            self.assertTrue(self.stand()['bereit'])
+            self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, []))
+        with unittest.mock.patch.dict(os.environ, self.env):
+            self.assertEqual(kern.Werkstatt().schalter(), dict(WINMAC_GPU='metal'))
+            eigen.write_text('eins')
+            schalter(eigen)
+            self.assertEqual(kern.Werkstatt().schalter(), dict(WINMAC_GPU='metal', WINMAC_TITLE_PROFILE=kern.fensterpfad(eigen)))
+        self.assertFalse(self.stand()['bereit'])
+
     def test_versteckte_dateien_zaehlen_nicht(self):
         """Oeffnet jemand den Ordner der Raytracing-Programme im Finder, legt der eine .DS_Store dazu. In der ersten Fassung zaehlte sie mit: Was damals
         vorbereitet wurde, gilt weiter, solange sie so bleibt."""

@@ -10,6 +10,7 @@ from typing import NamedTuple, Optional, Tuple
 
 TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
 KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
+GEHOLTE_NOTIZEN_GEFAHREN = True       # lief FSR 4 bei Series X schon mit den Angaben zum Spiel, die Setup holt? Ja, am 25.12.2026 auf einem M5 Pro
 EIGENES_WINE_GEFAHREN = False    # ist das ARM64-Wine, das Setup selbst baut, im Spiel so gut geprueft wie das aus CrossOver? Bis dahin sagt es der Starter dazu
 AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440)}
 
@@ -87,7 +88,7 @@ OPTIONEN = (
             Beleg('WINMAC_TEST_SERIES_X_1440', HOOKS, 'WINMAC_TEST_SERIES_X_1440'))),
     Option('fsr4', 'FSR 4', 'picture', AN_AUS,
            "Upscaling with FSR 4.1.2. It needs an M5 chip or newer and AMD's runtime, which may not be part of this project. Off uses Apple's MetalFX "
-           "instead. With Series X both also need title notes, numbers from the game: without them the game uses its own upscaler.",
+           "instead. With Series X both also need title notes, numbers from the game that Setup can get: without them the game uses its own upscaler.",
            (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
             Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
@@ -278,8 +279,10 @@ def stand(name, wert, wahl, lage=None):
         return (UNTESTED if hybrid else OLDER), satz
     if name == 'inner' and wert == 'game':
         return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
+    if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not GEHOLTE_NOTIZEN_GEFAHREN:
+        return UNTESTED, 'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.'
     if name == 'fsr4' and wert == 'off':
-        return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs title notes, which are not part of this project. '
+        return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs title notes, which Setup can get. '
                           'Every run used FSR 4.' if ohne else 'Every run used FSR 4. MetalFX was only the fallback so far.')
     if name == 'sharpness' and wert != 'game' and ohne:
         return UNTESTED, "It does nothing here: it sharpens after FSR 4 and MetalFX, and the game uses its own upscaler."

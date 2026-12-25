@@ -23,6 +23,7 @@ is no, nothing is downloaded, and one sentence says what is missing. After the y
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
 | The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
 | One file of the original WinMac v0.1.15 with its fixes for the water and fog of the game | its author's GitHub page, checked with the checksum in `korrekturen.py` | 16 KB |
+| Two files of the original WinMac v0.1.15 with the places in the game that Series X needs for FSR 4 and MetalFX | its author's GitHub page, checked with the checksums in `notizen.py` | 40 KB |
 | For Classic: source code of CodeWeavers' Wine 26.3.0 | media.codeweavers.com | 149 MB |
 | For Classic: source code of GMP, Nettle, GnuTLS, FreeType and SDL2 | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
 | For the Hybrid: source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
@@ -68,7 +69,7 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
 ~/Library/Application Support/WinMac-Hybrid/
     pfade.json                 where everything is (read by the starter and the shader workshop)
     nur-lokal/                 your private folder, see below; the loaded files of the original, the ray tracing programs built
-                               from them and the fixes for water and fog are kept here too
+                               from them, the fixes for water and fog and the title notes for Series X are kept here too
     fassungen/<commit>/        one folder per built version: winmac.exe, bruecke/ (Classic), bruecke-arm/ (Hybrid), fassung.json
     wine/<id>/                 Wine for Classic, built here from CodeWeavers' source with the changes in tools/macos/patches
     wine-arm/<id>/             ARM64 Wine for Hybrid, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
@@ -107,7 +108,8 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
 
 ```
 ~/Library/Application Support/WinMac-Hybrid/nur-lokal/
-    titel.toml, schattenliste.txt   your own notes about one game
+    titel.toml, schattenliste.txt   your own notes about one game; they go before the ones from Setup
+    notizen/titel.toml              the title notes for Series X that Setup made, see below
     ersatz/                         your own replacement programs (*.dxil with .views and .interface); a complete set is used as it is
     nativ/bridge.patch.gz           single programs you wrote by hand in Metal, as a patch for tools/macos/metal-bridge.sh
     korrekturen/korrekturen.txt     the fixes for water and fog as a finished data file, see below; then nothing is downloaded for them
@@ -117,7 +119,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
 
 | Part | Without it |
 |---|---|
-| title notes | a few options stay grey; with Series X the game uses its own upscaler |
+| title notes of your own | Setup makes a smaller set: enough for FSR 4, MetalFX and 1440p with Series X. The interface can have the wrong size there, and some savings are off |
 | ray tracing programs of your own | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | fixes for water and fog | Setup gets the original's and makes the file from them |
@@ -171,6 +173,21 @@ again. Afterwards **Make native** prepares only the shaders they change.
 `korrekturen.py check FILE` says whether a data file is in order. A file that is wrong in one place is not used at all. A file of your own is never
 replaced.
 
+## The title notes for Series X
+
+With Series X the game chooses its upscaler itself, and by itself it takes its own. FSR 4 and MetalFX get a picture only if our program changes that
+choice. For that it has to know where in the game the choice is made. Such places come from the game, so this repository has none of them. The
+original's author publishes the ones for this in two files: `title_fixes.rs`, with two fixes for faults of the game itself, and `upscaler.rs`.
+
+They belong to the same question as the ray tracing programs, and updates handle them like the fixes for water and fog. `notizen.py` checks the loaded
+files, reads the numbers in them, makes `nur-lokal/notizen/titel.toml` and checks that, too. If one thing is not as expected, nothing is written. A
+`titel.toml` of your own directly in `nur-lokal`, or named with `--title`, always goes first, and Setup then loads nothing.
+
+Our program compares the checksum of your copy of the game with the one in the notes. With another version of the game it refuses them as a whole, says
+so in the log, and the game uses its own upscaler. The notes hold less than the ones of our test drives. They do not name every program after which the
+game forgets a barrier, so with them each change to another program gets one (`WINMAC_METAL_SERIAL_COMPUTE=direct`), as without notes. The places are the
+same as in ours, number for number. The game was run with these notes on 25 Dec 2026, on an M5 Pro with Series X and FSR 4.
+
 ## What works on which Mac
 
 `geraet.py` asks the system and says for every option whether it works here and why; `--proof` shows the evidence for each line, and
@@ -191,5 +208,6 @@ other chip the answers follow from the source and from Apple's documents and are
 ```sh
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_korrekturen.py    # the file with the fixes, on a made-up source
+/usr/bin/python3 -I -B tools/einrichten/pruefen/test_notizen.py        # the title notes, on two made-up sources
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_install.py        # the line in the README, with stand-ins for everything it would install
 ```

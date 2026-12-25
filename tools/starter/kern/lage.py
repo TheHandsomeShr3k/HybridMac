@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from . import optionen as o, original
-from .orte import NOTIZEN, OHNE_LAUFZEIT, WAEHLEN
+from .orte import HOLEN, NOTIZEN, OHNE_LAUFZEIT
 from .profile import NEUESTE
 
 REPO = Path(__file__).resolve().parents[3]
@@ -115,9 +115,9 @@ class Lage:
 
     @property
     def notizen(self):
-        """Sind die privaten Angaben zum Spiel da (titel.toml)? Ohne sie behaelt es als Series X seinen eigenen Skalierer und seine eigene
+        """Sind die Angaben zum Spiel da, eigene oder die von Setup? Ohne sie behaelt es als Series X seinen eigenen Skalierer und seine eigene
         Groesse, zwei Drittel der Ausgabe (apps/winmac/src/hooks.rs, match_series_x): also kein FSR 4, kein MetalFX und kein 1472x828."""
-        return bool(self.orte.titel_datei('titel.toml'))
+        return bool(self.orte.notizen)
 
     def ohne_notizen(self, name, wert, wahl):
         """Was deshalb nicht geht. 1440p selbst ginge in der Groesse des Spiels, das hat aber noch niemand gefahren: Ein Profil, das 1440p aus
@@ -125,15 +125,15 @@ class Lage:
         if self.notizen or wahl['console'] != 'x':
             return ''
         if (name, wert) == ('fsr4', 'on'):
-            return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, WAEHLEN)
+            return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, HOLEN)
         if (name, wert) == ('inner', '1472x828'):
-            return 'Needs the %s.%s' % (NOTIZEN, WAEHLEN)
+            return 'Needs the %s.%s' % (NOTIZEN, HOLEN)
         if (name, wert) == ('output', '1440p') and wahl['inner'] == '1472x828':
-            return '1440p rendered at 1472 × 828 needs the %s.%s' % (NOTIZEN, WAEHLEN)
+            return '1440p rendered at 1472 × 828 needs the %s.%s' % (NOTIZEN, HOLEN)
         return ''
 
     def _ohne_ordner(self, name, wert, wahl):
-        """Was nur der private Ordner mitbringt. Das Einrichten holt es nicht, darum gilt es auch schon vorher."""
+        """Angaben zum Spiel und die Laufzeit fuer FSR 4. Ob es sie hier geben wird, weiss erst das Einrichten, darum gilt es auch schon vorher."""
         return self.ohne_notizen(name, wert, wahl) or (OHNE_LAUFZEIT if (name, wert) == ('fsr4', 'on') and self.orte.fsr4 is None else '')
 
     def _von_den_teilen(self, name, wert, wahl):

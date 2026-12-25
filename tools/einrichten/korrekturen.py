@@ -239,26 +239,31 @@ def summe(p):
         return ''
 
 
-def echt(p):
-    """Ist das genau die Datei des Originals?"""
-    return summe(p) == SUMME
+def quellen():
+    """Die Dateien des Originals, die es dafuer braucht: (Pfad, Groesse, Pruefsumme)"""
+    return ((PFAD, BYTE, SUMME),)
 
 
-def machen(quelle, ziel):
-    """Die Datendatei aus der Datei des Originals. Rueckgabe: wie viele Programme sie nennt"""
-    if not echt(quelle):
-        raise Fehler('The file with the fixes is not the expected one (wrong checksum). It is not used.')
-    b = umwandeln(Path(quelle).read_text(encoding='utf-8')).encode()
-    if hashlib.sha256(b).hexdigest() != ERGEBNIS:
-        raise Fehler('The fixes did not come out as expected. They are not used.')
+def hinstellen(ziel, b):
+    """Schreibt die Datei daneben: Erst fertig bekommt sie ihren Namen"""
     ziel = Path(ziel)
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    neu = ziel.with_name('.%s.%d.neu' % (ziel.name, os.getpid()))    # erst fertig bekommt sie ihren Namen
+    neu = ziel.with_name('.%s.%d.neu' % (ziel.name, os.getpid()))
     try:
         neu.write_bytes(b)
         os.replace(neu, ziel)
     finally:
         neu.unlink(missing_ok=True)
+
+
+def machen(quelle, ziel):
+    """Die Datendatei aus der Datei des Originals. Rueckgabe: wie viele Programme sie nennt"""
+    if summe(quelle) != SUMME:
+        raise Fehler('The file with the fixes is not the expected one (wrong checksum). It is not used.')
+    b = umwandeln(Path(quelle).read_text(encoding='utf-8')).encode()
+    if hashlib.sha256(b).hexdigest() != ERGEBNIS:
+        raise Fehler('The fixes did not come out as expected. They are not used.')
+    hinstellen(ziel, b)
     return len(lesen(b.decode()))
 
 

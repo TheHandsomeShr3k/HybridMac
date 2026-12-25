@@ -67,7 +67,9 @@ def aufbauen(lage, wunsch, updates=None):
         if not p['tested'] or o.stand('version', wahl['version'], wahl, lage)[0] != o.TESTED:
             return False, 'Estimate, not tested yet'
         hier = o.angepasst(dict(wunsch, **p['settings']), lage)[0]
-        return (True, 'Tested') if all(hier[n] == p['settings'][n] for n in o.IM_PROFIL) else (False, 'Not tested without the missing parts')
+        if any(hier[n] != p['settings'][n] for n in o.IM_PROFIL):
+            return False, 'Not tested without the missing parts'
+        return (True, 'Tested') if o.stand('fsr4', hier['fsr4'], hier, lage)[0] == o.TESTED else (False, 'Not tested yet with the title notes from Setup')
     return dict(
         v=1, repo=str(REPO), mac=dict(line=lage.zeile(), missing=[dict(name=n, reason=s) for n, s in lage.fehlliste(wahl)]),
         setup=dict(done=orte.da, possible=(REPO/'tools/einrichten/einrichten.py').is_file(), hybrid=lage.hybrid_dazu, own=', '.join(orte.eigenes())),

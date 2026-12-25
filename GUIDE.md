@@ -84,8 +84,8 @@ Later it goes like this: click **Private folder…** in the window and choose th
 What you already have is never overwritten or deleted; where something differs, you are asked. Then the window says what was found and
 whether Setup has to run once more.
 
-The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it the game keeps its own upscaler
-with Series X. With Series S it uses FSR 4 if a WinMac on this Mac has it, otherwise MetalFX. [What else is different then](README.md).
+The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it the game uses FSR 4 if a WinMac on
+this Mac has it, otherwise MetalFX. [What else is different then](README.md).
 
 ## FSR 4
 
@@ -93,8 +93,10 @@ FSR 4 needs an M5 or newer and AMD's runtime, which may not be part of this proj
 to do: Setup and every update copy the runtime from there, test it on your graphics chip in a few seconds and build it in. WinMac itself is not
 changed, and you can delete it later.
 
-**With Series X the runtime alone is not enough.** There the game also needs the title notes of a private folder. Without them it keeps its own upscaler,
-and the window shows no button for FSR 4. Series S works without them.
+**With Series X the runtime alone is not enough.** There HybridMac also needs title notes: a few places in the game, which are not part of this project.
+Setup makes them on your Mac from two small files on the page of the original's author, if you allow the download. They fit one version of the game; with
+any other one they are not used. Without them the game keeps its own upscaler, and the window shows no button for FSR 4. Series S works without them.
+The game was run with the ones from Setup on 25 Dec 2026, on an M5 Pro: FSR 4 worked with Series X.
 
 If nothing is found, the window shows **Choose FSR 4 folder…** below **FSR 4**. Choose the folder of a WinMac that has FSR 4, the runtime itself (a
 folder with `src` and `build` in it), or the private folder of your other Mac. HybridMac knows the runtime in the versions 3.2, 4.7 and 4.8. The
@@ -204,6 +206,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | macOS does not open `Start.command` | You have it from a ZIP. Paste the line at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
 | Ray tracing is grey after Setup | Run **Setup…** again and allow the source of the ray tracing programs. |
+| FSR 4 is grey with Series X, and the reason names title notes | Run **Setup…** again and allow the files for them. |
 | Coloured specks at the edges of water | Run **Setup…** again and allow the file with the fixes for water and fog. Then click **Make native**: only the few shaders they change are prepared, in about a minute and a half on an M5 Pro. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
 | The game is slow or has faults | Switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |

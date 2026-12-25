@@ -14,7 +14,7 @@
    "name": "Max",
    "tested": false,
    "note": "More picture and full draw distance for the larger graphics chip. Crowds stay at 50 % because they cost CPU time above all.",
-   "note_without_title_notes": "Full draw distance for the larger graphics chip, at 1080p. Its 1440p needs title notes, which are not part of this project. Crowds stay at 50 % because they cost CPU time above all.",
+   "note_without_title_notes": "Full draw distance for the larger graphics chip, at 1080p. Its 1440p needs title notes, which are not part of this project: Setup can get them. Crowds stay at 50 % because they cost CPU time above all.",
    "settings": {"console": "x", "output": "1440p", "inner": "1472x828", "fsr4": "on", "sharpness": "game", "raytracing": "on", "draw_distance": 1.0, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
@@ -29,7 +29,7 @@
    "name": "MetalFX Max",
    "tested": false,
    "note": "For M3 Max and M4 Max. MetalFX does the upscaling, FSR 4 needs an M5 chip.",
-   "note_without_title_notes": "For M3 Max and M4 Max. FSR 4 needs an M5 chip, and with Series X MetalFX needs title notes, which are not part of this project: here the game uses its own upscaler.",
+   "note_without_title_notes": "For M3 Max and M4 Max. FSR 4 needs an M5 chip, and with Series X MetalFX needs title notes, which are not part of this project: here the game uses its own upscaler. Setup can get them.",
    "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
@@ -55,7 +55,7 @@
   {"profile": "compact", "family_from": 1010, "gb_to": 23, "why": "{gb} GB is not enough for the Series X profile."},
   {"profile": "compact", "family_from": 1010, "why": "Series S suits its graphics chip better than Series X."},
   {"profile": "metalfx-max", "family_from": 1009, "family_to": 1009, "classes": ["max", "ultra"], "gb_from": 36, "why": "FSR 4 needs an M5 chip, so MetalFX does the upscaling.",
-   "why_without_title_notes": "Its larger graphics chip suits Series X. The game uses its own upscaler here: FSR 4 needs an M5 chip, and MetalFX needs title notes, which are not part of this project."},
+   "why_without_title_notes": "Its larger graphics chip suits Series X. The game uses its own upscaler here: FSR 4 needs an M5 chip, and MetalFX needs title notes, which are not part of this project: Setup can get them."},
   {"profile": "metalfx", "family_from": 1009, "family_to": 1009, "why": "FSR 4 needs an M5 chip, and Series S suits this Mac better than Series X."},
   {"profile": "basic", "family_to": 1008, "why": "M1 and M2 have no ray tracing hardware. Expect a very low frame rate."},
   {"profile": "basic", "why": "The starter does not know this chip, so it begins with the lightest profile."}

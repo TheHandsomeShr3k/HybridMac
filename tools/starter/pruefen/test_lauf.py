@@ -167,6 +167,30 @@ class Lauf(Basis):
         p.unlink()
         self.assertEqual(lesen(), ([], None))
 
+    def test_notizen_kommen_an(self):
+        """Die Angaben zum Spiel, die Setup holt: Das Spiel darf sie durch den Zaun lesen, und mit ihnen laeuft FSR 4 auch bei Series X. Eine eigene titel.toml
+        geht vor. Die Werkstatt bekommt dieselbe Umgebung"""
+        daten, nur = json.loads(self.pfade.read_text()), self.w/'zustand/nur-lokal'
+        eigene = Path(daten.pop('titel'))/'titel.toml'
+        eigene.write_text('title notes: own\n')
+        self.pfade.write_text(json.dumps(daten))
+        (nur/'notizen').mkdir(parents=True)
+
+        def lesen():
+            self.neu_lesen()
+            code, zeilen, _ = self.starten('--log', 'on')
+            self.assertEqual(code, 0, zeilen)
+            env = json.loads(self.rufen('env', '--json', '--fitted')[1].splitlines()[-1])
+            self.assertEqual(env['WINMAC_SERIES_X_TEMPORAL'], '1')             # nur bei Series X
+            with zipfile.ZipFile(next(x for x in zeilen if x['art'] == 'log')['log']['path']) as paket:
+                gelesen = [z for z in paket.read('game.log').decode().splitlines() if z.startswith(('title notes', 'FSR 4'))]
+            return gelesen, *(env.get('WINMAC_'+n, '').rsplit('nur-lokal', 1)[-1] for n in ('TITLE_PROFILE', 'METAL_SERIAL_COMPUTE', 'FSR4'))
+        self.assertEqual(lesen(), ([], '', 'direct', '0'))
+        (nur/'notizen/titel.toml').write_text('title notes: from Setup\n')
+        self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: from Setup'], '\\notizen\\titel.toml', 'direct', '412'))
+        os.rename(eigene, nur/'titel.toml')
+        self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: own'], '\\titel.toml', '0', '412'))
+
     def test_bruecke_ohne_fsr4(self):
         bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
         self.neu_lesen()

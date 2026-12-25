@@ -89,6 +89,18 @@ programs and writes parts of them anew, so neither it nor anything out of it is
 in this repository. Setup compares its checksum and makes a data file from it
 (tools/einrichten/korrekturen.py), on the Mac that uses it and only there.
 
+The same goes for two more files of WinMac v0.1.15 (GPL-3.0-or-later):
+apps/winmac/src/title_fixes.rs, with the places in the title for two fixes of
+its own faults, and crates/winmac-loader/src/upscaler.rs, with the place where
+it chooses its upscaler. The original took the two fixes over from earlier
+GPL-3.0-or-later projects and credits vMohammad24 for the first one, in its
+range allocator (Victory-xmem, pull request 466). Both files hold numbers that
+come from the title, so neither of the two is in this repository, and no number
+was taken from them. Our own apps/winmac/src/title_fixes.rs has the code of the
+two fixes without the numbers (next section). Setup compares their checksums and
+makes a title profile from them (tools/einrichten/notizen.py), on the Mac that
+uses it and only there.
+
 Parts taken over from later versions
 ------------------------------------
 Parts were taken over from later public versions of WinMac (v0.1.4 to v0.1.15,

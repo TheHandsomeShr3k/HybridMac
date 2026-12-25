@@ -77,7 +77,7 @@ Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has C
 
 ## What is missing on purpose
 
-These parts are private or not ours to pass on, so they are not here. Three of them Setup gets on every Mac, after its one question, from the page of
+These parts are private or not ours to pass on, so they are not here. Four of them Setup gets on every Mac, after its one question, from the page of
 the original's author. The game is meant to run without the others too, but not the same, and slower than in our test drives. Nobody has played it that
 way yet:
 
@@ -85,8 +85,9 @@ way yet:
 |---|---|
 | The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
 | The original's fixes for a few programs that draw the water and the fog (one file, the work of others: [NOTICE](NOTICE)) | Coloured specks can show at the edges of water. Setup gets the file and makes a list for the translator from it, on your Mac. |
+| *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, and to mend two faults of the game itself (two files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The two faults stay. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
-| Numbers and lists that come from the game (a *title profile*) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The interface can have the wrong size, two faults of the game stay, and some savings are off. |
+| More numbers and lists that come from the game, which only title notes of our own have | With Series X the interface can have the wrong size, and some savings are off. |
 | An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder in the window. |
 | Three files of the original WinMac (0.2 MB) that we do not pass on: `mips.rs`, `pager.rs`, `bcpack-tables.bin` ([why](docs/asset-policy.md)) | No build. Setup looks for copies on the Mac, and otherwise asks and gets them from the original's page. |
 

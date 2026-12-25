@@ -77,7 +77,7 @@ def gerechnet(e, konsole):
     art = e.get('WINMAC_UPSCALER_MODE', '').strip()
     if e.get('WINMAC_SERIES_X_TEMPORAL') == '1' and konsole == 'series-x' and e.get('WINMAC_FIDELITYFX_METALFX') == 'temporal':
         if (b, h) == (1920, 1080):
-            return 1280, 720        # ohne titel.toml waehlt das Spiel seinen eigenen Skalierer, auch mit zwei Dritteln
+            return 1280, 720        # ohne Notizen waehlt das Spiel seinen eigenen Skalierer, auch mit zwei Dritteln
         if (b, h) == (2560, 1440) and e.get('WINMAC_TEST_SERIES_X_1440') == '1' and art == 'balanced':
             return 1472, 828
     m = re.fullmatch(r'(\d+)%', art)
@@ -120,12 +120,12 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINMAC_FSR4_ROOT'] = str(orte.fsr4)
     if orte.paket_da():
         e['WINMAC_DXIL_PACK'] = win(orte.paket)
-    # Private Angaben zum Spiel, die nicht im Repo stehen (Adressen und Kennungen aus der eigenen Spielkopie)
-    if orte.titel_datei('titel.toml'):
-        e['WINMAC_TITLE_PROFILE'] = win(orte.titel_datei('titel.toml'))
-    else:                   # Dort stehen auch die Programme, nach denen das Spiel eine Schranke vergisst. Ohne sie bekommt ein direkter Schritt mit einem anderen Programm eine,
-        # wie im Original bis v0.1.13, und winmac.exe setzt eine nach jedem Programm mit Sperren (Haare). Alles streng nacheinander ('1') kostete am Meer ein Drittel der
-        # Bilder. Ein aelteres winmac.exe ("Go back to previous version") kennt die Schranke nach Sperren noch nicht: Damit bleibt es bei '1'.
+    # Angaben zum Spiel, die nicht im Repo stehen (Adressen und Kennungen aus der eigenen Spielkopie): die eigenen, sonst die von Setup
+    if orte.notizen:
+        e['WINMAC_TITLE_PROFILE'] = win(orte.notizen)
+    if not orte.titel_datei('titel.toml'):      # Nur in den eigenen stehen alle Programme, nach denen das Spiel eine Schranke vergisst. Sonst bekommt ein direkter Schritt
+        # mit einem anderen Programm eine, wie im Original bis v0.1.13, und winmac.exe setzt eine nach jedem Programm mit Sperren (Haare). Alles streng nacheinander ('1')
+        # kostete am Meer ein Drittel der Bilder. Ein aelteres winmac.exe ("Go back to previous version") kennt die Schranke nach Sperren noch nicht: Damit bleibt es bei '1'.
         alt = f.exe and f.exe.is_file() and not kennt(f.exe, 'WINMAC_METAL_BARRIER_AFTER_LOCKS')
         e['WINMAC_METAL_SERIAL_COMPUTE'] = '1' if alt else 'direct'
     if orte.titel_datei('schattenliste.txt'):
@@ -238,10 +238,13 @@ def befehl(wahl, orte, konsole):
 def unterschiede(lage, angaben):
     """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
+    x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(
-            'some speedups are off.' if angaben['konsole'] == 'series-s' else
-            'the game uses its own upscaler with Series X, the menu text can have the wrong size, and some speedups are off.'))
+            'the game uses its own upscaler with Series X, the menu text can have the wrong size, two faults of the game stay, and some speedups are off.' if x else
+            'two faults of the game stay, and some speedups are off.')+' Setup can get the most important ones.')
+    elif lage.orte.da and lage.orte.geholte_notizen:
+        saetze.append('The title notes from Setup are only a part of the ones in our test drives: %ssome speedups are off.' % ('the menu text can have the wrong size, and '*x))
     if lage.orte.da and not angaben['korrekturen']:
         saetze.append(('This version does not know the fixes for water and fog' if lage.orte.korrekturen else 'Without the fixes for water and fog, which are not part of this project')
                       +': coloured specks can show at the edges of water.'+('' if lage.orte.korrekturen else ' Setup can get them.'))

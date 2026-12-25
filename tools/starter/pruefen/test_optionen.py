@@ -20,7 +20,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
-from kern import fenster, optionen as o, profile, umgebung as u, werkstatt      # noqa: E402
+from kern import fenster, optionen as o, profile, umgebung as u, werkstatt, zaun      # noqa: E402
 from kern.lage import M3, M5, Lage                          # noqa: E402
 from kern.orte import Orte                                  # noqa: E402
 
@@ -43,11 +43,15 @@ PRIVATES = tempfile.TemporaryDirectory()        # ein Zustandsordner, in dem nur
 for teil in ('fsr4/src', 'fsr4/build'):
     (Path(PRIVATES.name)/'nur-lokal'/teil).mkdir(parents=True)
 (Path(PRIVATES.name)/'nur-lokal/titel.toml').touch()
+GEHOLT = tempfile.TemporaryDirectory()          # dasselbe, aber mit den Angaben zum Spiel, die Setup holt, statt eigener
+for teil in ('fsr4/src', 'fsr4/build', 'notizen'):
+    (Path(GEHOLT.name)/'nur-lokal'/teil).mkdir(parents=True)
+(Path(GEHOLT.name)/'nur-lokal/notizen/titel.toml').touch()
 
 
-def mac(name='M5 Pro 24', pruefung=None, privat=True):
+def mac(name='M5 Pro 24', pruefung=None, privat=True, ordner=None):
     """Ein Mac ohne eingerichtete Teile, damit nur die Regeln zaehlen und nicht, was hier gerade liegt. Ohne `privat` fehlt auch der private Ordner."""
-    return Lage(Orte({}, Path(PRIVATES.name if privat else '/nirgends')), dict(geraet=geraet(name), optionen=pruefung or {}))
+    return Lage(Orte({}, Path(ordner or (PRIVATES.name if privat else '/nirgends'))), dict(geraet=geraet(name), optionen=pruefung or {}))
 
 
 def werte(x):
@@ -67,8 +71,8 @@ def kombinationen(fassungen=('hybrid', 'classic')):
 class Alle(unittest.TestCase):
     def test_jede_kombination(self):
         gesamt = {}
-        for name, privat in (('M5 Pro 24', True), ('M4 Max 48', True), ('M1 16', True), ('M5 Pro 24', False)):
-            lage, name = mac(name, privat=privat), name if privat else name+' alone'
+        for name, privat in (('M5 Pro 24', True), ('M4 Max 48', True), ('M1 16', True), ('M5 Pro 24', False), ('M5 Pro 24', None)):
+            lage, name = mac(name, privat=privat, ordner=GEHOLT.name if privat is None else None), {True: name, None: name+' with notes from Setup'}.get(privat, name+' alone')
             gesamt[name] = 0
             for wahl in kombinationen():
                 if o.fehler(wahl, lage):
@@ -76,13 +80,13 @@ class Alle(unittest.TestCase):
                 gesamt[name] += 1
                 e, a = u.bauen(wahl, lage)          # prueft Schutz, Zwischenbilder und die kleinste innere Groesse selbst
                 self.pruefen(wahl, e, a, lage)
-                self.assertTrue(privat or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
+                self.assertTrue(privat is not False or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
         print('allowed combinations: %s' % gesamt)
         # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 2 Fassungen, 3 Controller, 3 Bildschirme,
         # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides.
-        # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4
+        # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle
         rest = 2*3*3*2*3*2*3
-        self.assertEqual(gesamt, {'M5 Pro 24': 4*rest*2*2, 'M4 Max 48': 4*rest*2, 'M1 16': rest, 'M5 Pro 24 alone': 3*rest*2})
+        self.assertEqual(gesamt, {'M5 Pro 24': 4*rest*2*2, 'M4 Max 48': 4*rest*2, 'M1 16': rest, 'M5 Pro 24 alone': 3*rest*2, 'M5 Pro 24 with notes from Setup': 4*rest*2*2})
 
     def pruefen(self, wahl, e, a, lage):
         b, h = a['innen']
@@ -349,6 +353,52 @@ class Profile(unittest.TestCase):
         z = fenster.aufbauen(mac('M5 Pro 24'), o.STANDARD)
         self.assertEqual([p['label'] for p in z['profiles'] if p['id'] in ('standard', 'max')], ['Tested', 'Estimate, not tested yet'])
 
+    def test_mit_den_notizen_von_setup(self):
+        """Ohne privaten Ordner, aber mit den Angaben zum Spiel, die Setup holt, geht auf jedem Mac dasselbe wie mit eigenen: FSR 4, MetalFX und 1440p aus
+        1472x828 mit Series X. Nur dass es so noch niemand gefahren hat, steht dabei"""
+        for name in MACS:
+            geholt, eigen = mac(name, ordner=GEHOLT.name), mac(name)
+            self.assertEqual(profile.empfehlung(geraet(name), geholt.notizen), profile.empfehlung(geraet(name)))
+            for kennung in profile.PROFILE:
+                for fsr4 in ('on', 'off'):
+                    wunsch = dict(profile.anwenden(kennung, o.STANDARD), fsr4=fsr4)
+                    z, soll = fenster.aufbauen(geholt, wunsch), fenster.aufbauen(eigen, wunsch)
+                    self.assertEqual([z[n] for n in ('choice', 'wish', 'size', 'notes')], [soll[n] for n in ('choice', 'wish', 'size', 'notes')], (name, kennung, fsr4))
+        self.assertEqual(o.angepasst(o.STANDARD, mac(ordner=GEHOLT.name)), (o.STANDARD, []))
+        gefahren = o.GEHOLTE_NOTIZEN_GEFAHREN
+        for lage, stand, schild in ((mac(), o.TESTED, 'Tested'), (mac(ordner=GEHOLT.name), o.TESTED if gefahren else o.UNTESTED, 'Tested' if gefahren else 'Not tested yet with the title notes from Setup')):
+            self.assertEqual((o.stand('fsr4', 'on', o.STANDARD, lage)[0], [p['label'] for p in fenster.aufbauen(lage, o.STANDARD)['profiles'] if p['id'] == 'standard']), (stand, [schild]))
+
+    def test_welche_notizen_das_spiel_bekommt(self):
+        """Eine eigene titel.toml geht immer vor und wirkt genau wie bisher. Nur mit ihr duerfen Rechenschritte nebeneinander laufen: Den anderen fehlen
+        Programme, nach denen das Spiel eine Schranke vergisst"""
+        with tempfile.TemporaryDirectory() as d:
+            nur, woanders = Path(d).resolve()/'nur-lokal', Path(d).resolve()/'woanders'
+            eigene, geholte = nur/'titel.toml', nur/'notizen/titel.toml'
+            for p in (geholte, woanders/'titel.toml'):
+                p.parent.mkdir(parents=True)
+                p.touch()
+            exe = Path(d)/'winmac.exe'
+            exe.touch()
+
+            def lauf(**daten):
+                lage = Lage(Orte(dict(daten, hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                e, a = u.bauen(o.STANDARD, lage)
+                lesbar = [p for p in zaun.darf_lesen(lage, o.STANDARD)[1] if p and p.name == 'titel.toml']
+                return e.get('WINMAC_TITLE_PROFILE'), e['WINMAC_METAL_SERIAL_COMPUTE'], lesbar, [s for s in u.unterschiede(lage, a) if 'title notes' in s]
+            erwartet = lambda p: (u.win(p), 'direct' if p == geholte else '0', [p])
+            for vorher, soll in ((lambda: None, geholte), (eigene.touch, eigene)):
+                vorher()
+                *ist, satz = lauf()
+                self.assertEqual((tuple(ist), [s.startswith('The title notes from Setup are only a part') for s in satz]), (erwartet(soll), [True]*(soll == geholte)), satz)
+            self.assertEqual(lauf(titel=str(woanders))[:3], erwartet(woanders/'titel.toml'))
+            eigene.unlink()
+            self.assertEqual(lauf(titel=str(woanders))[:3], erwartet(woanders/'titel.toml'))
+            self.assertEqual(lauf(titel=str(nur/'weg'))[:3], erwartet(geholte))                              # der eigene Ort ist gerade nicht da
+            geholte.unlink()
+            *ist, satz = lauf()
+            self.assertEqual((ist, len(satz), 'Setup can get the most important ones.' in satz[0]), ([None, 'direct', []], 1, True), satz)
+
     def test_1440p_selbst_gewaehlt(self):
         """Ohne die Angaben zum Spiel geht 1440p in seiner eigenen Groesse, wenn jemand es anklickt. Das steht dann auch da."""
         allein, voll = mac('M5 Max 64', privat=False), mac('M5 Max 64')
@@ -447,9 +497,11 @@ class Werkstatt(unittest.TestCase):
         for name in ('M1 16', 'M5 Pro 24'):
             e = {k: 'Ort' if str(v)[:2] in ('Z:', 'z:') or str(v).startswith('/') else str(v) for k, v in self.schalter(name, 64, '--fitted').items()}
             with tempfile.TemporaryDirectory() as d:
-                (Path(d)/'schalter.json').write_text(json.dumps(e))
-                with mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=str(Path(d)/'schalter.json')):
-                    zaehlt = werkstatt.Werkstatt.schalter_kennung(object.__new__(werkstatt.Werkstatt))
+                w = object.__new__(werkstatt.Werkstatt)
+                w.heim = Path(d)
+                (w.heim/'schalter.json').write_text(json.dumps(e))
+                with mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=str(w.heim/'schalter.json')):
+                    zaehlt = w.schalter_kennung()
             ist[name] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
         self.assertEqual(ist, {'M1 16': 65509, 'M5 Pro 24': 4204})
 

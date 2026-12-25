@@ -22,6 +22,7 @@ schattenliste.txt
 bridge.patch.gz
 korrekturen.txt
 water.rs
+upscaler.rs
 code.pack
 *.metallib
 *.air

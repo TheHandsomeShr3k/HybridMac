@@ -21,7 +21,7 @@ FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'klassisch', 'hybrid', '
 IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen die Fassungen in pfade.json
 PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
 NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
-WAEHLEN = ' If you have a private folder from another Mac, choose it with "Private folder…".'      # so heisst der Knopf (app/Cards.swift)
+HOLEN = ' Setup can get them: run it again and allow the download.'
 OHNE_LAUFZEIT = ("Needs AMD's FSR 4 runtime, which may not be part of this project. It can come from a WinMac on this Mac that has FSR 4, or from a "
                  'folder you choose. Without it MetalFX is used.')
 
@@ -199,6 +199,18 @@ class Orte:
         """Eine Datei aus dem privaten Ordner mit den Angaben zum Spiel, None = nicht da. Er kommt nie aus dem Repo."""
         p = self.titel/name if self.titel else None
         return p if p and p.is_file() else None
+
+    @property
+    def geholte_notizen(self):
+        """Die Angaben zum Spiel, die Setup aus dem Original gemacht hat (tools/einrichten/notizen.py). None = keine, oder es gibt eine eigene titel.toml:
+        Die geht immer vor."""
+        p = self.ordner/'nur-lokal/notizen/titel.toml'
+        return p.resolve() if p.is_file() and not self.titel_datei('titel.toml') else None
+
+    @property
+    def notizen(self):
+        """Die Angaben zum Spiel, die unser Programm bekommt, None = keine"""
+        return self.titel_datei('titel.toml') or self.geholte_notizen
 
     @property
     def korrekturen(self):
