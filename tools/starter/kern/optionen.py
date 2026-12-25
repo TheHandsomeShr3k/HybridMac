@@ -327,7 +327,7 @@ def stand(name, wert, wahl, lage=None):
     if name == 'controller' and wert != 'dualsense':
         return UNTESTED, 'Only DualSense was used so far.'
     if name == 'display' and wert == 'fullscreen':
-        return UNTESTED, 'Full screen always ran with Game Mode so far.'
+        return UNTESTED, 'Full screen always ran with Game Mode so far.' if hybrid else 'Only one short run so far.'
     if name == 'display' and wert == 'window' and hybrid:
         return UNTESTED, 'Only the classic version was run in a window.'
     if name in ('controller', 'display') and hybrid and neues_wine:

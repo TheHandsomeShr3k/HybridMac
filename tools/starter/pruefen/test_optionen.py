@@ -278,6 +278,12 @@ class Regeln(unittest.TestCase):
             self.assertEqual(sicht(b'x GCController x', 'own')[0], '')
             self.assertEqual(sicht(b'x libSDL2-2.0.0.dylib x', 'crossover'), ('', '', {o.TESTED}))
             self.assertEqual(sicht(b'iohid_bus_init', 'own', 'classic'), ('', '', {o.TESTED}))
+            # Sein Startprogramm nennt sich selbst ein Spiel, darum geht der Spielmodus dort in jedem Vollbild an.
+            for aus, version, gesperrt in (('own', 'hybrid', True), ('own', 'classic', False), ('crossover', 'hybrid', False)):
+                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus), klassisch=dict(wine=str(d/'c'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                wahl = dict(o.STANDARD, version=version, display='fullscreen')
+                self.assertEqual(o.sperre('display', 'fullscreen', wahl, lage)[:9], 'With the '*gesperrt, (aus, version))
+                self.assertEqual(o.sperre('display', 'window', wahl, lage), '')
 
     def test_geraetepruefung_sperrt(self):
         lage = mac(pruefung={'hybrid': dict(geht='nein', grund='Needs macOS 27.'), 'series_s': dict(geht='ungeprueft', grund='x')})

@@ -253,7 +253,7 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 | **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author. It appears here once `tools/update/update.py original install` has set it up in Terminal. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
 | **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. Keyboard and mouse work with both while no controller is connected. **Keyboard and mouse** ignores controllers. |
-| **Screen** | Full screen with Game Mode, full screen without it, or a window. |
+| **Screen** | Full screen with Game Mode, full screen without it, or a window. With the Wine that Setup builds for the Hybrid, only the window goes without Game Mode. |
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
 | **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above). Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |

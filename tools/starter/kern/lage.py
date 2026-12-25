@@ -158,6 +158,8 @@ class Lage:
         if (name, wert) == ('display', 'gamemode'):
             f = teile.fassung(wahl['version'])
             return '' if f.wine and f.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
+        if (name, wert) == ('display', 'fullscreen') and wahl['version'] == 'hybrid' and teile.hybrid.eigenes_wine:
+            return 'With the Wine that Setup builds, macOS turns Game Mode on in full screen anyway. Choose Window to play without it.'
         return ''
 
     def _fsr4(self, version):
