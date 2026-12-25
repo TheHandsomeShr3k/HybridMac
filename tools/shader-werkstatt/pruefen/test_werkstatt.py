@@ -609,6 +609,12 @@ class Einzelnes(unittest.TestCase):
                 ohne = kette.rezept_fuer(r, ()) or ''
                 self.assertFalse(set(re.split(r'[,+]', ohne)) & set(kette.BEWEIS), (name, art))
 
+    def test_auch_mit_dem_niedrigsten_vorrang(self):
+        """Dort lehnt macOS os.nice ab. Ein Rechenhelfer darf daran nicht sterben: Der Pool startete ihn sonst endlos neu, und die Werkstatt stand still."""
+        r = sp.run(['/usr/bin/nice', '-n', '20', sys.executable, '-I', '-B', '-c', 'import sys; sys.path[:0] = sys.argv[1:]; import werkstatt; werkstatt.still(); print("da")',
+                    str(WERK/'optimierer'), str(WERK), str(REPO/'tools/einrichten')], capture_output=True, text=True)
+        self.assertEqual((r.stdout, r.stderr), ('da\n', ''))
+
     def test_nur_fahrtschalter_fallen_weg(self):
         for n in ('WINMAC_LOG', 'WINMAC_OFFSCREEN', 'WINMAC_METAL_CACHE', 'WINMAC_SHADER_HINWEIS', 'WINMAC_M4_NOTBREMSE', 'WINMAC_FSR4_ROOT', 'WINMAC_DXIL_PACK'):
             self.assertTrue(kern.NUR_FAHRT.fullmatch(n), n)

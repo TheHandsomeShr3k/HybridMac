@@ -641,7 +641,8 @@ class Lauf:
 def still():
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    os.nice(5)
+    with contextlib.suppress(OSError):         # mit dem niedrigsten Vorrang erlaubt macOS das nicht, und mehr als still geht nicht
+        os.nice(5)
 
 
 # ---- Auskunft ohne Arbeit -----------------------------------------------------------------------------------------------
