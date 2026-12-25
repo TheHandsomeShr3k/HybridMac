@@ -183,18 +183,18 @@ def umgebung_zeigen(args):
 
 def lage_zeigen(args):
     """Alles, was die App auf einen Blick braucht, als eine JSON-Zeile."""
-    from kern import fenster
+    from kern import fenster, tasten
     sys.path.insert(0, str(UPDATE.parent))
     import update
     lage = Lage.lesen(args.pfade)
-    wunsch = auswahl_lesen(lage)
-    if args.choice:
-        klar = json.loads(args.choice)
-        wunsch = o.mitziehen(o.fertig(klar, wunsch), klar, lage)
+    klar = json.loads(args.choice or '{}')
+    wunsch = o.mitziehen(o.fertig(klar, auswahl_lesen(lage)), klar, lage)
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
     if args.save and (args.choice or args.profile):
         auswahl_merken(lage.orte, wunsch)
+        if klar.get('controller') == 'keyboard':        # im Fenster ausgewaehlt: Es zeigt die Tasten in diesem Augenblick. Ein Profilwechsel zeigt nichts
+            tasten.gezeigt(lage.orte).touch()
     json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte)))
     return 0
 

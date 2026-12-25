@@ -3,7 +3,7 @@
 """Alles, was das Fenster zeigt, als ein JSON-Objekt. Die App rechnet nichts selbst, darum sagen App und Terminal dasselbe."""
 import time
 
-from . import benchmark, lauf, optionen as o, original, profile, protokoll, spiel, umgebung, wache
+from . import benchmark, lauf, optionen as o, original, profile, protokoll, spiel, tasten, umgebung, wache
 from .lage import REPO
 from .staende import Staende, datum
 
@@ -91,4 +91,4 @@ def aufbauen(lage, wunsch, updates=None):
         size='' if fuer_original else groessentext(wahl), saves=None if fuer_original else spielstaende(orte),
         guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
         start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=wache.gesperrt(orte), running=lauf.belegt(orte),
-        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), updates=updates)
+        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), keys=tasten.anzeige(orte), updates=updates)
