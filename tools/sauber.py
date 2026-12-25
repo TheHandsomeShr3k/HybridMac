@@ -428,7 +428,7 @@ def check(path, data, public, allowed, names, oid=None):
             out.append(('shader', 0, 'a shader source that is neither the published one nor one that has been read (%s)' % LIST))
     else:
         lines, e = new.hits(SHADER_TEXT), allowed.shader_lines.get(path)
-        if lines and (not e or e.get('sum') != lines_sum(lines)):
+        if lines and (not e or lines_sum(lines) not in e.get('sum', '').split()):                # one for each version that was read: --commits sees them all
             out += [('shader', i, 'shader text nobody has entered as read: %s' % line[:80]) for i, line in lines]
     if path not in allowed.tables:
         packed, digits, numbers = amounts(text)
@@ -535,9 +535,11 @@ def commit_texts(commits):
 def selftest():
     """Everything here is invented. The examples are put together at run time, so that this file passes its own check."""
     public, given, save = Public(), '5a1b'+'2c3d'+'4e5f'+'6071', b'PK\x03\x04a\0b'
+    read = [''.join(['ker', 'nel void %s(texture2d<float> t [' % x, '[texture(0)]', '])']) for x in ('first', 'second', 'never_read')]
     allowed = Allowed({'files': {'ok.md': 'an example of the test', LIST: 'the list of the test'}, 'words': [
         {'rule': 'program-id', 'words': ['0x9e3779b97f4a7c15'], 'why': 'a constant of hash functions'}, {'rule': 'program-id', 'words': ['#'+digest(given)], 'why': 'given by its checksum'}],
         'saves': {'tools/a/save.zip': {'sha256': hashlib.sha256(save).hexdigest(), 'why': 'an example of the test'}},
+        'shader_lines': {'tools/b.sh': {'sum': ' '.join(lines_sum([(1, x)]) for x in read[:2]), 'why': 'an example of the test'}},
         'never': [{'path': 'crates/a/src/later.rs', 'sha256': hashlib.sha256(b'fn later() {}').hexdigest(), 'why': 'an example of the test'},
                   {'path': 'crates/a/src/ours.rs', 'sha256': hashlib.sha256(b'fn theirs() {}').hexdigest(), 'ours': True, 'why': 'an example of the test'}]},
         [{'path': 'crates/a/src/outside.rs', 'sha256': hashlib.sha256(b'fn as_published() {}').hexdigest(), 'sha256_danach': hashlib.sha256(b'fn changed() {}').hexdigest(), 'why': 'an example of the test'}])
@@ -550,7 +552,7 @@ def selftest():
     kernel = j(['ker', 'nel void lighting(texture2d<float> t [', '[texture(0)]', '])'])
     find = {
         'shader': [('shaders/replace/x.txt', b'a'), ('tools/x/%s.compute.py' % num, b'a'), ('tools/shader-replace/a.json', b'{}'), ('tools/a.views', b'a'), ('Warmcache/a.py', b'a'),
-                   ('crates/a/src/b.hlsl', b'float4 main() { return 1; }'), ('tools/metal/a/x.metal', b'int a;'), ('tools/a.sh', kernel.encode()),
+                   ('crates/a/src/b.hlsl', b'float4 main() { return 1; }'), ('tools/metal/a/x.metal', b'int a;'), ('tools/a.sh', kernel.encode()), ('tools/b.sh', read[2].encode()),
                    ('apps/a/src/m.rs', j(['[num', 'threads(8, 8, 1)]']).encode()), ('apps/a/src/m.rs', j(['%3 = call float @dx', '.op.unary.f32(i32 7, float %2)']).encode()),
                    ('a.md', j(['#include <metal', '_stdlib>']).encode()), ('tools/a.py', j(['Texture2D<float4> t : reg', 'ister(t0);']).encode()),
                    ('a.rs', j(['float4 main() : S', 'V_Target0']).encode()), ('a.rs', j(['layout(', 'location = 0) out vec4 c;']).encode()), ('a.rs', j(['def', 'ine void @main() {']).encode())],
@@ -587,7 +589,7 @@ def selftest():
         'email': [('a.md', j(['someone', '@', 'example', '.com']).encode())],
         'name': [('a.md', j(['Muster', 'mann war hier']).encode()), ('a.md', j(['x_MUSTER', 'MANN_1']).encode()), ('a.md', j(['desMuster', 'mannMac']).encode())],
     }
-    fine = [('tools/a/save.zip', save), ('a.rs', b'let a = 0x9e37_79b9_7f4a_7c15_u64; // 0123456789abcdee is published\n'), ('Start.command', b'#!/bin/sh\necho hello\n'), ('ok.md', b'text'),
+    fine = [('tools/a/save.zip', save), ('tools/b.sh', read[0].encode()), ('tools/b.sh', read[1].encode()), ('a.rs', b'let a = 0x9e37_79b9_7f4a_7c15_u64; // 0123456789abcdee is published\n'), ('Start.command', b'#!/bin/sh\necho hello\n'), ('ok.md', b'text'),
             ('a.rs', b'//! `$HOME/Library` and /Users/you/x and ~/Library\nlet z = 0xffff_ffff_ffff_ffff_u64;'), ('.githooks/pre-push', b'#!/bin/sh\n'),
             ('a.rs', b'const T: [u32; 4] = [0x1f, 0x2f, 0x3f, 0x4f]; // a kernel of truth\n'), ('a.toml', b'checksum = "'+b'a1'*32+b'"\n'), ('a.rs', j('%d, 7, a%d,\n' % (b, b) for b in bytes_).encode()),
             ('a.rs', ('let y = 0x%s_%s; let z = 7_123_456_789_012_345_678_u64;' % (given[:8], given[8:].upper())).encode()), (LIST, ('{"words": [{"rule": "program-id", "words": ["%s"]}]}' % num).encode()),
