@@ -547,7 +547,9 @@ class Erststart(unittest.TestCase):
         for was in ['agree']+['look']*10:
             z = a.sag(was)
             time.sleep(0.05)
-        self.assertEqual((z['page'], self.log('curl', 'pkgutil', 'git', 'starter', 'open')), ('question', []))
+        # Ob das Projekt beim Abbruch schon da war, ist Zufall. Ist es da, fragt die App es nach seinem Stand, und das laedt nichts
+        gerufen = [x for x in self.log('curl', 'pkgutil', 'git', 'starter', 'open') if x != 'starter state --json']
+        self.assertEqual((z['page'], gerufen), ('question', []))
         a.tot()
         (self.d/'macos').write_text('27')                                         # nach dem Update von macOS geht es dort weiter
         self.assertEqual(self.app().z['page'], 'steps')
