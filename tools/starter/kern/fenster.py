@@ -20,7 +20,7 @@ def option(x, wahl, lage):
     # `rule`: gesperrt nur wegen der uebrigen Einstellung (z. B. 1440p mit Series S), nicht wegen dieses Macs
     return dict(id=x.id, title=x.titel, card=x.karte, text=x.text, value=wert, shown=o.zeigen(x.id, wert), badge=o.marke(x.id, wert, wahl, lage), remark=satz,
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
-                values=[dict(id=w.id, name=w.name, text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
+                values=[dict(id=w.id, name=o.wertname(x.id, w, wahl), text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
                         for w in zur_wahl(x, wahl, lage)],
                 range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [])
 
@@ -49,7 +49,16 @@ def gefundene(orte, ort=None):
 
 def groessentext(wahl):
     (ab, ah), (ib, ih) = o.groesse(wahl)
+    if (ib, ih) == (ab, ah):
+        return 'Native: rendered and shown at %d × %d, nothing is scaled up' % (ab, ah)
     return 'Rendered at %s%d × %d, shown at %d × %d' % ('about ' if wahl['inner'] == 'game' and wahl['output'] == '1440p' else '', ib, ih, ab, ah)
+
+
+def groessenhinweis(wahl):
+    """Der Satz unter der inneren Groesse: welche es sind, und was sie kosten. Eine Zahl steht nur dort, wo es eine Fahrt gab."""
+    bilder = o.probe(wahl)
+    return '%s. %s' % (groessentext(wahl), 'On an M5 Pro that was about %d frames per second, standing still.' % bilder if bilder else
+                       'More pixels show more and cost time.')
 
 
 def aufbauen(lage, wunsch, updates=None):
@@ -60,8 +69,10 @@ def aufbauen(lage, wunsch, updates=None):
     # Fehlt etwas auf diesem Mac, steht der Grund meist schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen
     daneben = [x for x in o.OPTIONEN if wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl) and o.sperre(x.id, wunsch[x.id], wahl, lage)]
     if daneben:
-        saetze = ['Not everything you chose is possible here yet: %s. The reason is next to each.' % ', '.join(
-            x.titel if wunsch[x.id] == 'on' else o.zeigen(x.id, wunsch[x.id]) for x in daneben)]+[
+        def heisst(x):          # "60" oder "No limit" allein sagte niemandem etwas
+            wert = o.zeigen(x.id, wunsch[x.id])
+            return x.titel if wunsch[x.id] == 'on' else wert if x.id != 'frame_rate' else 'no frame limit' if wunsch[x.id] == 'max' else 'Frame rate '+wert
+        saetze = ['Not everything you chose is possible here yet: %s. The reason is next to each.' % ', '.join(map(heisst, daneben))]+[
             s for s in saetze if not s.startswith(tuple(x.titel+': ' for x in daneben))]
     empfohlen, warum = profile.empfehlung(g, lage.notizen)
     if not fuer_original:
@@ -88,7 +99,7 @@ def aufbauen(lage, wunsch, updates=None):
         profiles=[dict(id=k, name=p['name'], note=profile.notiz(k, lage.notizen), tested=schild(p)[0], label=schild(p)[1]) for k, p in profile.PROFILE.items()],
         game=dict(ok=not grund, reason=grund, folder=orte.spiel.name if orte.spiel else '', file=orte.exe_name),
         wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN],
-        size='' if fuer_original else groessentext(wahl), saves=None if fuer_original else spielstaende(orte),
+        size='' if fuer_original else groessenhinweis(wahl), saves=None if fuer_original else spielstaende(orte),
         guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
         start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=wache.gesperrt(orte), running=lauf.belegt(orte),
         logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), keys=tasten.anzeige(orte), updates=updates)

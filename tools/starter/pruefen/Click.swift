@@ -170,6 +170,30 @@ struct Click {
         await wait("a change makes the profile Custom") { starter.status?.choice["traffic"] == .number(0.8) && starter.status?.profile == "custom" }
         starter.use(profile: "standard")
         await wait("a profile brings its settings back") { starter.status?.profile == "standard" && starter.status?.choice["traffic"] == .number(0.5) }
+        // Every size and every frame rate. A new output brings its own inner size, and what does not go with them is grey, with the reason
+        func reason(_ option: String, _ value: String) -> String { starter.status?.option(option)?.values.first { $0.id == value }?.blocked ?? "?" }
+        for (output, first, others) in [("4k", "1472x828", ["1664x936", "1920x1080", "2560x1440", "game"]), ("1440p", "1472x828", ["1280x720", "1664x936", "1920x1080", "2560x1440", "game"]),
+                                        ("1080p", "1280x720", ["1472x828", "1664x936", "1920x1080"])] {
+            starter.set("output", to: .name(output))
+            await wait("\(output) begins with \(first)") { starter.status?.choice["output"] == .name(output) && starter.status?.choice["inner"] == .name(first) }
+            for inner in others {
+                starter.set("inner", to: .name(inner))
+                await wait("\(inner) goes with it") { starter.status?.choice["inner"] == .name(inner) }
+            }
+            check("the others are grey", reason("inner", "1280x720").isEmpty == (output != "4k") && reason("inner", "2560x1440").isEmpty == (output != "1080p"))
+            check("one of them is native", starter.status?.option("inner")?.values.filter { $0.name.hasSuffix(", native") }.map(\.id) == ["1080p": ["1920x1080"], "1440p": ["2560x1440"], "4k": []][output])
+            check("FSR 4 is off where its runtime has no parts for it", (starter.status?.choice["fsr4"] == .name("on")) == (output == "1080p") && reason("fsr4", "on").contains("only has the parts for 1080p") == (output != "1080p"))
+        }
+        for rate in ["40", "60", "max"] {
+            starter.set("frame_rate", to: .name(rate))
+            await wait("a frame rate of \(rate)") { starter.status?.choice["frame_rate"] == .name(rate) }
+            check("then no generated frames", reason("frame_generation", "on").hasPrefix("Only with a frame rate of 30"))
+        }
+        let sizes = starter.status!, page = NSHostingController(rootView: ChoiceCard(option: sizes.option("frame_rate")!, fixed: "").environment(starter))
+        let room = NSHostingController(rootView: OptionControl(option: sizes.option("frame_rate")!).fixedSize().environment(starter)).sizeThatFits(in: CGSize(width: 1000, height: 100)).width
+        check("its card has room for all of them \(room)", room > 200 && room < 340 && page.sizeThatFits(in: CGSize(width: 390, height: CGFloat.infinity)).height > 100)
+        starter.use(profile: "standard")
+        await wait("Standard is 1080p, 1280 × 720 and 30 again") { starter.status?.profile == "standard" && starter.status?.choice["frame_rate"] == .name("30") && starter.status?.choice["inner"] == .name("1280x720") }
         starter.set("log", to: .name("on"))
         await wait("the log is on") { starter.status?.choice["log"] == .name("on") }
 

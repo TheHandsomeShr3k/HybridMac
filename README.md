@@ -59,6 +59,11 @@ have a switch.
 Frame generation is there too, and off until you choose it: MetalFX then makes one picture between every two real ones. The game gets no faster by it.
 In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. Fast pans showed streaks.
 
+New on the tab **Picture**: with Series X a picture of up to 4K and the size the game renders at, native for 1080p and 1440p, and with both consoles a frame
+rate above the 30 the game asks for itself. Leave them alone, and everything stays as it was. So far they ran in short tests only, with nobody at the
+controls, and the limits of 40 and 60 not at all. More pixels cost time: on an M5 Pro native 1080p and 4K rendered at 1472 × 828 both gave about 24
+frames per second, 4K rendered at 1080p about 20, and native 1440p about 17.
+
 ## How it goes
 
 1. **Setup** checks this Mac, shows one list of what it would download (what, from where, how big) and asks once. It builds everything else here.
@@ -110,7 +115,7 @@ from the page of the original's author. Without the others the game is not quite
 |---|---|
 | The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
 | The original's fixes for a few programs that draw the water and the fog (one file, the work of others: [NOTICE](NOTICE)) | Coloured specks can show at the edges of water. Setup gets the file and makes a list for the translator from it, on your Mac. |
-| *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, to mend two faults of the game itself, and to let the graphics chip wait only where the game asks for it (three files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The two faults stay, and every frame takes 1 to 2 ms longer. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
+| *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, to mend two faults of the game itself, and to let the graphics chip wait only where the game asks for it (three files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX, 4K and the other sizes to render at cannot be chosen there, and the profile Max stays at 1080p. The two faults stay, and every frame takes 1 to 2 ms longer. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | More numbers and lists that come from the game, which only title notes of our own have | Some savings are off. |
 | An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder on the tab **Picture**. |

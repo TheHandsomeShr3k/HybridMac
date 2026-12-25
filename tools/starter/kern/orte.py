@@ -22,6 +22,7 @@ FRUEHER = 'klassisch'     # so hiess in pfade.json die Fassung, die bis zum 25.1
 PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
 NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
 HOLEN = ' Setup can get them: run it again and allow the download.'
+AELTER = 'The version in use does not know this yet. Run Setup once.'      # nach "Go back to previous version", oder solange Setup noch nicht wieder lief
 OHNE_LAUFZEIT = ("Needs AMD's FSR 4 runtime, which may not be part of this project. It can come from a WinMac on this Mac that has FSR 4, or from a "
                  'folder you choose. Without it MetalFX is used.')
 
@@ -127,6 +128,18 @@ class Fassung:
     def ohne_zwischenbilder(self):
         """In einer frueheren Version, zu der jemand zurueckgeht, laufen sie noch an der Notbremse vorbei."""
         return '' if self.bruecke is None or kennt(self.so, 'frame generation makes no frame') else 'The version in use does not have it yet.'
+
+    def ohne_groessen(self):
+        """Ein aelteres Programm uebergeht einen Schalter, den es nicht kennt, ohne ein Wort. Dann stuende im Fenster eine Groesse, die es nicht gibt."""
+        return '' if self.exe is None or kennt(self.exe, 'WINMAC_RENDER_AT') else AELTER
+
+    def nur_dualsense(self):
+        """Ein aelteres Programm nimmt mit der Wahl "Controller" allein einen DualSense, und ein anderer taete ohne ein Wort nichts."""
+        return self.exe is not None and not kennt(self.exe, 'WINMAC_NATIVE_PADS')
+
+    def ohne_bildrate(self):
+        """WINMAC_FRAME_HZ kannte schon ein aelteres, dort galt er aber auch in Menues und beim Laden. Erst das neue kennt den zweiten Namen."""
+        return '' if self.exe is None or kennt(self.exe, 'WINMAC_FRAME_HZ_NOW') else AELTER
 
     @property
     def fsr4_laufzeit(self):
@@ -239,6 +252,12 @@ class Orte:
         if not all(gewichte for _, _, gewichte in plaene):
             return 'FSR 4 points to weights that are not on this Mac. Please build it again.'
         return ''
+
+    def fsr4_nur_1080(self):
+        """Ueber 1080p braucht FSR 4 eigene Rechenschritte. Nicht jede Laufzeit hat sie, und ohne sie naehme das Spiel still MetalFX."""
+        b = self.fsr4/'build'
+        return '' if any(b.glob('fsr412_2160_di1_*_ae1_*/bindings.json')) and (b/'fsr412_native_2160').is_dir() else (
+            'The FSR 4 runtime on this Mac only has the parts for 1080p. MetalFX goes at every size.')
 
     def fsr4_plaene(self):
         """[(Datei, Plan, Gewichte)]. Der Plan nennt seine Gewichte mit festem Ort. Kam der Ordner nur-lokal von einem anderen Mac, stimmt

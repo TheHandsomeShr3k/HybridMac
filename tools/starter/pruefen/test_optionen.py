@@ -63,17 +63,22 @@ def werte(x):
 
 def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
-    Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht."""
+    Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht. Ebenso die Groessen
+    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele."""
     haupt = [x for x in o.OPTIONEN if x.id not in REGLER]
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
-    for i, kombi in enumerate(itertools.product(*(('hybrid',) if x.id == 'version' else werte(x) for x in haupt))):
-        wahl = dict(o.STANDARD, **{x.id: w for x, w in zip(haupt, kombi)})
-        an = wahl['frame_generation'] == 'on'
-        if an and any(wahl[n] != o.STANDARD[n] for n in egal) or not an and wahl['frame_generation_cleanup'] == 'off':
-            continue
-        for n, (name, stufen) in enumerate(REGLER.items()):
-            wahl[name] = stufen[(i >> n) % len(stufen)]
-        yield wahl
+    erste = dict(output=('1080p', '1440p'), inner=('1280x720', '1472x828', 'game'), frame_rate=('30',))
+    for spaeter, nur in ((False, erste), (True, {n: (o.STANDARD[n],) for n in egal})):
+        for i, kombi in enumerate(itertools.product(*(('hybrid',) if x.id == 'version' else nur.get(x.id) or werte(x) for x in haupt))):
+            wahl = dict(o.STANDARD, **{x.id: w for x, w in zip(haupt, kombi)})
+            an = wahl['frame_generation'] == 'on'
+            if an and any(wahl[n] != o.STANDARD[n] for n in egal) or not an and wahl['frame_generation_cleanup'] == 'off':
+                continue
+            if spaeter != (o.neue_groesse(wahl) or wahl['output'] == '4k' or wahl['frame_rate'] != '30'):
+                continue
+            for n, (name, stufen) in enumerate(REGLER.items()):
+                wahl[name] = stufen[(i >> n) % len(stufen)]
+            yield wahl
 
 
 class Alle(unittest.TestCase):
@@ -88,7 +93,7 @@ class Alle(unittest.TestCase):
                 gesamt[name] += 1
                 e, a = u.bauen(wahl, lage)          # prueft Schutz, Zwischenbilder und die kleinste innere Groesse selbst
                 self.pruefen(wahl, e, a, lage)
-                self.assertTrue(privat is not False or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
+                self.assertTrue(privat is not False or (wahl['fsr4'], o.neue_groesse(wahl), wahl['output'] == '4k', wahl['inner'] == '1472x828') == ('off', False, False, False), wahl)
                 self.assertTrue(privat is not False or wahl['frame_generation'] == 'off' or wahl['console'] == 's', wahl)
         print('allowed combinations: %s' % gesamt)
         # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 3 Controller, 3 Bildschirme,
@@ -96,9 +101,13 @@ class Alle(unittest.TestCase):
         # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle.
         # Dazu die mit Zwischenbildern, mit und ohne Bewegungspflege; nicht, wo das Spiel selbst hochrechnet (1440p nach seiner Wahl, Series X
         # ohne den Ordner)
+        # Spaeter kamen dazu: mit Series X elf Bildwege (drei bei 1080p, vier bei 1440p, vier bei 4K) und 4K nach Wahl des Spiels, dazu drei Bildraten fuer
+        # jeden Weg, die alten eingeschlossen. Zwischenbilder nur mit 30 und nicht bei 4K, also bei sieben der neuen. Ohne den Ordner bleiben die Bildraten
         rest, mit = 3*3*2*3*2*3, 2
-        self.assertEqual(gesamt, {'M5 Pro 24': (4*rest+3*mit)*2*2, 'M4 Max 48': (4*rest+3*mit)*2, 'M1 16': rest+mit, 'M5 Pro 24 alone': (3*rest+mit)*2,
-                                  'M5 Pro 24 with notes from Setup': (4*rest+3*mit)*2*2})
+        neue, raten = 11+1, 3
+        voll = 4*rest+3*mit+neue+raten*(4+neue)+7*mit
+        self.assertEqual(gesamt, {'M5 Pro 24': voll*2*2, 'M4 Max 48': voll*2, 'M1 16': rest+mit+raten, 'M5 Pro 24 alone': (3*rest+mit+3*raten)*2,
+                                  'M5 Pro 24 with notes from Setup': voll*2*2})
 
     def pruefen(self, wahl, e, a, lage):
         b, h = a['innen']
@@ -114,6 +123,10 @@ class Alle(unittest.TestCase):
             self.assertEqual((a['konsole'], e['WINMAC_OUTPUT'], (b, h)), ('series-s', '1920x1080', (1280, 720)))
         if wahl['inner'] != 'game':
             self.assertEqual(wahl['inner'], '%dx%d' % (b, h))
+        neu = o.neue_groesse(wahl)
+        self.assertEqual((e.get('WINMAC_RENDER_AT'), e['WINMAC_OUTPUT']), (wahl['inner'] if neu else None, '%dx%d' % o.AUSGABE[wahl['output']]))
+        self.assertTrue(not neu or (e['WINMAC_TEST_SERIES_X_1440'], e['WINMAC_UPSCALER_MODE'], e['WINMAC_SERIES_X_TEMPORAL']) == ('0', 'quality', '1'), wahl)
+        self.assertEqual((e.get('WINMAC_FRAME_HZ'), 'winmac_gpu::frame=info' in e['WINMAC_LOG']), (None, False) if wahl['frame_rate'] == '30' else (wahl['frame_rate'], True))
         self.assertEqual(e['WINMAC_FSR4'] == '412', wahl['fsr4'] == 'on')
         self.assertTrue(wahl['fsr4'] == 'off' or lage.familie >= M5)
         self.assertEqual('WINMAC_METAL_RT' in e, wahl['raytracing'] == 'on')
@@ -161,6 +174,8 @@ class Alle(unittest.TestCase):
         for falsch in (dict(WINMAC_UPSCALER_MODE='balanced', WINMAC_OUTPUT='1920x1080', WINMAC_SERIES_X_TEMPORAL='0'),
                        dict(WINMAC_UPSCALER_MODE='58%', WINMAC_SERIES_X_TEMPORAL='0'), dict(WINMAC_M4_NOTBREMSE='0'),
                        dict(WINMAC_M4_FLUG='0'), dict(WINMAC_M4_RESID_WARTEN='0'), dict(WINMAC_METALFX_FG='1'), dict(WINMAC_METALFX_FG_EXPLICIT='0'),
+                       dict(WINMAC_RENDER_AT='2560x1440'), dict(WINMAC_RENDER_AT='1280x720', WINMAC_OUTPUT='3840x2160'), dict(WINMAC_RENDER_AT='1600x900'),
+                       dict(WINMAC_RENDER_AT='1920x1080', WINMAC_SERIES_X_TEMPORAL='0'), dict(WINMAC_FRAME_HZ='0'), dict(WINMAC_FRAME_HZ='30'), dict(WINMAC_FRAME_HZ='unlimited'),
                        dict(WINMAC_KEYS='menu:Enter'), dict(WINMAC_PAD_SCRIPT='1:on'), dict(DYLD_INSERT_LIBRARIES='x')):
             with self.assertRaises(ValueError, msg=falsch):
                 u.pruefen({**gut, **falsch}, 'series-x')
@@ -245,7 +260,12 @@ class Regeln(unittest.TestCase):
         self.assertEqual(grund(dict(o.STANDARD, console='s', fsr4='off'), allein), '')
         gross = dict(o.STANDARD, output='1440p')
         self.assertEqual(grund(dict(gross, inner='1472x828'), voll), '')
-        self.assertTrue(grund(dict(gross, inner='game'), voll).startswith('At 1440p only when rendered at 1472 × 828.'))
+        self.assertTrue(grund(dict(gross, inner='game'), voll).startswith('Not with the size the game chooses.'))
+        self.assertEqual([grund(dict(gross, inner=x), voll) for x in o.INNEN], ['']*len(o.INNEN))
+        self.assertTrue(grund(dict(o.STANDARD, output='4k', inner='1920x1080'), voll).startswith('Not at 4K'))
+        for rate in ('40', '60', 'max'):
+            self.assertTrue(grund(dict(o.STANDARD, frame_rate=rate), voll).startswith('Only with a frame rate of 30'))
+            self.assertEqual(o.angepasst(dict(an, frame_rate=rate), voll)[0], dict(o.STANDARD, frame_rate=rate))        # die Bildrate bleibt, die Zwischenbilder gehen aus
         self.assertIn('needs the title notes', grund(dict(gross, inner='game'), allein))        # der Weg, der hier wirklich hilft
         alt = mac(pruefung={'frame_generation': dict(geht='nein', grund='Needs macOS 26.')})
         self.assertEqual((grund(o.STANDARD, alt), o.angepasst(an, alt)[0]['frame_generation']), ('Needs macOS 26.', 'off'))
@@ -261,6 +281,103 @@ class Regeln(unittest.TestCase):
         self.assertIn('the game gets no faster', o.NACH_ID['frame_generation'].text)
         # Gefahren ist es bisher nur mit Series X.
         self.assertEqual([o.stand('frame_generation', 'on', dict(an, **x))[0] for x in ({}, dict(console='s'))], [o.TESTED, o.UNTESTED])
+
+    def test_welche_groessen_zusammen_gehen(self):
+        """Nie groesser als die Ausgabe, je Seite weniger als dreifach vergroessert, die Wahl des Spiels nur ueber 1080p. Series S kennt nur eine Groesse"""
+        frei = lambda **mehr: o.moeglich('inner', dict(o.STANDARD, **mehr), mac())
+        alle = [*o.INNEN]
+        self.assertEqual(alle, ['1280x720', '1472x828', '1664x936', '1920x1080', '2560x1440'])
+        self.assertEqual({a: frei(output=a) for a in o.AUSGABE}, {'1080p': alle[:4], '1440p': [*alle[:5], 'game'], '4k': [*alle[1:], 'game']})
+        self.assertEqual(frei(console='s'), ['1280x720'])
+        self.assertEqual(o.moeglich('output', dict(o.STANDARD, console='s')), ['1080p'])
+        self.assertEqual({p: o.neue_groesse(dict(o.STANDARD, output=p[0], inner=p[1])) for p in o.ALTE_PAARE}, dict.fromkeys(o.ALTE_PAARE, False))
+        for aus, text in (('4k', 'Rendered at 2560 × 1440, shown at 3840 × 2160'), ('1440p', 'Native: rendered and shown at 2560 × 1440, nothing is scaled up')):
+            self.assertEqual(fenster.groessentext(dict(o.STANDARD, output=aus, inner='2560x1440')), text)
+        self.assertEqual(u.bauen(dict(o.STANDARD, output='4k', inner='game'), mac())[1]['innen'], (2560, 1440))
+        # Genau eine Groesse je Ausgabe heisst in der Auswahl native: die der Ausgabe selbst. Mit 3840x2160 beendet sich das Spiel beim Laden, das gibt es nicht
+        for aus, nativ in (('1080p', ['1920x1080']), ('1440p', ['2560x1440']), ('4k', [])):
+            namen = {w.id: o.wertname('inner', w, dict(o.STANDARD, output=aus)) for w in o.NACH_ID['inner'].werte}
+            self.assertEqual([n for n, x in namen.items() if x.endswith(', native')], nativ)
+        self.assertEqual(o.wertname('output', o.NACH_ID['output'].werte[0], o.STANDARD), '1080p')
+
+    def test_was_eine_groesse_gekostet_hat(self):
+        """Bilder je Sekunde stehen nur bei einem Paar, das gefahren wurde, und nur so, wie es gefahren wurde. Geprueft heisst es damit noch nicht"""
+        for (aus, innen), bilder in o.PROBEN.items():
+            wahl = dict(o.STANDARD, output=aus, inner=innen)
+            self.assertEqual(o.angepasst(wahl, mac()), (wahl, []))
+            satz = 'On an M5 Pro that was about %d frames per second, standing still.' % bilder
+            self.assertTrue(fenster.aufbauen(mac(), wahl)['size'].endswith('. '+satz))
+            stand, dazu = o.stand('inner', innen, wahl)
+            self.assertEqual((stand, 'about %d frames per second on an M5 Pro' % bilder in dazu), (o.UNTESTED, True))
+            for anders in (dict(fsr4='off'), dict(raytracing='off')):
+                self.assertNotIn('M5 Pro', fenster.aufbauen(mac(), dict(wahl, **anders))['size'])
+                self.assertTrue(o.probiert(dict(wahl, **anders)).endswith(' ran only with FSR 4 and ray tracing so far.'))      # und nicht "Nobody has run"
+        self.assertEqual({o.stand('inner', x, dict(o.STANDARD, output='4k'))[1].split(' 4K')[0] for x in ('1664x936',)}, {'Nobody has run'})
+        self.assertEqual(o.stand('output', '4k', o.STANDARD)[1], o.stand('inner', '1472x828', dict(o.STANDARD, output='4k', inner='1472x828'))[1])
+
+    def test_die_vorgabe_zu_jeder_ausgabe(self):
+        """Wer die Ausgabe wechselt, bekommt deren Vorgabe, bei 1440p wie immer 1472x828. Wer dieselbe noch einmal nennt, behaelt, was er gewaehlt hat"""
+        lage = mac()
+        for aus, innen in o.VORGABE_INNEN.items():
+            for vorher in (o.STANDARD, dict(o.STANDARD, output='1440p', inner='1920x1080'), dict(o.STANDARD, output='4k', inner='2560x1440')):
+                klar = dict(output=aus)
+                neu = o.mitziehen(o.fertig(klar, vorher), klar, lage, vorher)
+                self.assertEqual(neu['inner'], vorher['inner'] if vorher['output'] == aus else innen, (aus, vorher['inner']))
+                self.assertEqual(o.angepasst(neu, lage), (neu, []))
+        self.assertEqual(o.angepasst(dict(o.STANDARD, output='4k'), lage)[0]['inner'], '1472x828')                        # 1280x720 geht bei 4K nicht
+        self.assertEqual(o.angepasst(dict(o.STANDARD, inner='2560x1440'), lage)[0]['inner'], '1280x720')
+
+    def test_ein_aelteres_programm_kennt_das_neue_nicht(self):
+        """Nach "Go back to previous version" laeuft ein aelteres winmac.exe unter diesem Fenster. Es ueberginge jeden Schalter, den es nicht kennt, ohne ein Wort:
+        Die neuen Groessen, 4K und die Bildraten sind dann grau. WINMAC_FRAME_HZ allein zaehlt nicht, das kannte es schon, aber auch fuer die Menues"""
+        with tempfile.TemporaryDirectory() as d:
+            exe, privat = Path(d).resolve()/'winmac.exe', Path(d).resolve()/'nur-lokal'
+            (privat/'fsr4/build').mkdir(parents=True)
+            (privat/'fsr4/src').mkdir()
+            (privat/'titel.toml').touch()
+            for programm, geht in ((b'MZ WINMAC_FRAME_HZ WINMAC_RENDER_SIZE_LOG', False), (b'MZ WINMAC_FRAME_HZ_NOW WINMAC_RENDER_AT WINMAC_NATIVE_PADS', True)):
+                exe.write_bytes(programm)
+                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                soll = '' if geht else 'The version in use does not know this yet. Run Setup once.'
+                gross = dict(o.STANDARD, output='1440p')
+                self.assertEqual({o.sperre('frame_rate', x, o.STANDARD, lage) for x in ('40', '60', 'max')} | {o.sperre('output', '4k', o.STANDARD, lage)}
+                                 | {o.sperre('inner', x, o.STANDARD, lage) for x in ('1472x828', '1664x936', '1920x1080')}
+                                 | {o.sperre('inner', x, gross, lage) for x in ('1280x720', '1920x1080', '2560x1440')}, {soll})
+                self.assertEqual([o.sperre('frame_rate', '30', o.STANDARD, lage), o.sperre('output', '1440p', o.STANDARD, lage), o.sperre('inner', '1472x828', gross, lage),
+                                  o.sperre('inner', 'game', gross, lage), o.sperre('inner', '1280x720', o.STANDARD, lage)], ['']*5)
+                wahl = o.angepasst(dict(o.STANDARD, output='4k', inner='1920x1080', frame_rate='60', fsr4='off', raytracing='off', prewarmed='off'), lage)[0]
+                self.assertEqual((wahl['output'], wahl['inner'], wahl['frame_rate']), ('4k', '1920x1080', '60') if geht else ('1080p', '1280x720', '30'))
+                satz = next((s for s in fenster.aufbauen(lage, dict(o.STANDARD, frame_rate='60'))['notes'] if 'is possible here yet' in s), '')
+                self.assertEqual('Frame rate 60' in satz, not geht, satz)          # "60" allein sagte niemandem etwas
+                # "Controller" nimmt dort nur einen DualSense. Gesperrt ist es nicht, denn der geht ja
+                self.assertEqual([[s for s in u.unterschiede(lage, u.bauen(dict(o.STANDARD, controller=x), lage)[1]) if 'takes a DualSense only' in s] != []
+                                  for x in ('dualsense', 'xbox', 'keyboard')], [not geht, False, False])
+
+    def test_fsr4_ueber_1080p(self):
+        """Eine Laufzeit ohne die Rechenschritte fuer 2160 kann nur 1080p. Mehr rechnete dann still MetalFX hoch, also steht es da, und MetalFX bleibt waehlbar"""
+        with tempfile.TemporaryDirectory() as d:
+            b = Path(d).resolve()/'nur-lokal/fsr4/build'
+            b.mkdir(parents=True)
+            (b.parent/'src').mkdir()
+            (b.parents[1]/'titel.toml').touch()
+            for teile, geht in (((), False), (('fsr412_2160_di1_x_ae1_y/bindings.json',), False), (('fsr412_native_2160/x',), True)):
+                for n in teile:
+                    (b/n).parent.mkdir()
+                    (b/n).touch()
+                lage = Lage(Orte(dict(hybrid=dict(exe='x')), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                with mock.patch.object(Lage, '_fsr4', lambda s: ('', False)):
+                    for aus in o.AUSGABE:
+                        wahl = dict(o.STANDARD, output=aus, inner='1472x828')
+                        grund = o.sperre('fsr4', 'on', wahl, lage)
+                        self.assertEqual(grund.startswith('The FSR 4 runtime on this Mac only has the parts for 1080p.'), aus != '1080p' and not geht, (aus, teile))
+                        self.assertEqual((bool(grund), o.sperre('fsr4', 'off', wahl, lage)), (aus != '1080p' and not geht, ''))
+
+    def test_gesperrtes_mit_demselben_grund_in_einer_zeile(self):
+        with contextlib.redirect_stdout(io.StringIO()) as aus:
+            starter.tabelle(o.STANDARD, mac(privat=False))
+        zeilen = [z.strip() for z in aus.getvalue().splitlines() if '1664 × 936' in z]
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertTrue(zeilen[0].startswith('not here · 1472 × 828, 1664 × 936, 1920 × 1080: Needs the title notes'), zeilen)
 
     def test_eigene_programme_fehlen(self):
         """Passen die eigenen Metal-Programme nicht zur Fassung, steht das im Fenster, mit dem Ausweg. Sind sie nur noch nicht eingebaut, steht das da."""
@@ -343,6 +460,7 @@ class Regeln(unittest.TestCase):
                 o.fertig({name: wert})
         self.assertEqual(o.fertig({'traffic': '80%'})['traffic'], 0.8)
         self.assertEqual(o.fertig({'raytracing': 'aus'})['raytracing'], 'off')      # so ruft die Werkstatt noch
+        self.assertEqual(o.fertig({'output': '4K'})['output'], '4k')
 
     def test_pfade_kommen_nur_aus_pfade_json(self):
         with tempfile.TemporaryDirectory() as d:
@@ -424,7 +542,7 @@ class Profile(unittest.TestCase):
                     z = fenster.aufbauen(allein, wunsch)
                     wo, wahl, x = (name, kennung, fsr4), z['choice'], z['choice']['console'] == 'x'
                     self.assertEqual((wahl['output'], wahl['inner'], wahl['fsr4'], z['wish']), ('1080p', '1280x720', 'off', wunsch), wo)
-                    self.assertEqual(z['size'], 'Rendered at 1280 × 720, shown at 1920 × 1080', wo)
+                    self.assertEqual(z['size'], 'Rendered at 1280 × 720, shown at 1920 × 1080. More pixels show more and cost time.', wo)
                     e, a = u.bauen(wahl, allein)
                     self.assertEqual((a['innen'], e['WINMAC_FSR4']), ((1280, 720), '0'), wo)
                     self.assertEqual({p['tested'] for p in z['profiles']}, {False}, wo)
@@ -494,13 +612,13 @@ class Profile(unittest.TestCase):
             wunsch = profile.anwenden(vorher, o.STANDARD)
             for lage, innen in ((allein, 'game'), (voll, '1472x828')):
                 klar = dict(output='1440p')
-                neu = o.mitziehen(o.fertig(klar, wunsch), klar, lage)
+                neu = o.mitziehen(o.fertig(klar, wunsch), klar, lage, wunsch)
                 self.assertEqual((neu['output'], neu['inner'], o.angepasst(neu, lage)[0]['output']), ('1440p', innen, '1440p'))
                 zurueck = o.mitziehen(o.fertig(dict(output='1080p'), neu), dict(output='1080p'), lage)
                 self.assertEqual((zurueck['output'], zurueck['inner']), ('1080p', '1280x720'))
         neu = o.angepasst(dict(o.STANDARD, output='1440p', inner='game'), allein)[0]
         self.assertEqual(u.bauen(neu, allein)[1]['innen'], (1707, 960))
-        self.assertEqual(o.stand('output', '1440p', neu, allein), (o.UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'))
+        self.assertEqual(o.stand('output', '1440p', neu, allein), (o.UNTESTED, 'Nobody has run 1440p rendered at the size the game picks yet.'))
         self.assertEqual(o.mitziehen(dict(neu, inner='1472x828'), dict(output='1440p', inner='1472x828'), allein)['inner'], '1472x828')      # ausdruecklich: Fehler, nicht still
 
     def test_fruehere_namen(self):
@@ -608,6 +726,9 @@ class Werkstatt(unittest.TestCase):
             w.heim = Path(d)
             self.assertEqual(*(kennung(dict(WINMAC_GPU='metal', WINMAC_WATCH_SUBPAGES=x, WINMAC_X='1')) for x in '10'))
             self.assertNotEqual(*(kennung(dict(WINMAC_GPU='metal', WINMAC_WATCH_SUBPAGES='1', WINMAC_X=x)) for x in '10'))
+            # Groesse und Bildrate aendern keinen Shader. Waehlt sie jemand, gilt sein Speicher weiter.
+            neu = dict(WINMAC_RENDER_AT='1920x1080', WINMAC_FRAME_HZ='60', WINMAC_FRAME_HZ_NOW='1')
+            self.assertEqual(kennung(dict(WINMAC_GPU='metal', WINMAC_X='1')), kennung(dict(WINMAC_GPU='metal', WINMAC_X='1', **neu)))
 
     def test_was_eine_neuere_fassung_schrieb(self):
         """Geht jemand zu einem aelteren Stand zurueck, kennt der eine neue Option nicht. Alle anderen Einstellungen bleiben."""
@@ -618,8 +739,16 @@ class Werkstatt(unittest.TestCase):
             # und wer zuletzt mit Classic gespielt hat, behaelt alles ausser der Fassung
             (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, version='classic', console='s', draw_distance=0.6)))
             self.assertEqual(starter.auswahl_lesen(lage), dict(o.STANDARD, console='s', draw_distance=0.6))
-            (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, hud='gibt es nicht')))
-            self.assertEqual(starter.auswahl_lesen(lage)['hud'], o.STANDARD['hud'])
+            # Ein einzelner Wert, den es hier nicht gibt, kostet nur sich selbst, nicht alle anderen
+            eigenes = dict(o.STANDARD, console='s', draw_distance=0.6, log='on')
+            for name, wert in (('hud', 'gibt es nicht'), ('output', '8k'), ('frame_rate', '144'), ('traffic', 7), ('raytracing', None), ('pedestrians', [1])):
+                (Path(d)/'auswahl.json').write_text(json.dumps(dict(eigenes, **{name: wert})))
+                self.assertEqual(starter.auswahl_lesen(lage), dict(eigenes, **{name: o.STANDARD[name]}), name)
+            # und eine Datei von frueher, in der die Bildrate noch nicht steht
+            (Path(d)/'auswahl.json').write_text(json.dumps({n: w for n, w in eigenes.items() if n != 'frame_rate'}))
+            self.assertEqual(starter.auswahl_lesen(lage), eigenes)
+            (Path(d)/'auswahl.json').write_text('[1]')
+            self.assertEqual(starter.auswahl_lesen(lage), profile.anwenden('standard', o.STANDARD))
 
     def test_nur_was_der_mac_kann(self):
         for name, programme, worte, strahlen in (('M5 Pro 24', 64, (), True), ('M4 Max 48', 64, (), True), ('M1 16', 64, (), False),

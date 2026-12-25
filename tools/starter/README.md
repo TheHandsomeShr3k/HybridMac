@@ -35,10 +35,10 @@ comes as the signed package of its makers, checked before it is opened, and Appl
 
 All profiles and the rules for the recommendation are in `profiles.json`. **Standard** was tested most, on an M5 Pro with 24 GB. **Compact** ran there
 once, as the benchmark with Series S. Every other one is an estimate, and all but Standard say so. A setting that this Mac cannot do is grey, with the
-reason. Without title notes, yours or the ones Setup makes, the game uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then
-run at 1080p, rendered at 1280 × 720, and their texts say so. Your choice is kept and counts in full as soon as the parts are there. A new profile needs
-only an entry in that file; `pruefen/test_optionen.py` then checks it on twelve simulated Macs, with the private folder, without it, and with the title
-notes from Setup.
+reason. So is one that an older `winmac.exe` does not know, after going back to the version before. Without title notes, yours or the ones Setup makes,
+the game uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then run at 1080p, rendered at 1280 × 720, and their texts say so.
+Your choice is kept and counts in full as soon as the parts are there. A new profile needs only an entry in that file; `pruefen/test_optionen.py` then
+checks it on twelve simulated Macs, with the private folder, without it, and with the title notes from Setup.
 
 ## Your private folder
 
@@ -50,12 +50,12 @@ once more. `./Start.command check` names it too:
 
 | In the folder | Name in the starter | What it allows |
 |---|---|---|
-| `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, and 1440p rendered at 1472 × 828. Some savings too |
+| `titel.toml`, `schattenliste.txt` | title notes | with Series X: FSR 4, MetalFX, 4K and all sizes to render at. Without them there are only 1280 × 720 at 1080p and the game's own size at 1440p. Some savings too |
 | `notizen/` | (made by Setup) | the same choices with Series X, from three files the original's author publishes. Some savings are off. Your own `titel.toml` goes first |
 | `ersatz/` | ray tracing programs | our finer versions of them. Without it Setup builds those the original publishes |
 | `nativ/bridge.patch.gz` | hand-written shaders | 0.7 to 1 ms less work per frame for the graphics chip (calculated). Setup builds them into the graphics bridge. If they were made for another version, the starter says so: then choose the folder of your first Mac again |
 | `korrekturen/` | fixes for water and fog | against coloured specks at the edges of water. Setup makes this file from one the original's author publishes |
-| `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. If it is missing, the window offers buttons below the option (with Series S, or with title notes): take it from a WinMac on this Mac, or choose its folder. If you put it there by hand, run Setup again: the graphics bridge is built with it. |
+| `fsr4/` with `src` and `build` | FSR 4 runtime | FSR 4, on an M5 or newer. Above 1080p only if `build` has the parts for it, `fsr412_2160_…` and `fsr412_native_2160`. If it is missing, the window offers buttons below the option (with Series S, or with title notes): take it from a WinMac on this Mac, or choose its folder. If you put it there by hand, run Setup again: the graphics bridge is built with it. |
 
 The FSR 4 runtime names the place of its weights with a full path. The starter corrects that path when the folder comes from another Mac.
 

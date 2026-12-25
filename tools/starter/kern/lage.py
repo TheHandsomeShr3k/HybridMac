@@ -116,22 +116,23 @@ class Lage:
     @property
     def notizen(self):
         """Sind die Angaben zum Spiel da, eigene oder die von Setup? Ohne sie behaelt es als Series X seinen eigenen Skalierer und seine eigene
-        Groesse, zwei Drittel der Ausgabe (apps/winmac/src/hooks.rs, match_series_x): also kein FSR 4, kein MetalFX und kein 1472x828."""
+        Groesse, zwei Drittel der Ausgabe (apps/winmac/src/hooks.rs, match_series_x): also kein FSR 4, kein MetalFX und keine andere innere Groesse."""
         return bool(self.orte.notizen)
 
     def ohne_notizen(self, name, wert, wahl):
-        """Was deshalb nicht geht. 1440p selbst ginge in der Groesse des Spiels, das hat aber noch niemand gefahren: Ein Profil, das 1440p aus
-        1472x828 will, faellt darum auf 1080p. Wer 1440p selbst anklickt, bekommt es (optionen.mitziehen)."""
+        """Was deshalb nicht geht. 1440p selbst ginge in der Groesse des Spiels, das hat aber noch niemand gefahren: Wer 1440p aus einer festen Groesse
+        will, etwa ein Profil aus 1472x828, faellt darum auf 1080p. Wer 1440p selbst anklickt, bekommt es (optionen.mitziehen)."""
         if self.notizen or wahl['console'] != 'x':
             return ''
         if (name, wert) == ('fsr4', 'on'):
             return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, HOLEN)
         if (name, wert) == ('frame_generation', 'on'):
             return 'With Series X this needs the %s. %s%s' % (NOTIZEN, o.EIGENER_SKALIERER, HOLEN)
-        if (name, wert) == ('inner', '1472x828'):
+        if (name, wert) == ('output', '4k') or name == 'inner' and wert != 'game' and (wahl['output'], wert) != ('1080p', '1280x720'):
             return 'Needs the %s.%s' % (NOTIZEN, HOLEN)
-        if (name, wert) == ('output', '1440p') and wahl['inner'] == '1472x828':
-            return '1440p rendered at 1472 × 828 needs the %s.%s' % (NOTIZEN, HOLEN)
+        # Bei 1080p steht innen 1280x720, das heisst noch nicht, dass jemand 1440p daraus will
+        if (name, wert) == ('output', '1440p') and wahl['inner'] != 'game' and (wahl['output'] == '1440p' or wahl['inner'] != '1280x720'):
+            return '1440p rendered at %s needs the %s.%s' % (o.zeigen('inner', wahl['inner']), NOTIZEN, HOLEN)
         return ''
 
     def _ohne_ordner(self, name, wert, wahl):
@@ -143,8 +144,12 @@ class Lage:
         teile = self.orte
         if name == 'version':
             return self.einmal('version', teile.hybrid.fehlt)
+        if (name, wert) == ('output', '4k') or name == 'inner' and o.neue_groesse(dict(wahl, inner=wert)):
+            return self.einmal('groessen', teile.hybrid.ohne_groessen)
         if (name, wert) == ('fsr4', 'on'):
-            return self._fsr4()[0]
+            return self._fsr4()[0] or (self.einmal('fsr4_nur_1080', teile.fsr4_nur_1080) if wahl['output'] != '1080p' else '')
+        if name == 'frame_rate' and wert != '30':
+            return self.einmal('bildrate', teile.hybrid.ohne_bildrate)
         if (name, wert) == ('frame_generation', 'on'):
             return self.einmal('zwischenbilder', teile.hybrid.ohne_zwischenbilder)
         if (name, wert) == ('raytracing', 'on'):

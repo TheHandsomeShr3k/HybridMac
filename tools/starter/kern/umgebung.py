@@ -24,6 +24,7 @@ LOG = ('warn,winmac::hooks=info,winmac_gpu::pipeline=info,winmac_gpu::metal=info
        'winmac_gpu::descriptor::metal=info,winmac_gpu::pipeline::dxil_pack=info,winmac_gpu::mips=info')
 LOG_DAZU = (',winmac_gpu::thread_class=info,winmac_gpu::helpers=info,winmac_hle::modules=info,winmac_loader=info,'
             'winmac::run=info,winmac_gpu::descriptor=info')
+LOG_TAKT = ',winmac_gpu::frame=info'       # nur mit einer anderen Bildrate als 30: Die Umgebung der Vorgabe bleibt, wie sie war
 STILL = {'WINMAC_METAL_HITCH_MS': '500', 'WINMAC_M4_SLOW_CB_MS': '500', 'WINMAC_METAL_MEMLOG': '0', 'WINMAC_AUDIO_DIAG': '0'}
 MITTEL = {'WINMAC_METAL_HITCH_MS': '50', 'WINMAC_M4_SLOW_CB_MS': '100', 'WINMAC_METAL_MEMLOG': '1', 'WINMAC_AUDIO_DIAG': '1',
           'WINMAC_AUDIO_WATCH': '1'}
@@ -60,15 +61,19 @@ def familie(lage):
 
 
 def bild(wahl):
-    """Schalter fuer Konsole, Ausgabe und innere Groesse. Die Regeln stehen in hooks.rs, render_mode()."""
+    """Schalter fuer Konsole, Ausgabe und innere Groesse. Die Regeln stehen in hooks.rs, render_mode(). Nur ein Paar, das es frueher nicht gab, nennt seine
+    Groesse selbst (WINMAC_RENDER_AT). "quality" steht dabei, damit es nicht unter zwei Drittel faellt, falls das Programm sie doch nicht nimmt."""
     e = dict(WINMAC_OUTPUT='%dx%d' % o.AUSGABE[wahl['output']])
     if wahl['console'] == 's':
         # Series S skaliert selbst: "quality" laesst die Groesse des Spiels (zwei Drittel), "balanced" waere kleiner als 1280x720
         e.update(WINMAC_SERIES_X_TEMPORAL='0', WINMAC_TEST_SERIES_X_1440='0', WINMAC_UPSCALER_MODE='quality',
                  WINMAC_HUD_1080P='0', WINMAC_PRESENT_PLANE='0', WINMAC_PRESENT_COMPOSITE='1')
     else:
-        e.update(WINMAC_SERIES_X_TEMPORAL='1', WINMAC_TEST_SERIES_X_1440=str(int(wahl['inner'] == '1472x828')),
-                 WINMAC_UPSCALER_MODE='quality' if wahl['inner'] == 'game' else 'balanced', WINMAC_HUD_1080P='1')
+        neu = o.neue_groesse(wahl)
+        e.update(WINMAC_SERIES_X_TEMPORAL='1', WINMAC_TEST_SERIES_X_1440=str(int(wahl['inner'] == '1472x828' and not neu)),
+                 WINMAC_UPSCALER_MODE='quality' if wahl['inner'] == 'game' or neu else 'balanced', WINMAC_HUD_1080P='1')
+        if neu:
+            e['WINMAC_RENDER_AT'] = wahl['inner']
     return e
 
 
@@ -84,6 +89,9 @@ def gerechnet(e, konsole):
     b, h = map(int, e['WINMAC_OUTPUT'].split('x'))
     art = e.get('WINMAC_UPSCALER_MODE', '').strip()
     if e.get('WINMAC_SERIES_X_TEMPORAL') == '1' and konsole == 'series-x' and e.get('WINMAC_FIDELITYFX_METALFX') == 'temporal':
+        innen = o.INNEN.get(e.get('WINMAC_RENDER_AT'))
+        if innen and (b, h) in o.AUSGABE.values() and o.paar((b, h), innen):
+            return innen
         if (b, h) == (1920, 1080):
             return 1280, 720        # ohne Notizen waehlt das Spiel seinen eigenen Skalierer, auch mit zwei Dritteln
         if (b, h) == (2560, 1440) and e.get('WINMAC_TEST_SERIES_X_1440') == '1' and art == 'balanced':
@@ -218,6 +226,9 @@ def bauen(wahl, lage, lauf=None):
     stufe = wahl['log_level'] if wahl['log'] == 'on' else 'off'
     e.update(STUFEN[stufe])
     e['WINMAC_LOG'] = LOG+(LOG_DAZU if stufe in ('medium', 'high') else '')
+    if wahl['frame_rate'] != '30':          # 30 verlangt das Spiel selbst, dafuer gibt es keinen Schalter
+        e['WINMAC_FRAME_HZ'] = wahl['frame_rate']
+        e['WINMAC_LOG'] += LOG_TAKT
     e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
     if familie(lage):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
@@ -229,7 +240,7 @@ def bauen(wahl, lage, lauf=None):
     pruefen(e, konsole, wahl['frame_generation'] == 'on')
     return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
-                   korrekturen='WINMAC_CODE_FIXES' in e)
+                   korrekturen='WINMAC_CODE_FIXES' in e, jeder_controller='WINMAC_NATIVE_PADS' in e)
 
 
 def pruefen(e, konsole, zwischenbilder_gewollt=False):
@@ -243,6 +254,10 @@ def pruefen(e, konsole, zwischenbilder_gewollt=False):
          'Generated frames are not switched the way you chose.')
     b, h = gerechnet(e, konsole)
     muss(b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
+    innen, takt = e.get('WINMAC_RENDER_AT'), e.get('WINMAC_FRAME_HZ')
+    muss(innen is None or o.INNEN.get(innen) == (b, h), 'The game cannot render at %s for this output.' % innen)
+    muss(takt in (None, '40', '60', 'max'), 'There is no such frame rate: %s.' % takt)
+    muss(takt is None or not zwischenbilder_gewollt, 'Generated frames only go with a frame rate of 30.')
     fremd = sorted(k for k in e if k.startswith(('WINMAC_OFFSCREEN', 'WINMAC_CODEX_', 'WINMAC_LOCAL_REPLAY', 'DYLD_', 'MTL_CAPTURE',
                                                  'METAL_CAPTURE')) or k in ('WINMAC_KEYS', 'WINMAC_PAD_SCRIPT', 'WINMAC_M4_PROF_TARGETS'))
     muss(not fremd, 'A capture or replay mode is switched on: '+', '.join(fremd))
@@ -271,4 +286,6 @@ def unterschiede(lage, angaben):
         saetze.append(ohne_eigene(lage))
     if lage.orte.da and not angaben['paket']:
         saetze.append('Without the packed shader file of our test drives, it is not in this repo. That costs a little memory.')
+    if lage.orte.da and angaben['jeder_controller'] and lage.einmal('nur_dualsense', lage.orte.hybrid.nur_dualsense):
+        saetze.append('With the choice "Controller" the version in use takes a DualSense only. For another one choose "Controller through Wine", or run Setup once.')
     return saetze

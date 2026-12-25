@@ -105,6 +105,8 @@ def belege(protokoll, wahl):
                 mehr['innen'] = [b, h_]
                 mehr['zu_klein'] = b < o.KLEINSTES_BILD[0] or h_ < o.KLEINSTES_BILD[1]
                 ja['inner'] = not mehr['zu_klein'] if wahl['inner'] == 'game' else wahl['inner'] == '%dx%d' % (b, h_)
+            if wahl['frame_rate'] != '30':              # die Grenze steigt erst, wenn die Welt da ist (frame.rs)
+                ja['frame_rate'] = da(b'frame interval raised')
             if wahl['frame_generation'] == 'on':        # aus gewaehlt und mit F10 angeschaltet ist kein Fehler
                 ja['frame_generation'] = bool(ERZEUGT.search(m))
                 keines = KEINES.search(m)

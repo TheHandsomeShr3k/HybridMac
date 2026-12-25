@@ -90,6 +90,12 @@ standard temporal path. The optional bridge and the local model are required
 for FSR. The scaling filter further down the page controls the final display
 pass independently.
 
+An output above 1920 × 1080 needs a runtime that has the parts for up to
+3840 × 2160 (`fsr412_2160_…` and `fsr412_native_2160` in its `build` folder).
+The window of `Start.command` looks for them and leaves FSR 4 grey without
+them; MetalFX goes at every size. An output of 3840 × 2160 ran in the title
+for a few minutes so far.
+
 The original Series X path uses its own TAA2 resolve. A final MetalFX
 spatial filter at display resolution supplies no depth or motion vectors.
 An optional comparison mode selects the title's FidelityFX interface

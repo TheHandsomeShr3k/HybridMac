@@ -502,7 +502,18 @@ struct OptionRow: View {
     var note = ""
 
     /// Of a choice between sizes only what this Mac lacks: the rest follows from the other settings. A grey switch always says why.
-    private var blocked: [Status.Value] { option.values.filter { !$0.blocked.isEmpty && (!$0.rule || option.isSwitch) } }
+    /// Values that are grey for the same reason share a line.
+    private var blocked: [Blocked] {
+        option.values.filter { !$0.blocked.isEmpty && (!$0.rule || option.isSwitch) }.reduce(into: []) { lines, value in
+            if let same = lines.firstIndex(where: { $0.reason == value.blocked }) {
+                lines[same].names += ", " + value.name
+            } else {
+                lines.append(Blocked(names: value.name, reason: value.blocked))
+            }
+        }
+    }
+
+    private struct Blocked: Hashable { var names: String; let reason: String }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.Card.note) {
@@ -521,7 +532,7 @@ struct OptionRow: View {
                 if !option.values.isEmpty { Percent(option: option) }
             }
             Group {
-                ForEach(blocked) { Caption(option.isSwitch ? $0.blocked : "\($0.name): \($0.blocked)") }
+                ForEach(blocked, id: \.self) { Caption(option.isSwitch ? $0.reason : "\($0.names): \($0.reason)") }
                 if !note.isEmpty { Caption(note) }
             }
             .padding(.bottom, Look.Card.after)

@@ -24,7 +24,7 @@ struct GamePage: View {
 
 struct PicturePage: View {
     @Environment(Starter.self) private var starter
-    private let world = ["draw_distance", "pedestrians", "traffic"], own = ["raytracing", "frame_generation", "frame_generation_cleanup"]
+    private let world = ["draw_distance", "pedestrians", "traffic"], own = ["raytracing", "frame_rate", "frame_generation", "frame_generation_cleanup"]
 
     var body: some View {
         Page { status in
@@ -33,6 +33,7 @@ struct PicturePage: View {
                 if let rays = status.option("raytracing") { SwitchCard(option: rays, fixed: status.fixed) }
             } right: {
                 WorldCard(options: world.compactMap(status.option), fixed: status.fixed)
+                if let rate = status.option("frame_rate") { ChoiceCard(option: rate, fixed: status.fixed) }
                 if let frames = status.option("frame_generation") {
                     SwitchCard(option: frames, fixed: status.fixed) {
                         if starter.value(frames).name == "on", let cleanup = status.option("frame_generation_cleanup") {

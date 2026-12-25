@@ -67,9 +67,10 @@ def wuenschen(args, lage, grund=None):
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
     klar = {n: getattr(args, n) for n in o.NACH_ID if getattr(args, n, None) is not None}
+    vorher = dict(wunsch)
     for name, wert in klar.items():
         wunsch[name] = o.wert_lesen(name, wert)
-    wunsch = o.mitziehen(wunsch, klar, lage)
+    wunsch = o.mitziehen(wunsch, klar, lage, vorher)
     wahl, saetze = o.angepasst(wunsch, lage)
     streit = [o.sperre(n, wunsch[n], dict(wahl, **{n: wunsch[n]}), lage) or 'It does not fit the other settings.'
               for n in klar if wahl[n] != wunsch[n]]
@@ -91,10 +92,14 @@ def kopf(lage, wunsch, wahl):
 def tabelle(wahl, lage):
     for x in (x for x in o.OPTIONEN if o.gilt(x.id, wahl)):
         wort = o.marke(x.id, wahl[x.id], wahl, lage)
-        grau = ['%s: %s' % (w.name, g) for w in x.werte for g in [o.sperre(x.id, w.id, wahl, lage)] if g and w.id != wahl[x.id]]
+        grau = {}
+        for w in x.werte:
+            grund = o.sperre(x.id, w.id, wahl, lage)
+            if grund and w.id != wahl[x.id]:
+                grau.setdefault(grund, []).append(w.name)
         sagen('  %-20s %-24s %s' % (x.titel, o.zeigen(x.id, wahl[x.id]), wort))
-        for g in grau:
-            sagen('  %-20s   not here · %s' % ('', g))
+        for grund, namen in grau.items():
+            sagen('  %-20s   not here · %s: %s' % ('', ', '.join(namen), grund))
     sagen('  %-20s %-24s' % ('Hang protection', 'not in Original' if wahl['version'] == 'original' else 'always on'))
 
 
@@ -188,7 +193,8 @@ def lage_zeigen(args):
     import update
     lage = Lage.lesen(args.pfade)
     klar = json.loads(args.choice or '{}')
-    wunsch = o.mitziehen(o.fertig(klar, auswahl_lesen(lage)), klar, lage)
+    vorher = auswahl_lesen(lage)
+    wunsch = o.mitziehen(o.fertig(klar, vorher), klar, lage, vorher)
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
     if args.save and (args.choice or args.profile):

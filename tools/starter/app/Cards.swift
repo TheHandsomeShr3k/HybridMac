@@ -127,13 +127,14 @@ struct NotesCard: View {
 // MARK: Picture
 
 struct SizeCard: View {
+    @Environment(Starter.self) private var starter
     let status: Status
     let options: [Status.Option]
 
     var body: some View {
         Card(title: "Size and sharpness") {
             if !status.fixed.isEmpty { Caption(status.fixed) }
-            ForEach(options) { OptionRow(option: $0, note: $0.id == "inner" && !status.size.isEmpty ? status.size + ". Never below 1280 × 720." : "") }
+            ForEach(options) { OptionRow(option: $0, note: $0.id == "inner" ? status.size : $0.text(of: starter.value($0))) }
         }
     }
 }
@@ -172,6 +173,20 @@ struct SwitchCard<More: View>: View {
 
 extension SwitchCard where More == EmptyView {
     init(option: Status.Option, fixed: String = "") { self.init(option: option, fixed: fixed) { EmptyView() } }
+}
+
+/// The same for a choice of several values. Beside the title there is no room for them, so they stand below it.
+struct ChoiceCard: View {
+    let option: Status.Option
+    let fixed: String
+
+    var body: some View {
+        Card(title: option.title) { Badge(option: option) } content: {
+            OptionControl(option: option).fixedSize().frame(minHeight: Look.Card.row).disabled(!option.applies)
+            Caption(fixed.isEmpty ? option.values.first { !$0.blocked.isEmpty }?.blocked ?? option.text : fixed)
+        }
+        .help(option.text)
+    }
 }
 
 // MARK: Shaders

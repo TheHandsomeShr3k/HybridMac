@@ -12,7 +12,10 @@ TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
 KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
 GEHOLTE_NOTIZEN_GEFAHREN = True       # lief FSR 4 bei Series X schon mit den Angaben zum Spiel, die Setup holt? Ja, am 25.12.2026 auf einem M5 Pro
 EIGENES_WINE_GEFAHREN = False    # ist das ARM64-Wine, das Setup selbst baut, im Spiel so gut geprueft wie das aus CrossOver? Bis dahin sagt es der Starter dazu
-AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440)}
+AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440), '4k': (3840, 2160)}
+INNEN = {'%dx%d' % p: p for p in ((1280, 720), (1472, 828), (1664, 936), (1920, 1080), (2560, 1440))}      # dieselbe Liste wie in hooks.rs, render_at
+VORGABE_INNEN = {'1080p': '1280x720', '1440p': '1472x828', '4k': '1472x828'}      # solange niemand eine andere waehlt. Bei 4K die billigste
+ALTE_PAARE = {('1080p', '1280x720'), ('1440p', '1472x828')}      # laufen Schalter fuer Schalter wie in unseren Fahrten, alle anderen ueber WINMAC_RENDER_AT
 
 
 class Wert(NamedTuple):
@@ -79,14 +82,18 @@ OPTIONEN = (
            'There is no switch for it in the program.',
            (Beleg('WINMAC_FULLSCREEN', 'crates/winmac-hle/src/modules/lifecycle.rs', 'WINMAC_FULLSCREEN'),
             Beleg('', 'tools/starter/kern/orte.py', 'def programm'))),
-    Option('output', 'Output', 'picture', (Wert('1080p', '1080p'), Wert('1440p', '1440p')),
-           'The size of the finished picture.',
+    Option('output', 'Output', 'picture',
+           (Wert('1080p', '1080p'), Wert('1440p', '1440p'), Wert('4k', '4K', 'Only a 4K screen shows all of it. Every frame takes longer.')),
+           'The size of the finished picture. A larger one costs time, and you never see more than your screen shows. MetalFX already stretches a 1080p or '
+           '1440p picture to a 4K screen.',
            (Beleg('WINMAC_OUTPUT', 'crates/winmac-loader/src/resolution.rs', 'pub const SWITCH: &str = "WINMAC_OUTPUT"'),)),
     Option('inner', 'Rendered at', 'picture',
-           (Wert('1280x720', '1280 × 720'), Wert('1472x828', '1472 × 828'), Wert('game', "The game's choice")),
-           'The size the game renders at before upscaling, never below 1280 × 720. At 1080p there is only this one size. '
-           "At 1440p it is 1472 × 828 or the game's own choice (two thirds, about 1707 × 960).",
-           (Beleg('WINMAC_UPSCALER_MODE', HOOKS, 'fn render_dimensions'),
+           (*(Wert(n, '%d × %d' % p) for n, p in INNEN.items()), Wert('game', "The game's choice")),
+           'The size the game renders at before upscaling, never below 1280 × 720 and never above the output. The size of the output itself is native: nothing is '
+           'scaled up, and FSR 4 or MetalFX only smooths the edges. More pixels show more and cost time: 1920 × 1080 has 2.25 times as many as 1280 × 720, and '
+           "2560 × 1440 has 4 times as many. That is the game's own largest size, native 4K makes it quit while it loads. Its own choice is two thirds of the output.",
+           (Beleg('WINMAC_RENDER_AT', HOOKS, 'fn render_at'),
+            Beleg('WINMAC_UPSCALER_MODE', HOOKS, 'fn render_dimensions'),
             Beleg('WINMAC_SERIES_X_TEMPORAL', HOOKS, 'fn series_x_temporal_scale'),
             Beleg('WINMAC_TEST_SERIES_X_1440', HOOKS, 'WINMAC_TEST_SERIES_X_1440'))),
     Option('fsr4', 'FSR 4', 'picture', AN_AUS,
@@ -97,6 +104,10 @@ OPTIONEN = (
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
            'Sharpening after upscaling, with FSR 4 and with MetalFX. Any value above 0 adds a pass over the whole picture.',
            (Beleg('WINMAC_METALFX_SHARPNESS', BRUECKE, 'WINMAC_METALFX_SHARPNESS'),), Regler(0, 100, 5)),
+    Option('frame_rate', 'Frame rate', 'picture', (Wert('30', '30'), Wert('40', '40'), Wert('60', '60'), Wert('max', 'No limit')),
+           'The game itself asks for 30 frames per second. A higher limit makes nothing faster: how many you get depends on your Mac, and you never see more '
+           'than your screen shows. Menus and the first minute in the world stay at 30. 40 is only even on a 120 Hz screen.',
+           (Beleg('WINMAC_FRAME_HZ', 'crates/winmac-gpu/src/frame.rs', 'WINMAC_FRAME_HZ'),)),
     Option('frame_generation', 'Frame generation', 'picture', AN_AUS,
            'MetalFX makes one picture between every two real ones. It is meant to look smoother, but the game gets no faster: it costs graphics time and a little '
            'input delay, and fast pans can show streaks. F10 switches it in the game.',
@@ -144,13 +155,13 @@ OPTIONEN = (
 NACH_ID = {o.id: o for o in OPTIONEN}
 # Nur das hier macht ein Profil aus. Fassung, Controller, Anzeige und Aufzeichnung sind Sache des Menschen und des Macs:
 # Wer einen anderen Controller nimmt, faehrt immer noch "Standard".
-IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'frame_generation', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
-STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off'}      # so ruft die Shader-Werkstatt den Starter noch auf
+IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'frame_rate', 'frame_generation', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
+STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off', '4K': '4k'}      # so ruft die Shader-Werkstatt den Starter noch auf, und so schreibt man 4K
 FRUEHER = {'classic': 'Classic'}                    # bis zum 25.12.2026 gab es eine zweite Fassung, alles unter Rosetta. Alte Logs nennen sie noch
 
 # So lief der Hybrid am 24.12.2026 ab 11:27. Dort lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
-                fsr4='on', sharpness='game', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
+                fsr4='on', sharpness='game', frame_rate='30', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
                 pedestrians=0.5, traffic=0.5, prewarmed='on', hud='apple', log='off', log_level='medium')
 
 
@@ -165,10 +176,16 @@ def fertig(wahl, grund=STANDARD):
 
 
 def gemerkt(z):
-    """Eine Einstellung, die diese oder eine andere Fassung aufgeschrieben hat. Was erst eine neuere dazuschrieb, zaehlt nicht, und statt der Fassung,
-    die es nicht mehr gibt, laeuft der Hybrid: Sonst waere die ganze Einstellung weg."""
-    z = {k: v for k, v in z.items() if k in NACH_ID}
-    return dict(z, version=STANDARD['version']) if z.get('version') in FRUEHER else z
+    """Eine Einstellung, die diese oder eine andere Fassung aufgeschrieben hat. Eine Option oder ein Wert, den es hier nicht gibt (von einer neueren, oder die
+    Fassung "Classic" von frueher), kostet nur sich selbst: Dort gilt STANDARD. Sonst waere die ganze Einstellung weg."""
+    aus = {}
+    for name, wert in z.items():
+        if name in NACH_ID:
+            try:
+                aus[name] = wert_lesen(name, wert)
+            except ValueError:
+                pass
+    return aus
 
 
 def wert_lesen(name, wert):
@@ -217,13 +234,26 @@ def zeigen(name, wert):
     return '%d %%' % round(wert if o.regler.bis > 2 else wert * 100)
 
 
+def wertname(name, w, wahl):
+    """So heisst ein Wert in der Auswahl. Dort steht auch, welche innere Groesse genau die der Ausgabe ist."""
+    return w.name+(', native' if name == 'inner' and INNEN.get(w.id) == AUSGABE[wahl['output']] else '')
+
+
 def groesse(wahl):
     """(Ausgabe, innen) in Pixeln, so wie hooks.rs sie rechnet. Ueberlaesst man es dem Spiel, sind es zwei Drittel."""
     aus = AUSGABE[wahl['output']]
-    if wahl['inner'] == 'game':
-        return aus, (round(aus[0] * 2 / 3), round(aus[1] * 2 / 3))
-    b, h = wahl['inner'].split('x')
-    return aus, (int(b), int(h))
+    return aus, (round(aus[0] * 2 / 3), round(aus[1] * 2 / 3)) if wahl['inner'] == 'game' else INNEN[wahl['inner']]
+
+
+def paar(aussen, innen):
+    """Geht `innen` mit dieser Ausgabe (beides in Pixeln)? Dieselbe Regel wie render_at in hooks.rs: nie groesser als die Ausgabe und je Seite weniger als
+    dreifach vergroessert. Darueber braucht FSR 4 Gewichte, die es hier nicht gibt."""
+    return all(i <= a < 3*i for a, i in zip(aussen, innen))
+
+
+def neue_groesse(wahl):
+    """Braucht dieses Paar aus Ausgabe und innerer Groesse den Schalter WINMAC_RENDER_AT?"""
+    return wahl['console'] == 'x' and wahl['inner'] != 'game' and (wahl['output'], wahl['inner']) not in ALTE_PAARE
 
 
 # Zwischenbilder rechnet MetalFX aus Tiefe und Bewegung. Die gibt das Spiel nur einem Skalierer von uns (fidelityfx/spatial.rs)
@@ -232,27 +262,41 @@ EIGENER_SKALIERER = 'Otherwise the game uses its own upscaler, and MetalFX gets 
 
 def sperre(name, wert, wahl, lage=None):
     """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
-    s, x1440 = wahl['console'] == 's', wahl['output'] == '1440p' and wahl['console'] == 'x'
-    if name == 'output' and wert == '1440p' and s:
+    s, aus = wahl['console'] == 's', AUSGABE[wahl['output']]
+    if name == 'output' and wert != '1080p' and s:
         return 'Series S stops at 1080p, the game has no room for more there.'
     if name == 'inner':
-        if wert == '1280x720' and x1440:
-            return "At 1440p the game renders at 1472 × 828 or at its own choice."
-        if wert != '1280x720' and not x1440:
-            return 'Only at 1440p with Series X.'
+        if s and wert != '1280x720':
+            return 'Series S always renders at 1280 × 720.'
+        if wert == 'game' and wahl['output'] == '1080p':
+            return 'At 1080p the game chooses 1280 × 720 anyway.'
+        if wert != 'game' and not paar(aus, INNEN[wert]):
+            return 'Larger than the output.' if INNEN[wert] > aus else 'Too small for 4K.'
     hier = lage.sperre(name, wert, wahl) if lage else ''
-    if (name, wert) == ('frame_generation', 'on') and x1440 and wahl['inner'] == 'game' and not hier:
-        return 'At 1440p only when rendered at 1472 × 828. ' + EIGENER_SKALIERER
+    if (name, wert) == ('frame_generation', 'on') and not hier:
+        if not s and wahl['output'] == '4k':
+            return 'Not at 4K: it works on the finished picture, and that would take too long there.'
+        if not s and (wahl['output'], wahl['inner']) == ('1440p', 'game'):
+            return 'Not with the size the game chooses. ' + EIGENER_SKALIERER
+        if wahl['frame_rate'] != '30':
+            return 'Only with a frame rate of 30: a higher limit needs the same graphics time for real frames.'
     return hier
 
 
-def mitziehen(wunsch, klar, lage=None):
-    """Der Wunsch, nachdem jemand `klar` selbst gewaehlt hat. Wer die Ausgabe aendert, meint nicht die innere Groesse von vorher: Sie wird
-    zur ersten, die mit der neuen Ausgabe geht."""
+def mitziehen(wunsch, klar, lage=None, vorher=None):
+    """Der Wunsch, nachdem jemand `klar` selbst gewaehlt hat, `vorher` ist der davor. Wer die Ausgabe aendert, meint nicht die innere Groesse von vorher: Sie
+    wird zur Vorgabe der neuen Ausgabe. Wer nur dieselbe noch einmal nennt, behaelt seine."""
     if 'output' not in klar or 'inner' in klar:
         return wunsch
     frei = moeglich('inner', wunsch, lage)
-    return dict(wunsch, inner=frei[0]) if frei and wunsch['inner'] not in frei else wunsch
+    if not frei or vorher and vorher['output'] == wunsch['output'] and wunsch['inner'] in frei:
+        return wunsch
+    return dict(wunsch, inner=ersatz('inner', frei, wunsch))
+
+
+def ersatz(name, frei, wahl):
+    """Welcher der freien Werte statt eines gesperrten gilt: der erste, bei der inneren Groesse die Vorgabe zur Ausgabe"""
+    return VORGABE_INNEN[wahl['output']] if name == 'inner' and VORGABE_INNEN[wahl['output']] in frei else frei[0]
 
 
 def moeglich(name, wahl, lage=None):
@@ -260,7 +304,7 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
-REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_generation', 'frame_generation_cleanup', 'raytracing', 'sharpness', 'controller',
+REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'raytracing', 'sharpness', 'controller',
          'display', 'prewarmed', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
@@ -273,9 +317,9 @@ def angepasst(wahl, lage=None):
             continue
         frei = [w for w in moeglich(name, wahl, lage) if w != 'original']      # auf das unveraenderte WinMac wechselt nur der Mensch
         if frei:
-            alt, wahl[name] = wahl[name], frei[0]
+            alt, wahl[name] = wahl[name], ersatz(name, frei, wahl)
             if name != 'inner':      # ergibt sich aus der Ausgabe, das muss niemand gesagt bekommen
-                saetze.append('%s: %s. %s%s' % (NACH_ID[name].titel, zeigen(name, frei[0]), zeigen(name, alt)+': ' if name == 'version' else '', grund))
+                saetze.append('%s: %s. %s%s' % (NACH_ID[name].titel, zeigen(name, wahl[name]), zeigen(name, alt)+': ' if name == 'version' else '', grund))
     return wahl, saetze
 
 
@@ -283,6 +327,24 @@ def fehler(wahl, lage=None):
     """Alle gesperrten Werte der Wahl mit Grund."""
     return [('HybridMac cannot start here. ' if n == 'version' else '%s "%s" does not work here. ' % (NACH_ID[n].titel, zeigen(n, wahl[n])))+g for n in REIHE
             for g in [sperre(n, wahl[n], wahl, lage)] if g]
+
+
+# Bilder je Sekunde je Paar aus Ausgabe und innerer Groesse: kurze Fahrten am 25.12.2026 auf einem M5 Pro mit 16 GPU-Kernen, Series X, FSR 4, Strahlen, die
+# Figur stand still in der Stadt. Niemand hat dabei auf einen Schirm gesehen, die Bilder wurden danach angesehen
+PROBEN = {('1080p', '1472x828'): 29, ('1080p', '1920x1080'): 24, ('1440p', '1280x720'): 30, ('1440p', '2560x1440'): 17,
+          ('4k', '1472x828'): 24, ('4k', '1920x1080'): 20, ('4k', '2560x1440'): 15}
+
+
+def probe(wahl):
+    """Wie viele Bilder je Sekunde es mit diesen Groessen waren, oder None, wo es keine solche Fahrt gab."""
+    return PROBEN.get((wahl['output'], wahl['inner'])) if (wahl['console'], wahl['fsr4'], wahl['raytracing']) == ('x', 'on', 'on') else None
+
+
+def probiert(wahl):
+    bilder, zwei = probe(wahl), '%s rendered at %s' % (zeigen('output', wahl['output']), 'the size the game picks' if wahl['inner'] == 'game' else zeigen('inner', wahl['inner']))
+    if not bilder and wahl['console'] == 'x' and (wahl['output'], wahl['inner']) in PROBEN:
+        return '%s ran only with FSR 4 and ray tracing so far.' % zwei
+    return ('%s ran for about a minute only, standing still, with about %d frames per second on an M5 Pro.' % (zwei, bilder) if bilder else 'Nobody has run %s yet.' % zwei)
 
 
 def stand(name, wert, wahl, lage=None):
@@ -299,8 +361,18 @@ def stand(name, wert, wahl, lage=None):
     if name == 'console' and wert == 's' or name == 'inner' and s and wert == '1280x720':
         return TESTED, ''
     ohne = lage is not None and not s and not lage.notizen        # dann nimmt das Spiel seinen eigenen Skalierer (lage.py, notizen)
+    if name in ('output', 'inner'):
+        neu = dict(wahl, **{name: wert})
+        if name == 'output' and neu['inner'] not in moeglich('inner', neu):      # so kaeme sie dann mit (mitziehen)
+            neu['inner'] = VORGABE_INNEN[wert]
+        if neu['output'] == '4k' or neue_groesse(neu):
+            return UNTESTED, probiert(neu)
+    if name == 'frame_rate' and wert != '30':
+        return UNTESTED, ('Without a limit it ran for a few minutes only, standing still, and the clock of the game kept its pace. ' if wert == 'max' else
+                          'This limit has not run yet. ')+(
+            'Nobody has driven a car with more than 30 frames per second yet.')
     if name == 'output' and wert == '1440p' and wahl['inner'] == 'game':
-        return UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'
+        return UNTESTED, probiert(wahl)
     if name == 'output' and wert == '1440p' or name == 'inner' and wert == '1472x828':
         return UNTESTED, '20 test runs on 22 and 23 Dec 2026 with an older build that ran through Rosetta, none with this one.'
     if name == 'inner' and wert == 'game':
@@ -316,6 +388,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
     if (name, wert) == ('frame_generation', 'on') and s:
         return UNTESTED, 'It was only driven with Series X.'
+    if (name, wert) == ('frame_generation', 'on') and neue_groesse(wahl):
+        return UNTESTED, 'Nobody has played with it at this size yet.'
     if (name, wert) == ('frame_generation_cleanup', 'off'):
         return UNTESTED, 'Nobody has turned it off yet.'
     if name == 'raytracing' and wert == 'off':

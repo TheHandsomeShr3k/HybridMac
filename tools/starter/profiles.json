@@ -7,7 +7,7 @@
    "tested": true,
    "note": "The setting of our test drives on 24 and 25 December 2026, on an M5 Pro with 24 GB.",
    "note_without_title_notes": "The setting of our test drives on 24 and 25 December 2026, except for the upscaler: here the game uses its own.",
-   "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "on", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "on", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "max",
@@ -15,14 +15,14 @@
    "tested": false,
    "note": "More picture and full draw distance for the larger graphics chip. Crowds stay at 50 % because they cost CPU time above all.",
    "note_without_title_notes": "Full draw distance for the larger graphics chip, at 1080p. Its 1440p needs title notes, which are not part of this project: Setup can get them. Crowds stay at 50 % because they cost CPU time above all.",
-   "settings": {"console": "x", "output": "1440p", "inner": "1472x828", "fsr4": "on", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 1.0, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "x", "output": "1440p", "inner": "1472x828", "fsr4": "on", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 1.0, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "compact",
    "name": "Compact",
    "tested": false,
    "note": "Series S needs less memory and a smaller graphics chip.",
-   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "on", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "on", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "metalfx-max",
@@ -30,21 +30,21 @@
    "tested": false,
    "note": "For M3 Max and M4 Max. MetalFX does the upscaling, FSR 4 needs an M5 chip.",
    "note_without_title_notes": "For M3 Max and M4 Max. FSR 4 needs an M5 chip, and with Series X MetalFX needs title notes, which are not part of this project: here the game uses its own upscaler. Setup can get them.",
-   "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "metalfx",
    "name": "MetalFX",
    "tested": false,
    "note": "For M3 and M4. Series S with MetalFX, FSR 4 needs an M5 chip.",
-   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "basic",
    "name": "Basic",
    "tested": false,
    "note": "For M1 and M2, without ray tracing. Not recommended, expect a very low frame rate.",
-   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_generation": "off", "raytracing": "off", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
+   "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "off", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   }
  ],
  "recommend": [

@@ -46,7 +46,7 @@ Each change takes effect at once and is written at once to `settings.ini`. `defa
 | Upscaler (MetalFX) | temporal, spatial, bilinear | What stands in for the title's FidelityFX upscaler; temporal is the sharpest |
 | Frame generation | off, on | MetalFX frame interpolation, macOS 26 or newer. Off unless you turn it on. Shows one made picture between every two real ones; fast pans show streaks at the edges |
 | FG motion clean-up | off, on | Mended motion vectors for frame generation: less flicker behind fast-moving things |
-| Window scaling | nearest, linear, metalfx | How the picture is scaled to the window |
+| Window scaling | nearest, linear, metalfx | How a picture smaller than the window is scaled to it. A larger one is averaged down, except with frame generation |
 | Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, shader progress. With frame generation the fps stay the real ones, and the pictures made in addition stand next to them, marked `FG` |
 
 What frame generation costs: it makes motion look smoother, not the game faster. The author of the original measured
@@ -160,6 +160,23 @@ modes = [[1280, 720], [1664, 936], [1920, 1080]]                           # the
 
 The run checks that each place holds those instructions and compares every byte before it writes any; one that differs leaves the title as it is (`resolution not applied`, with the reason). The start-up lines say which profile was read (`title profile`) and what came of it (`resolution on: the title's output is 1280x720`).
 
+### Render size as a Series X (`WINMAC_RENDER_AT`)
+
+`WINMAC_RENDER_AT=<width>x<height>` sets the size the title renders at before upscaling, with `WINMAC_CONSOLE=series-x` and `WINMAC_SERIES_X_TEMPORAL=1` only, and only with a title profile (`WINMAC_TITLE_PROFILE`) that has `[series_x_temporal]`. `WINMAC_OUTPUT` has to be 1920x1080, 2560x1440 or 3840x2160. The size is one of 1280x720, 1472x828, 1664x936, 1920x1080 and 2560x1440, never larger than the output, and the output has to be less than three times as wide and as high: so all but 1280x720 go with 3840x2160. 2560x1440 is the largest the title has itself; told to render at 3840x2160 it ended itself while it loaded. A size that does not fit is left out, and the title keeps the one it would have had. Without the variable nothing changes. In the window it is **Rendered at**.
+
+```bash
+WINMAC_CONSOLE=series-x WINMAC_SERIES_X_TEMPORAL=1 WINMAC_UPSCALER_MODE=quality WINMAC_OUTPUT=3840x2160 WINMAC_RENDER_AT=1920x1080 \
+    WINMAC_TITLE_PROFILE=/path/to/title.toml tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+```
+
+Only some of the pairs the window offers were tried, each for about a minute, with the character standing still. `tools/starter/kern/optionen.py` (`PROBEN`) lists those that ran, with their frame rate.
+
+### Frame rate (`WINMAC_FRAME_HZ`)
+
+The title asks for a frame every 33.3 ms. `WINMAC_FRAME_HZ=40`, `60` or `max` lets frames come sooner in the loaded world. Menus and loading screens keep the title's interval, and with `WINMAC_WRAP_COLD_REAP=1`, which `Start.command` sets, so does the world until that clearing up is over, at the latest with the 3600th frame after the start. It is a limit and makes nothing faster. The log says `frame interval raised` when it begins (`WINMAC_LOG` with `winmac_gpu::frame=info`). Without the variable the title's interval stays. In the window it is **Frame rate**. The title keeps a shortest time step of 1/30 s. As long as the limit is up, that step is 1/120 s, otherwise the title's own clock would run too fast above 30 frames per second (`the title's least step` in the log). In a run without a limit that clock kept its pace. Driving above 30 has not been tried.
+
+### Replacement shaders
+
 **After adding replacement shaders, build WinMac again.** Shader sources (`<hash>.<stage>.hlsl`) put in `shaders/replace` are compiled only when WinMac is built, into `target/shader-replace`. Run `tools/macos/winmac.sh --version`, then start the game. A folder of compiled replacements (`.dxil` with their `.views` files) named by `WINMAC_SHADER_REPLACE_DIR` needs no build; give it as a `Z:\...` path, and name the programs to replace with `WINMAC_SHADER_REPLACE=<hash>,<hash>,...` (the launcher lists them by itself only from `shaders/replace`).
 
 ---
@@ -217,7 +234,7 @@ If memory is tight or textures turn to coloured noise:
 | `WINMAC_METAL_AMBIENT_LARGE_GROUPS` | on for estimated lighting | `0` restores 8×8 groups. The launcher uses 32×32 groups for native estimated shading when the pipeline supports 1,024 threads. Falls back to 8×8. |
 | `WINMAC_METAL_AMBIENT_UNROLL` | on for estimated lighting | `0` restores the compiler default. The launcher asks Metal to unroll the estimated lighting gather loop six iterations at a time. Keeps all 2,304 cells per point. |
 | `WINMAC_METAL_RETINA` | `1` | Draws at the display's own pixels. `0` if you get a black window |
-| `WINMAC_METAL_PRESENT_FILTER` | `nearest` | `linear` or `metalfx` scaling to the window |
+| `WINMAC_METAL_PRESENT_FILTER` | `nearest` | `linear` or `metalfx` scaling to the window, for a picture smaller than the window. A larger one is averaged down whatever is set here, except with frame generation |
 | `WINMAC_METAL_ASPECT_16_9` | `1` | **Graphics → Aspect ratio** applies on the next launch. **Fit 16:9** keeps the picture centered in windowed and fullscreen modes with black bars where needed. **Stretch to fill** (`0`) uses the entire window, which can distort the picture. |
 | `WINMAC_METAL_FPS_OVERLAY` | on | `0` hides the counter; `WINMAC_METAL_HUD_SCALE=1..6` sizes it |
 | `WINMAC_METAL_NO_APP_NAP` | `1` | Keeps macOS App Nap away from the game's process only |
