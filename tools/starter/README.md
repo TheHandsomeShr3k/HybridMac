@@ -33,11 +33,12 @@ comes as the signed package of its makers, checked before it is opened, and Appl
 
 ## Profiles
 
-All profiles and the rules for the recommendation are in `profiles.json`. Only **Standard** was tested, on an M5 Pro with 24 GB; every other
-one is an estimate and says so. A setting that this Mac cannot do is grey, with the reason. Without title notes, yours or the ones Setup makes, the game
-uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then run at 1080p, rendered at 1280 × 720, and their texts say
-so. Your choice is kept and counts in full as soon as the parts are there. A new profile needs only an entry in that file;
-`pruefen/test_optionen.py` then checks it on twelve simulated Macs, with the private folder, without it, and with the title notes from Setup.
+All profiles and the rules for the recommendation are in `profiles.json`. **Standard** was tested most, on an M5 Pro with 24 GB. **Compact** ran there
+once, as the benchmark with Series S. Every other one is an estimate, and all but Standard say so. A setting that this Mac cannot do is grey, with the
+reason. Without title notes, yours or the ones Setup makes, the game uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then
+run at 1080p, rendered at 1280 × 720, and their texts say so. Your choice is kept and counts in full as soon as the parts are there. A new profile needs
+only an entry in that file; `pruefen/test_optionen.py` then checks it on twelve simulated Macs, with the private folder, without it, and with the title
+notes from Setup.
 
 ## Your private folder
 

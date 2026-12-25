@@ -21,7 +21,8 @@ The one save in here was made by playing. It is for the benchmark only, so that 
 **You already have HybridMac?** Do not download it again. Open it and click **Check for updates**, then **Update**. The download only sets HybridMac up;
 where that is done, it opens the version that is there.
 
-It needs a Mac with Apple silicon, 16 GB of memory (24 GB for Series X) and macOS 15 or newer. The faster Hybrid needs macOS 27.
+It needs a Mac with Apple silicon, 16 GB of memory (24 GB for Series X) and macOS 15 or newer. We tested it on macOS 27 only; on macOS 26 others report
+that the game can end soon after it starts. The faster Hybrid needs macOS 27.
 
 It builds the program on your Mac: about 15 minutes on an M5 Pro, plus up to 5.8 GB of downloads on a new Mac. After that: **Choose game…**,
 **Make native** (once per Mac, 27 minutes on an M5 Pro), **Start game**.
@@ -53,8 +54,8 @@ You can read it first: [install.sh](install.sh).
 | **Original** | The published WinMac, untouched, next to the other two. Only if you set it up in Terminal: `tools/update/update.py original install`. |
 
 On top of that: less work per frame for processor and graphics chip, a guard that closes the game before a hanging graphics chip freezes the
-whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; every other change
-has a switch.
+whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; most other changes
+have a switch.
 
 Frame generation is there too, and off until you choose it: MetalFX then makes one picture between every two real ones. The game gets no faster by it.
 In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. Fast pans showed streaks.
@@ -88,14 +89,14 @@ Setup finds it in Downloads and asks whether to use it. Later you can choose it 
 
 Nothing translated is ever copied through this repository, and it would not help: compiled shaders only fit the graphics chip they were made on.
 
-**Tested so far: one MacBook Pro with M5 Pro and 24 GB**, and every test drive also had the private parts named below. What the other chips can
-do follows from the source and Apple's documents, and the starter says "not tested" where that is so. FSR 4 needs an M5 or newer, ray tracing
-in hardware an M3 or newer.
+**Tested so far: one MacBook Pro with M5 Pro and 24 GB, with macOS 27.** What the other chips can do follows from the source and Apple's documents,
+and the starter says "not tested" where that is so. FSR 4 needs an M5 or newer, ray tracing in hardware an M3 or newer.
 
 **The Hybrid no longer needs CrossOver Preview.** Setup builds its Wine from the published source code, with a small signed start program of
-[MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above the game ran with it twice,
-three to four minutes each, without an error but also without a window. **Full screen, Game Mode, sound and the controller are not tested with this
-Wine yet.** Xbox and other controllers go through Apple's GameController there; that was tried with an artificial one only, not with a real device.
+[MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above the game ran with it in more
+than 40 test drives on 25 December 2026, up to five minutes each, as Series X and as Series S, and the graphics chip reported no error. Almost all of
+them ran without a window, and full screen with Game Mode for only two minutes. **Sound and a real controller are not tested with this Wine yet.** Xbox
+and other controllers go through Apple's GameController there; that was tried with an artificial one only, not with a real device.
 Our tests without a game gave the same results as in the Wine before it, and all longer test drives used that one, out of CrossOver Preview. If the
 Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has CrossOver Preview keeps its Wine, or chooses with `--wine`
 ([how](tools/einrichten/README.md)).
@@ -103,8 +104,8 @@ Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has C
 ## What is missing on purpose
 
 These parts are private or not ours to pass on, so they are not here. The first three and the last one Setup gets on your Mac, after its one question,
-from the page of the original's author. Without the others the game is not the same, and slower than in our test drives. We only drove it that way for a
-few minutes, on 25 Dec 2026, on an M5 Pro with Series X and FSR 4:
+from the page of the original's author. Without the others the game is not quite the same, and a little slower. We drove it that way on 25 December
+2026, on an M5 Pro with FSR 4: the whole benchmark as Series X and as Series S and some shorter drives, at 30 frames per second, the limit of the game:
 
 | Missing | Without it |
 |---|---|

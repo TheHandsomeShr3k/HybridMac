@@ -34,7 +34,7 @@ patches for Wine, which are under Wine's licence.
   part comes from. They may not be used to advertise another program or to
   suggest that it comes from us.
 
-What this fork changed (December 2026; this version: 2026-12-24)
+What this fork changed (December 2026; this version: 2026-12-25)
 ----------------------------------------------------------------
 The first commit of this repository is WinMac v0.1.1 (commit d08a11c) as it
 was published, without its folder shaders/replace/, without the three files
@@ -55,7 +55,9 @@ added here:
 - A starter (Start.command, tools/starter/), a setup for another Mac
   (tools/einrichten/), a shader workshop that translates and improves the
   title's programs on the Mac that runs them (tools/shader-werkstatt/), an
-  updater (tools/update/).
+  updater (tools/update/), an installer (install.sh, HybridMac.dmg), a
+  benchmark with a save of its own (tools/starter/benchmark/), and taking over
+  saves from other ports.
 - Taken out: all replacement shaders. If you allow it, Setup gets those of the
   original from its page and builds them on the Mac that uses them. Numbers,
   names and lists that come from the title and are not in the published WinMac

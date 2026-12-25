@@ -281,14 +281,13 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, lage.ungeprueft()
     neues_wine = lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN
     if (name, wert) == ('version', 'hybrid') and neues_wine:
-        return UNTESTED, ('With the Wine that Setup builds the game ran twice, three to four minutes each, without a window. Full screen, Game Mode, sound and the controller '
-                          'are not tested with it yet. All longer test drives used the Wine out of CrossOver Preview.')
+        return UNTESTED, ('With the Wine that Setup builds the game ran in more than 40 test drives on 25 Dec 2026, up to five minutes each, only one of them in full screen with '
+                          'Game Mode. Sound and a real controller are not tested with it yet. All longer test drives used the Wine out of CrossOver Preview.')
     hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
-    if name == 'console' and wert == 's' or name == 'inner' and s and wert != 'game':
-        return ((OLDER, 'Played for six minutes on 24 Dec 2026 with an older build of the Hybrid: 1280 × 720 with FSR 4 on an M5 Pro. Not yet with this build.') if hybrid else
-                (UNTESTED, 'Classic was never run with Series S at 1280 × 720. The Hybrid was, for six minutes on 24 Dec 2026, with an older build.'))
+    if name == 'console' and wert == 's' or name == 'inner' and s and wert == '1280x720':
+        return (TESTED, '') if hybrid else (UNTESTED, 'Classic was never run with Series S at 1280 × 720, only the Hybrid was.')
     ohne = lage is not None and not s and not lage.notizen        # dann nimmt das Spiel seinen eigenen Skalierer (lage.py, notizen)
     if name == 'output' and wert == '1440p' and wahl['inner'] == 'game':
         return UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'
@@ -319,7 +318,9 @@ def stand(name, wert, wahl, lage=None):
     if name in ('pedestrians', 'traffic') and wert != 0.5:
         if wert == 1.0 and not hybrid:
             return TESTED, ''      # zwei Messfahrten vom 24.12. mit genau diesem Stand
-        return UNTESTED, 'Hybrid was only run at 50 %.' if hybrid else 'Only 50 % and 100 % were run.'
+        if wert == 1.0:
+            return OLDER, 'Run at 100 % on 24 and 25 Dec 2026 with an older build of the Hybrid, with this build only at 50 %.'
+        return UNTESTED, 'Only 50 % and 100 % were run.'
     if name == 'prewarmed' and wert == 'off':
         return UNTESTED, 'Every run started with a prepared cache.'
     if name == 'controller' and wert == 'xbox' and hybrid and neues_wine:
@@ -339,6 +340,6 @@ def stand(name, wert, wahl, lage=None):
     if name == 'log' and wert == 'off':
         satz = 'Runs without recording were on 22 Dec 2026, none with this build.'
         return (UNTESTED if hybrid else OLDER), satz
-    if name == 'log_level' and wert != 'high':
-        return UNTESTED, 'The test drives recorded about what High records.'
+    if name == 'log_level' and wert == 'low':
+        return UNTESTED, 'The test drives recorded with Medium or High.'
     return TESTED, ''

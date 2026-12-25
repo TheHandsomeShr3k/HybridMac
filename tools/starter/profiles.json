@@ -5,8 +5,8 @@
    "id": "standard",
    "name": "Standard",
    "tested": true,
-   "note": "The setting of our test drives on 24 December 2026, on an M5 Pro with 24 GB.",
-   "note_without_title_notes": "The setting of our test drives on 24 December 2026, except for the upscaler: here the game uses its own.",
+   "note": "The setting of our test drives on 24 and 25 December 2026, on an M5 Pro with 24 GB.",
+   "note_without_title_notes": "The setting of our test drives on 24 and 25 December 2026, except for the upscaler: here the game uses its own.",
    "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "on", "sharpness": "game", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {

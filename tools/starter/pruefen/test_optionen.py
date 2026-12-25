@@ -301,7 +301,7 @@ class Regeln(unittest.TestCase):
         for x in o.OPTIONEN:
             for w in werte(x):
                 wahl = o.angepasst(dict(o.STANDARD, **{x.id: w}))[0]
-                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('version', 'classic'), ('frame_generation', 'on'), ('hud', 'off'), ('log', 'on'),
+                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('version', 'classic'), ('console', 's'), ('frame_generation', 'on'), ('hud', 'off'), ('log', 'on'),
                                                                                    ('log_level', 'high')):
                     stand, satz = o.stand(x.id, w, wahl)
                     self.assertNotEqual(stand, o.TESTED, (x.id, w))
