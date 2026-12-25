@@ -26,13 +26,15 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 REPO = HIER.parents[2]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HIER.parent))
+sys.path[:0] = [str(HIER.parent), str(HIER)]
 import eigenes                                                       # noqa: E402
 import einrichten as e                                               # noqa: E402
 import ersatz                                                        # noqa: E402
 import geraet                                                        # noqa: E402
+import korrekturen                                                   # noqa: E402
 import lader                                                         # noqa: E402
 import laufzeit                                                      # noqa: E402
+import test_korrekturen                                              # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 
@@ -338,7 +340,7 @@ class Einrichten(unittest.TestCase):
 
 class Ausgedacht(unittest.TestCase):
     """Setup auf einem ausgedachten Mac"""
-    original_da = strahlen_da = True
+    original_da = strahlen_da = korrekturen_da = True
 
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -369,6 +371,8 @@ class Ausgedacht(unittest.TestCase):
                 st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
             if self.strahlen_da:
                 st.enter_context(mock.patch.object(e.Setup, 'strahlen_lage', lambda s, nochmal: None))
+            if self.korrekturen_da:
+                st.enter_context(mock.patch.object(e.Setup, 'korrekturen_lage', lambda s, nochmal: None))
             st.enter_context(mock.patch.object(sys, 'argv', ['einrichten.py', tun, *worte, '--json']))
             st.enter_context(mock.patch.object(sys, 'stdin', io.StringIO(antwort)))
             with redirect_stdout(aus):
@@ -1060,7 +1064,7 @@ class FSR4(Ausgedacht):
 class EigenerOrdner(Ausgedacht):
     """Den privaten Ordner eines anderen Macs uebernehmen: zusammenfuehren, bei Unterschieden fragen, nie etwas ueberschreiben oder loeschen"""
     INHALT = {'titel.toml': 't', 'schattenliste.txt': 's', 'nativ/bridge.patch.gz': 'n', 'fsr4/src/a.metal': 'a', 'fsr4/build/x/bindings.json': '{"b": 1, "initializer": "/dort"}',
-              'original/x/a.rs': 'r'}
+              'korrekturen/korrekturen.txt': 'k', 'original/x/a.rs': 'r'}
 
     def setUp(self):
         super().setUp()
@@ -1101,7 +1105,7 @@ class EigenerOrdner(Ausgedacht):
         for ort in (self.quelle, self.quelle.parent, self.aussen, self.quelle/'fsr4', self.quelle/'titel.toml'):
             code, z, fragen = self.hole(ort)
             self.assertEqual((code, fragen, z['setup'], list(z['found'])), (0, [], True, list(eigenes.TEILE.values())), ort)
-            self.assertIn('Taken over: title notes, list for the shadows, ray tracing programs, FSR 4 runtime, hand-written shaders, files of the original WinMac.', z['text'])
+            self.assertIn('Taken over: title notes, list for the shadows, ray tracing programs, FSR 4 runtime, hand-written shaders, fixes for water and fog, files of the original WinMac.', z['text'])
             self.assertEqual(self.alles(self.ziel), self.alles(self.quelle))
             self.assertIn('Nothing was changed', self.hole(ort)[1]['text'])                      # noch einmal: es ist schon alles da
             e.shutil.rmtree(self.ziel)
@@ -1125,7 +1129,7 @@ class EigenerOrdner(Ausgedacht):
         code, z, fragen = self.hole(antwort='no\n')
         self.assertEqual((code, len(fragen), fragen[0]['yes'], fragen[0]['no']), (0, 1, 'Take the chosen ones', 'Keep mine'))
         self.assertIn('not the same: title notes, FSR 4 runtime.', fragen[0]['text'])
-        self.assertIn('Taken over: ray tracing programs, hand-written shaders, files of the original WinMac. Kept as they are: title notes, FSR 4 runtime.', z['text'])
+        self.assertIn('Taken over: ray tracing programs, hand-written shaders, fixes for water and fog, files of the original WinMac. Kept as they are: title notes, FSR 4 runtime.', z['text'])
         self.assertEqual({k: v for k, v in self.alles(self.ziel).items() if k in eigen}, eigen)
         code, z, fragen = self.hole(antwort='yes\n')
         da = self.alles(self.ziel)
@@ -1667,6 +1671,22 @@ class Haken(unittest.TestCase):
             self.git('add', *worte)
             self.assertIn('NOT clean', self.git('commit', '-m', 'private', ok=False), worte)
             self.assertEqual(kopf(), da)
+        self.git('reset', '--quiet')
+        kennung = e.hashlib.sha256(b'made up').hexdigest()[:16]                                               # so heisst ein Programm; dieses gibt es nicht
+        daten, macos = korrekturen.schreiben([(kennung, 64, 1, [(8, 16, [7])], None)]), self.klon/'docs/macos.md'
+        for n, x in (('korrekturen.txt', daten), ('docs/notes.txt', daten), ('docs/macos.md', macos.read_text()+daten), ('water.rs', '// made up\n'),
+                     ('crates/winmac-shader/src/emit/other.rs', '// %s: made up\n' % kennung)):            # die Korrekturen: weder als Datei noch in einer anderen
+            with self.subTest(n=n):
+                p = self.klon/n
+                vorher = p.read_text() if p.is_file() else None
+                p.write_text(x)
+                self.assertEqual(p.name in self.git('status', '--porcelain'), p.name not in ('korrekturen.txt', 'water.rs'))
+                if p.name != 'water.rs':                                                                   # nur ihr Name sagt es: Git sieht sie nicht, mehr braucht es nicht
+                    self.git('add', '-f', n)
+                    self.assertIn('NOT clean', self.git('commit', '-m', 'fixes', ok=False))
+                    self.git('reset', '--quiet')
+                p.unlink() if vorher is None else p.write_text(vorher)
+        self.git('add', '-f', 'nur-lokal')
         self.git('commit', '--quiet', '--no-verify', '-m', 'private')
         self.assertIn('NOT clean', self.git('push', 'origin', 'HEAD:refs/heads/other', ok=False))
         self.assertEqual((fern(), kopf() == da), (oben, False))
@@ -1937,6 +1957,218 @@ class Strahlen(Ausgedacht):
         with mock.patch.object(ersatz, 'holen', lambda git, adresse, marke, wohin: e.shutil.copytree(self.q, wohin)):
             code, z, _ = self.setup(antwort='yes\n')
         self.assertEqual((code, len(list(ziel.glob('*.dxil'))), ersatz.echt(q), [(p/'README.md').read_text() for p in q.parent.glob('replace.before-*')]), (0, 4, True, ['mein']), z)
+
+
+class Korrekturen(Ausgedacht):
+    """Die Korrekturen fuer Wasser und Nebel: eine kleine Datei des Originals. Beim Einrichten gehoert sie zu der Frage nach den Raytracing-Programmen, beim
+    Update kommt sie ohne Frage und mit Ansage. Fehlt sie, geht alles andere weiter. Ihr Inhalt ist hier erfunden."""
+    korrekturen_da, QUELLE = False, test_korrekturen.RUST.encode()
+
+    def setUp(self):
+        super().setUp()
+        self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        self.datei, self.original = self.heim/'nur-lokal/korrekturen/korrekturen.txt', self.heim/'nur-lokal/original'/korrekturen.PFAD
+        self.text, self.netz, self.geladen = korrekturen.umwandeln(test_korrekturen.RUST), self.QUELLE, 0
+        summe = lambda b: e.hashlib.sha256(b).hexdigest()
+
+        def rufe(s, cmd, env, was, echt=e.Setup.rufe):
+            self.assertEqual((was, cmd[0], cmd[-1], cmd[cmd.index('--proto')+1]), ('fixes', '/usr/bin/curl', 'https://raw.githubusercontent.com/sahib453/WinMac/%s/%s' % (korrekturen.MARKE, korrekturen.PFAD), '=https'))
+            self.geladen += 1
+            if self.netz is None:
+                return echt(s, ['/bin/sh', '-c', 'echo "curl: (6) Could not resolve host"; exit 6'], env, was)
+            Path(cmd[cmd.index('--output')+1]).write_bytes(self.netz)
+        for m in (mock.patch.multiple(korrekturen, SUMME=summe(self.QUELLE), ERGEBNIS=summe(self.text.encode()), BYTE=len(self.QUELLE)), mock.patch.object(Korrekturen, 'rufe', rufe, create=True)):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def lauf(self, tun='build', antwort='', **anders):
+        """(Meldungen, Fragen, ob die Datei danach die richtige ist). Der Rest von Setup wird immer fertig."""
+        self.geladen = 0
+        code, z, gebaut = self.setup(tun=tun, antwort=antwort, **anders)
+        self.assertEqual((code, len(gebaut)), (0, 1), z)
+        self.assertFalse([p for p in self.heim.rglob('*') if p.name.endswith(('.neu', '.wird'))])
+        return z, [(x['id'], *(p['id'] for p in x.get('posten', ()))) for x in z if x['art'] == 'question'], self.datei.is_file() and self.datei.read_text() == self.text
+
+    def merke(self, **was):
+        e.schreib_json(self.heim/'einrichten.json', was)
+
+    def gemerkt(self):
+        d = e.lies_json(self.heim/'einrichten.json', {}) or {}
+        return d.get('raytracing'), d.get('fixes')
+
+    def zeile(self, id='fixes'):
+        return next(x for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == id)
+
+    def test_beim_update_ohne_frage(self):
+        """Wer schon eingerichtet hat, bekommt sie beim naechsten Update: Der Schritt sagt, was woher kommt, gefragt wird nicht"""
+        for vorher in ({}, dict(raytracing='yes'), dict(raytracing='no', fixes='yes')):
+            self.merke(**vorher)
+            z, fragen, da = self.lauf()
+            self.assertEqual((fragen, da, self.geladen), ([], True, 1), z)
+            self.assertEqual([x['text'] for x in z if x.get('schritt') == 'fixes' and x['art'] == 'step'],
+                             ['Adding the fixes for water and fog: one file of the original WinMac %s (water.rs, %s), from its author on GitHub' % (korrekturen.MARKE, e.groesse(len(self.QUELLE)))])
+            self.assertEqual(e.lies_json(self.datei.with_name(e.GEBAUT)), dict(v=1, sha256=korrekturen.ERGEBNIS))      # daran erkennt Setup spaeter, was es selbst gemacht hat
+            self.assertEqual((self.zeile()['stand'], self.lauf()[1:], self.geladen), ('ok', ([], True), 0))        # und beim naechsten Mal ist nichts mehr zu tun
+            e.shutil.rmtree(self.heim/'nur-lokal')
+
+    def test_wer_nein_gesagt_hat(self):
+        """bekommt beim Update nichts geladen und einen Satz dazu. Setup fragt noch einmal, und die Antwort darauf gilt"""
+        for vorher in (dict(raytracing='no'), dict(raytracing='yes', fixes='no')):
+            self.merke(**vorher)
+            z, fragen, da = self.lauf()
+            self.assertEqual((fragen, da, self.geladen), ([], False, 0), z)
+            self.assertTrue(any('you did not allow such a download' in x['text'] for x in z), z)
+        k = lambda s, x: False
+        with mock.patch.multiple(e.Setup, umschalten=k):
+            for antwort, soll in (('no\n', 'no'), ('', 'no'), ('yes\n', 'yes')):
+                z, fragen, da = self.lauf('run', antwort)
+                self.assertEqual((fragen, da, self.geladen, self.gemerkt()), ([('fixes',)], soll == 'yes', int(soll == 'yes'), ('yes', soll)), z)
+                frage = next(x['text'] for x in z if x['art'] == 'question')
+                self.assertTrue(all(x in frage for x in ('water.rs', korrekturen.MARKE, e.groesse(len(self.QUELLE)), 'github.com', 'This repository does not contain them')), frage)
+                self.assertEqual(any('The game runs without them' in x['text'] for x in z if x['art'] == 'note'), soll == 'no')
+            self.assertEqual(self.lauf('run')[1:], ([], True))
+
+    def test_eine_frage_mit_dem_raytracing(self):
+        """Fehlt beides, ist es eine Frage, und ihre Antwort gilt fuer beides. In der grossen Liste ist es eine Zeile"""
+        self.strahlen_da, gebaut = False, []
+        with mock.patch.multiple(e.Setup, strahlen_lage=lambda s, nochmal: 'fragen', strahlen_bauen=lambda s, q: gebaut.append(q), umschalten=lambda s, k: False, werkzeuge=lambda s: None):
+            for tun in ('run', 'build'):
+                for antwort, soll in (('no\n', 'no'), ('yes\n', 'yes')):
+                    self.merke()
+                    z, fragen, da = self.lauf(tun, antwort)
+                    self.assertEqual((fragen, da, gebaut, self.gemerkt()), ([('raytracing',)], soll == 'yes', ['laden']*(soll == 'yes'), (soll, soll)), z)
+                    frage = next(x['text'] for x in z if x['art'] == 'question')
+                    self.assertTrue(all(x in frage for x in ('ray tracing', 'water.rs', 'water and fog')), frage)
+                e.shutil.rmtree(self.heim/'nur-lokal')
+                gebaut.clear()
+                self.merke()
+                z, fragen, da = self.lauf(tun, 'yes\n', rust=lambda s: 'missing')
+                self.assertEqual((len(fragen), fragen[0][0], fragen[0][-1], 'fixes' in fragen[0], da, gebaut, self.gemerkt()), (1, 'downloads', 'raytracing', False, True, ['laden'], ('yes', 'yes')), z)
+                self.assertRegex(next(x['text'] for x in z if x['art'] == 'question'), r'\n- Source of the \d+ ray tracing programs of the original WinMac and of its fixes for water and fog, from its author on GitHub, ')
+                e.shutil.rmtree(self.heim/'nur-lokal')
+                gebaut.clear()
+
+    def test_in_der_grossen_liste(self):
+        """Muss ohnehin etwas anderes geladen werden, steht sie mit in der Liste, auch beim Update"""
+        with mock.patch.multiple(e.Setup, umschalten=lambda s, k: False, werkzeuge=lambda s: None):
+            for tun in ('run', 'build'):
+                self.merke(raytracing='yes')
+                z, fragen, da = self.lauf(tun, 'yes\n', rust=lambda s: 'missing')
+                self.assertEqual((len(fragen), fragen[0][0], fragen[0][-1], da), (1, 'downloads', 'fixes', True), z)
+                self.assertRegex(next(x['text'] for x in z if x['art'] == 'question'), r'\n- The fixes of the original WinMac v[\d.]+ for water and fog \(water\.rs\), from its author on GitHub, ')
+                e.shutil.rmtree(self.heim/'nur-lokal')
+            code, z, gebaut = self.setup(antwort='no\n', rust=lambda s: 'missing')
+            self.assertEqual((code, gebaut, self.datei.exists()), (4, [], False))
+            self.assertIn('the fixes for water and fog. Run Setup again', z[-1]['text'])
+
+    def test_ohne_netz(self):
+        """Ohne Netz und mit der falschen Datei: ein klarer Satz, alles andere wird fertig, und das naechste Update versucht es wieder"""
+        for self.netz, satz in ((None, 'GitHub could not be reached. The game runs without them, as before. The next update or Setup tries again.'), (b'// etwas anderes', 'not the expected file (wrong checksum)'),
+                                (self.QUELLE+b' ', 'wrong checksum')):
+            z, fragen, da = self.lauf()
+            self.assertEqual((fragen, da, self.datei.exists(), self.original.exists(), self.geladen), ([], False, False, False, 1), z)
+            self.assertEqual([(x['id'], satz in x['text']) for x in z if x['art'] == 'you'], [('fixes', True)], z)
+            self.assertNotIn('code 6', json.dumps(z))
+            self.assertEqual(self.zeile()['stand'], 'optional')
+        self.netz = self.QUELLE
+        self.assertEqual(self.lauf()[1:], ([], True))
+
+    def test_andere_datei_in_anderer_form(self):
+        """Stimmt die Summe, kommt aber etwas anderes heraus, wird nichts geschrieben. Das faengt einen Fehler in unserem eigenen Programm"""
+        with mock.patch.object(korrekturen, 'ERGEBNIS', '0'*64):
+            z, _, _ = self.lauf()
+            self.assertEqual(self.datei.exists(), False)
+            self.assertTrue(any(x['art'] == 'you' and 'did not come out as expected' in x['text'] for x in z), z)
+
+    def test_liegt_schon_da(self):
+        """Im privaten Ordner oder in einem Original daneben: Dann braucht es kein Netz und keine Frage, auch nach einem Nein"""
+        self.netz = None
+        for ort in (self.original, self.heim/'original/v0.1.15'/korrekturen.PFAD):
+            for vorher in ({}, dict(raytracing='no')):
+                self.merke(**vorher)
+                ort.parent.mkdir(parents=True, exist_ok=True)
+                ort.write_bytes(b'eine andere Fassung')
+                self.lauf()
+                self.assertFalse(self.datei.exists())
+                for p in self.heim.rglob('*.before-*'):
+                    p.unlink()
+                ort.write_bytes(self.QUELLE)
+                z, fragen, da = self.lauf()
+                self.assertEqual((fragen, da, self.geladen, ort.read_bytes()), ([], True, 0, self.QUELLE), z)
+                self.assertTrue(any(x['text'] == 'Adding the fixes for water and fog of the original WinMac' for x in z), z)
+                e.shutil.rmtree(self.datei.parent)
+            ort.unlink()
+
+    def leg(self, text, ort=None, gebaut=False):
+        p = ort or self.datei
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        (p.parent/e.GEBAUT).unlink(missing_ok=True)
+        if gebaut:
+            e.schreib_json(p.parent/e.GEBAUT, dict(v=1, sha256=e.summe(p)))
+
+    def test_eigene_datei(self):
+        """Eine eigene bleibt, wie sie ist, auch wenn sie nichts taugt; dann steht da, warum. Eine von einem frueheren Setup macht der neuen Platz"""
+        eigene = korrekturen.schreiben(test_korrekturen.PROGRAMME[:2])
+        for text, stand, satz in ((eigene, 'ok', 'Your own file is used.'), (eigene[:-22], 'optional', 'cannot be used: its last line, the sum, is missing'), (eigene.replace('replace 8', 'replace 9'), 'optional', 'cannot be used: line')):
+            self.leg(text)
+            z, fragen, da = self.lauf()
+            self.assertEqual((fragen, self.geladen, self.datei.read_text(), self.zeile()['stand']), ([], 0, text, stand), z)
+            self.assertIn(satz, self.zeile()['text'])
+            self.assertIn('fixes for water and fog', self.zeile('private')['text'])
+            self.assertEqual(any('cannot be used' in x['text'] for x in z), stand != 'ok', z)
+        self.leg(eigene, gebaut=True)
+        self.assertIn('again for this version', self.zeile()['text'])
+        z, fragen, da = self.lauf()
+        self.assertEqual((fragen, da, self.geladen, list(self.heim.rglob('*.before-*'))), ([], True, 1, []), z)
+        self.assertEqual((self.zeile()['text'], self.zeile('private')['stand']), ('There, from the original WinMac %s.' % korrekturen.MARKE, 'ok'))      # der Ordner original gehoert zum privaten
+
+    def test_privater_ordner(self):
+        """Er darf die fertige Datei mitbringen, dann braucht es kein Netz. Was Setup gemacht hat, macht einer eigenen Platz; zwischen zwei eigenen entscheidet der Mensch"""
+        eigene, andere = korrekturen.schreiben(test_korrekturen.PROGRAMME[:1]), korrekturen.schreiben(test_korrekturen.PROGRAMME[1:])
+        self.netz = None
+        with tempfile.TemporaryDirectory() as t:
+            dort = Path(t).resolve()/'nur-lokal'
+            for hier, da, antwort, soll, fragen, beiseite in (
+                    (None, self.text, '', self.text, 0, 0), (None, eigene, '', eigene, 0, 0), ((self.text, True), eigene, '', eigene, 0, 1), ((self.text, True), 'kaputt', '', self.text, 0, 0),
+                    ((andere, True), self.text, '', andere, 0, 0), ((eigene, False), self.text, '', eigene, 0, 0), ((eigene, False), andere, 'no\n', eigene, 1, 0), ((eigene, False), andere, 'yes\n', andere, 1, 1)):
+                e.shutil.rmtree(self.heim/'nur-lokal', ignore_errors=True)
+                if hier:
+                    self.leg(hier[0], gebaut=hier[1])
+                self.leg(da, dort/'korrekturen/korrekturen.txt', gebaut=da == self.text)
+                code, z, _ = self.setup(str(dort), tun='private', antwort=antwort)
+                self.assertEqual((code, self.datei.read_text(), sum(x['art'] == 'question' for x in z), len(list(self.heim.rglob('*.before-*')))), (0, soll, fragen, beiseite), (hier, da, z))
+                self.assertEqual((self.lauf()[1], self.datei.read_text(), self.geladen), ([], soll, 0)) if (soll, hier) != (andere, (andere, True)) else None
+            with mock.patch.object(e.Reden, 'terminal', lambda s: True), mock.patch.object(e.Reden, 'gefragt', lambda *w, **k: self.fail('asked')), redirect_stdout(io.StringIO()):
+                e.shutil.rmtree(self.heim/'nur-lokal')
+                self.leg(self.text, self.heim/'Downloads/nur-lokal/korrekturen/korrekturen.txt', gebaut=True)
+                with mock.patch.object(e, 'such_orte', lambda: [self.heim/'Downloads']):
+                    e.Setup(e.Reden()).privat_anbieten()                                                   # nur die Datei, die Setup selbst macht: kein Grund zu fragen
+
+    def test_nur_ein_kleiner_teil_fehlt(self):
+        """Nach dem Umschalten sagt Setup, wenn nur die Shader mit Korrekturen fehlen. Alles andere sagt weiter die Werkstatt selbst"""
+        def sage(aus, da=True):
+            e.shutil.rmtree(self.datei.parent, ignore_errors=True)
+            if da:
+                self.leg(self.text)
+            gerufen = []
+            with mock.patch.object(e, 'lauf', lambda *a, **k: gerufen.append(a) or sp.CompletedProcess(a, 0, aus, '')), redirect_stdout(io.StringIO()) as h:
+                e.Setup(e.Reden(True)).kleiner_rest()
+            return [(x['art'], x['id'], x['text']) for x in map(json.loads, h.getvalue().splitlines())], [Path(a[3]).name for a in gerufen]
+        klein = json.dumps(dict(v=1, art='status', text='Only a small part is missing.', klein=True))
+        self.assertEqual(sage(klein), ([('you', 'shaders', 'Only a small part is missing.')], ['werkstatt.py']))
+        self.assertEqual(sage(klein, da=False), ([], []))
+        for aus in (json.dumps(dict(v=1, text='x', klein=False)), json.dumps(dict(v=1, text='x')), '', 'kein JSON', '[1]'):
+            self.assertEqual(sage(aus)[0], [], aus)
+
+    def test_wann_es_den_kleinen_teil_nennt(self):
+        """Nach dem Einrichten, dem Umschalten und einem privaten Ordner, kurz vor dem letzten Satz. Ein Bau allein aendert noch nichts, also sagt er nichts"""
+        FSR4.eingerichtet(self)
+        self.leg(self.text, self.heim/'dort/nur-lokal/korrekturen/korrekturen.txt', gebaut=True)
+        for tun, worte, soll in (('run', (), True), ('build', (), False), ('switch', ('version1',), True), ('private', (str(self.heim/'dort'),), True), ('private', (), False)):
+            with mock.patch.object(e.Setup, 'kleiner_rest', lambda s: s.r.sag('you', 'Only a small part is missing.', id='shaders')):
+                code, z, _ = self.setup(*worte, tun=tun)
+            self.assertEqual((code, z[-1]['art'], [x.get('id') for x in z].count('shaders'), z[-2].get('id') == 'shaders' if len(z) > 1 else False), (0, 'done', int(soll), soll), (tun, worte, z))
 
 
 if __name__ == '__main__':

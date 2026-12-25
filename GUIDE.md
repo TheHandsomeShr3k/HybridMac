@@ -204,6 +204,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | macOS does not open `Start.command` | You have it from a ZIP. Paste the line at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
 | Ray tracing is grey after Setup | Run **Setup…** again and allow the source of the ray tracing programs. |
+| Coloured specks at the edges of water | Run **Setup…** again and allow the file with the fixes for water and fog. Then click **Make native**: only the few shaders they change are prepared, in about a minute and a half on an M5 Pro. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
 | The game is slow or has faults | Switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
 | You want the version before | **Go back to previous version** in the window. |
@@ -211,7 +212,8 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 ## Updates
 
 **Check for updates** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without the game and only
-then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so.
+then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so, and also if it is only a small
+part of them.
 
 A new version can know more pipelines than the one before. After an update click **Make native** once: it adds what is new and keeps the rest.
 

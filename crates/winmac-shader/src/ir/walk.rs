@@ -354,6 +354,7 @@ pub(crate) fn walked_with(
     let mut q = rename(blocks, p.wave64);
     // The lanes a dispatch counted in threads launches stay what they were.
     q.thread_counts = p.thread_counts;
+    q.check = p.check.clone();
     let mut tested = Vec::new();
     for &(b, ..) in &left {
         tested.push(q.blocks[b].insts.pop()?.read(Reg::S(EXEC))?);
@@ -470,6 +471,7 @@ fn rename(mut blocks: Vec<Block>, wave64: bool) -> Program {
         blocks,
         inputs,
         thread_counts: false,
+        check: None,
     }
 }
 
@@ -548,6 +550,16 @@ mod tests {
         assert!(skip.leaves.is_empty());
         // Nothing asked for inside: nothing changes.
         assert!(walked(&p, &[true, false, true]).is_none());
+    }
+
+    /// What the translator set on a program is set on the walked one.
+    #[test]
+    fn a_walked_program_keeps_what_was_set_on_it() {
+        let mut p = build_words(&an_if(&[0x7E02_0280]));
+        p.thread_counts = true;
+        p.check = Some(Default::default());
+        let (q, _) = walked(&p, &all(&p)).expect("walked");
+        assert_eq!((q.thread_counts, &q.check), (true, &p.check));
     }
 
     /// An `else` reads EXEC at the join (`s_andn2_b64 exec, s[2:3], exec`):

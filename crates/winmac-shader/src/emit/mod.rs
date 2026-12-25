@@ -270,6 +270,9 @@ mod capture_scan_tests;
 #[cfg(all(test, windows))]
 mod bvh_tests;
 mod container;
+pub mod corrections;
+#[cfg(test)]
+mod corrections_tests;
 #[cfg(test)]
 mod code_table_tests;
 /// A translated pipeline's root signature as data, and its `RTS0` form.
@@ -1429,12 +1432,21 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
 /// on entry the lanes a dispatch counted in threads launches
 /// ([`Options::thread_counts`]).
 fn prepare_for(container: &[u8], thread_counts: bool) -> Result<Prepared<'_>, ShaderError> {
+    prepare_corrected(container, thread_counts, corrections::find(container))
+}
+
+/// [`prepare_for`] with the `correction` given ([`corrections`]).
+fn prepare_corrected<'a>(
+    container: &'a [u8],
+    thread_counts: bool,
+    correction: Option<&corrections::Correction>,
+) -> Result<Prepared<'a>, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    let native = crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -1446,9 +1458,12 @@ fn prepare_for(container: &[u8], thread_counts: bool) -> Result<Prepared<'_>, Sh
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
+    // Before anything reads the code, so that every form starts from it.
+    let check = correction.and_then(|c| c.apply(&mut native));
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
     let (mut p, mut st) = crate::range::build(&native.patched_code(), native.wave64, native.vgprs)?;
+    p.check = check;
     if thread_counts && native.stage == HwStage::Cs {
         p.thread_counts = true;
         st = structure::structure(&p);
@@ -1509,7 +1524,10 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 
 /// [`translate`] made as `options` say.
 pub fn translate_with(container: &[u8], options: Options) -> Result<HostShader, ShaderError> {
-    let prep = prepare_for(container, options.thread_counts)?;
+    translate_prepared(&prepare_for(container, options.thread_counts)?, options)
+}
+
+fn translate_prepared(prep: &Prepared<'_>, options: Options) -> Result<HostShader, ShaderError> {
     emit_pruned(
         &EmitInput {
             c: &prep.c,

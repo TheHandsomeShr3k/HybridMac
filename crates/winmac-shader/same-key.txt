@@ -1,7 +1,9 @@
 # Sources of the translator that translate exactly like an earlier one, and the key of that one (build.rs).
-# An entry needs a proof: build both. The programs may differ in nothing but the time of the build.
+# An entry needs a proof. Only remarks or tests changed: build both; the programs may differ in nothing but the time of the build.
+# Code changed: translate a whole shader pack with both, into empty stores; every program and every linked pair must come out the same, byte for byte.
 # The hash of the source at hand is in target/.../build/winmac-shader-*/output, line "cargo:source_hash=".
 #
 # hash of the source   its key            what changed
 84660653a6c6f924       ea85cd23dd5a408d   remarks only: they no longer name programs of a title (2026-12-24)
 55936a7a7f8b9815       ea85cd23dd5a408d   remarks only: no counts from a title, no internal names (2026-12-24)
+e51699fd8d2e5f2b       ea85cd23dd5a408d   corrections of single programs, off without a data file: a whole shader pack came out the same, but for single programs that take one of two forms from run to run, with the source before as well (2026-12-24)

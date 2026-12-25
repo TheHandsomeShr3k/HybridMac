@@ -1029,6 +1029,39 @@ impl Module {
         out
     }
 
+    /// [`Module::constant_call_args`] in a model of the host: every other
+    /// call gives what `call` says of the function's name, its arguments'
+    /// bits (`None`: not known here) and the field taken from its result
+    /// (0 for one that is a value itself). For code without loops.
+    #[cfg(test)]
+    pub fn modelled_call_args(
+        &self,
+        name: &str,
+        arg: usize,
+        call: &dyn Fn(&str, &[Option<u32>], u32) -> Option<u32>,
+    ) -> Vec<Option<u32>> {
+        let plan = self.plan();
+        let mut known = HashMap::new();
+        let mut out = Vec::new();
+        for &i in plan.layout.iter().flat_map(|&b| &self.blocks[b].body) {
+            let (f, args, field) = match &self.insts[i as usize].op {
+                Op::Call(f, args) => (*f, args, 0),
+                Op::Extract(V::Inst(from), field) => match &self.insts[*from as usize].op {
+                    Op::Call(f, args) => (*f, args, *field),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let bits: Vec<_> = args.iter().map(|&a| self.constant_bits(a, &mut known)).collect();
+            let function = &self.funcs[f as usize].name;
+            if function == name && plan.live[i as usize] {
+                out.push(bits[arg]);
+            }
+            known.insert(V::Inst(i), call(function, &bits, field));
+        }
+        out
+    }
+
     /// Mac: argument `arg` of each written call of functions named `name`
     /// where it is an integer constant of any width (an `i8` mask, say).
     #[cfg(test)]

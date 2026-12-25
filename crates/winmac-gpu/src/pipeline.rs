@@ -747,6 +747,7 @@ fn translate(
     };
     // mac (`WINMAC_HAIR_ATOMIC64`): one that comes out with locks and needs none, without them.
     let (host, cached) = crate::hair_atomic::translation(container, options, done);
+    crate::corrections::said(|| blake3::hash(container).to_hex()[..16].to_owned());
     (host.and_then(|host| with_resources(container, host)), cached)
 }
 
@@ -1431,9 +1432,12 @@ pub(crate) fn translate_linked(
     let own_atomics = crate::hair_atomic::on()
         && ps.is_some_and(|p| p.translated().is_some() && crate::hair_atomic::is_own(&p.full_hash));
     let pixel_options = if own_atomics { crate::hair_atomic::own_options(pixel_options) } else { pixel_options };
+    // A corrected program's pair has a key of its own, as the program alone has (`crate::corrections`).
+    let mesh_key = crate::corrections::linked(&ms.full_hash);
+    let pixel_key = ps.map(|p| crate::corrections::linked(&p.full_hash));
     let (translated, from_cache) = crate::shader_cache::host_linked_with(
-        &ms.full_hash,
-        ps.map(|p| &p.full_hash),
+        &mesh_key,
+        pixel_key.as_ref(),
         mesh_options,
         if ps.is_some() && pixel_options.m5_exact && crate::mac_switches::m5_abort_no_discard() {
             winmac_shader::emit::Options {
@@ -1458,6 +1462,7 @@ pub(crate) fn translate_linked(
             (load_stage(ms), ps.map(load_stage))
         },
     );
+    crate::corrections::said(|| format!("{} {}", ms.hash, ps.map_or("", |p| p.hash.as_str())));
     if linked_m5 && translated.is_ok() && (mesh_options.m5_exact || pixel_options.m5_exact) {
         let n = LINKED_M5_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n == 1 || n == 64 || n == 128 || n == 240 || n % 256 == 0 {
@@ -1650,11 +1655,10 @@ pub(crate) fn translate_rect_direct_vs(
             base
         }
     });
-    let result = match winmac_shader::emit::translate_rect_direct_vs_with_reason(
-        &console_vs,
-        ps_dxil,
-        opts,
-    ) {
+    crate::corrections::ready();
+    let made = winmac_shader::emit::translate_rect_direct_vs_with_reason(&console_vs, ps_dxil, opts);
+    crate::corrections::said(|| vs.hash.clone());
+    let result = match made {
         Ok(Ok(host)) => {
             let orig = vs.translated()?;
             let direct = vs.with_translation(Translated {

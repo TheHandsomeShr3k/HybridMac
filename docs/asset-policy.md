@@ -54,6 +54,17 @@ uses it. Source and result stay outside the repository. With a no, ray tracing
 stays off. A folder of your own stays possible as well:
 `WINMAC_SHADER_REPLACE_DIR=<folder>`.
 
+WinMac v0.1.15 publishes fixes for a few programs that draw the title's water
+and fog, in `crates/winmac-shader/src/emit/water.rs`. That file names the
+programs, their lengths and places in them, and holds console code to put there.
+So it never goes into this repository, and nothing out of it does, not even into
+a test or a remark. The same question of Setup covers it (16 KB; mark, size and
+SHA-256 in `tools/einrichten/korrekturen.py`). Setup writes a data file from it,
+outside of the repository, and `WINMAC_CODE_FIXES=<file>` gives that to the
+translator. What is here is the mechanism alone: it reads a data file, checks
+every number in it and refuses the whole file if one is wrong. The tests use
+made-up programs. Without the file every program is translated as it is.
+
 ## Title profiles
 
 The hooks the layer places in the title's code need offsets in its

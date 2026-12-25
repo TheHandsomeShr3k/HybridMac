@@ -76,7 +76,7 @@ struct ShaderCard: View {
             } else if let shaders, shaders.total > 0 {
                 HStack {
                     Image(systemName: shaders.done ? "checkmark.circle.fill" : "clock").foregroundStyle(shaders.done ? .green : .secondary)
-                    Text("\(shaders.ready.asCount) of \(shaders.total.asCount) ready for this graphics chip")
+                    Text(shaders.count)
                 }
             }
             if !working, let shaders, !shaders.done, !shaders.text.isEmpty { Caption(shaders.text) }

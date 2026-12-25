@@ -54,6 +54,9 @@ pub struct Program {
     /// lane mask of its own, the threads the dispatch launches, not every
     /// lane. The translator sets it and structures the program again.
     pub thread_counts: bool,
+    /// Image loads that count only where a record says so
+    /// ([`crate::emit::corrections`]): of a corrected program alone.
+    pub check: Option<std::sync::Arc<crate::emit::corrections::Check>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,6 +334,7 @@ pub fn build_bounded(
         blocks,
         inputs,
         thread_counts: false,
+        check: None,
     })
 }
 

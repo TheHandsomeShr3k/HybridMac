@@ -11,6 +11,7 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -26,6 +27,7 @@ HIER = Path(__file__).resolve().parent
 REPO = HIER.parents[1]
 GERAET = REPO/'tools/einrichten/geraet.py'
 STARTER = REPO/'tools/starter/starter.py'
+KORREKTUREN = REPO/'tools/einrichten/korrekturen.py'
 LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 
@@ -208,14 +210,14 @@ class Werkstatt:
                 if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
 
     def schalter_kennung(self, alle=False, **anders):
-        """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel und Umwandler haben ihre eigene.
-        Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
+        """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel, Umwandler und Korrekturen haben
+        ihre eigene. Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
         aus = {}
         for n, v in {**self.schalter(), **WIE_FRUEHER, **anders}.items():
-            if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB'):
+            if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB', 'WINMAC_CODE_FIXES'):
                 continue
             v = FRUEHER_HIESS.get((n, v), v)
-            p = Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
+            p = mac_pfad(v)
             if p.is_absolute() and p.exists():
                 h = hashlib.sha256()
                 for q in sorted(x for x in p.iterdir() if alle or not x.name.startswith('.')) if p.is_dir() else [p]:
@@ -224,6 +226,20 @@ class Werkstatt:
                 v = h.hexdigest()
             aus[n] = v
         return aus
+
+    def korrekturen(self):
+        """{Programm: seine Korrektur} aus der Datei, die der Starter dem Spiel mitgibt (WINMAC_CODE_FIXES), {} = keine. Wie in unserem Programm
+        (winmac-gpu, corrections.rs) zaehlt jede nur fuer ihr Programm: Alles andere bleibt gueltig. Eine Datei, die es nicht nimmt, gilt auch hier nicht."""
+        p = self.schalter().get('WINMAC_CODE_FIXES') or '0'
+        if p == '0':
+            return {}
+        s = importlib.util.spec_from_file_location('korrekturen', KORREKTUREN)
+        m = importlib.util.module_from_spec(s)
+        s.loader.exec_module(m)
+        try:
+            return m.datei_lesen(mac_pfad(p))
+        except m.Fehler:
+            return {}
 
     def platz(self, gb):
         f = frei_gb(self.ordner)
@@ -380,6 +396,11 @@ def dauer(s):
 def fensterpfad(p):
     """Pfad, wie ihn ein Windows-Programm unter Wine sieht"""
     return 'Z:'+str(p).replace('/', '\\')
+
+
+def mac_pfad(v):
+    """Und zurueck"""
+    return Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
 
 
 def kerne():

@@ -94,6 +94,9 @@ mod render_size;
 // mac (`WINMAC_METAL_RT`): the title's descriptions of its ray-tracing structures, read at its calls.
 #[cfg(windows)]
 mod rt;
+// mac: `WINMAC_CODE_FIXES`, corrections of single programs; plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
+mod corrections;
 // mac: `WINMAC_EXPOSURE_REALTIME`; plain std, so its tests run everywhere.
 mod exposure_rate;
 // The defaults of the switches that name the title's shader programs: the

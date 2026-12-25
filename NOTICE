@@ -79,6 +79,16 @@ the page of the original's author. tools/einrichten/original.json holds their
 checksums, and mips.patch beside it the six lines this fork adds to the first
 one (GPL-3.0-or-later).
 
+A build does not need, but Setup also gets if you allow it, one file of WinMac
+v0.1.15: crates/winmac-shader/src/emit/water.rs (GPL-3.0-or-later). It holds
+fixes for a few programs of the title that draw its water and its fog. They are
+not our work. The original took them over from earlier GPL-3.0-or-later
+projects and credits Nerr, aqu1nex, TibixDev, iceboerg00 and PoolBoyVI for the
+water, geektechniquestudios and rinsrevenge for the fog. The file names these
+programs and writes parts of them anew, so neither it nor anything out of it is
+in this repository. Setup compares its checksum and makes a data file from it
+(tools/einrichten/korrekturen.py), on the Mac that uses it and only there.
+
 Parts taken over from later versions
 ------------------------------------
 Parts were taken over from later public versions of WinMac (v0.1.4 to v0.1.15,
@@ -87,6 +97,10 @@ wire-overlay.h with crates/winmac-gpu/src/metal/wire_overlay.rs, and parts of
 apps/winmac/src/title_fixes.rs, crates/winmac-hle/src/modules/
 gameinput_dualsense.rs and sleep_direct.rs. Single changes follow its commits
 c248491, 39d48def and 852a73c6; the source names them where that is so.
+How the fixes for water and fog change a program is taken from v0.1.15, too
+(neighbour_counts in crates/winmac-shader/src/emit/lower.rs; TibixDev's fix).
+New is that they come from a data file and that every number in it is checked
+(corrections.rs in crates/winmac-shader/src/emit and crates/winmac-gpu/src).
 
 The original WinMac is itself a modified version of earlier GPL-3.0-or-later
 compatibility-layer projects, combined and changed for Apple Silicon Macs from

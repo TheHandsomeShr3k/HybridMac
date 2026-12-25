@@ -20,6 +20,8 @@ nur-lokal*/
 titel.toml
 schattenliste.txt
 bridge.patch.gz
+korrekturen.txt
+water.rs
 code.pack
 *.metallib
 *.air

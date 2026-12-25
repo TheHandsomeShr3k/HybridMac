@@ -43,6 +43,7 @@ UMWANDELN_BLOCK, WAERMEN_BLOCK, PRUEFEN_BLOCK = 4096, 2048, 8192      # Pipeline
 AUSLASSEN_MAX = 20                                                    # so viele Pipelines duerfen das Programm zum Abbruch bringen, mehr ist ein Fehler
 PLATZ_NEU, PLATZ_WEITER = 15, 8                                       # GB
 FENSTER = 45                                                          # Sekunden, aus denen die Restzeit gerechnet wird
+KLEIN = 'Only a small part is missing: the few shaders that the fixes for water and fog change. Everything else is ready. "Make native" does just this part.'
 SCHLUESSEL = re.compile(r'[0-9a-f]{32}')
 PROGRAMM = re.compile(r'\b(?:compute|vertex|mesh|pixel) [0-9a-f]{16}\b')
 
@@ -151,8 +152,8 @@ class Lauf:
         self.probe, self.a = probe, Anzeige(als_json)
         ram = self.w.geraet.get('ram_gib') or 16
         self.faeden = max(2, min(kerne(), 16, int(ram/1.5)))
-        self.liste = self.w.werk/'pipelines.tsv'
-        self.schritt = ''
+        self.liste, self.programme = self.w.werk/'pipelines.tsv', self.w.werk/'programme.tsv'
+        self.schritt, self.basis, self.varianten = '', {}, {}
 
     # ---- Kennungen ------------------------------------------------------------------------------------------------
     def kennungen(self):
@@ -175,8 +176,28 @@ class Lauf:
         k['convert'] = kurz(k['umgewandelt'], self.alle_pipelines())
         k['improve'] = k['native'] = kurz(k['convert'], k['optik'])
         k['warm'] = k['check'] = k['publish'] = kurz(k['improve'], k['archiv'])
-        self.k = k
+        self.k, self.basis, fixes = k, dict(k), w.korrekturen()
+        self.varianten = self.mit_korrekturen(fixes)
+        if self.varianten != {}:                                       # nur diese Pipelines sind andere; `basis` sagt, woran alle uebrigen haengen
+            k['convert'] = kurz(k['convert'], fixes if self.varianten is None else self.varianten)
+            k['improve'] = k['native'] = kurz(k['convert'], k['optik'])
+            k['warm'] = k['check'] = k['publish'] = kurz(k['improve'], k['archiv'])
         return k
+
+    def mit_korrekturen(self, fixes):
+        """{Pipeline: Kennung} fuer jede, in der ein Programm mit einer Korrektur vorkommt. None = noch nicht bekannt: Die Liste des Pakets nennt die
+        Programme erst, wenn diese Fassung der Werkstatt es gelesen hat."""
+        z = zeilen(self.programme) if fixes else ()
+        if not fixes or not z or z[0] != next(iter(zeilen(self.liste)), ''):
+            return None if fixes else {}
+        je = ((x, {p: fixes[p] for p in ps if p in fixes}) for x, *ps in map(str.split, z[1:]))
+        return {x: kurz(ihre) for x, ihre in je if ihre}
+
+    def marke(self, x):
+        """So steht eine Pipeline in den Listen des Erledigten. Mit einer Korrektur ist sie dort eine andere: Beide Fassungen bleiben fertig, und wer
+        zu einer Version ohne die Korrekturen zurueckgeht, findet alles vor."""
+        v = (self.varianten or {}).get(x)
+        return x+'.'+v if v else x
 
     def schritt_stand(self, name):
         return (self.w.stand().get('schritte') or {}).get(name) or {}
@@ -210,6 +231,22 @@ class Lauf:
             aus.append((name, offen*t[name]['je_stueck']+(-(-offen//block) if block else 1 if offen else 0)*t[name].get('anlauf', 0)))
         return aus
 
+    def offen(self):
+        """Pipelines, die noch nicht im Archiv liegen. Was hier gar nicht geht, ist erledigt."""
+        w = self.w.werk
+        da = {z.split('\t', 1)[0] for z in zeilen(w/'warm.fertig')[1:]} | {z.split('\t', 1)[0] for z in zeilen(w/'convert.fertig')[1:] if z.endswith('\tno')}
+        return [x for x in self.alle_pipelines() if self.marke(x) not in da]
+
+    def rest_klein(self, offen):
+        """Sekunden, wenn nur Pipelines mit Korrekturen fehlen: das Lesen des Pakets, je Schritt ein Anlauf und das Hinstellen, alles auf diesem Mac
+        gemessen. Der Anlauf zaehlt dreifach: In einem langen Lauf liegt schon alles im Speicher, hier kommt es erst von der Platte (gemessen: 59 statt
+        22 Sekunden). Auf die wenigen Pipelines selbst kommt es weniger an. Ohne Messungen None."""
+        t, feste = self.tempo(), ('collect',)*(self.varianten is None)+('publish',)
+        if any(n not in t for n in ('convert', 'improve', 'warm', 'check')):
+            return None
+        return (sum(self.schritt_stand(n).get('voll') or self.schritt_stand(n).get('sekunden') or 0 for n in feste)
+                + sum(3*t[n].get('anlauf', 0)+menge*offen*t[n]['je_stueck'] for n, menge in (('convert', 1), ('improve', 2), ('warm', 1), ('check', 1))))      # eine Pipeline hat hoechstens zwei Dateien
+
     # ---- Aufruf unseres Programms ---------------------------------------------------------------------------------
     def programm(self, name, extra, zeile=None, pipelines=True):
         worte = ['translate', '--cache']+(['--pipelines'] if pipelines else [])+['--jobs', str(self.faeden), fensterpfad(self.w.paket())]
@@ -229,11 +266,11 @@ class Lauf:
         r, log = self.programm('collect', {'WINMAC_PREBUILD_KEYS': fensterpfad(neu)})
         if r or not neu.is_file():
             raise self.fehler('collect', log, r)
-        rechnen, zeichnen, benutzt, ohne = set(), {}, set(), 0
+        rechnen, zeichnen, benutzt, je, ohne = set(), {}, set(), {}, 0
         for z in zeilen(neu):
             t = z.split('\t')
             if SCHLUESSEL.fullmatch(t[0]):
-                namen = PROGRAMM.findall(t[2])
+                je[t[0]] = namen = PROGRAMM.findall(t[2])
                 if t[1].startswith('Compute'):
                     rechnen.add(t[0])
                 else:
@@ -258,9 +295,11 @@ class Lauf:
         r, log = self.programm('count', {'WINMAC_WARM_SHADERS': '0/256'}, lambda z: self.stufen(z, stufe), pipelines=False)
         if r or 'unique' not in stufe:
             raise self.fehler('collect', log, r)
-        t = self.liste.with_suffix('.neu')
-        t.write_text('# %s\n' % k+''.join('%s\t%s\n' % x for x in alle), encoding='utf-8')
-        os.replace(t, self.liste)
+        for p, inhalt in ((self.programme, ''.join('%s\t%s\n' % (x, ' '.join(y.split()[1] for y in je[x])) for x, _ in alle)),
+                          (self.liste, ''.join('%s\t%s\n' % x for x in alle))):
+            t = p.with_suffix('.neu')
+            t.write_text('# %s\n' % k+inhalt, encoding='utf-8')
+            os.replace(t, p)
         self.w.merke(programme=stufe['unique'], dateien=len(benutzt), pipelines=len(alle), im_paket=im_paket, ohne_schluessel=ohne, compute=sum(a == 'compute' for _, a in alle))
         return len(alle), len(alle)
 
@@ -303,7 +342,7 @@ class Lauf:
         """Pipelines blockweise durch unser Programm. Ein Block zaehlt erst, wenn er ganz fertig und geschrieben ist. Bricht das Programm
         in einem Block ab, wird er geteilt, bis die eine Pipeline gefunden ist, an der es liegt. Sie wird ausgelassen."""
         erledigt = Merkliste(self.w.werk/(name+'.fertig'), k)
-        offen = [x for x in schluessel if x not in erledigt.da]
+        offen = [x for x in schluessel if self.marke(x) not in erledigt.da]
         stapel = [offen[i:i+groesse] for i in range(0, len(offen), groesse)]
         uhr, geaendert, daneben, ausgelassen = Uhr(self.tempo().get(name)), 0, 0, 0
         dateien = lambda: sum(p.endswith('.ir') for p in os.listdir(self.w.ir)) if self.w.ir.is_dir() else 0
@@ -313,7 +352,7 @@ class Lauf:
             r, log, nein, ende = self.block(name, teil, extra, uhr, len(schluessel), sum(map(len, stapel)), len(stapel))
             if r == 0 and ende.get('ok') == '1' and ende.get('pending') == '0':
                 daneben, geaendert = 0, geaendert+int(ende.get('dirty', 0))
-                erledigt.dazu('%s\t%s' % (x, 'no' if x in nein else 'yes') for x in teil)
+                erledigt.dazu('%s\t%s' % (self.marke(x), 'no' if x in nein else 'yes') for x in teil)
                 continue
             daneben += 1
             if daneben > 14 or ausgelassen >= AUSLASSEN_MAX or frei_gb(self.w.ordner) < 2:      # 2^13 = 8192: Es liegt nicht an einer einzelnen
@@ -322,10 +361,10 @@ class Lauf:
                 stapel[:0] = [teil[:len(teil)//2], teil[len(teil)//2:]]
                 continue
             ausgelassen += 1
-            erledigt.dazu([teil[0]+'\tno'])
+            erledigt.dazu([self.marke(teil[0])+'\tno'])
             self.a.sag('note', 'One pipeline makes the program stop and is left out. The game builds it itself if it ever needs it.', schritt=name)
         self.gemessen(name, uhr, len(schluessel), dict(convert=dateien()-vorher, warm=geaendert).get(name))
-        gut = sum(erledigt.da[x].endswith('\tyes') for x in schluessel)
+        gut = sum(erledigt.da[self.marke(x)].endswith('\tyes') for x in schluessel)
         return gut, len(schluessel), geaendert
 
     def block(self, name, teil, extra, uhr, gesamt, danach, aufrufe):
@@ -448,22 +487,25 @@ class Lauf:
         if self.w.stand().get('archiv') != self.k['archiv']:           # anderes macOS oder andere Optimierer: alte Archive passen nicht mehr
             for p in self.w.archive.glob('*.metallib'):
                 p.unlink()
-            (self.w.werk/'warm.fertig').unlink(missing_ok=True)
+            for n in ('warm.fertig', 'check.fertig'):
+                (self.w.werk/n).unlink(missing_ok=True)
             self.w.merke(archiv=self.k['archiv'])
-        nein = {x for x, z in Merkliste(self.w.werk/'convert.fertig', self.k['umgewandelt']).da.items() if z.endswith('\tno')}
-        gut, gesamt, _ = self.bloecke('warm', self.k['gewaermt'], WAERMEN_BLOCK, {'WINMAC_METAL_COMPILE_MAX': '1'}, [x for x in self.alle_pipelines() if x not in nein])
-        self.w.merke(ohne_pipeline=len(nein)+gesamt-gut)
+        umgewandelt, alle = Merkliste(self.w.werk/'convert.fertig', self.k['umgewandelt']).da, self.alle_pipelines()
+        gut, gesamt, _ = self.bloecke('warm', self.k['gewaermt'], WAERMEN_BLOCK, {'WINMAC_METAL_COMPILE_MAX': '1'},
+                                      [x for x in alle if not umgewandelt.get(self.marke(x), '').endswith('\tno')])
+        self.w.merke(ohne_pipeline=len(alle)-gut)
         return gut, gesamt
 
     def check(self, k):
-        """Zweiter Durchgang ueber alle Pipelines: Alles muss schon im Archiv liegen. Dazu die Pruefsummen der verbesserten Dateien."""
+        """Zweiter Durchgang ueber alle Pipelines: Alles muss schon im Archiv liegen. Was in genau diesem Archiv schon geprueft ist, gilt weiter: Kommen
+        nur Korrekturen dazu, wird auch nur geprueft, was sie aendern. Dazu die Pruefsummen der verbesserten Dateien."""
         fertig = Merkliste(self.w.werk/'warm.fertig', self.k['gewaermt']).da
-        gut = [x for x in self.alle_pipelines() if fertig.get(x, '').endswith('\tyes')]
+        gut = [x for x in self.alle_pipelines() if fertig.get(self.marke(x), '').endswith('\tyes')]
         for _ in range(3):
-            (self.w.werk/'check.fertig').unlink(missing_ok=True)
-            n, gesamt, neu = self.bloecke('check', k, PRUEFEN_BLOCK, {'WINMAC_METAL_COMPILE_MAX': '1'}, gut)
+            n, gesamt, neu = self.bloecke('check', self.basis['check'], PRUEFEN_BLOCK, {'WINMAC_METAL_COMPILE_MAX': '1'}, gut)
             if not neu:
                 break
+            (self.w.werk/'check.fertig').unlink(missing_ok=True)
             self.a.sag('note', '%s pipelines were not in the archive yet and have been added. Checking again.' % zahl(neu), schritt='check')
         else:
             raise Abbruch('The archive does not stay complete: every pass adds pipelines again. Please keep the logs in %s.' % self.w.logs)
@@ -492,8 +534,10 @@ class Lauf:
         frueh = frueh[:8192]
         (neu/'pipelines').mkdir()
         (neu/'pipelines/early-pipelines.txt').write_text('\n'.join(frueh)+('\n' if frueh else ''), encoding='utf-8')
-        s = w.stand()
-        schreib_json(neu/'WERKSTATT.json', dict(v=1, gpu=w.kennung, familie=w.familie, build=w.geraet.get('build'), kennung=k, pipelines=n,
+        s, basis, da = w.stand(), self.basis['publish'], self.geprueft()
+        ohne = [x for x in self.alle_pipelines() if x not in da]
+        schreib_json(neu/'WERKSTATT.json', dict(v=1, gpu=w.kennung, familie=w.familie, build=w.geraet.get('build'), kennung=k if ohne else basis,
+                                                basis=basis, ohne=ohne, mit=sorted(x for x in da if '.' in x), pipelines=n,      # siehe passt()
                                                 gelernt=dazu, am=time.strftime('%Y-%m-%d %H:%M'), beweise=list(self.beweise()),
                                                 verbessert=s.get('verbessert')))
         if w.fertig.exists():
@@ -502,6 +546,21 @@ class Lauf:
         shutil.rmtree(alt, ignore_errors=True)
         self.eintragen()
         return n, n
+
+    def geprueft(self):
+        """Jede Pipeline (als marke), die geprueft im Speicher liegt oder hier gar nicht geht, mit und ohne Korrekturen"""
+        def erledigt(name, gilt, *enden):
+            return {x for x, z in Merkliste(self.w.werk/(name+'.fertig'), gilt).da.items() if z.endswith(enden)}
+        return erledigt('check', self.basis['check'], '\tyes') | erledigt('convert', self.k['umgewandelt'], '\tno') | erledigt('warm', self.k['gewaermt'], '\tno')
+
+    def passt(self, fertig):
+        """(Hat der fertige Speicher alles? Fehlt ihm hoechstens, was die Korrekturen aendern?) `fertig`: sein WERKSTATT.json. `basis` sagt, wozu er ohne
+        Korrekturen gehoert, `ohne` nennt die Pipelines, die er nur mit einer hat, `mit` die, die er auch mit einer hat."""
+        if self.basis['publish'] != (fertig.get('basis') or fertig.get('kennung')):      # bevor es Korrekturen gab, stand dort nur die Kennung
+            return False, False
+        v, ohne = self.varianten, set(fertig.get('ohne') or ())
+        ganz = v is not None and ohne <= set(v) and {self.marke(x) for x in v} <= set(fertig.get('mit') or ())
+        return ganz, not ganz and set(self.offen()) <= ohne | set(v or ())
 
     def gelerntes(self, neu):
         """Was das Spiel bei frueheren Laeufen selbst dazugelernt hat (der Starter hebt es auf), bleibt erhalten."""
@@ -544,6 +603,7 @@ class Lauf:
         for name, titel in SCHRITTE:
             s = self.schritt_stand(name)
             erledigt = s.get('kennung') == k[name] and s.get('ende') and not (offen and (name == ab or name in ('check', 'publish')))
+            erledigt = erledigt and not (name == 'collect' and self.varianten is None)      # erst die neue Liste sagt, welche Pipelines Korrekturen haben
             if erledigt:
                 continue
             self.schritt, t = name, time.monotonic()
@@ -586,7 +646,7 @@ def status(l):
     w, s = l.w, l.w.stand()
     laeuft = gesperrt(w.sperre) if w.sperre.exists() else False
     fertig_da, gesamt, text = lies_json(w.fertig/'WERKSTATT.json', {}) or {}, s.get('pipelines') or 0, ''
-    aus = dict(v=1, gpu=w.kennung, laeuft=laeuft, fertig=0, gesamt=gesamt, bereit=False, text='', ordner=str(w.fertig),
+    aus = dict(v=1, gpu=w.kennung, laeuft=laeuft, fertig=0, gesamt=gesamt, bereit=False, klein=False, text='', ordner=str(w.fertig),
                schritte=[dict(id=n, name=t, fertig=x.get('fertig') or 0, gesamt=x.get('gesamt') or 0, sekunden=x.get('voll') or x.get('sekunden'), ende=x.get('ende'))      # voll: der letzte echte Durchgang
                          for n, t in SCHRITTE for x in [l.schritt_stand(n)] if n != 'native' or (HIER/'nativ.py').is_file()])
     try:
@@ -594,16 +654,18 @@ def status(l):
     except Abbruch as e:
         k, text = None, str(e)
     if k:
-        aktuell = fertig_da.get('kennung') == k['publish']
+        aktuell, aus['klein'] = l.passt(fertig_da)
         im_bau = l.schritt_stand('warm').get('kennung') == k['warm']
-        liste = set(l.alle_pipelines())
+        liste, offen = set(map(l.marke, l.alle_pipelines())), l.offen()
         nein, warm = (sum(z.endswith(e) and z.split('\t', 1)[0] in liste for z in zeilen(w.werk/n)[1:]) for n, e in (('convert.fertig', '\tno'), ('warm.fertig', '\tyes')))
-        warm = warm if im_bau else 0
+        warm = warm if im_bau or aus['klein'] else 0
         aus['gesamt'] = gesamt-nein if gesamt else fertig_da.get('pipelines') or 0
-        aus['fertig'] = aus['gesamt'] if aktuell else warm
+        aus['fertig'] = aus['gesamt'] if aktuell else None if aus['klein'] and l.varianten is None else warm      # None: Wie viele es sind, sagt erst das Paket
         aus['bereit'] = aktuell
         if aktuell:
             text = 'Shaders ready for this graphics chip.'
+        elif aus['klein']:
+            text = KLEIN
         elif fertig_da and fertig_da.get('build') != w.geraet.get('build'):
             text = 'macOS was updated. The pipelines have to be prepared again.'
         elif fertig_da:
@@ -611,7 +673,11 @@ def status(l):
         else:
             text = 'Preparation is running.' if laeuft else 'Preparation was stopped and can continue.' if s.get('schritte') else 'Shaders are not prepared for this graphics chip yet.'
     aus['text'] = text
-    if k and not aus['bereit'] and gesamt:                             # wie lange noch, aus den Messungen auf diesem Mac
+    if aus['klein']:                                                   # wie lange noch, aus den Messungen auf diesem Mac
+        rest = l.rest_klein(len(offen))
+        if rest:
+            aus['rest_s'] = round(rest)
+    elif k and not aus['bereit'] and gesamt:
         da = {n: 1 << 40 for n, _ in SCHRITTE if l.schritt_stand(n).get('kennung') == k[n] and l.schritt_stand(n).get('ende')}
         rest = l.schaetzung(aus['gesamt'], dict(da, warm=max(da.get('warm', 0), aus['fertig'])))
         if rest:
@@ -643,7 +709,7 @@ def main():
         if tun == 'status':
             x = status(l)
             print(json.dumps(x, ensure_ascii=False) if args.json else '%s: %s\n%s of %s pipelines ready.%s\nFolder: %s' % (
-                l.w.geraet.get('chip'), x['text'], zahl(x['fertig']), zahl(x['gesamt']),
+                l.w.geraet.get('chip'), x['text'], 'All but a few' if x['fertig'] is None else zahl(x['fertig']), zahl(x['gesamt']),
                 ' About %s of work left, measured on this Mac.' % dauer(x['rest_s']) if x.get('rest_s') else '', x['ordner']))
             return 0
         with allein(l.w):

@@ -187,7 +187,7 @@
   },
   {
    "rule": "program-id",
-   "words": ["55936a7a7f8b9815", "84660653a6c6f924", "ea85cd23dd5a408d"],
+   "words": ["55936a7a7f8b9815", "84660653a6c6f924", "e51699fd8d2e5f2b", "ea85cd23dd5a408d"],
    "in": "crates/winmac-shader/same-key.txt",
    "why": "checksums of our own source, the keys of the shader cache"
   },

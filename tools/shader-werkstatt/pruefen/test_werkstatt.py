@@ -4,6 +4,7 @@
 """Pruefungen fuer die Shader-Werkstatt, ohne Spiel, ohne Wine und ohne Grafikkarte: der ganze Ablauf an einem nachgebauten Wine.
 
   /usr/bin/python3 -I -B tools/shader-werkstatt/pruefen/test_werkstatt.py"""
+import hashlib
 import json
 import os
 import re
@@ -20,9 +21,9 @@ HIER = Path(__file__).resolve().parent
 WERK = HIER.parent
 REPO = HIER.parents[2]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(WERK))
-sys.path.insert(0, str(WERK/'optimierer'))
+sys.path[:0] = [str(WERK/'optimierer'), str(WERK), str(REPO/'tools/einrichten')]
 import kern                                                          # noqa: E402
+import korrekturen                                                   # noqa: E402
 import werkstatt                                                     # noqa: E402
 
 
@@ -77,6 +78,124 @@ class Ablauf(unittest.TestCase):
     def stand(self):
         return self.ruf('status')[1][0]
 
+    @staticmethod
+    def wie_frueher(d):
+        """WERKSTATT.json, wie die Werkstatt sie schrieb, bevor es Korrekturen einzelner Programme gab"""
+        return {n: x for n, x in d.items() if n not in ('basis', 'ohne', 'mit')}
+
+    def korrigiert(self, **wer):
+        """Dem Spiel eine Datei mit Korrekturen mitgeben, wie der Starter es tut: {Pipeline des Schein-Pakets: ein Wort ihrer Korrektur}. Ohne Angabe keine"""
+        s, p = json.loads((self.o/'schalter.json').read_text()), self.o/'korrekturen.txt'
+        s.pop('WINMAC_CODE_FIXES', None)
+        if wer:
+            p.write_text(korrekturen.schreiben([(hashlib.md5(n.encode()).hexdigest()[:16], 64, 1, [(8, 16, [wort])], None) for n, wort in wer.items()]))
+            s['WINMAC_CODE_FIXES'] = kern.fensterpfad(p)
+        (self.o/'schalter.json').write_text(json.dumps(s))
+        return p
+
+    def lage(self):
+        s = self.stand()
+        return s['bereit'], s['klein'], s['fertig'], s['gesamt']
+
+    def test_korrekturen_nur_der_kleine_rest(self):
+        """Alles ist vorbereitet, dann kommen Korrekturen fuer zwei Programme dazu: Es fehlen genau ihre Pipelines, und das steht vorher da. Danach gilt der
+        Speicher mit und ohne sie, also auch nach "Go back" zu einer Version, die sie nicht kennt."""
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+        self.korrigiert(c3=1, g7=1)
+        self.assertEqual((self.lage(), self.stand()['text'], self.aufrufe()), ((False, True, 88, 90), werkstatt.KLEIN, []))
+        self.assertIn('rest_s', self.stand())                         # aus den Zeiten, die sie hier selbst gemessen hat
+        zeiten = (self.speicher/'tempo.json').read_text()
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.assertEqual((self.speicher/'tempo.json').read_text(), zeiten)      # zwei Pipelines sagen nichts ueber das Tempo
+        w = self.speicher/'Warmcache'
+        self.assertEqual(len(list(w.glob('metal-cache-v1-f*/ir/*.ir'))), 92)
+        self.korrigiert()
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+        self.korrigiert(g7=1, c3=1)                                    # dieselben in anderer Reihenfolge
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+        self.korrigiert(c3=2, g7=1)                                    # eine davon in einer neuen Fassung
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, 89, 90), 0, ['convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
+        self.korrigiert(c3=1, g7=1)
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))      # die Fassung davor ist auch noch da
+
+    def test_korrekturen_nach_dem_update(self):
+        """Der Speicher ist von einer Fassung der Werkstatt, die noch keine Korrekturen kannte: Er gilt weiter. Wie viele Pipelines es sind, sagt erst das
+        Paket; bis dahin steht dort ehrlich, dass sie es nicht weiss"""
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        w = self.speicher/'werkstatt'
+        (w/'programme.tsv').unlink()
+        p = self.speicher/'Warmcache/WERKSTATT.json'
+        p.write_text(json.dumps(self.wie_frueher(json.loads(p.read_text()))))
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+        self.korrigiert(c3=1).write_text('kaputt')                     # eine Datei, die unser Programm nicht nimmt, aendert nichts, also fehlt auch nichts
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+        self.bau('k1', 'c2')
+        self.korrigiert(c3=1, g7=1)
+        self.assertEqual((self.lage(), self.stand()['text']), ((False, True, None, 90), werkstatt.KLEIN))
+        self.assertGreaterEqual(self.stand()['rest_s'], 0)
+        r = sp.run([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), 'status'], env=self.env, capture_output=True, text=True)
+        self.assertIn('All but a few of 90 pipelines ready.', r.stdout)
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        (w/'programme.tsv').unlink()                                   # fehlt die Liste der Programme, liest sie das Paket noch einmal, auch wenn sonst alles beim Alten ist
+        self.korrigiert(c3=2, g7=1)
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, None, 90), 0, ['index', 'shaders 0/256', 'convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
+        (w/'programme.tsv').write_text('# eine aeltere Liste\n')         # gehoert nicht zu den Pipelines von heute: Sie sagt nicht, dass es hier nichts zu korrigieren gibt
+        self.korrigiert(c3=3, g7=1)
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, None, 90), 0, ['index', 'shaders 0/256', 'convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
+        self.korrigiert()
+        self.bau('k1', 'c1')                                           # zurueck zur alten Version
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+
+    def test_korrekturen_von_anfang_an(self):
+        """Ein neuer Mac bereitet gleich alles mit den Korrekturen vor. Ohne sie fehlt dann der kleine Teil"""
+        self.korrigiert(c3=1, g7=1)
+        self.assertEqual(self.lage(), (False, False, 0, 0))
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'], (True, False, 90, 90)))
+        self.korrigiert()
+        self.assertEqual(self.lage(), (False, True, 88, 90))
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.korrigiert(c3=1, g7=1)
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+
+    def test_korrekturen_die_nichts_aendern(self):
+        """Eine Datei, die unser Programm nicht nimmt, und eine Korrektur fuer ein Programm, das in keiner Pipeline vorkommt"""
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        p = self.korrigiert(c3=1)
+        gut = p.read_text()
+        for inhalt in (gut[:-3], gut.replace('replace 8', 'replace 9'), ''):
+            p.write_text(inhalt)
+            self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []), inhalt)
+        p.unlink()
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+        self.korrigiert(fremd=1)
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+
+    def test_klein_ist_nur_was_klein_ist(self):
+        """Fehlt mehr als die Pipelines mit Korrekturen, sagt das niemand: nach einem Update von macOS, mit einem neuen Uebersetzer oder wenn etwas verloren ging"""
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        self.korrigiert(c3=1, g7=1)
+        self.bau('k2')
+        self.assertEqual(self.lage()[:2], (False, False))
+        self.bau('k1')
+        p = self.speicher/'werkstatt/warm.fertig'
+        alles = p.read_text()
+        p.write_text('\n'.join(z for z in alles.splitlines() if not z.startswith(self.eins()))+'\n')
+        self.assertEqual(self.lage(), (False, False, 0, 90))
+        p.write_text(alles)
+        self.assertEqual(self.lage(), (False, True, 88, 90))
+        s, w = self.speicher/'werkstatt/stand.json', self.speicher/'Warmcache/WERKSTATT.json'
+        s.write_text(json.dumps(dict(json.loads(s.read_text()), archiv='altes macOS')))
+        w.write_text(json.dumps(dict(json.loads(w.read_text()), kennung='alt', basis='alt', build='alt')))
+        self.assertEqual((self.lage()[:2], self.stand()['text']), ((False, False), 'macOS was updated. The pipelines have to be prepared again.'))
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 90', 'warm 90'], (True, False, 90, 90)))
+        self.korrigiert()
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, 88, 90), 0, ['warm 2', 'warm 2'], (True, False, 90, 90)))
+
     def test_alles_und_danach_nichts_mehr(self):
         s = self.stand()
         self.assertEqual((s['bereit'], s['fertig'], s['laeuft']), (False, 0, False))
@@ -129,7 +248,7 @@ class Ablauf(unittest.TestCase):
             s['schritte'][n]['kennung'] = 'altes macOS'
         p.write_text(json.dumps(s))
         p = self.speicher/'Warmcache/WERKSTATT.json'
-        p.write_text(json.dumps(dict(json.loads(p.read_text()), kennung='alt', build='alt')))
+        p.write_text(json.dumps(dict(self.wie_frueher(json.loads(p.read_text())), kennung='alt', build='alt')))
         s = self.stand()
         self.assertEqual((s['bereit'], s['text']), (False, 'macOS was updated. The pipelines have to be prepared again.'))
         self.assertEqual(self.ruf('all')[0], 0)
@@ -236,7 +355,7 @@ class Ablauf(unittest.TestCase):
             l = werkstatt.Lauf(True)                                   # derselbe Speicher, so wie ihn die erste Fassung hinterlassen haette
             k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
             l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
-            kern.schreib_json(p, dict(kern.lies_json(p), kennung=k['publish']))
+            kern.schreib_json(p, dict(self.wie_frueher(kern.lies_json(p)), kennung=k['publish']))
         self.aufrufe()
         self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
         ds.write_text('z')                                             # jetzt aendert der Finder sie: einmal noch, danach nie wieder
@@ -263,7 +382,6 @@ class Ablauf(unittest.TestCase):
         self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
 
     def test_was_nicht_geht_haelt_nichts_auf(self):
-        import hashlib
         self.schein(geht_nicht=[hashlib.md5(b'c3').hexdigest(), hashlib.md5(b'g7').hexdigest()])
         self.assertEqual(self.ruf('all')[0], 0)
         s = self.stand()
@@ -271,7 +389,6 @@ class Ablauf(unittest.TestCase):
 
     def test_eine_boese_pipeline_haelt_nichts_auf(self):
         """Bricht das Programm an einer Pipeline ab, wird genau sie gefunden und ausgelassen"""
-        import hashlib
         self.schein(absturz=[hashlib.md5(b'g7').hexdigest()])
         code, z = self.ruf('all')
         self.assertEqual((code, z[-1]['art']), (0, 'done'), z[-3:])
@@ -281,7 +398,6 @@ class Ablauf(unittest.TestCase):
 
     def test_alles_bricht_ab(self):
         """Liegt es nicht an einer einzelnen Pipeline, endet die Werkstatt mit einer klaren Meldung statt endlos zu teilen"""
-        import hashlib
         self.schein(absturz=[hashlib.md5(('%s%d' % (a, n)).encode()).hexdigest() for a, m in (('c', 30), ('g', 60)) for n in range(m)])
         code, z = self.ruf('all')
         self.assertEqual((code, z[-1]['art']), (1, 'error'))
@@ -301,7 +417,6 @@ class Ablauf(unittest.TestCase):
 
     @staticmethod
     def eins():
-        import hashlib
         return hashlib.md5(b'c0').hexdigest()
 
     def test_probe_veroeffentlicht_nichts(self):

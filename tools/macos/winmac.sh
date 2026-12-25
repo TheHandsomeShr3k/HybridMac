@@ -96,8 +96,10 @@ export ROSETTA_ADVERTISE_AVX=1
 # dylib and injects it into Wine's process; winmac.exe connects to it through
 # the file WINMAC_METAL_BOX names.
 # A macOS path is turned into the Wine one (Z: is the Mac's /): the title profile
-# (WINMAC_TITLE_PROFILE), and any argument that names an existing file or folder.
+# (WINMAC_TITLE_PROFILE), the corrections of single programs (WINMAC_CODE_FIXES),
+# and any argument that names an existing file or folder.
 case "${WINMAC_TITLE_PROFILE:-}" in /*) WINMAC_TITLE_PROFILE="Z:$(printf '%s' "$WINMAC_TITLE_PROFILE" | tr '/' '\\')"; export WINMAC_TITLE_PROFILE ;; esac
+case "${WINMAC_CODE_FIXES:-}" in /*) WINMAC_CODE_FIXES="Z:$(printf '%s' "$WINMAC_CODE_FIXES" | tr '/' '\\')"; export WINMAC_CODE_FIXES ;; esac
 for arg in "$@"; do
     case "$arg" in
         /*) [ -e "$arg" ] && arg="Z:$(printf '%s' "$arg" | tr '/' '\\')" ;;

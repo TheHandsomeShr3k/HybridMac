@@ -4,9 +4,9 @@
 //! (`winmac_shader::SOURCE_HASH`).
 //!
 //! `same-key.txt` lists sources that translate exactly like earlier ones,
-//! because only remarks or tests changed, and the key of those: with it a
-//! Mac keeps the shaders it has already translated. An entry is for one
-//! hash only, so every other change gets a key of its own, as before.
+//! and the key of those: with it a Mac keeps the shaders it has already
+//! translated. It says what proof that takes. An entry is for one hash
+//! only, so every other change gets a key of its own, as before.
 
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};

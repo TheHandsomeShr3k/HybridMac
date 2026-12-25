@@ -125,6 +125,10 @@ class Fassung:
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""
         return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FSR4_ROOT') else 'This graphics bridge was built without FSR 4. Please run Setup again.'
 
+    def nimmt_korrekturen(self):
+        """Liest unser Programm Korrekturen aus einer Datei? Eine fruehere Version, zu der jemand zurueckgeht, kennt den Schalter nicht."""
+        return bool(self.exe) and bool(kennt(self.exe, 'WINMAC_CODE_FIXES'))
+
     def warm(self, familie):
         """Warum es keinen vorgewaermten Speicher fuer diese Grafikkarte gibt, '' = da."""
         w = self.warmcache
@@ -195,6 +199,12 @@ class Orte:
         """Eine Datei aus dem privaten Ordner mit den Angaben zum Spiel, None = nicht da. Er kommt nie aus dem Repo."""
         p = self.titel/name if self.titel else None
         return p if p and p.is_file() else None
+
+    @property
+    def korrekturen(self):
+        """Die Korrekturen fuer Wasser und Nebel (tools/einrichten/korrekturen.py): hier von Setup gemacht oder selbst hingelegt, None = keine"""
+        p = self.ordner/'nur-lokal/korrekturen/korrekturen.txt'
+        return p.resolve() if p.is_file() else None
 
     def fsr4_fehlt(self):
         """FSR 4 braucht die auf diesem Mac gebauten Rechenschritte und die Gewichte, auf die sie zeigen."""

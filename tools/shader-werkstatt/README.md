@@ -31,6 +31,11 @@ only if something it depends on changed: the game's pack, our translator, Apple'
 After a macOS update only the last three steps are needed.
 A new version of HybridMac reads the list of pipelines again, about 15 seconds, and makes only what is new in it.
 
+**Fixes for water and fog.** Setup can put a file with fixes for a few programs into your private folder
+([../einrichten/README.md](../einrichten/README.md)). A program with a fix is another program: it gets files, pipelines and marks of its own, and
+those without the fix stay beside them. So on a Mac that is ready only these few are made, `status` says that a small part is missing, and
+**Go back** to a version that does not know the file still finds everything. If one of the fixes changes later, only its program is made again.
+
 ## How long it takes
 
 Measured on one MacBook Pro with M5 Pro (15 processor cores, 16 graphics cores, macOS 27.2.1), at low priority and with other work running
@@ -46,6 +51,7 @@ beside it:
 | Checking, finishing | 1 min 20 s |
 
 Together about 27 minutes. The finished store takes about 4 GB, with the intermediate files about 6 GB. No other Mac was measured.
+Where everything is ready but the programs with fixes for water and fog, the rest took 1 min 24 s, measured once with nothing running beside it.
 
 The list had 26,903 pipelines then, now it has 31,161. A new setup should take about one and a half to two minutes longer for that (calculated). It
 should not need more space: pipelines that share a program now lie in one archive, which made a block of 2,048 pipelines 40 percent smaller (measured
@@ -112,7 +118,8 @@ With `--json` every line is one object: `{"v":1, "art":..., "text":...}`.
 | `paused` | stopped by the user, can continue | |
 | `error` | the reason in one sentence | |
 
-`status --json` prints one object: `gpu`, `laeuft`, `bereit`, `fertig`, `gesamt`, `text`, `ordner`, `schritte`, and `rest_s` once the speeds are known.
+`status --json` prints one object: `gpu`, `laeuft`, `bereit`, `klein`, `fertig`, `gesamt`, `text`, `ordner`, `schritte`, and `rest_s` once the speeds are known.
+`klein` is true when only the programs with fixes are missing. `fertig` is null then until the shader pack has been read again.
 Exit codes: 0 finished, 1 error, 3 stopped. The workshop holds `werkstatt/sperre` and the starter's `starter.lock`, so it never runs next to the game.
 
 ## Files

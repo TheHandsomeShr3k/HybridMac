@@ -22,8 +22,9 @@ def _umgebung(orte):
 
 
 def stand(orte):
-    """{ok, ready, total, done, running, text, seconds, steps}; ok = falsch heisst: Die Werkstatt kann hier nichts sagen, `text` sagt warum."""
-    leer = dict(ok=False, ready=0, total=0, done=False, running=False, seconds=0, steps=[])
+    """{ok, ready, total, done, small, running, text, seconds, steps}; ok = falsch heisst: Die Werkstatt kann hier nichts sagen, `text` sagt warum.
+    small: Es fehlt nur ein kleiner Teil; ready = 0 heisst dann, dass sie noch nicht weiss, wie viele es sind."""
+    leer = dict(ok=False, ready=0, total=0, done=False, small=False, running=False, seconds=0, steps=[])
     if not DATEI.is_file():
         return dict(leer, text='The shader workshop is not part of this copy yet.')
     if not orte.da:
@@ -36,7 +37,7 @@ def stand(orte):
         text, rest = str(z.get('text') or ''), z.get('rest_s')
         if rest:      # nur aus Zeiten, die sie auf diesem Mac selbst gemessen hat
             text += ' About %d min of work left, measured on this Mac.' % max(1, round(rest/60))
-        return dict(ok=z.get('art') != 'error', ready=z.get('fertig') or 0, total=z.get('gesamt') or 0, done=bool(z.get('bereit')),
+        return dict(ok=z.get('art') != 'error', ready=z.get('fertig') or 0, total=z.get('gesamt') or 0, done=bool(z.get('bereit')), small=bool(z.get('klein')),
                     running=bool(z.get('laeuft')), text=text, seconds=round(sum(s['seconds'] for s in schritte)), steps=schritte)
     except (OSError, ValueError, IndexError, AttributeError, TypeError, sp.SubprocessError):
         return dict(leer, text='The shader workshop does not answer.')

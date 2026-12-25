@@ -5,7 +5,7 @@ How HybridMac is worked on, on the base of the original's rules. Mac details are
 ## Rules the code follows
 
 - **Assets:** no game files and no Apple SDK files in the tree ([docs/asset-policy.md](docs/asset-policy.md)). No shaders either, in any form. `tools/sauber.py` checks it; `git config core.hooksPath .githooks` (Setup does it once per copy) makes every commit and every push run it. A push it refuses is never forced.
-- **The shader cache's key:** never change `Cargo.lock`, `rust-toolchain.toml` or anything in `crates/winmac-shader` without need, not even a comment. They are part of the key, and with a new key every Mac translates every shader again. If nothing but remarks or tests changed there, an entry in `crates/winmac-shader/same-key.txt` keeps the old key; that file says what proof an entry needs.
+- **The shader cache's key:** never change `Cargo.lock`, `rust-toolchain.toml` or anything in `crates/winmac-shader` without need, not even a comment. They are part of the key, and with a new key every Mac translates every shader again. If every program still comes out as before, an entry in `crates/winmac-shader/same-key.txt` keeps the old key; that file says what proof an entry needs. `crates/winmac-gpu/src/shader_cache.rs` has no such way out: its own text is part of the key.
 - **One fix per commit.** Mac-only changes start with `mac:`.
 - **New behaviour goes behind a `WINMAC_*` switch.** The code's default is off; once a switch is measured with no cost it is turned on in `tools/macos/play-main-mac.sh`, where `<SWITCH>=0` still turns it off. Mac-only changes stay in their own files or functions where possible.
 - **Build from source only.** Never run prebuilt binaries from elsewhere.
@@ -29,6 +29,17 @@ WINE=<a Classic Wine>/bin/wine WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/m
 programs are in it. Read what changed there, then set both to the new version in the same commit, otherwise Setup refuses the source.
 After any change to that file or to `tools/macos/dxc-d3dmetal.sh`, even to a comment, the next update builds these programs again on every Mac where
 Setup built them. If they come out the same, byte for byte, nothing else happens. If not, the shaders have to be prepared again there.
+
+**Fixes of single programs.** `WINMAC_CODE_FIXES=<file>` names a data file with corrections for programs of the title: words to put in the place of
+others, and loads that need a check. `crates/winmac-shader/src/emit/corrections.rs` describes it. The repository has the mechanism and made-up
+programs for its tests, never an entry for a program of the title. A corrected program is kept under a key of its own, made of its entries. So only a
+program whose entries change is prepared again, and every other shader stays as it is. Measured on 2026-12-24: the build before and the one with this
+mechanism, without a file, each translated a whole shader pack into an empty store. Every program and every linked pair came out the same, byte for
+byte, but for single programs that come out in one of two forms from run to run, with the build before as well. With a file only the programs it
+names got new entries.
+
+Setup makes the file for the title's water and fog on each Mac out of one file of the original. `tools/einrichten/korrekturen.py` names that file
+(`MARKE`, `PFAD`, `BYTE`, `SUMME`) and the checksum of what comes out (`ERGEBNIS`); a newer one needs all of them anew.
 
 Rebuild the Metal bridge after any change to `tools/macos/metal-bridge.sh`, including a field added to an argument struct: a stale bridge reads the wrong fields and input or rendering breaks.
 

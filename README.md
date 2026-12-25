@@ -77,13 +77,14 @@ Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has C
 
 ## What is missing on purpose
 
-These parts are private or not ours to pass on, so they are not here. Two of them Setup gets on every Mac, after its one question: it loads them from
-the page of the original's author and builds them there. The game is meant to run without the others too, but not the same, and slower than in our test
-drives. Nobody has played it that way yet:
+These parts are private or not ours to pass on, so they are not here. Three of them Setup gets on every Mac, after its one question, from the page of
+the original's author. The game is meant to run without the others too, but not the same, and slower than in our test drives. Nobody has played it that
+way yet:
 
 | Missing | Without it |
 |---|---|
 | The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
+| The original's fixes for a few programs that draw the water and the fog (one file, the work of others: [NOTICE](NOTICE)) | Coloured specks can show at the edges of water. Setup gets the file and makes a list for the translator from it, on your Mac. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | Numbers and lists that come from the game (a *title profile*) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The interface can have the wrong size, two faults of the game stay, and some savings are off. |
 | An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder in the window. |

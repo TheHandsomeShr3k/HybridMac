@@ -10599,6 +10599,8 @@ impl<'a> Lower<'a> {
         let h = self.handle(site, src, false, props)?;
         let fu = self.s.m.undef(self.s.t.f32);
         let iu = self.s.m.undef(self.s.t.i32);
+        // A load a correction names: whether its texel counts.
+        let mut counts = None;
         let r = if sample {
             let ss = self
                 .descriptors
@@ -10937,6 +10939,9 @@ impl<'a> Lower<'a> {
             let mut args = vec![h, mip];
             args.extend(&cs);
             args.extend([iu, iu, iu]);
+            if kind == 2 && !uav && !*d16 {
+                counts = self.neighbour_counts(inst.machine.offset, src, &args);
+            }
             self.s.op(
                 c,
                 "textureLoad.f32",
@@ -10956,7 +10961,11 @@ impl<'a> Lower<'a> {
         };
         let mut xs = Vec::new();
         for ch in channels {
-            let x = self.s.m.extract(c, r, ch);
+            let mut x = self.s.m.extract(c, r, ch);
+            if let Some(counts) = counts {
+                let black = self.s.m.f32(0);
+                x = self.s.m.select(c, counts, x, black);
+            }
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats (rounded to
                 // nearest even); integer formats would keep 16 bits.
@@ -10983,6 +10992,67 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+
+    /// For a load at byte `offset` of a 2D image that a correction names
+    /// ([`super::corrections::Check`]): whether its texel counts, by the
+    /// record of the same texel and level, from the same table as `image`.
+    /// `None` for every other load, and where the image or the record is not
+    /// where the correction has them (then the load stays as it is, and
+    /// [`super::corrections::corrected`] tells). After WinMac v0.1.15, which
+    /// does this for one program of its own list (TibixDev's fix).
+    fn neighbour_counts(&mut self, offset: usize, image: &Source, args: &[V]) -> Option<V> {
+        let x = self.x;
+        let check = x.p.check.as_ref().filter(|c| c.loads.contains(&offset))?;
+        let Source::Loaded { load, first } = *image else {
+            return None;
+        };
+        let (param, at) = self.entry_address(load)?;
+        let table = x.native.layout.get(param)?;
+        if table.root != RootType::Table
+            || (table.slot, at / 4 + u32::from(first)) != check.image
+        {
+            return None;
+        }
+        // The program must read the record itself, through the same table:
+        // else nothing says that there is one.
+        let (slot, record) = check.record;
+        x.native.used.iter().find(|u| {
+            u.root == RootType::Table
+                && u.kind == ResourceType::Srv
+                && u.user_data == table.user_data
+                && (u.slot, u.table_offset_dwords) == (slot, record)
+                && u.dwords == 8
+        })?;
+        // Its handle as `handle_made` makes one at a fixed address, once in
+        // the entry block: a 2D image of four floats, whose bits are the
+        // record's.
+        let at: EntryAddress = (param, 4 * record);
+        let props = (2, 0x409);
+        let key = (at, 0, false, props);
+        let h = match self.entry_handles.get(&key) {
+            Some(&h) => h,
+            None => {
+                let here = std::mem::replace(&mut self.cur, self.s.entry);
+                let index = self.entry_heap_index(at, 0, false);
+                let h = self.s.heap_handle(self.cur, index, false, false, props);
+                self.cur = here;
+                self.entry_handles.insert(key, h);
+                h
+            }
+        };
+        let c = self.cur;
+        let mut args = args.to_vec();
+        args[0] = h;
+        let ty = self.s.t.res_ret;
+        let r = self.s.op(c, "textureLoad.f32", Attr::ReadOnly, ty, 66, &args);
+        let marks = self.s.m.extract(c, r, 0);
+        let marks = self.as_int(marks);
+        let bit = self.s.m.i32(1 << check.bit);
+        let marked = self.s.m.bin(c, Bin::And, marks, bit);
+        let zero = self.s.m.i32(0);
+        super::corrections::note_checked(offset);
+        Some(self.s.m.cmp(c, pred::EQ, marked, zero))
     }
 
     /// The direction a cube sample's face coordinates stand for: the

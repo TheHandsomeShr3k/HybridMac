@@ -16,6 +16,17 @@ S = json.loads((HIER/'schein.json').read_text())
 E = os.environ
 mac = lambda p: Path(p[2:].replace('\\', '/'))
 schluessel = lambda n, art: hashlib.md5(('%s%d' % (art, n)).encode()).hexdigest()
+FIXES = {}                                                            # Korrekturen einzelner Programme (WINMAC_CODE_FIXES): {Programm: ihre Zeilen}
+for z in mac(E['WINMAC_CODE_FIXES']).read_text().splitlines() if E.get('WINMAC_CODE_FIXES', '0') != '0' else ():
+    if z.startswith('program '):
+        wer = FIXES.setdefault(z.split()[1], [])
+    elif z.startswith(('replace ', 'check ')):
+        wer.append(z)
+
+
+def ergebnis(k):
+    """Was aus einer Pipeline wird. Mit einer Korrektur kommt etwas anderes heraus, je nach ihrem Inhalt"""
+    return k+'+'+hashlib.md5('\n'.join(FIXES[k[:16]]).encode()).hexdigest() if k[:16] in FIXES else k
 
 
 def aufruf(was):
@@ -67,9 +78,9 @@ elif E.get('WINMAC_WARM_METAL') == 'part':
         if k in S['geht_nicht']:
             print('PREP REFUSED '+k, flush=True)
             continue
-        neu(ordner/('ir/%s.ir' % hashlib.sha256(k.encode()).hexdigest()), 'RIMV '+k) if nur_ir else None
-        if not nur_ir and k not in da:
-            frisch.append(k)
+        neu(ordner/('ir/%s.ir' % hashlib.sha256(ergebnis(k).encode()).hexdigest()), 'RIMV '+ergebnis(k)) if nur_ir else None
+        if not nur_ir and ergebnis(k) not in da:
+            frisch.append(ergebnis(k))
         print('PREP RESOLVED '+k, flush=True)
     if frisch:
         neu(ordner/('pipelines-delta-late-%d-%d.metallib' % (time.time_ns()//10**6, os.getpid())), '\n'.join(frisch))

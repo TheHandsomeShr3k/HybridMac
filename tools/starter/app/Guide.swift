@@ -10,11 +10,11 @@ struct StepsCard: View {
     let status: Status
 
     static func needed(_ status: Status, _ shaders: Shaders?) -> Bool {
-        !status.setup.done || !status.game.ok || shaders.map { !$0.done } == true
+        !status.setup.done || !status.game.ok || shaders.map { !$0.usable } == true
     }
 
     var body: some View {
-        let native = starter.shaders?.done == true
+        let native = starter.shaders?.usable == true
         Card(title: "Getting started", symbol: "list.number") {
             StepRow(number: 1, title: "Set up this Mac", done: status.setup.done, next: !status.setup.done,
                     text: "Builds WinMac from this folder, about 15 minutes on an M5 Pro. It opens in Terminal and asks once, before it downloads anything.") {

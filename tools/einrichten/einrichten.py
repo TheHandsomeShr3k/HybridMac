@@ -23,7 +23,8 @@ Options for run:
   --title PATH         a private folder with titel.toml of your own (optional, never part of this repository)
   --replacements PATH  a private folder with replacement programs of your own (optional, never part of this repository)
   --only classic|hybrid
-The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download.
+The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download. The same
+question covers one small file of that source with fixes for the game's water and fog (korrekturen.py).
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
 puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
 If a WinMac on this Mac has the FSR 4 runtime, Setup copies it by itself and tests it on your graphics chip before it is used.
@@ -60,6 +61,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER))
 import eigenes                                                       # noqa: E402
 import ersatz                                                        # noqa: E402
+import korrekturen                                                   # noqa: E402
 import lader                                                         # noqa: E402
 import laufzeit                                                      # noqa: E402
 import wine_bau                                                      # noqa: E402
@@ -281,10 +283,10 @@ def summe(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).is_file() else ''
 
 
-def original_ort():
-    """Wo das Original seine Dateien veroeffentlicht: genau die Fassung, auf der dieses Repo steht"""
+def original_ort(marke=None):
+    """Wo das Original seine Dateien veroeffentlicht: genau die Fassung, auf der dieses Repo steht, oder eine genannte"""
     b = lies_json(URSPRUNG)
-    return '%s/%s/' % (b['upstream'].replace('https://github.com/', 'https://raw.githubusercontent.com/'), b['tag'])
+    return '%s/%s/' % (b['upstream'].replace('https://github.com/', 'https://raw.githubusercontent.com/'), marke or b['tag'])
 
 
 def git(*worte):
@@ -523,6 +525,31 @@ class Mac:
         return ('Your own set in %s is not complete: %d of %d. Ray tracing stays off. Copy the folder again, or move it away and run Setup again: then Setup builds a set here.' % (
             kurz(o), brauchbar(o), STRAHLEN))
 
+    @property
+    def korrekturen_datei(self):
+        return self.heim/'nur-lokal'/korrekturen.ORDNER/korrekturen.DATEI
+
+    def korrekturen(self):
+        """Die Korrekturen fuer Wasser und Nebel: 'gebaut' (die Datei dieser Fassung), 'eigene' (eine andere, die der Mensch hingelegt hat), 'kaputt'
+        (eine eigene, die unser Programm nicht nimmt), 'alt' (von einem frueheren Setup) oder 'fehlt'. Eigenes bleibt liegen, wie es ist."""
+        p = self.korrekturen_datei
+        s = summe(p)
+        if not s:
+            return 'fehlt'
+        if s == korrekturen.ERGEBNIS:
+            return 'gebaut'
+        if s == (lies_json(p.with_name(GEBAUT), {}) or {}).get('sha256'):
+            return 'alt'
+        return 'kaputt' if self.kaputte_korrekturen() else 'eigene'
+
+    def kaputte_korrekturen(self):
+        """Ein Satz dazu, warum unser Programm die eigene Datei nicht nimmt, '' = es nimmt sie"""
+        try:
+            korrekturen.datei_lesen(self.korrekturen_datei)
+            return ''
+        except korrekturen.Fehler as e:
+            return 'Your own %s cannot be used: %s. The game runs without it. Move it away and run Setup again: then Setup makes one.' % (kurz(self.korrekturen_datei), e)
+
     def fsr4_ok(self, p):
         """Eine Fassung, die unser Teil nicht kennt, hielte sonst erst den Bau der Bruecken auf"""
         return bool(p) and (Path(p)/'src').is_dir() and any((Path(p)/'build').glob('*/bindings.json')) and laufzeit.kennt(Path(p))
@@ -575,7 +602,12 @@ class Mac:
                  'eigene': 'Your own are used.', 'gebaut': 'Built on this Mac.', 'alt': 'Setup builds them again for this version.',
                  'halb': self.halber_satz(),
                  'fehlt': 'Setup can build them here from the source the author of the original publishes. It asks first.'}[strahlen])
+        fixes = self.korrekturen()
+        dazu('fixes', 'Fixes for water and fog', 'ok' if fixes in ('eigene', 'gebaut') else 'optional', self.kaputte_korrekturen() if fixes == 'kaputt' else {
+            'eigene': 'Your own file is used.', 'gebaut': 'There, from the original WinMac %s.' % korrekturen.MARKE, 'alt': 'Setup makes them again for this version.',
+            'fehlt': 'Setup can get them from one file (%s) the author of the original publishes. Without them the game runs as before.' % groesse(korrekturen.BYTE)}[fixes])
         da = [name for feld, (_, name) in PRIVAT.items() if feld in self.privat and (feld != 'ersatz' or strahlen in ('eigene', 'halb'))]
+        da += ['fixes for water and fog']*(fixes in ('eigene', 'kaputt'))
         da += ['hand-written shaders']*bool(self.eigene_shader)+['files of the original']*(self.heim/'nur-lokal/original').is_dir()
         dazu('private', 'Private folder (optional)', 'ok' if da else 'optional', 'Private folder found: %s.' % ', '.join(da) if da else
              'You have none, like most people. What it is and what goes without it: tools/einrichten/README.md.')
@@ -847,9 +879,10 @@ class Setup:
             raise Abbruch(lage['disk']['text'])
         return lage
 
-    def fragen(self, arten, strahlen=None):
-        """EINE Frage fuer alles, was geladen wird: was, woher, wie viel. Danach muss niemand mehr daneben sitzen. `strahlen` wie von
-        strahlen_lage(); Rueckgabe: dasselbe, aber 'laden' statt 'fragen'."""
+    def fragen(self, arten, strahlen=None, fixes=None):
+        """EINE Frage fuer alles, was geladen wird: was, woher, wie viel. Danach muss niemand mehr daneben sitzen. `strahlen` und `fixes` wie von
+        strahlen_lage() und korrekturen_lage(); Rueckgabe: dasselbe, aber 'laden' statt 'fragen'."""
+        fixes = 'fragen' if strahlen == 'fragen' and fixes == 'laden' else fixes      # stehen in derselben Zeile
         eigen, posten = 'hybrid' in arten and self.m.wine_aus() == 'own' and not self.m.wine_da('hybrid'), []
         self.brew_noetig = lambda: self.m.brew_fehlt(eigen)
         self.brew_fehlt, self.rust_fehlt, self.online = self.brew_noetig(), self.m.rust(), {}
@@ -879,20 +912,22 @@ class Setup:
         if eigen and not self.starter_da():
             dazu('wine-loader', 'Start program for that Wine, signed with a special permission from Apple, so nobody can build it alone (%s)' % lader.NAME, lader.QUELLE.rsplit('/', 1)[0],
                  lader.LADEN_MB, dateien=[dict(datei='wine.app', adresse=lader.ADRESSE, byte=sum(b for b, _ in lader.DATEIEN.values()))])
-        if strahlen == 'fragen' and not posten:                       # nur noch das, was niemand braucht: Da haelt ein Nein nichts auf
-            return self.strahlen_fragen()
+        if 'fragen' in (strahlen, fixes) and not posten:              # nur noch das, was niemand braucht: Da haelt ein Nein nichts auf
+            return self.strahlen_fragen(strahlen, fixes)
         if strahlen == 'fragen':
-            dazu('raytracing', 'Source of the %d ray tracing programs of the original WinMac' % ersatz.PROGRAMME, 'its author on GitHub', ersatz.LADEN_MB)
+            dazu('raytracing', 'Source of the %d ray tracing programs of the original WinMac%s' % (ersatz.PROGRAMME, ' and of its fixes for water and fog'*(fixes == 'fragen')),
+                 'its author on GitHub', ersatz.LADEN_MB)
+        elif fixes == 'fragen' or fixes == 'laden' and posten:
+            dazu('fixes', 'The fixes of the original WinMac %s for water and fog (%s)' % (korrekturen.MARKE, Path(korrekturen.PFAD).name), 'its author on GitHub', korrekturen.BYTE/1e6)
         if posten:
             text = 'Setup needs to download this, once:\n%s\nTogether about %s. Everything else is built on this Mac. Download it?' % (
                 '\n'.join('- %s, from %s, %s%s' % (x['was'], x['woher'], mb(x['mb']), ' on disk' if x.get('platte') else '') for x in posten), mb(sum(x['mb'] for x in posten)))
             if not self.r.gefragt('downloads', text, posten=posten):
                 raise DuBistDran('Nothing was downloaded. Without a yes HybridMac cannot be built here; missing: %s. Run Setup again whenever you like.' % (
                     ', '.join({'packages': 'the build tools', 'rust': 'Rust', 'crates': 'the Rust packages', 'original': 'files of the original WinMac', 'wine-source': 'the source code of Wine for Classic',
-                               'wine-source-arm': 'the source code of Wine for Hybrid', 'wine-loader': 'its start program', 'raytracing': 'the ray tracing programs'}[x['id']] for x in posten)))
-            if strahlen == 'fragen':
-                self.merke(raytracing='yes')
-        return 'laden' if strahlen == 'fragen' else strahlen
+                               'wine-source-arm': 'the source code of Wine for Hybrid', 'wine-loader': 'its start program', 'raytracing': 'the ray tracing programs', 'fixes': 'the fixes for water and fog'}[x['id']] for x in posten)))
+            self.merke(**{n: 'yes' for n, x in (('raytracing', strahlen), ('fixes', fixes)) if x == 'fragen'})
+        return tuple('laden' if x == 'fragen' else x for x in (strahlen, fixes))
 
     def merke(self, **was):
         p = self.heim/'einrichten.json'
@@ -950,10 +985,14 @@ class Setup:
         elif da.stdout.strip() or eigene:
             self.r.sag('note', 'Git runs hooks of your own in this copy, so they stay. Run tools/sauber.py yourself before you commit or push something.')
 
+    def original_orte(self):
+        """Wo Dateien des Originals auf diesem Mac schon liegen koennen: der private Ordner und das Original, das jemand daneben eingerichtet hat"""
+        return [self.heim/'nur-lokal/original', *(Path(o)/'original' for o in (self.wahl.get('title'), self.m.pfade.get('titel')) if o), *sorted((self.heim/'original').glob('*'))]
+
     def original_offen(self):
         """[(Eintrag, Quelle)] fuer jede Datei des Originals, die im Baum noch fehlt. Quelle: der private Ordner, ein schon geladenes Original oder None"""
         offen, bekannt = [], (lies_json(self.heim/'einrichten.json', {}) or {}).get('original') or {}
-        orte = [self.heim/'nur-lokal/original', *(Path(o)/'original' for o in (self.wahl.get('title'), self.m.pfade.get('titel')) if o), *sorted((self.heim/'original').glob('*'))]
+        orte = self.original_orte()
         for x in lies_json(ORIGINAL, []):
             da = summe(REPO/x['path'])
             if da == (x.get('sha256_danach') or x['sha256']):
@@ -963,24 +1002,27 @@ class Setup:
             offen.append((x, next((o/x['path'] for o in orte if summe(o/x['path']) == x['sha256']), None)))
         return offen
 
+    def original_laden(self, pfad, byte, sha256, marke=None, was='original'):
+        """Eine Datei des Originals in den privaten Ordner laden: Hier findet sie auch das naechste Update. Rueckgabe: wo sie jetzt liegt"""
+        da = self.heim/'nur-lokal/original'/pfad
+        neu = da.with_name(da.name+'.neu')
+        da.parent.mkdir(parents=True, exist_ok=True)
+        self.rufe(['/usr/bin/curl', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--max-filesize', byte, '--max-time', '120',
+                   '--output', neu, original_ort(marke)+pfad], SYSENV, was)
+        if summe(neu) != sha256:
+            neu.unlink(missing_ok=True)
+            raise Abbruch('The loaded %s is not the expected file (wrong checksum). It is not used.' % da.name)
+        self.weglegen(da)                                            # eine andere Fassung dieser Datei, sonst haetten wir sie genommen
+        os.replace(neu, da)
+        return da
+
     def original(self):
         """Die fehlenden Dateien des Originals in den Baum stellen, mit unseren Aenderungen. Jede wird vorher und nachher geprueft."""
         offen = self.original_offen()
 
         def holen():
             for x, da in offen:
-                if da is None:
-                    da = self.heim/'nur-lokal/original'/x['path']     # hier findet sie auch das naechste Update
-                    neu = da.with_name(da.name+'.neu')
-                    da.parent.mkdir(parents=True, exist_ok=True)
-                    self.rufe(['/usr/bin/curl', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--max-filesize', x['bytes'], '--max-time', '120',
-                               '--output', neu, original_ort()+x['path']], SYSENV, 'original')
-                    if summe(neu) != x['sha256']:
-                        neu.unlink(missing_ok=True)
-                        raise Abbruch('The loaded %s is not the expected file (wrong checksum). It is not used.' % da.name)
-                    self.weglegen(da)                                # eine andere Fassung dieser Datei, sonst haetten wir sie genommen
-                    os.replace(neu, da)
-                self.original_einsetzen(x, da)
+                self.original_einsetzen(x, da or self.original_laden(x['path'], x['bytes'], x['sha256']))
         if offen:
             self.schritt('original', 'Adding %s from the original WinMac' % ', '.join(Path(x['path']).name for x, _ in offen), holen)
 
@@ -1008,8 +1050,7 @@ class Setup:
     # -- Raytracing: die Ersatzprogramme des Originals. Ihr Quelltext steht nicht in diesem Repo, sein Autor veroeffentlicht ihn --
     def strahlen_quelle(self):
         """Der Ordner mit dem Quelltext, wenn er schon auf diesem Mac liegt und unveraendert ist"""
-        orte = [self.heim/'nur-lokal/original', *(Path(o)/'original' for o in (self.wahl.get('title'), self.m.pfade.get('titel')) if o), *sorted((self.heim/'original').glob('*'))]
-        return next((o/ersatz.PFAD for o in orte if ersatz.echt(o/ersatz.PFAD)), None)
+        return next((o/ersatz.PFAD for o in self.original_orte() if ersatz.echt(o/ersatz.PFAD)), None)
 
     def strahlen_lage(self, nochmal):
         """Was zu tun ist: None (nichts), ein Ordner (daraus bauen) oder 'fragen' (der Quelltext muesste geladen werden)"""
@@ -1024,15 +1065,58 @@ class Setup:
         nein = (lies_json(self.heim/'einrichten.json', {}) or {}).get('raytracing') == 'no'
         return None if nein and not nochmal else 'fragen'             # beim Update nicht noch einmal fragen
 
-    def strahlen_fragen(self):
-        """Fehlt nur noch der Quelltext der Raytracing-Programme, ist das eine eigene Frage. Ein Nein haelt sonst nichts auf."""
-        b = lies_json(URSPRUNG)
-        ja = self.r.gefragt('raytracing', 'Download the source of the %d ray tracing programs of the original WinMac (%s)? This repository does not contain them; without them ray tracing stays off. Source: its author on GitHub (github.com), about %d MB. They are built on this Mac.' % (
-            ersatz.PROGRAMME, b['tag'], ersatz.LADEN_MB), quelle=b['upstream'], ordner=ersatz.PFAD, optional=True)
-        self.merke(raytracing='yes' if ja else 'no')
+    def strahlen_fragen(self, strahlen, fixes):
+        """Fehlt nur noch, was niemand braucht, ist das eine eigene Frage: der Quelltext der Raytracing-Programme, die Korrekturen fuer Wasser und
+        Nebel oder beides zusammen. Ein Nein haelt sonst nichts auf. Rueckgabe wie fragen()."""
+        rt, fixes = strahlen == 'fragen', 'fragen' if strahlen == 'fragen' and fixes == 'laden' else fixes
+        fx, b, datei, ohne = fixes == 'fragen', lies_json(URSPRUNG), Path(korrekturen.PFAD).name, 'coloured specks can show at the edges of water'
+        if rt:
+            text = 'Download the source of the %d ray tracing programs of the original WinMac (%s)%s? This repository does not contain them; without them ray tracing stays off%s. Source: its author on GitHub (github.com), about %d MB. They are built on this Mac.' % (
+                ersatz.PROGRAMME, b['tag'], ', and one small file (%s, %s) with its fixes for the water and fog of the game' % (datei, korrekturen.MARKE) if fx else '',
+                ', and '+ohne if fx else '', ersatz.LADEN_MB)
+        else:
+            text = 'Download one small file (%s) of the original WinMac %s with its fixes for the water and fog of the game? This repository does not contain them; without them %s. Source: its author on GitHub (github.com), %s.' % (
+                datei, korrekturen.MARKE, ohne, groesse(korrekturen.BYTE))
+        ja = self.r.gefragt('raytracing' if rt else 'fixes', text, quelle=b['upstream'], ordner=ersatz.PFAD if rt else korrekturen.PFAD, optional=True)
+        self.merke(**{n: 'yes' if ja else 'no' for n, x in (('raytracing', rt), ('fixes', fx)) if x})
         if not ja:
-            self.r.sag('note', 'Ray tracing stays off for now. Run Setup again to get it later.')
-        return 'laden' if ja else None
+            self.r.sag('note', 'Ray tracing stays off for now. Run Setup again to get it later.' if rt else 'The game runs without them. Run Setup again to get them later.')
+        return tuple(('laden' if ja else None) if x == 'fragen' else x for x in (strahlen, fixes))
+
+    # -- Korrekturen einzelner Programme (Wasser, Nebel): eine Datei des Originals. Sie gehoert zu derselben Frage wie die Raytracing-Programme --
+    def korrekturen_lage(self, nochmal):
+        """Was zu tun ist: None (nichts), eine Datei (daraus machen), 'laden' oder 'fragen'. Beim Update fragt niemand noch einmal: Wer damals Nein
+        gesagt hat, bekommt sie nicht; bei jedem anderen holt es sie und sagt, was es holt."""
+        lage = self.m.korrekturen()
+        if lage == 'kaputt':
+            self.r.sag('note', self.m.kaputte_korrekturen())
+        if lage in ('eigene', 'gebaut', 'kaputt'):
+            return None
+        q = next((o/korrekturen.PFAD for o in self.original_orte() if korrekturen.echt(o/korrekturen.PFAD)), None)
+        if q:
+            return q
+        d = lies_json(self.heim/'einrichten.json', {}) or {}
+        ja = d.get('fixes') or d.get('raytracing')
+        if ja == 'no' and not nochmal:
+            self.r.sag('note', 'The fixes for water and fog are left out, because you did not allow such a download before. Setup asks again.')
+            return None
+        return 'laden' if ja == 'yes' or not nochmal else 'fragen'
+
+    def korrekturen_machen(self, quelle):
+        """Die Datei holen, wenn noetig, und daraus die Datendatei fuer unser Programm schreiben (korrekturen.py)"""
+        ziel = self.m.korrekturen_datei
+
+        def tun():
+            q = self.original_laden(korrekturen.PFAD, korrekturen.BYTE, korrekturen.SUMME, korrekturen.MARKE, 'fixes') if quelle == 'laden' else quelle
+            korrekturen.machen(q, ziel)
+            schreib_json(ziel.with_name(GEBAUT), dict(v=1, sha256=korrekturen.ERGEBNIS))
+        try:
+            self.schritt('fixes', 'Adding the fixes for water and fog%s' % (': one file of the original WinMac %s (%s, %s), from its author on GitHub' % (
+                korrekturen.MARKE, Path(korrekturen.PFAD).name, groesse(korrekturen.BYTE)) if quelle == 'laden' else ' of the original WinMac'), tun)
+        except (Abbruch, korrekturen.Fehler) as e:
+            netz = re.search(r'\(code (?:5|6|7|16|28|35|52|55|56)\)', str(e))      # so meldet das Ladeprogramm, dass niemand antwortet
+            self.r.sag('you', 'The fixes for water and fog are missing for now. %s The game runs without them, as before. The next update or Setup tries again.' % (
+                'GitHub could not be reached.' if netz else e), id='fixes')
 
     def strahlen_bauen(self, quelle):
         """Quelltext holen, wenn noetig, und mit dem Shader-Uebersetzer aus Apples Toolkit hier uebersetzen"""
@@ -1343,6 +1427,16 @@ class Setup:
         neu, alt = (((lies_json(self.heim/'fassungen'/str(x)/'fassung.json', {}) or {}).get('shader_schluessel')) for x in (k, self.m.pfade.get('fassung')))
         return bool(alt and neu and alt != neu)
 
+    def kleiner_rest(self):
+        """Sagt es, wenn nur ein kleiner Teil der Shader fehlt: die Programme mit Korrekturen. Den Stand kennt allein die Werkstatt."""
+        p = REPO/'tools/shader-werkstatt/werkstatt.py'
+        if self.m.korrekturen_datei.is_file() and p.is_file():
+            r = lauf(sys.executable, '-I', '-B', p, 'status', '--json', env=dict(os.environ, WINMAC_HYBRID_PFADE=str(self.heim/'pfade.json')), timeout=120)
+            with contextlib.suppress(ValueError, IndexError, AttributeError):
+                z = json.loads(r.stdout.strip().splitlines()[-1])
+                if z.get('klein'):
+                    self.r.sag('you', z['text'], id='shaders')
+
     # -- Eintragen --
     def umschalten(self, k):
         """Nur pfade.json aendert sich. Alles, was andere dort eingetragen haben, bleibt stehen."""
@@ -1391,7 +1485,7 @@ class Setup:
         ordner, toolkit = eigenes.finden(gewaehlt)
         ziel, neu, blieb = self.heim/'nur-lokal', [], []
         if ordner and ordner != ziel.resolve():
-            ohne, tausch = self.satz_regel(ordner/'ersatz', ziel/'ersatz')
+            ohne, tausch = self.regeln(ordner, ziel)
             fehlt, anders = eigenes.vergleich(ordner, ziel, ohne)
             streit = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in anders)]
             nehmen = streit and self.r.gefragt('private', 'Some parts are already here, but not the same: %s. Take the ones from the folder you chose? '
@@ -1408,9 +1502,9 @@ class Setup:
                             fehlt.append(n)
             else:
                 fehlt, blieb = [n for n in fehlt if not (n.parts[0] in streit and n.parts[0] in eigenes.GANZ)], streit
-            if tausch:                                                # unser hier gebauter Satz macht dem eigenen Platz, ohne Frage: Er ist jederzeit wieder gebaut
-                self.weglegen(ziel/'ersatz')
-                fehlt += eigenes.vergleich(ordner, ziel, [y for y in eigenes.TEILE if y != 'ersatz'])[0]
+            for x in tausch:                                          # was Setup hier gebaut hat, macht dem Eigenen Platz, ohne Frage: Es ist jederzeit wieder gebaut
+                self.weglegen(ziel/x)
+                fehlt += eigenes.vergleich(ordner, ziel, [y for y in eigenes.TEILE if y != x])[0]
             eigenes.kopieren(ordner, ziel, fehlt, klon)
             neu = [x for x in eigenes.TEILE if any(n.parts[0] == x for n in fehlt)]
         tk = self.toolkit_dazu(toolkit) if toolkit and toolkit.resolve() != self.m.apple.resolve() else ''
@@ -1420,16 +1514,28 @@ class Setup:
                   'Everything in this folder is here already. Nothing was changed.' if not blieb else 'Nothing was changed.']
         return ' '.join(saetze+['Kept as they are: %s.' % eigenes.namen(blieb)]*bool(blieb))
 
-    def satz_regel(self, quelle, ziel):
-        """(Teile, die nicht mitkommen, ob unser hier gebauter Satz Platz macht) fuer die Raytracing-Programme"""
+    def regeln(self, quelle, ziel):
+        """(Teile, die nicht mitkommen, Teile, denen das hier Gebaute Platz macht) fuer das, was auch Setup selbst macht: die Raytracing-Programme und
+        die Korrekturen. Was in beiden Ordnern Setup gemacht hat, bleibt, wie es hier ist; Eigenes geht ihm vor."""
         def gebaut(o):
             x = lies_json(o/GEBAUT)
+            if o.name == korrekturen.ORDNER:
+                s = summe(o/korrekturen.DATEI)
+                return s == korrekturen.ERGEBNIS or isinstance(x, dict) and x.get('sha256') == s
             return isinstance(x, dict) and not fremdes(o, x)
-        if not any(quelle.glob('*.dxil')) or not any(ziel.glob('*.dxil')):
-            return (), False
-        if gebaut(quelle) or (gebaut(ziel) and brauchbar(quelle) < STRAHLEN):      # was Setup gebaut hat, baut es auch hier; ein halber Satz ersetzt keinen ganzen
-            return ('ersatz',), False
-        return (('ersatz',), True) if gebaut(ziel) else ((), False)
+        def taugt(o):
+            if o.name != korrekturen.ORDNER:
+                return brauchbar(o) >= STRAHLEN
+            with contextlib.suppress(korrekturen.Fehler):
+                return bool(korrekturen.datei_lesen(o/korrekturen.DATEI))
+            return False
+        ohne, tausch = [], []
+        for teil in ('ersatz', korrekturen.ORDNER):
+            q, z = quelle/teil, ziel/teil
+            if teil in eigenes.teile(quelle) and teil in eigenes.teile(ziel) and (gebaut(q) or gebaut(z)):      # was Setup gebaut hat, baut es auch hier
+                ohne.append(teil)
+                tausch += [teil]*(not gebaut(q) and taugt(q))         # ein halber Satz ersetzt keinen ganzen
+        return ohne, tausch
 
     def toolkit_dazu(self, quelle):
         """Apples Toolkit neben dem gewaehlten Ordner. Rueckgabe: seine Version, wenn es uebernommen wurde"""
@@ -1466,8 +1572,8 @@ class Setup:
 
         def neues(p):
             """Was er hat und hier fehlt. Dateien des Originals zaehlen nicht, die holt Setup selbst; ein hier gebauter Raytracing-Satz macht einem eigenen Platz."""
-            tausch = self.satz_regel(p/'ersatz', hier/'ersatz')[1]
-            return set(eigenes.teile(p))-{'original'}-(set(eigenes.teile(hier))-({'ersatz'} if tausch else set()))
+            nur_gebaut = {korrekturen.ORDNER} if summe(p/korrekturen.ORDNER/korrekturen.DATEI) == korrekturen.ERGEBNIS else set()
+            return set(eigenes.teile(p))-{'original'}-nur_gebaut-(set(eigenes.teile(hier))-set(self.regeln(p, hier)[1]))
         if self.r.terminal() and (set(eigenes.TEILE)-{'original'}-set(eigenes.teile(hier)) or self.m.strahlen() == 'gebaut'):
             self.hinsehen()
             p = next((p for p in eigenes.suchen(such_orte()) if str(p) not in nein and neues(p)), None)
@@ -1517,11 +1623,11 @@ class Setup:
         if not toolkit_da and not self.r.terminal():                 # hier sieht niemand zu, der es jetzt laden koennte
             self.toolkit_bitten()
             raise DuBistDran("Setup needs Apple's toolkit. Nothing was downloaded.")
-        k, strahlen = self.fertig(arten), self.strahlen_lage(nochmal)
+        k, strahlen, fixes = self.fertig(arten), self.strahlen_lage(nochmal), self.korrekturen_lage(nochmal)
         if not k:
-            strahlen = self.fragen(arten, strahlen)
-        elif strahlen == 'fragen':
-            strahlen = self.strahlen_fragen()
+            strahlen, fixes = self.fragen(arten, strahlen, fixes)
+        elif 'fragen' in (strahlen, fixes):
+            strahlen, fixes = self.strahlen_fragen(strahlen, fixes)
         if not toolkit_da:
             self.toolkit_bitten()
         if not k:
@@ -1530,6 +1636,8 @@ class Setup:
             if not toolkit_da:
                 self.toolkit_warten()
             k = self.fassung(arten)
+        if fixes:
+            self.korrekturen_machen(fixes)                            # ohne sie geht alles weiter wie vorher
         if strahlen:
             try:
                 self.strahlen_bauen(strahlen)
@@ -1590,6 +1698,8 @@ def tun(a, r, wahl):
         with allein(s.m) if a.id else contextlib.nullcontext():
             satz = s.privat_holen(a.id) if a.id else 'Your private folder %s.' % ('has: '+eigenes.namen(eigenes.teile(s.heim/'nur-lokal')) if eigenes.teile(s.heim/'nur-lokal') else 'is empty')
             dann, noetig = s.nachher()
+        if a.id:
+            s.kleiner_rest()
         r.sag('done', '%s %s' % (satz, dann) if a.id else satz, found=[eigenes.TEILE[x] for x in eigenes.teile(s.heim/'nur-lokal')], setup=noetig)
         return
     with allein(s.m):
@@ -1602,6 +1712,7 @@ def tun(a, r, wahl):
         if a.tun == 'run':
             k, arten = s.bauen(nochmal=True)
             neu = s.umschalten(k)
+            s.kleiner_rest()
             wine = (s.m.pfade.get('hybrid') or {}).get('wine')
             if 'hybrid' in arten and wine and not wine_bau.andere_controller(Path(wine)):
                 r.sag('note', 'In the Hybrid a DualSense and the keyboard work so far. Other controllers work in Classic.')
@@ -1612,6 +1723,7 @@ def tun(a, r, wahl):
             r.sag('done', 'Version %s is built and tested.%s' % (k, '' if k == s.m.pfade.get('fassung') else ' It is not in use yet.'), id=k, shaders_again=s.neue_shader(k))
         elif a.tun in ('switch', 'umschalten'):
             neu = s.umschalten(a.id)
+            s.kleiner_rest()
             r.sag('done', 'Version %s is in use.%s' % (a.id, ' The shaders have to be prepared again.' if neu else ''), id=a.id, shaders_again=neu)
         else:
             s.entfernen(a.id)

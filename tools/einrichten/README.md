@@ -22,6 +22,7 @@ is no, nothing is downloaded, and one sentence says what is missing. After the y
 | The Rust packages named with checksums in `Cargo.lock` | crates.io | about 22 MB |
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
 | The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
+| One file of the original WinMac v0.1.15 with its fixes for the water and fog of the game | its author's GitHub page, checked with the checksum in `korrekturen.py` | 16 KB |
 | For Classic: source code of CodeWeavers' Wine 26.3.0 | media.codeweavers.com | 149 MB |
 | For Classic: source code of GMP, Nettle, GnuTLS, FreeType and SDL2 | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
 | For the Hybrid: source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
@@ -66,8 +67,8 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
 ```
 ~/Library/Application Support/WinMac-Hybrid/
     pfade.json                 where everything is (read by the starter and the shader workshop)
-    nur-lokal/                 your private folder, see below; the loaded files of the original and the ray tracing programs built
-                               from them are kept here too
+    nur-lokal/                 your private folder, see below; the loaded files of the original, the ray tracing programs built
+                               from them and the fixes for water and fog are kept here too
     fassungen/<commit>/        one folder per built version: winmac.exe, bruecke/ (Classic), bruecke-arm/ (Hybrid), fassung.json
     wine/<id>/                 Wine for Classic, built here from CodeWeavers' source with the changes in tools/macos/patches
     wine-arm/<id>/             ARM64 Wine for Hybrid, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
@@ -94,6 +95,7 @@ einrichten.py remove 0123456789ab
 ```
 
 After a switch Setup says when the shaders have to be prepared again. That is the case only when the shader translator itself changed.
+If only the fixes for water and fog are new, it is a small part: the few shaders they change.
 Setup refuses to work while the game or the shader workshop is running. In this repository
 it only adds the files listed in `original.json`, which Git ignores, and it never overwrites one you changed. It also switches on the check
 in `.githooks` for this copy, if no other hooks are set: a commit or a push that holds something private is refused.
@@ -108,6 +110,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
     titel.toml, schattenliste.txt   your own notes about one game
     ersatz/                         your own replacement programs (*.dxil with .views and .interface); a complete set is used as it is
     nativ/bridge.patch.gz           single programs you wrote by hand in Metal, as a patch for tools/macos/metal-bridge.sh
+    korrekturen/korrekturen.txt     the fixes for water and fog as a finished data file, see below; then nothing is downloaded for them
     fsr4/                           an FSR 4 runtime (src and build); Setup puts a copy here if a WinMac on this Mac has one
     original/                       files of the original WinMac you already have; Setup then does not ask to download them
 ```
@@ -117,6 +120,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
 | title notes | a few options stay grey; with Series X the game uses its own upscaler |
 | ray tracing programs of your own | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
+| fixes for water and fog | Setup gets the original's and makes the file from them |
 | FSR 4 runtime (M5 or newer) | MetalFX is used |
 
 Setup never deletes anything in this folder. If something is in the way, it gets a new name with the date, such as
@@ -152,6 +156,21 @@ einrichten.py fsr4 "/path/to/folder"   # from this folder; what was there before
 bridges are built with it. If the test fails, everything is finished without FSR 4; updates do not try that runtime again, `run` does. `fassung.json`
 names the runtime a version was built with, so another one means that the bridges are built again.
 
+## The fixes for water and fog
+
+Without them coloured specks can show at the edges of water. They are not ours: the original's author publishes them in one file, with the names of
+those who found them ([NOTICE](../../NOTICE)). The file names programs of the game, so this repository contains neither it nor anything out of it.
+They belong to the same question as the ray tracing programs. With a yes `korrekturen.py` checks the loaded file, makes
+`nur-lokal/korrekturen/korrekturen.txt` from it, and checks that, too. The starter and the shader workshop pass the file on, and the translator
+changes only the programs it names.
+
+If you had HybridMac before these fixes came, the update gets the file. It says so and does not ask again, unless you once said no to such a
+download; then it leaves them out until you run Setup yourself. Without a network everything goes on without them, and the next update or Setup tries
+again. Afterwards **Make native** prepares only the shaders they change.
+
+`korrekturen.py check FILE` says whether a data file is in order. A file that is wrong in one place is not used at all. A file of your own is never
+replaced.
+
 ## What works on which Mac
 
 `geraet.py` asks the system and says for every option whether it works here and why; `--proof` shows the evidence for each line, and
@@ -171,5 +190,6 @@ other chip the answers follow from the source and from Apple's documents and are
 
 ```sh
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py
+/usr/bin/python3 -I -B tools/einrichten/pruefen/test_korrekturen.py    # the file with the fixes, on a made-up source
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_install.py        # the line in the README, with stand-ins for everything it would install
 ```

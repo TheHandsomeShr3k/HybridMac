@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Den eigenen Ordner von einem anderen Mac uebernehmen: Angaben zum Spiel, Raytracing-Programme, FSR 4, eigene Fassungen einzelner Programme.
+"""Den eigenen Ordner von einem anderen Mac uebernehmen: Angaben zum Spiel, Raytracing-Programme, FSR 4, eigene Fassungen einzelner Programme,
+Korrekturen fuer Wasser und Nebel.
 
 Auswaehlen darf man den Ordner nur-lokal selbst, den Ordner WinMac-Hybrid, in dem er liegt, oder den Ordner aussen herum. Liegt daneben Apples
 Toolkit (apple/gptk/lib), gehoert es dazu.
@@ -19,7 +20,7 @@ ORDNER, TOOLKIT = 'nur-lokal', 'apple/gptk/lib'
 NAME = re.compile(r'(?i)nur[-_ ]lokal\b.*')                          # auch "nur lokal" und "nur-lokal 2"
 # Was in dem Ordner etwas bedeutet, und wie es heisst. Alles andere darin bleibt, wo es ist.
 TEILE = {'titel.toml': 'title notes', 'schattenliste.txt': 'list for the shadows', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime',
-         'nativ': 'hand-written shaders', 'original': 'files of the original WinMac'}
+         'nativ': 'hand-written shaders', 'korrekturen': 'fixes for water and fog', 'original': 'files of the original WinMac'}
 GANZ = ('fsr4',)                                                      # gehoert zusammen: ganz das eine oder ganz das andere
 FEST = stat.UF_IMMUTABLE | stat.UF_APPEND
 NICHT = re.compile(r'\.DS_Store|\._.*|.*\.before-\d{8}-\d{6}(?:-\d+)?|.*\.(?:wird|neu|klon)|__pycache__')
@@ -32,7 +33,8 @@ class Fehler(Exception):
 def teile(o):
     """Welche Teile hier liegen, in fester Reihenfolge: [Name]"""
     da = {'titel.toml': (o/'titel.toml').is_file(), 'schattenliste.txt': (o/'schattenliste.txt').is_file(), 'ersatz': any((o/'ersatz').glob('*.dxil')),
-          'fsr4': (o/'fsr4/src').is_dir() and (o/'fsr4/build').is_dir(), 'nativ': (o/'nativ/bridge.patch.gz').is_file(), 'original': any(dateien(o/'original'))}
+          'fsr4': (o/'fsr4/src').is_dir() and (o/'fsr4/build').is_dir(), 'nativ': (o/'nativ/bridge.patch.gz').is_file(), 'korrekturen': (o/'korrekturen/korrekturen.txt').is_file(),
+          'original': any(dateien(o/'original'))}
     return [n for n in TEILE if da[n]]
 
 

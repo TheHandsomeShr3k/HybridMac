@@ -367,7 +367,7 @@ fn m5_rt_vbuf_opt() -> bool {
 
 /// Whether a `WINMAC_SHADER_REPLACE` value is an off value: `0`, `off` or
 /// `none`, in any case, the spaces around it left out.
-fn off_value(value: &str) -> bool {
+pub(crate) fn off_value(value: &str) -> bool {
     let value = value.trim();
     value.is_empty() || ["0", "off", "none"].iter().any(|off| value.eq_ignore_ascii_case(off))
 }
@@ -1179,7 +1179,24 @@ pub fn untranslated(hash: &str, stage: &str) {
 /// A replacement never enters the cache; the key keeps a named program's
 /// translation apart, as its interface is what the replacement binds
 /// through. `container`: the console container.
+///
+/// A program with a correction ([`crate::corrections`]) is translated to
+/// something else, and its key joins this one here: the text of
+/// `shader_cache.rs` is itself part of every key, so what is new about keys
+/// is not written there.
 pub(crate) fn cache_key(container: &[u8]) -> Option<[u8; 32]> {
+    joined(replacement_key(container), crate::corrections::key(container))
+}
+
+/// One key out of a replacement's and a correction's.
+fn joined(replaced: Option<[u8; 32]>, corrected: Option<[u8; 32]>) -> Option<[u8; 32]> {
+    match (replaced, corrected) {
+        (Some(r), Some(c)) => Some(*blake3::hash(&[r, c].concat()).as_bytes()),
+        (one, other) => one.or(other),
+    }
+}
+
+fn replacement_key(container: &[u8]) -> Option<[u8; 32]> {
     if !on() {
         return None;
     }
@@ -1366,6 +1383,18 @@ fn a_folder_of_hlsl_sources_reads_as_nothing_usable_and_its_names_give_the_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program without a replacement and without a correction keeps its
+    /// key; each of the two, and both, make another.
+    #[test]
+    fn a_replacement_and_a_correction_make_one_key() {
+        let (r, c) = ([1; 32], [2; 32]);
+        assert_eq!(joined(None, None), None);
+        assert_eq!((joined(Some(r), None), joined(None, Some(c))), (Some(r), Some(c)));
+        let both = joined(Some(r), Some(c));
+        assert!(both.is_some_and(|b| b != r && b != c) && both != joined(Some(c), Some(r)));
+        assert_eq!(cache_key(b"made up"), None, "the tests name no program and no file");
+    }
 
     #[test]
     fn replacement_folder_is_looked_for_beside_the_exe_then_in_both_build_tree_layouts() {

@@ -20,7 +20,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
-from kern import fenster, optionen as o, profile, umgebung as u      # noqa: E402
+from kern import fenster, optionen as o, profile, umgebung as u, werkstatt      # noqa: E402
 from kern.lage import M3, M5, Lage                          # noqa: E402
 from kern.orte import Orte                                  # noqa: E402
 
@@ -307,6 +307,20 @@ class Profile(unittest.TestCase):
             (o_/'gebaut.json').touch()
             self.assertEqual(Orte({}, Path(d)).eigenes(), [])
 
+    def test_korrekturen(self):
+        """Ohne die Korrekturen fuer Wasser und Nebel steht da, was man sieht und was hilft. Zurueck bei einer Version, die sie nicht kennt, hilft Setup nicht"""
+        with tempfile.TemporaryDirectory() as d:
+            exe, p = Path(d)/'winmac.exe', Path(d)/'nur-lokal/korrekturen/korrekturen.txt'
+            p.parent.mkdir(parents=True)
+            for kennt, da, satz in ((True, False, 'Setup can get them.'), (False, False, 'Setup can get them.'), (False, True, 'This version does not know the fixes'), (True, True, '')):
+                exe.write_bytes(b'MZ '+b'WINMAC_CODE_FIXES'*kennt)
+                p.write_text('x') if da else p.unlink(missing_ok=True)
+                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                e, a = u.bauen(o.STANDARD, lage)
+                self.assertEqual((e.get('WINMAC_CODE_FIXES'), a['korrekturen']), (u.win(p.resolve()), True) if kennt and da else (None, False))
+                gesagt = [s for s in u.unterschiede(lage, a) if 'water and fog' in s]
+                self.assertEqual((len(gesagt), all(satz in s and 'coloured specks' in s for s in gesagt)), (int(bool(satz)), True), gesagt)
+
     def test_ohne_den_privaten_ordner(self):
         """Die meisten haben ihn nicht. Dann darf kein Profil und kein Satz etwas versprechen, was ohne ihn nicht geht: kein FSR 4, kein 1440p aus
         1472x828 und mit Series X kein MetalFX. Der Wunsch bleibt gemerkt, mit dem Ordner gilt er wieder ganz."""
@@ -448,6 +462,19 @@ class Werkstatt(unittest.TestCase):
             self.assertEqual('WINMAC_SHADER_REPLACE' in e, strahlen, (name, programme, worte))
         with self.assertRaises(ValueError):
             self.schalter('M1 16', 64, '--raytracing', 'on')
+
+    def test_ihr_stand_im_fenster(self):
+        """Fehlt nur ein kleiner Teil, kommt das beim Fenster an, auch solange sie die Zahl noch nicht kennt. Aeltere Fassungen sagen nichts dazu"""
+        with tempfile.TemporaryDirectory() as d:
+            p, orte = Path(d)/'werkstatt.py', Orte(dict(klassisch=dict(exe='x')), Path(d))
+            for sie, soll in ((dict(bereit=False, klein=True, fertig=None, gesamt=90, text='Only a small part is missing.', rest_s=40), (True, 0, 90, False, True, 'Only a small part is missing. About 1 min of work left, measured on this Mac.')),
+                              (dict(bereit=False, klein=True, fertig=88, gesamt=90, text='x'), (True, 88, 90, False, True, 'x')), (dict(bereit=True, klein=False, fertig=90, gesamt=90, text='y'), (True, 90, 90, True, False, 'y')),
+                              (dict(bereit=False, fertig=0, gesamt=90, text='z'), (True, 0, 90, False, False, 'z'))):
+                p.write_text('print(%r)' % json.dumps(sie))
+                with mock.patch.object(werkstatt, 'DATEI', p):
+                    s = werkstatt.stand(orte)
+                self.assertEqual(tuple(s[n] for n in ('ok', 'ready', 'total', 'done', 'small', 'text')), soll)
+            self.assertFalse(werkstatt.stand(Orte({}, Path(d)))['small'])
 
 
 @unittest.skipUnless(os.environ.get('WINMAC_HYBRID_PFADE'), 'nur mit WINMAC_HYBRID_PFADE=.../pfade.json')

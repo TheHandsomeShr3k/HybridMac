@@ -145,6 +145,28 @@ class Lauf(Basis):
         (nur/'fsr4/src').rmdir()
         self.assertIn("Needs AMD's FSR 4 runtime", grund())
 
+    def test_korrekturen_kommen_an(self):
+        """Die Korrekturen fuer Wasser und Nebel: Setup legt sie in den privaten Ordner. Das Spiel bekommt sie und darf sie durch den Zaun lesen, auch wenn der
+        Ordner ein Verweis ist. Eine Version, die den Schalter nicht kennt, bekommt ihn nicht. Die Werkstatt hat dieselbe Umgebung."""
+        p, exe = self.w/'zustand/nur-lokal/korrekturen/korrekturen.txt', self.w/self.im_einrichten/'probe.exe'
+        (self.w/'privat').mkdir()
+        (self.w/'zustand/nur-lokal').symlink_to(self.w/'privat')
+
+        def lesen():
+            code, zeilen, _ = self.starten('--log', 'on')
+            self.assertEqual(code, 0, zeilen)
+            env = json.loads(self.rufen('env', '--json', '--fitted')[1].splitlines()[-1])
+            with zipfile.ZipFile(next(x for x in zeilen if x['art'] == 'log')['log']['path']) as paket:
+                return [z for z in paket.read('game.log').decode().splitlines() if z.startswith('fixes')], env.get('WINMAC_CODE_FIXES')
+        self.assertEqual(lesen(), ([], None))
+        p.parent.mkdir()
+        p.write_text('x')
+        self.assertEqual(lesen(), ([], None))
+        exe.write_text('exe WINMAC_CODE_FIXES')
+        self.assertEqual(lesen(), (['fixes: read'], 'Z:'+str(self.w/'privat/korrekturen/korrekturen.txt').replace('/', '\\')))
+        p.unlink()
+        self.assertEqual(lesen(), ([], None))
+
     def test_bruecke_ohne_fsr4(self):
         bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
         self.neu_lesen()
@@ -540,6 +562,19 @@ class Merker(Basis):
         with self.assertRaisesRegex(ValueError, 'sandbox'):
             zaun.bauen(run, self.lage, self.wahl)
         self.assertIn('does not let the starter read', self.lage.start_fehlt(self.wahl))
+
+    def test_nicht_lesbare_korrekturen_halten_den_start_auf(self):
+        """Das Spiel liefe sonst ohne sie, und niemand merkte es: Die Probe im Zaun liest auch diese Datei, bevor etwas startet"""
+        run, p = self.w/'lauf', self.w/'zustand/nur-lokal/korrekturen/korrekturen.txt'
+        (run/'Spielkopie').mkdir(parents=True)
+        p.parent.mkdir(parents=True)
+        p.write_text('x')
+        self.neu_lesen()
+        zaun.bauen(run, self.lage, self.wahl)
+        (run/'Spiel.sb').unlink()
+        p.chmod(0)
+        with self.assertRaisesRegex(ValueError, r'sandbox .* \(code 6\)'):
+            zaun.bauen(run, self.lage, self.wahl)
 
 
 if __name__ == '__main__':

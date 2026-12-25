@@ -20,7 +20,7 @@ SCHUTZ = {'WINMAC_M4_RESID_WARTEN': '5', 'WINMAC_M4_FLUG': '1', 'WINMAC_M4_NOTBR
 NIE = {'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
 LOG = ('warn,winmac::hooks=info,winmac_gpu::pipeline=info,winmac_gpu::metal=info,winmac_gpu::pipeline::make=info,'
        'winmac_hle::modules::fidelityfx=info,winmac_hle::modules::gameinput=info,winmac_gpu::mac_switches=info,'
-       'winmac_gpu::shader_replace=info,winmac_gpu::metal::rt=info,winmac_hle::modules::dstorage=info,'
+       'winmac_gpu::shader_replace=info,winmac_gpu::corrections=info,winmac_gpu::metal::rt=info,winmac_hle::modules::dstorage=info,'
        'winmac_gpu::descriptor::metal=info,winmac_gpu::pipeline::dxil_pack=info,winmac_gpu::mips=info')
 LOG_DAZU = (',winmac_gpu::thread_class=info,winmac_gpu::helpers=info,winmac_hle::modules=info,winmac_loader=info,'
             'winmac::run=info,winmac_gpu::descriptor=info')
@@ -130,6 +130,8 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINMAC_METAL_SERIAL_COMPUTE'] = '1' if alt else 'direct'
     if orte.titel_datei('schattenliste.txt'):
         e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
+    if orte.korrekturen and lage.einmal('korrekturen '+wahl['version'], f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung
+        e['WINMAC_CODE_FIXES'] = win(orte.korrekturen)
     if lauf:
         w = lauf/'Spielkopie'
         e.update(HOME=str(w/'home'), TMPDIR=str(w/'tmp')+'/', WINEPREFIX=str(w/'prefix'), WINMAC_CACHE_DIR=win(w/'cache'),
@@ -208,7 +210,8 @@ def bauen(wahl, lage, lauf=None):
     e.update(SCHUTZ)
     pruefen(e, konsole)
     return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
-                   eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e)
+                   eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
+                   korrekturen='WINMAC_CODE_FIXES' in e)
 
 
 def pruefen(e, konsole):
@@ -239,6 +242,9 @@ def unterschiede(lage, angaben):
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(
             'some speedups are off.' if angaben['konsole'] == 'series-s' else
             'the game uses its own upscaler with Series X, the menu text can have the wrong size, and some speedups are off.'))
+    if lage.orte.da and not angaben['korrekturen']:
+        saetze.append(('This version does not know the fixes for water and fog' if lage.orte.korrekturen else 'Without the fixes for water and fog, which are not part of this project')
+                      +': coloured specks can show at the edges of water.'+('' if lage.orte.korrekturen else ' Setup can get them.'))
     if lage.orte.da and not angaben['eigene_shader']:
         saetze.append(ohne_eigene(lage, angaben['fassung']))
     if lage.orte.da and not angaben['paket']:
