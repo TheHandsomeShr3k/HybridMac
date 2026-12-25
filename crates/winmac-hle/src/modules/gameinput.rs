@@ -815,8 +815,8 @@ struct State {
     last_steer_us: u64,
     driving: Driving,
     notice: Notice,
-    /// The keyboard's player was told where the keys are.
-    greeted: bool,
+    /// The keyboard's player was told: with the first key how to begin, with the mouse how the pointer comes back.
+    told: [bool; 2],
     /// Per-device post-F10 menu release guard.
     menu_release: dualsense::MenuRelease,
 }
@@ -876,7 +876,7 @@ impl Hub {
                 last_steer_us: 0,
                 driving: Driving::default(),
                 notice: Notice::default(),
-                greeted: false,
+                told: [false; 2],
                 menu_release: dualsense::MenuRelease::default(),
             }),
             returned: Condvar::new(),
@@ -1112,9 +1112,13 @@ impl State {
         }
         let mut kb = fallback_with(&host, map);
         if pc.is_some() {
-            if !self.greeted && kb != PadState::default() {
-                self.greeted = true;
-                self.notice.say(&["Click into the game once, then the mouse moves the camera", "F10 (fn+F10) shows which key is which button"], now);
+            const KEYS: &str = "F10 (fn+F10) shows which key is which button";
+            if !self.told[1] && mouse != PadState::default() {
+                self.told = [true; 2];
+                self.notice.say(&["The mouse moves the camera, and F8 (fn+F8) gives the pointer back", KEYS], now);
+            } else if !self.told[0] && kb != PadState::default() {
+                self.told[0] = true;
+                self.notice.say(&["Click into the game once, then the mouse moves the camera", KEYS], now);
             }
             if steer_ramp_enabled() {
                 let dt_s = if self.last_steer_us != 0 {
@@ -3282,6 +3286,25 @@ mod tests {
         state.notice.step(u64::MAX);
         state.keyboard_pad_as(&[key(b'W')], &[], none, 3, Some(false));
         assert_eq!(state.notice.until, 0);
+    }
+
+    /// The click that takes the pointer says how it comes back; who has clicked is not told to click.
+    #[test]
+    fn the_mouse_says_how_the_pointer_comes_back_once() {
+        let (hub, _host) = fake();
+        let mut state = hub.state();
+        let moved = PadState { right_x: 0.5, ..Default::default() };
+        state.keyboard_pad_as(&[key(b'W')], &[], PadState::default(), 1, Some(false));
+        assert_eq!(state.told, [true, false]);
+        state.notice.step(u64::MAX);
+        state.keyboard_pad_as(&[], &[], moved, 2, Some(false));
+        assert!(state.notice.until > 0 && state.told == [true; 2]);
+        state.notice.step(u64::MAX);
+        state.keyboard_pad_as(&[key(b'W')], &[], moved, 3, Some(false));
+        assert_eq!(state.notice.until, 0);
+        state.told = [false; 2];
+        state.keyboard_pad_as(&[], &[], moved, 4, Some(false));
+        assert_eq!(state.told, [true; 2]);
     }
 
     /// The Controls page's list is the tables': the keys of a button, under either scheme, and every key once.
