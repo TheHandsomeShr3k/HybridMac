@@ -63,6 +63,7 @@ The app in it loads what is in `main` at that time, so it can be older than the 
 ## Measuring a change
 
 - **Use fixed views** so runs can be compared, and name each scene apart (a standing scene and a drive differ a lot). `WINMAC_KEYS=<seconds>:<key>,...` scripts key presses in the game (times count from when input comes up), for example `60:L:3.6` to swing the camera; a driven run is never compared with a standing one.
+- **Try a controller that goes and comes back** without having one: `WINMAC_PAD_SCRIPT=20:on,60:Enter,70:off,85:on:1,90:Enter` gives the game an artificial controller that goes at 70 s and is back in another slot at 85 s. The times and keys are those of `WINMAC_KEYS` (`Enter` is A). No real controller is read in such a run. The log says `pad script:` for each change and `input device` when the game is told that a device came or went.
 - **Count frames over a fixed window** with other apps closed. To claim a gain under 15 %, run with and without in turns (A B A B). A switch that changes shader translation rebuilds pipelines each time it flips, so test it in blocks: one warm-up run, then three of each. `WINMAC_AB=<SWITCH>:<seconds>` flips a run-time switch within one run.
 - **Expect a slow state** in some long runs unless the macOS settings in [docs/SLOW-RUNS.md](docs/SLOW-RUNS.md) are set. Take three runs a side and report the spread.
 - **Do not build while the game boots**: background builds slow the start several times over.

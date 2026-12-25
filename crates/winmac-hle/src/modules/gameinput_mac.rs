@@ -474,7 +474,7 @@ fn off_rest(p: &PadState) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn describe(p: &PadState) -> String {
+pub(super) fn describe(p: &PadState) -> String {
     format!(
         "left {:+.2} {:+.2} right {:+.2} {:+.2} triggers {:.2} {:.2} buttons {:#x}",
         p.left_x, p.left_y, p.right_x, p.right_y, p.left_trigger, p.right_trigger, p.buttons

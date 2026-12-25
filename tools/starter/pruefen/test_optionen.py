@@ -157,7 +157,7 @@ class Alle(unittest.TestCase):
         for falsch in (dict(WINMAC_UPSCALER_MODE='balanced', WINMAC_OUTPUT='1920x1080', WINMAC_SERIES_X_TEMPORAL='0'),
                        dict(WINMAC_UPSCALER_MODE='58%', WINMAC_SERIES_X_TEMPORAL='0'), dict(WINMAC_M4_NOTBREMSE='0'),
                        dict(WINMAC_M4_FLUG='0'), dict(WINMAC_M4_RESID_WARTEN='0'), dict(WINMAC_METALFX_FG='1'), dict(WINMAC_METALFX_FG_EXPLICIT='0'),
-                       dict(WINMAC_KEYS='menu:Enter'), dict(DYLD_INSERT_LIBRARIES='x')):
+                       dict(WINMAC_KEYS='menu:Enter'), dict(WINMAC_PAD_SCRIPT='1:on'), dict(DYLD_INSERT_LIBRARIES='x')):
             with self.assertRaises(ValueError, msg=falsch):
                 u.pruefen({**gut, **falsch}, 'series-x')
         with self.assertRaises(ValueError):         # und umgekehrt: gewaehlt, aber nicht an

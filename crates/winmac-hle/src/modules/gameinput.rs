@@ -32,6 +32,10 @@ pub(crate) mod controls;
 #[cfg(any(windows, test))]
 #[path = "gameinput_menu.rs"]
 mod menu;
+// macOS port: artificial controllers for test runs (`WINMAC_PAD_SCRIPT`), and the timed entries of `WINMAC_KEYS`.
+#[cfg(any(windows, test))]
+#[path = "gameinput_script.rs"]
+mod script;
 // macOS port: native DualSense via GameController + CoreHaptics (`WINMAC_DUALSENSE=1`).
 #[path = "gameinput_dualsense.rs"]
 mod dualsense;
@@ -2070,6 +2074,8 @@ mod host {
 
     #[derive(Default)]
     pub(super) struct Host {
+        /// macOS port: `WINMAC_PAD_SCRIPT`.
+        pad_script: super::script::PadScript,
         empty_until: [Option<Instant>; PADS],
         /// macOS port: `WINMAC_INPUT_REFOCUS`.
         refocus: super::mac::Refocus,
@@ -2123,7 +2129,7 @@ mod host {
 
         /// Whether XInput may be called at all.
         fn xinput(&self) -> bool {
-            super::controller::xinput_on(choice(), self.auto.way(), host_pads())
+            !self.pad_script.on() && super::controller::xinput_on(choice(), self.auto.way(), host_pads())
         }
     }
 
@@ -2148,6 +2154,9 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            if self.pad_script.on() {
+                return self.pad_script.pad(slot);
+            }
             if !host_pads() {
                 // macOS port: with a controller chosen, no XInput watchdog either.
                 return if choice() == Choice::Unset { self.rearm.pad(slot, Some(None), now()) } else { None };
@@ -2311,7 +2320,7 @@ mod host {
         // seconds at a frame or two per second). `menu:<key>[:<every>
         // [:<draws>]]` presses at the start screens by what the frames show
         // (`menu`), alone or with timed entries.
-        type Script = (Instant, Vec<(Duration, u8, Duration)>, Mutex<Vec<super::menu::State>>);
+        type Script = (Instant, Vec<super::script::Timed>, Mutex<Vec<super::menu::State>>);
         static SCRIPT: LazyLock<Script> = LazyLock::new(|| {
             let list = std::env::var("WINMAC_KEYS").unwrap_or_default();
             let mut menus = Vec::new();
@@ -2321,31 +2330,12 @@ mod host {
                     None => tracing::warn!(entry, "WINMAC_KEYS: a menu entry that does not parse; left out"),
                 }
             }
-            let keys = list.split(',').filter_map(|entry| {
-                let (at, key) = entry.split_once(':')?;
-                let (key, held) = match key.split_once(':') {
-                    Some((key, held)) => (
-                        key,
-                        Duration::try_from_secs_f64(held.trim().parse().ok()?).ok()?,
-                    ),
-                    None => (key, Duration::from_millis(200)),
-                };
-                let vk = super::virtual_key(key)?;
-                Some((
-                    Duration::try_from_secs_f64(at.trim().parse().ok()?).ok()?,
-                    vk,
-                    held,
-                ))
-            });
-            (Instant::now(), keys.collect(), Mutex::new(menus))
+            let keys = list.split(',').filter_map(super::script::timed).collect();
+            (Instant::now(), keys, Mutex::new(menus))
         });
         let (start, keys, menus) = &*SCRIPT;
         let now = start.elapsed();
-        let mut down: Vec<u8> = keys
-            .iter()
-            .filter(|&&(at, _, held)| (at..at + held).contains(&now))
-            .map(|&(_, vk, _)| vk)
-            .collect();
+        let mut down: Vec<u8> = super::script::down(keys, now).collect();
         let mut menus = lock(menus);
         if !menus.is_empty() {
             let (frames, draws) = winmac_gpu::queue::last_presented();

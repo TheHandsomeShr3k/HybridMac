@@ -257,7 +257,7 @@ def pruefen(e, konsole, zwischenbilder_gewollt=False):
     b, h = gerechnet(e, konsole)
     muss(b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
     fremd = sorted(k for k in e if k.startswith(('WINMAC_OFFSCREEN', 'WINMAC_CODEX_', 'WINMAC_LOCAL_REPLAY', 'DYLD_', 'MTL_CAPTURE',
-                                                 'METAL_CAPTURE')) or k in ('WINMAC_KEYS', 'WINMAC_M4_PROF_TARGETS'))
+                                                 'METAL_CAPTURE')) or k in ('WINMAC_KEYS', 'WINMAC_PAD_SCRIPT', 'WINMAC_M4_PROF_TARGETS'))
     muss(not fremd, 'A capture or replay mode is switched on: '+', '.join(fremd))
 
 
