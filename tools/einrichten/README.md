@@ -123,7 +123,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
 
 | Part | Without it |
 |---|---|
-| title notes of your own | Setup makes a smaller set: enough for FSR 4, MetalFX and 1440p with Series X. The interface can have the wrong size there, and some savings are off |
+| title notes of your own | Setup makes a smaller set: enough for FSR 4, MetalFX and 1440p with Series X. Some savings are off |
 | ray tracing programs of your own | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | fixes for water and fog | Setup gets the original's and makes the file from them |

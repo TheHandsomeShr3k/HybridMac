@@ -29,6 +29,11 @@
 //! instructions are checked to be the ones this is written for ([`fits`]),
 //! and every site is compared with the image before anything is written.
 
+#[cfg(windows)]
+use winmac_pe::ImageInfo;
+#[cfg(windows)]
+use winmac_pe::layout::section_flags;
+
 /// The switch.
 pub const SWITCH: &str = "WINMAC_OUTPUT";
 
@@ -196,6 +201,12 @@ fn output_code(rva: u32, b: Block, width: u32, height: u32) -> Vec<u8> {
     c.extend(height.to_le_bytes());
     c.extend([0x89, 0xbe]); // mov [rsi+height], edi
     c.extend(b.height_field.to_le_bytes());
+    title_path(&mut c, rva, b);
+    c
+}
+
+/// The title's own path for a changed size, after the size is in `eax` and `edi`, up to the block's length.
+fn title_path(c: &mut Vec<u8>, rva: u32, b: Block) {
     c.extend([0x8b, 0x2d]); // mov ebp, [the screen's height]
     c.extend(rel(b.screen_height, rva + c.len() as u32 + 4));
     c.extend([0x89, 0xc1, 0x89, 0xfa]); // mov ecx, eax ; mov edx, edi
@@ -206,7 +217,6 @@ fn output_code(rva: u32, b: Block, width: u32, height: u32) -> Vec<u8> {
     c.extend(rel(b.height_changed, rva + c.len() as u32 + 4));
     c.extend([0xeb, (OUTPUT_LEN - (c.len() + 2)) as u8]); // jmp end
     c.resize(OUTPUT_LEN, 0xcc);
-    c
 }
 
 /// The guard written into the padding: the divide, by 1 where the count is 0.
@@ -296,13 +306,14 @@ fn place(base: u64, sites: &[Site]) -> Result<(), String> {
 
 /// The switch of the interface's own plane (`1`: on; off by default).
 ///
-/// The title lays its interface out for 3840x2160. On the Series S profile it shows it on a second plane of that size
-/// over the world's; on the Series X profile, made for a 3840x2160 output, it draws it into the one plane, so that with a
-/// smaller [`SWITCH`] the interface comes out larger than laid out. The patch has the title set up its own second plane
-/// there too: the world's plane keeps its size, and the interface is laid over it after the upscale.
+/// The title lays its interface out for 3840x2160. On the Series S profile it shows it on a second plane of its own over
+/// the world's; on the Series X profile, made for a 3840x2160 output, it draws it into the one plane, so that with a
+/// smaller [`SWITCH`] the interface comes out larger than laid out, and parts of its menus lie over each other. With the
+/// switch the title shows its interface on a second plane of 3840x2160 there too: its settings have a yes or no and a
+/// size for that. The world's plane keeps its size, and the interface is laid over it after the upscale.
 ///
-/// Which code that is, is not part of WinMac: the places and the bytes come from the user's title profile
-/// (`[hud_plane]`), and there is no built-in table.
+/// Where the settings keep the two, and the memory for both planes, are read from the title's own code ([`plane_fields`],
+/// [`pool_choice`]), as the output size's fields are.
 pub const HUD_1080P_SWITCH: &str = "WINMAC_HUD_1080P";
 
 /// Whether [`HUD_1080P_SWITCH`] is `1`.
@@ -310,63 +321,197 @@ pub fn hud_1080p_wanted() -> bool {
     std::env::var(HUD_1080P_SWITCH).as_deref() == Ok("1")
 }
 
-/// The pixels of the plane the title lays its interface out for.
-const HUD_PIXELS: u64 = 3840 * 2160;
+/// How far back from [`Table::pool_check`] the choice of the shown planes' memory is looked for, in bytes.
+const POOL_REACH: u32 = 1024;
+/// The least memory that choice is about.
+const POOL_LEAST: u32 = 16 << 20;
 
-/// The profile's `[hud_plane]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HudPlane {
-    /// The block that hands the second plane's settings on: a call of `code` takes its place.
-    pub setup: (u32, Vec<u8>),
-    /// Unused `int3` padding in the title's code, and the code put there.
-    pub padding: u32,
-    pub code: Vec<u8>,
-    /// Where the memory of the shown planes is chosen, and where in it the size's four bytes are.
-    pub pool: (u32, Vec<u8>),
-    pub pool_at: usize,
-    /// `(pixels of output, bytes)`, by pixels: the first with room for the output holds.
-    pub pools: Vec<(u64, u32)>,
+/// The title's choice of the shown planes' memory in the code before its pool check: one size for two planes and one for
+/// a single plane, loaded one right after the other. Gives where the four bytes of each are and the larger size. `None`
+/// unless there is exactly one such pair.
+fn pool_choice(code: &[u8]) -> Option<([usize; 2], u32)> {
+    let load = |at: usize| {
+        let b = code.get(at..at + 5)?;
+        let size = le32(b, 1);
+        ((0xb8..=0xbf).contains(&b[0]) && size >= POOL_LEAST && size.trailing_zeros() >= 20).then_some(size)
+    };
+    let mut found = None;
+    for at in 0..code.len() {
+        let (Some(first), Some(second)) = (load(at), load(at + 5)) else { continue };
+        if first == second || code[at] == code[at + 5] || found.is_some() {
+            return None;
+        }
+        found = Some(([at + 1, at + 6], first.max(second)));
+    }
+    found
 }
 
-/// The memory both planes need at an output of `width` x `height`; `None` for an empty output, for one that is as large
-/// as the interface's plane (one plane does), and where the table has none.
-pub fn hud_pool_bytes(table: &HudPlane, width: u32, height: u32) -> Option<u32> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels >= HUD_PIXELS {
-        return None;
-    }
-    table.pools.iter().find(|&&(room, _)| pixels <= room).map(|&(_, bytes)| bytes)
+/// The memory for the interface's plane and a world of `width` x `height`: the title's own for two planes (`own`) has room
+/// for a world of 1920x1080. A larger one gets what three pictures of it are larger, in steps of 8 MiB.
+fn both_planes(own: u32, width: u32, height: u32) -> u32 {
+    let more = (u64::from(width) * u64::from(height)).saturating_sub(1920 * 1080) * 4 * 3;
+    own + (more.div_ceil(8 << 20) << 23) as u32
 }
 
-/// The three places of the interface's plane with the bytes to write over them, and the planes' memory.
-pub fn hud_sites(table: &HudPlane, width: u32, height: u32) -> Result<(Vec<Site>, u32), &'static str> {
-    let bytes = hud_pool_bytes(table, width, height).ok_or("no size of the planes' memory for this output")?;
-    let (setup, old) = &table.setup;
-    if old.len() < 5 {
-        return Err("the setup block has no room for a call");
-    }
-    if table.code.last() != Some(&0xc3) {
-        return Err("the code does not end in a return");
-    }
-    let mut call = vec![0xe8];
-    call.extend(rel(table.padding, setup.wrapping_add(5)));
-    call.resize(old.len(), 0x90);
-    let mut pool = table.pool.1.clone();
-    let size = table.pool_at.checked_add(4).and_then(|end| pool.get_mut(table.pool_at..end));
-    size.ok_or("the memory's size is not in its block")?.copy_from_slice(&bytes.to_le_bytes());
-    let sites = vec![
-        (*setup, old.clone(), call),
-        (table.padding, vec![0xcc; table.code.len()], table.code.clone()),
-        (table.pool.0, table.pool.1.clone(), pool),
-    ];
-    Ok((sites, bytes))
+/// How far before the output size the settings keep the second plane's, in bytes, and the room its fields take.
+const PLANE_REACH: std::ops::RangeInclusive<u32> = PLANE_FIELDS..=64;
+const PLANE_FIELDS: u32 = 12;
+
+/// Where the title's settings keep whether its interface has a plane of its own: one byte, and 4 bytes after it that
+/// plane's width and height, four bytes each. One place in the title's code compares that byte with 0 and right after it
+/// takes the addresses of the two numbers, by the same register. Gives the fields (offsets from the settings) of every
+/// such place shortly before the output size's (`width_field`).
+fn plane_fields(code: &[u8], width_field: u32) -> Vec<u32> {
+    let field = |b: &[u8]| {
+        // cmp byte ptr [r+field], 0
+        if b[0] != 0x80 || b[1] & 0xf8 != 0xb8 || b[1] & 7 == 4 || b[6] != 0 {
+            return None;
+        }
+        let field = le32(b, 2);
+        // lea a, [r+field+4]; lea b, [r+field+8]
+        let next = |at: usize, after: u32| {
+            b[at] & 0xfb == 0x48
+                && b[at + 1] == 0x8d
+                && b[at + 2] & 0xc7 == 0x80 | b[1] & 7
+                && le32(b, at + 3) == field.wrapping_add(after)
+        };
+        (next(7, 4) && next(14, 8) && PLANE_REACH.contains(&width_field.wrapping_sub(field))).then_some(field)
+    };
+    code.windows(21).filter_map(field).collect()
 }
 
-/// Sets up the interface's own plane in the image mapped at `base`, every site or none, before any title thread runs.
-/// Gives the planes' memory in MiB.
+/// The size of the interface's plane.
+const PLANE_SIZE: [u32; 2] = [3840, 2160];
+
+/// Whether what the settings hold there ([`plane_fields`]) can be those two: a yes or no, and no size or a picture's.
+fn plausible(shown: u8, size: [u32; 2]) -> bool {
+    shown <= 1 && (size == [0, 0] || size.iter().all(|side| (480..=7680).contains(side)))
+}
+
+/// What goes at the output block to have `enter` write the settings: a call of it, then the title's own path for a
+/// changed size, with the size read back from the settings.
+fn calling_code(rva: u32, b: Block, enter: u64) -> Vec<u8> {
+    let mut c = Vec::with_capacity(OUTPUT_LEN);
+    c.extend([0x48, 0xb8]); // mov rax, enter
+    c.extend(enter.to_le_bytes());
+    c.extend([0xff, 0xd0]); // call rax
+    c.extend([0x8b, 0x86]); // mov eax, [rsi+width]
+    c.extend(b.width_field.to_le_bytes());
+    c.extend([0x8b, 0xbe]); // mov edi, [rsi+height]
+    c.extend(b.height_field.to_le_bytes());
+    title_path(&mut c, rva, b);
+    c
+}
+
+/// The title's own second plane, asked for in its settings.
 #[cfg(windows)]
-pub fn patch_hud(base: u64, width: u32, height: u32, table: &HudPlane) -> Result<u32, String> {
-    let (sites, bytes) = hud_sites(table, width, height)?;
+mod plane {
+    use super::PLANE_SIZE;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    /// The output size, and where the settings keep it and what they say of the plane ([`super::plane_fields`]).
+    pub struct Asked {
+        pub size: [u32; 2],
+        pub at: [u32; 2],
+        pub plane: u32,
+    }
+    pub static ASKED: OnceLock<Asked> = OnceLock::new();
+
+    /// Called by the title's output block with its settings in `rsi`: keeps every register the block may still read.
+    #[unsafe(naked)]
+    pub unsafe extern "system" fn enter() {
+        core::arch::naked_asm!(
+            "push r8",
+            "push r9",
+            "push r10",
+            "push r11",
+            "sub rsp, 0x88",
+            "movaps [rsp + 0x20], xmm0",
+            "movaps [rsp + 0x30], xmm1",
+            "movaps [rsp + 0x40], xmm2",
+            "movaps [rsp + 0x50], xmm3",
+            "movaps [rsp + 0x60], xmm4",
+            "movaps [rsp + 0x70], xmm5",
+            "mov rcx, rsi",
+            "call {write}",
+            "movaps xmm0, [rsp + 0x20]",
+            "movaps xmm1, [rsp + 0x30]",
+            "movaps xmm2, [rsp + 0x40]",
+            "movaps xmm3, [rsp + 0x50]",
+            "movaps xmm4, [rsp + 0x60]",
+            "movaps xmm5, [rsp + 0x70]",
+            "add rsp, 0x88",
+            "pop r11",
+            "pop r10",
+            "pop r9",
+            "pop r8",
+            "ret",
+            write = sym write,
+        )
+    }
+
+    /// Writes the output size into the title's settings and says yes to its second plane.
+    unsafe extern "system" fn write(settings: *mut u8) {
+        let Some(asked) = ASKED.get() else { return };
+        let at = |field: u32| settings.wrapping_add(field as usize);
+        // SAFETY: the title's settings, which its output block has in `rsi`: it reads both fields itself.
+        unsafe {
+            at(asked.at[0]).cast::<u32>().write_unaligned(asked.size[0]);
+            at(asked.at[1]).cast::<u32>().write_unaligned(asked.size[1]);
+        }
+        let (shown, size) = (at(asked.plane), at(asked.plane + 4).cast::<[u32; 2]>());
+        // SAFETY: fields of the same settings, before the ones above.
+        let done = unsafe {
+            super::plausible(shown.read(), size.read_unaligned()) && {
+                size.write_unaligned(PLANE_SIZE);
+                shown.write(1);
+                true
+            }
+        };
+        // The title comes here more than once while it starts.
+        static SAID: AtomicU8 = AtomicU8::new(0);
+        let now = 1 + u8::from(done);
+        if SAID.swap(now, Ordering::Relaxed) != now {
+            let line = if done {
+                "the title's settings now ask for it"
+            } else {
+                "left out: the title's settings do not hold it where they should, so the interface comes out larger"
+            };
+            println!("hud 1080p      {line} ({})", super::HUD_1080P_SWITCH);
+        }
+    }
+}
+
+/// Sets the output size of the image mapped at `base` to `width` x `height` as [`patch`] does, and has the title show its
+/// interface on its own second plane of 3840x2160 over it: beside the output size it writes the title's own settings for
+/// that, and it gives the shown planes the memory the title itself has for two. Every site or none, before any title
+/// thread runs. Gives the planes' memory in MiB.
+#[cfg(windows)]
+pub fn patch_with_plane(base: u64, info: &ImageInfo, width: u32, height: u32, table: &Table) -> Result<u32, String> {
+    // SAFETY: inside the mapped image, whose sections `info` lists.
+    let mapped = |rva: u32, len: u32| unsafe {
+        std::slice::from_raw_parts((base + u64::from(rva)) as *const u8, len as usize)
+    };
+    let mut sites = sites(table, width, height)?;
+    let b = block(table.output.0, &table.output.1)?;
+    let code = info.sections.iter().filter(|s| s.characteristics & section_flags::MEM_EXECUTE != 0);
+    let fields: Vec<u32> =
+        code.flat_map(|s| plane_fields(mapped(s.rva, s.virtual_size.min(s.file_size)), b.width_field)).collect();
+    let [plane] = fields[..] else {
+        return Err(format!("{} places in the title's code ask for the second plane, not one", fields.len()));
+    };
+    let first = table.pool_check.0.checked_sub(POOL_REACH).ok_or("the pool check is too near the image's start")?;
+    let code = mapped(first, POOL_REACH);
+    let (sizes, own) = pool_choice(code).ok_or("the title's choice of the planes' memory was not found")?;
+    let bytes = both_planes(own, width, height);
+    // Both of the choice's sizes: whichever the title takes now has room for a world larger than 1920x1080 too.
+    for at in sizes {
+        sites.push((first + at as u32, code[at..at + 4].to_vec(), bytes.to_le_bytes().to_vec()));
+    }
+    let asked = plane::Asked { size: [width, height], at: [b.width_field, b.height_field], plane };
+    plane::ASKED.set(asked).map_err(|_| "asked for twice")?;
+    sites[0].2 = calling_code(table.output.0, b, plane::enter as *const () as u64);
     place(base, &sites)?;
     Ok(bytes >> 20)
 }
@@ -491,55 +636,159 @@ mod tests {
         assert_eq!(wanted("2560x1440", &t, false), Ok((2560, 1440)));
     }
 
-    /// A made-up title's second plane.
-    fn hud() -> HudPlane {
-        HudPlane {
-            setup: (0x1000, vec![0x41; 12]),
-            padding: 0x4100,
-            code: vec![0xb0, 0x01, 0xc3],
-            pool: (0x2000, vec![0xb9, 1, 2, 3, 4, 0x90]),
-            pool_at: 1,
-            pools: vec![(1920 * 1080, 0x0100_0000), (3840 * 2160 - 1, 0x0200_0000)],
+    /// The one place that asks for the second plane: a comparison of the byte at `field`, then two addresses.
+    fn plane_code(field: u32, base: u8) -> Vec<u8> {
+        let mut c = vec![0x80, 0xb8 | base];
+        c.extend(field.to_le_bytes());
+        c.push(0);
+        for (modrm, after) in [(0x80 | base, 4), (0x88 | base, 8)] {
+            c.extend([0x48, 0x8d, modrm]);
+            c.extend((field + after).to_le_bytes());
+        }
+        c
+    }
+
+    #[test]
+    fn the_second_planes_settings_are_found_by_the_code_that_asks_for_them() {
+        let around = |c: &[u8]| [&[0x90; 5][..], c, &[0xc3; 9]].concat();
+        let good = plane_code(0x120, 3);
+        assert_eq!(plane_fields(&around(&good), 0x140), [0x120]);
+        assert_eq!(plane_fields(&good, 0x140), [0x120], "nothing around it");
+        assert_eq!(plane_fields(&[good.clone(), good.clone()].concat(), 0x140), [0x120, 0x120], "two are not one");
+        assert_eq!(plane_fields(&good, 0x12c), [0x120], "right before the output size");
+        // Too near for its three numbers, behind the output size, and too far before it.
+        for width_field in [0x128, 0x120, 0x100, 0x120 + 65] {
+            assert!(plane_fields(&good, width_field).is_empty(), "{width_field:#x}");
+        }
+        // Another number compared with, another register, another field, a stack address, a load for an address.
+        for (at, byte) in [(6, 1), (9, 0x81), (16, 0x89), (10, 0x28), (17, 0x2c), (1, 0xbc), (8, 0x8b), (15, 0x8b)] {
+            let mut other = good.clone();
+            other[at] = byte;
+            assert!(plane_fields(&around(&other), 0x140).is_empty(), "byte {at}");
+        }
+        assert!(plane_fields(&good[..20], 0x140).is_empty());
+        assert!(plane_fields(&[], 0x140).is_empty());
+    }
+
+    /// The title's choice between the memory for two planes (`two` MiB) and for one.
+    fn choice(two: u32, one: u32) -> Vec<u8> {
+        let mut c = vec![0x84, 0xc0, 0xb9];
+        c.extend((one << 20).to_le_bytes());
+        c.push(0xbe);
+        c.extend((two << 20).to_le_bytes());
+        c.extend([0x0f, 0x44, 0xf1]);
+        c
+    }
+
+    #[test]
+    fn both_of_the_planes_memories_are_found_with_the_larger_ones_size() {
+        assert_eq!(pool_choice(&choice(48, 32)), Some(([3, 8], 48 << 20)));
+        assert_eq!(pool_choice(&choice(32, 48)), Some(([3, 8], 48 << 20)));
+        assert_eq!(pool_choice(&choice(48, 48)), None, "nothing to choose");
+        assert_eq!(pool_choice(&choice(48, 8)), None, "too little for a picture");
+        assert_eq!(pool_choice(&[choice(48, 32), choice(48, 32)].concat()), None, "two choices");
+        assert_eq!(pool_choice(&choice(48, 32)[..11]), None);
+        let mut same_register = choice(48, 32);
+        same_register[7] = 0xb9;
+        assert_eq!(pool_choice(&same_register), None);
+    }
+
+    #[test]
+    fn both_planes_have_room_for_a_larger_world() {
+        let own = 48 << 20;
+        for (w, h, want) in [(1280, 720, 48), (1920, 1080, 48), (2560, 1440, 72)] {
+            assert_eq!(both_planes(own, w, h) >> 20, want, "{w}x{h}");
         }
     }
 
     #[test]
-    fn the_planes_memory_goes_by_the_output() {
-        let t = hud();
-        for (w, h, want) in [
-            (1280, 720, Some(0x0100_0000)),
-            (1920, 1080, Some(0x0100_0000)),
-            (2560, 1440, Some(0x0200_0000)),
-            (3840, 2160, None),
-            (0, 1080, None),
-        ] {
-            assert_eq!(hud_pool_bytes(&t, w, h), want, "{w}x{h}");
+    fn only_settings_that_can_be_the_planes_are_written() {
+        for (shown, size) in [(0, [0, 0]), (1, [3840, 2160]), (1, [1920, 1080]), (0, [640, 480])] {
+            assert!(plausible(shown, size), "{shown} {size:?}");
         }
-        assert_eq!(hud_pool_bytes(&HudPlane { pools: Vec::new(), ..t }, 1920, 1080), None);
+        for (shown, size) in [(2, [0, 0]), (0, [0, 2160]), (1, [3840, 0]), (0, [1, 1]), (1, [70000, 2160])] {
+            assert!(!plausible(shown, size), "{shown} {size:?}");
+        }
     }
 
     #[test]
-    fn the_interfaces_plane_is_three_sites_of_unchanged_length() {
-        let t = hud();
-        let (sites, bytes) = hud_sites(&t, 1920, 1080).unwrap();
-        assert_eq!(bytes, 0x0100_0000);
-        assert_eq!(sites.iter().map(|s| s.0).collect::<Vec<_>>(), [0x1000, 0x4100, 0x2000]);
-        assert!(sites.iter().all(|(_, old, new)| old.len() == new.len()));
-        // A call of the code in the padding, then nothing.
-        assert_eq!(sites[0].2[0], 0xe8);
-        assert_eq!(target(sites[0].0, &sites[0].2, 5), 0x4100);
-        assert!(sites[0].2[5..].iter().all(|&b| b == 0x90));
-        assert!(sites[1].1.iter().all(|&b| b == 0xcc));
-        assert_eq!(sites[1].2, t.code);
-        assert_eq!(sites[2].2, [0xb9, 0, 0, 0, 1, 0x90]);
+    fn the_calling_block_reads_the_size_back_and_keeps_the_titles_path() {
+        let t = table();
+        let (rva, old) = &t.output;
+        let b = block(*rva, old).unwrap();
+        let c = calling_code(*rva, b, 0x1122_3344_5566_7788);
+        assert_eq!(c.len(), OUTPUT_LEN);
+        assert_eq!(c[..2], [0x48, 0xb8]);
+        assert_eq!(c[2..10], 0x1122_3344_5566_7788u64.to_le_bytes());
+        assert_eq!(c[10..14], [0xff, 0xd0, 0x8b, 0x86]);
+        assert_eq!(le32(&c, 14), 0x30);
+        assert_eq!(c[18..20], [0x8b, 0xbe]);
+        assert_eq!(le32(&c, 20), 0x34);
+        // From here on what `output_code` has after its two writes.
+        let plain = sites(&t, 1280, 720).unwrap()[0].2.clone();
+        assert_eq!((c[24], plain[22]), (0x8b, 0x8b));
+        assert_eq!(target(*rva, &c, 30), target(*rva, &plain, 28));
+        assert!(c[52..].iter().all(|&b| b == 0xcc));
     }
 
+    /// A made-up image with the block and the code around it, patched and run.
+    #[cfg(windows)]
     #[test]
-    fn a_table_that_does_not_fit_is_refused() {
-        assert!(hud_sites(&hud(), 3840, 2160).is_err());
-        assert!(hud_sites(&HudPlane { setup: (0x1000, vec![0x41; 4]), ..hud() }, 1920, 1080).is_err());
-        assert!(hud_sites(&HudPlane { code: vec![0x90], ..hud() }, 1920, 1080).is_err());
-        assert!(hud_sites(&HudPlane { pool_at: 3, ..hud() }, 1920, 1080).is_err());
-        assert!(hud_sites(&HudPlane { pool_at: usize::MAX, ..hud() }, 1920, 1080).is_err());
+    fn the_patched_block_writes_the_settings_and_goes_on() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+        let t = table();
+        // SAFETY: a fresh allocation of ours.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 0xa000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+        assert!(!base.is_null());
+        let at = |rva: usize| base.cast::<u8>().wrapping_add(rva);
+        // SAFETY: every place below is inside the allocation, which this test alone uses.
+        let put = |rva: usize, bytes: &[u8]| unsafe { at(rva).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+        // SAFETY: as above.
+        let word = |rva: usize| unsafe { at(rva).cast::<u32>().read_unaligned() };
+        for (rva, bytes) in [&t.output, &t.pool_check, &t.divide, &t.padding] {
+            put(*rva as usize, bytes);
+        }
+        put(0x100, &plane_code(0x10, 3));
+        put(0x1f00, &choice(48, 32));
+        // A function around the block: push rsi, rdi, rbp ; sub rsp, 0x20 ; mov rsi, rcx ; jmp block. After it back again.
+        let mut enter = vec![0x56, 0x57, 0x55, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0xe9];
+        enter.extend(rel(0x1000, 0x200 + 15));
+        put(0x200, &enter);
+        put(0x1000 + OUTPUT_LEN, &[0x48, 0x83, 0xc4, 0x20, 0x5d, 0x5f, 0x5e, 0xc3]);
+        // The setter: mov [0x9000], ecx ; mov [0x9004], edx ; ret. The height's function: mov [0x9008], cl ; ret.
+        let mut setter = vec![0x89, 0x0d];
+        setter.extend(rel(0x9000, 0x5006));
+        setter.extend([0x89, 0x15]);
+        setter.extend(rel(0x9004, 0x500c));
+        setter.push(0xc3);
+        put(0x5000, &setter);
+        let mut height_changed = vec![0x88, 0x0d];
+        height_changed.extend(rel(0x9008, 0x6006));
+        height_changed.push(0xc3);
+        put(0x6000, &height_changed);
+
+        let info = crate::masked::tests::exec_info(0, 0x8000);
+        assert_eq!(patch_with_plane(base as u64, &info, 2560, 1440, &t), Ok(72));
+        assert_eq!((word(0x1f03) >> 20, word(0x1f08) >> 20), (72, 72), "the memory for both, whatever is chosen");
+
+        // SAFETY: the function put together above, which takes the settings in `rcx`.
+        let run: extern "system" fn(*mut u32) = unsafe { std::mem::transmute(at(0x200)) };
+        let mut settings = [0u32; 16];
+        settings[3] = 7; // before the plane's
+        settings[12..14].copy_from_slice(&[3840, 2160]);
+        run(settings.as_mut_ptr());
+        let mut want = [0u32; 16];
+        want[3] = 7;
+        want[4..7].copy_from_slice(&[1, 3840, 2160]);
+        want[12..14].copy_from_slice(&[2560, 1440]);
+        assert_eq!(settings, want);
+        assert_eq!((word(0x9000), word(0x9004), word(0x9008)), (2560, 1440, 1), "the title's own path");
+
+        // Settings that hold something else there keep it, and the output size is set all the same.
+        settings[4..7].copy_from_slice(&[5, 6, 7]);
+        settings[12..14].copy_from_slice(&[3840, 2160]);
+        run(settings.as_mut_ptr());
+        assert_eq!(settings[4..7], [5, 6, 7]);
+        assert_eq!(settings[12..14], [2560, 1440]);
     }
 }

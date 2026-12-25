@@ -291,6 +291,8 @@ Under Wine, linking mesh and pixel outputs is on by default, and a mesh pipeline
 
 On Series S the title presents two planes: plane 0 is a 1920x1080 overlay and plane 1 the 3840x2160 picture. The window shows the plane whose first resource has the most pixels, and `WINMAC_PRESENT_PLANE=<n>` picks another one. With `WINMAC_PRESENT_COMPOSITE=1` the other plane is also blended over the shown one by a compute pass (`winmac-gpu/src/composite.rs`), scaled to it and using its alpha as straight alpha. Both are off by default; the launcher sets `WINMAC_PRESENT_PLANE=0` and `WINMAC_PRESENT_COMPOSITE=1` for the Series S profile, so the world's plane is shown with the subtitles drawn over it.
 
+The Series X profile is made for a 3840x2160 output, and there the title draws its interface into the picture itself, laid out for that size. With a smaller `WINMAC_OUTPUT` the menus and the map came out larger than laid out, and parts of the settings lay over each other. With `WINMAC_HUD_1080P=1`, which the launcher sets for Series X, the title shows its interface on a second plane of 3840x2160 there too, and the bridge lays that plane over the picture after the upscale. The title has a yes or no and a size for this in its settings. `winmac-loader/src/resolution.rs` reads from the title's own code where they are, and the log says `the title's settings now ask for it` once they are set. A plane as small as the output does not do: the title does not lay its interface out for the size of the plane.
+
 `WINMAC_PRESENT_MAX=1280x720` caps the host presentation pass and DXGI swap chain at 720p. Smaller pictures keep their size. The cap preserves the aspect ratio and applies after the title's rendering and upscaling.
 
 ### Host textures on Macs with 8 or 16 GB

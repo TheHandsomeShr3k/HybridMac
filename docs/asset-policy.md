@@ -96,7 +96,6 @@ without them the switches named here change nothing:
 | Section | For |
 | --- | --- |
 | `range_fix`, `rain_fix` | two faults in the title's own code: `WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX` |
-| `hud_plane` | `WINMAC_HUD_1080P` |
 | `series_x_temporal` | `WINMAC_SERIES_X_TEMPORAL` |
 | `compute` | `WINMAC_M4_EARLY_COMPUTE_OPT`, `WINMAC_M4_MID_COMPUTE_OPT`, `WINMAC_M4_IND_COMPUTE_OPT`, `WINMAC_M5_LOCKSTEP_BAR_FUSE`, `WINMAC_M5_FC_CHAIN` |
 | `console_sync` | `WINMAC_RAGE_SYNC_CLEAR_OPT`, `WINMAC_METAL_ENHANCED_BARRIER_OPT` |

@@ -434,46 +434,29 @@ pub fn run(
             Err(why) => println!("time step      not applied: {why}"),
         }
     }
-    // The title's output size, one of its display modes (winmac_loader::resolution); off unless asked
-    // for.
-    let mut output_size: Option<(u32, u32)> = None;
+    // The title's output size, one of its display modes, and the interface on a plane of its own over one below 3840x2160
+    // (winmac_loader::resolution); off unless asked for.
     if let Ok(asked) = std::env::var(winmac_loader::resolution::SWITCH) {
         let series_s = matches!(console, Console::SeriesS);
         match crate::tables::resolution(None) {
-            Ok((table, origin)) => match winmac_loader::resolution::wanted(&asked, &table, series_s)
-                .and_then(|(w, h)| winmac_loader::resolution::patch(image.base() as u64, w, h, &table).map(|()| (w, h)))
-            {
+            Ok((table, origin)) => match winmac_loader::resolution::wanted(&asked, &table, series_s) {
                 Ok((w, h)) => {
-                    output_size = Some((w, h));
-                    println!(
-                        "resolution     on: the title's output is {w}x{h} ({}, {origin})",
-                        winmac_loader::resolution::SWITCH
-                    );
+                    let (done, plane) = output_patch(image.base() as u64, image.info(), (w, h), &table, series_s);
+                    match done {
+                        Ok(()) => println!(
+                            "resolution     on: the title's output is {w}x{h} ({}, {origin})",
+                            winmac_loader::resolution::SWITCH
+                        ),
+                        Err(why) => println!("resolution     not applied: {why} ({origin})"),
+                    }
+                    if let Some(line) = plane {
+                        println!("hud 1080p      {line} ({})", winmac_loader::resolution::HUD_1080P_SWITCH);
+                    }
                 }
                 Err(why) => println!("resolution     not applied: {why} ({origin})"),
             },
             Err(why) => println!("resolution     not applied: {why}"),
         }
-    }
-    // The interface on a plane of its own over an output below 3840x2160 (winmac_loader::resolution, `HudPlane`); off
-    // unless asked for.
-    if winmac_loader::resolution::hud_1080p_wanted() {
-        use winmac_loader::resolution::{HUD_1080P_SWITCH, SWITCH, patch_hud};
-        let line = match (console, output_size) {
-            (Console::SeriesS, _) => "skipped: the Series S profile has the plane already".to_owned(),
-            (_, None) => format!("skipped: needs {SWITCH} below 3840x2160"),
-            (_, Some((w, h))) if u64::from(w) * u64::from(h) >= 3840 * 2160 => {
-                format!("skipped: an output of {w}x{h} shows the interface at its own size")
-            }
-            (_, Some((w, h))) => match crate::tables::hud_plane(None) {
-                None => "left out: no [hud_plane] in a title profile".to_owned(),
-                Some(table) => match table.and_then(|t| patch_hud(image.base() as u64, w, h, &t)) {
-                    Ok(mib) => format!("on: the interface has a plane of its own over {w}x{h} (both {mib} MiB)"),
-                    Err(why) => format!("not applied: {why}"),
-                },
-            },
-        };
-        println!("hud 1080p      {line} ({HUD_1080P_SWITCH})");
     }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
@@ -634,6 +617,37 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(code)
+}
+
+/// Sets the title's output size in the image mapped at `base` and, where asked for and useful, has the title show its
+/// interface on a plane of its own over it. Gives how the size went and a line on the plane (`None`: not asked for).
+#[cfg(windows)]
+fn output_patch(
+    base: u64,
+    info: &winmac_pe::ImageInfo,
+    (w, h): (u32, u32),
+    table: &winmac_loader::resolution::Table,
+    series_s: bool,
+) -> (Result<(), String>, Option<String>) {
+    use winmac_loader::resolution::{hud_1080p_wanted, patch, patch_with_plane};
+    let only_size = || patch(base, w, h, table);
+    if !hud_1080p_wanted() {
+        return (only_size(), None);
+    }
+    if series_s {
+        return (only_size(), Some("skipped: the Series S profile has the plane already".to_owned()));
+    }
+    if u64::from(w) * u64::from(h) >= 3840 * 2160 {
+        return (only_size(), Some(format!("skipped: an output of {w}x{h} shows the interface at its own size")));
+    }
+    match patch_with_plane(base, info, w, h, table) {
+        Ok(mib) => (Ok(()), Some(format!("on: the interface gets a plane of its own over {w}x{h} (both {mib} MiB)"))),
+        Err(why) => {
+            let size = only_size();
+            let line = size.is_ok().then(|| format!("left out, the interface comes out larger: {why}"));
+            (size, line)
+        }
+    }
 }
 
 #[cfg(windows)]

@@ -179,12 +179,12 @@ pub fn summary(found: &[MaskedStore]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An `ImageInfo` whose one executable section covers `len` bytes of
     /// file offset 0 at `rva`.
-    pub(super) fn exec_info(rva: u32, len: u32) -> ImageInfo {
+    pub(crate) fn exec_info(rva: u32, len: u32) -> ImageInfo {
         ImageInfo {
             machine: winmac_pe::MACHINE_AMD64,
             characteristics: 0,

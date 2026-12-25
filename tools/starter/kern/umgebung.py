@@ -273,10 +273,10 @@ def unterschiede(lage, angaben):
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(
-            'the game uses its own upscaler with Series X, the menu text can have the wrong size, two faults of the game stay, and some speedups are off.' if x else
+            'the game uses its own upscaler with Series X, two faults of the game stay, and some speedups are off.' if x else
             'two faults of the game stay, and some speedups are off.')+' Setup can get the most important ones.')
     elif lage.orte.da and lage.orte.geholte_notizen:
-        saetze.append('The title notes from Setup are only a part of the ones in our test drives: %ssome speedups are off.' % ('the menu text can have the wrong size, and '*x))
+        saetze.append('The title notes from Setup are only a part of the ones in our test drives: some speedups are off.')
     if lage.orte.da and not angaben['korrekturen']:
         saetze.append(('This version does not know the fixes for water and fog' if lage.orte.korrekturen else 'Without the fixes for water and fog, which are not part of this project')
                       +': coloured specks can show at the edges of water.'+('' if lage.orte.korrekturen else ' Setup can get them.'))

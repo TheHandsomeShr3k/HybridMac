@@ -664,20 +664,6 @@ pub fn rain_fix(profile: Option<&Profile>) -> Option<Result<RainFix, String>> {
     })
 }
 
-/// The interface's own plane (`WINMAC_HUD_1080P`, `winmac_loader::resolution`).
-pub fn hud_plane(profile: Option<&Profile>) -> Option<Result<resolution::HudPlane, String>> {
-    from_profile(profile, "hud_plane", |p| {
-        Some(p.section::<sec::HudPlane>("hud_plane")?.map(|s| resolution::HudPlane {
-            setup: code(s.setup),
-            padding: s.padding,
-            code: s.code,
-            pool: code(s.pool),
-            pool_at: s.pool_at,
-            pools: s.pools,
-        }))
-    })
-}
-
 /// The title's choice of upscaler, from the profile's `[series_x_temporal]`.
 #[derive(Debug, Clone, Copy)]
 pub struct Temporal {

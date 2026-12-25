@@ -445,22 +445,6 @@ pub struct RainFix {
     pub range_at: usize,
 }
 
-/// `[hud_plane]` (`WINMAC_HUD_1080P`, `winmac_loader::resolution::HudPlane`): the interface's own plane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HudPlane {
-    /// The block that sets the plane up; a call of `code` takes its place.
-    pub setup: Code,
-    /// Unused `int3` padding in the title's code, and what is put there.
-    pub padding: u32,
-    pub code: Vec<u8>,
-    /// Where the back buffers' memory is chosen, and the offset of the size in it.
-    pub pool: Code,
-    pub pool_at: usize,
-    /// `[pixels of output, bytes]`: the first with room for the output holds.
-    pub pools: Vec<(u64, u32)>,
-}
-
 /// `[series_x_temporal]` (`WINMAC_SERIES_X_TEMPORAL`, `apps/winmac` `hooks.rs`): the title's choice of upscaler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
