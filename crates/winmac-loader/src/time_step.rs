@@ -15,8 +15,11 @@
 //! places. The least step is a variable, not a constant: with the byte
 //! +0x7453cc0 set it is the float at +0x6849844 (1/30 in the file, written
 //! by the title as 1 over a rate) and after that, or without the byte, the
-//! float at +0x6847660 (set to 1/3000 when the timers are set up). Neither
-//! matters at our frame times.
+//! float at +0x6847660 (set to 1/3000 when the timers are set up). At 30
+//! frames a second neither matters. The byte is set: at 36 frames a second
+//! the title's own clock ran a fifth too fast (seen on 25 December). So a
+//! faster frame clock (`WINMAC_FRAME_HZ`, `winmac_gpu::frame`) has to lower
+//! that float too; [`least_step`] says where it is.
 //!
 //! At 0.4 to 0.9 s a frame the clamped timers therefore run at 1/6 to 1/13
 //! of the clock, and what the title drives by them is that much slower: the
@@ -37,6 +40,9 @@
 
 /// The switch.
 pub const SWITCH: &str = "WINMAC_TIME_STEP_MAX";
+
+/// The least step (see above) and what the file holds there.
+const LEAST: (u32, f32) = (0x0684_9844, 1.0 / 30.0);
 
 /// The length of a load and where its displacement is; the displacement
 /// counts from the load's end.
@@ -170,6 +176,27 @@ fn retargeted(
         .collect())
 }
 
+/// Whether `at`, the bytes at an address of the image, are this build's: the
+/// two loads, the constant they read, and the least step as the file holds it.
+fn has_least_step(at: impl Fn(u32, usize) -> Option<Vec<u8>>) -> bool {
+    let float = |rva: u32| Some(f32::from_le_bytes(at(rva, 4)?.try_into().ok()?));
+    SITES.iter().all(|(site, bytes)| at(*site, LEN).as_deref() == Some(bytes.as_slice()))
+        && at(STOCK.0, STOCK.1.len()).as_deref() == Some(STOCK.1.as_slice())
+        && float(LEAST.0).is_some_and(|step| (step - LEAST.1).abs() < 1e-6)
+}
+
+/// Where the title keeps the least step of its clamped timers, in the image
+/// of `size` bytes mapped at `base`. Asked before any title thread runs and
+/// before [`patch`]; `None` if this is not the build it was written for.
+#[cfg(windows)]
+pub fn least_step(base: u64, size: usize) -> Option<usize> {
+    has_least_step(|rva, len| {
+        // SAFETY: inside the mapped image, which is readable.
+        (rva as usize + len <= size).then(|| unsafe { std::slice::from_raw_parts((base + u64::from(rva)) as *const u8, len) }.to_vec())
+    })
+    .then_some(base as usize + LEAST.0 as usize)
+}
+
 /// Points the cap's loads of the image mapped at `base`, where `table`
 /// names them, at the constant for `seconds`. Before any title thread runs.
 /// Gives the new longest step in seconds, or says why nothing was changed.
@@ -253,6 +280,27 @@ mod tests {
         }
         assert_eq!(f32::from_le_bytes(STOCK.1), 1.0 / 15.0);
         assert_eq!(fits(&built_in()), Ok(()));
+    }
+
+    #[test]
+    fn the_least_step_is_found_in_this_build_only() {
+        let image = |least: f32, first: u8| {
+            move |rva: u32, len: usize| {
+                let mut bytes = match rva {
+                    r if r == SITES[0].0 => SITES[0].1.to_vec(),
+                    r if r == SITES[1].0 => SITES[1].1.to_vec(),
+                    r if r == STOCK.0 => STOCK.1.to_vec(),
+                    r if r == LEAST.0 => least.to_le_bytes().to_vec(),
+                    _ => return None,
+                };
+                bytes[0] ^= if rva == SITES[0].0 { first } else { 0 };
+                (bytes.len() == len).then_some(bytes)
+            }
+        };
+        assert!(has_least_step(image(1.0 / 30.0, 0)));
+        assert!(!has_least_step(image(1.0 / 60.0, 0)), "another step");
+        assert!(!has_least_step(image(1.0 / 30.0, 1)), "other code");
+        assert!(!has_least_step(|_, _| None), "a smaller image");
     }
 
     /// A table of other code is refused before anything is compared.

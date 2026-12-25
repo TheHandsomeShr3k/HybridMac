@@ -28,6 +28,8 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 struct Clock {
     start: Instant,
     interval: Duration,
+    /// The title's interval; `interval` is another one while `WINMAC_FRAME_HZ` counts.
+    own: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
 }
@@ -48,14 +50,148 @@ pub(crate) fn timing_tests() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `WINMAC_FRAME_HZ=<n>` gives the frame clock
-/// `n` ticks a second whatever interval the title asks for, in every build
-/// (it was the diagnostics build's alone). Unset, the title's interval.
-fn test_interval(requested: Duration, hz: Option<&str>) -> Duration {
-    hz.and_then(|hz| hz.parse::<u32>().ok())
-        .and_then(|hz| Duration::from_secs(1).checked_div(hz))
-        .filter(|interval| !interval.is_zero())
-        .unwrap_or(requested)
+/// Ticks a second for `WINMAC_FRAME_HZ=max`: more than any screen shows, and still a tick, so that no
+/// wait of the title's turns into a loop without a pause.
+const MOST_HZ: u32 = 240;
+
+/// The interval a value of `WINMAC_FRAME_HZ` asks for: `<n>` ticks a second, or `max`. `None` for the
+/// title's own.
+fn asked_interval(hz: Option<&str>) -> Option<Duration> {
+    let hz = hz.map(str::trim)?;
+    let hz = if hz == "max" { MOST_HZ } else { hz.parse().ok()? };
+    Duration::from_secs(1).checked_div(hz).filter(|interval| !interval.is_zero())
+}
+
+/// `WINMAC_FRAME_HZ=<n>` or `max` gives the frame clock another rate than the title asks for. A
+/// faster one counts while the world is on the screen ([`pace`]): menus and loading keep the title's
+/// rate. `WINMAC_FRAME_HZ_NOW=1`: from the first frame on. Unset, the title's interval.
+fn asked() -> Option<(Duration, bool)> {
+    static ASKED: std::sync::OnceLock<Option<(Duration, bool)>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| Some((asked_interval(std::env::var("WINMAC_FRAME_HZ").ok().as_deref())?, crate::switch::on("WINMAC_FRAME_HZ_NOW"))))
+}
+
+/// Whether `WINMAC_FRAME_HZ` asks for another rate.
+pub fn rate_asked() -> bool {
+    asked().is_some()
+}
+
+/// Where the title keeps the shortest step its timers take in a frame, 1/30 s; 0: not known. The title
+/// takes that step for every shorter frame, so with more frames than that a second it runs faster than
+/// the clock. The clock's rate and this step go up and down together ([`pace`]), or not at all.
+static LEAST_STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Says where the title's least step is (`winmac_loader::time_step::least_step`).
+///
+/// # Safety
+/// `at` is a readable and writable, aligned `f32` of the title's that lives as long as the process.
+pub unsafe fn title_least_step(at: usize) {
+    LEAST_STEP.store(at, Ordering::Release);
+}
+
+/// The shortest step the title gets, a rate it could have on its own.
+const SHORTEST_STEP: Duration = Duration::from_micros(8_333);
+
+/// What stands in the title's least step.
+#[derive(Debug, Default, PartialEq)]
+struct Least {
+    /// The title's own value and ours over it.
+    held: Option<(f32, f32)>,
+}
+
+impl Least {
+    /// What to write over the value `found` there, if anything: with a `fast` interval the shortest step,
+    /// else the title's own again. A value that is not ours is the title's; one that is no step is left.
+    /// Not the interval itself: after a slow frame the clock catches up with frames shorter than that, and
+    /// the title would count a whole step for each.
+    fn look(&mut self, found: f32, fast: bool) -> Option<f32> {
+        let own = match self.held {
+            Some((own, ours)) if ours.to_bits() == found.to_bits() => own,
+            _ if found > 0.0 && found <= 1.0 / 15.0 => found,
+            _ => return None,
+        };
+        let ours = fast.then_some(SHORTEST_STEP.as_secs_f32()).filter(|&ours| ours < own);
+        self.held = ours.map(|ours| (own, ours));
+        let want = ours.unwrap_or(own);
+        (want.to_bits() != found.to_bits()).then_some(want)
+    }
+}
+
+/// Lets the title take short steps while the interval is a `fast` one, or its own least one again.
+fn hold_least_step(fast: bool) {
+    static HELD: Mutex<Least> = Mutex::new(Least { held: None });
+    let at = LEAST_STEP.load(Ordering::Acquire);
+    if at == 0 {
+        return;
+    }
+    // SAFETY: `title_least_step`'s global; read and written as the 32 bits the title stores.
+    let found = f32::from_bits(unsafe { (at as *const u32).read_volatile() });
+    if let Some(want) = HELD.lock().unwrap_or_else(|e| e.into_inner()).look(found, fast) {
+        // SAFETY: as above.
+        unsafe { (at as *mut u32).write_volatile(want.to_bits()) };
+        tracing::info!(found, want, "the title's least step");
+    }
+}
+
+/// The interval that counts: the one asked for if it is no faster than the title's `own`, at once with
+/// `now`, else while the `world` is on the screen.
+fn interval_of(own: Duration, asked: Option<(Duration, bool)>, world: bool) -> Duration {
+    asked.filter(|&(wish, now)| now || world || wish >= own).map_or(own, |(wish, _)| wish)
+}
+
+/// A frame of the world has thousands of draws, one of a menu or of loading a few hundred at most.
+const WORLD_DRAWS: u64 = 1000;
+/// So many frames in a row until the world counts as there, and until it counts as gone.
+const WORLD_AFTER: u32 = 60;
+const GONE_AFTER: u32 = 10;
+
+/// Whether the world is on the screen, told from the draws of the frames.
+#[derive(Debug, Default)]
+struct World {
+    there: bool,
+    /// Frames in a row that say otherwise.
+    against: u32,
+}
+
+impl World {
+    /// The next frame, by its `draws`; whether the world is on the screen now.
+    fn frame(&mut self, draws: u64) -> bool {
+        self.against = if (draws >= WORLD_DRAWS) == self.there { 0 } else { self.against + 1 };
+        if self.against >= if self.there { GONE_AFTER } else { WORLD_AFTER } {
+            *self = World { there: !self.there, against: 0 };
+        }
+        self.there
+    }
+}
+
+static WORLD: Mutex<World> = Mutex::new(World { there: false, against: 0 });
+
+/// A frame with this many draws was presented: the clock's rate for the next ones (`WINMAC_FRAME_HZ`).
+/// `ready`: what is counted in frames after the start is over (`metal::memory`, the sweep of unused
+/// memory), so a faster clock cannot shorten it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn pace(draws: u64, ready: bool) {
+    if asked().is_none() {
+        return;
+    }
+    let world = WORLD.lock().unwrap_or_else(|e| e.into_inner()).frame(draws) && ready;
+    let mut clock = clock();
+    let Some(c) = clock.as_mut() else { return };
+    let interval = interval_of(c.own, known(c.own), world);
+    hold_least_step(interval < c.own);
+    if interval != c.interval {
+        tracing::info!(?interval, own = ?c.own, draws, "frame interval {}", if interval < c.interval { "raised" } else { "the title's own again" });
+        *c = Clock { start: Instant::now(), interval, own: c.own, first: handed_out() };
+    }
+}
+
+/// What is asked for, as far as it can be had: no faster rate than the title's `own` without its least step.
+fn known(own: Duration) -> Option<(Duration, bool)> {
+    asked().filter(|&(wish, _)| wish >= own || LEAST_STEP.load(Ordering::Acquire) != 0)
+}
+
+/// The last tick handed out: a new interval starts from now, after it.
+fn handed_out() -> u64 {
+    LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0)
 }
 
 /// Device method: a frame every `length` microseconds. The period is how
@@ -72,22 +208,17 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    let interval = test_interval(requested, std::env::var("WINMAC_FRAME_HZ").ok().as_deref());
+    let interval = interval_of(requested, known(requested), false);
     if interval != requested {
         tracing::info!(?interval, ?requested, "frame interval override");
     } else {
         tracing::info!(?interval, "frame interval");
     }
-    // A new interval starts from now, after the last tick handed out.
-    let first = LAST
-        .iter()
-        .map(|t| t.load(Ordering::Relaxed))
-        .max()
-        .unwrap_or(0);
     *clock() = Some(Clock {
         start: Instant::now(),
         interval,
-        first,
+        own: requested,
+        first: handed_out(),
     });
     S_OK
 }
@@ -149,6 +280,7 @@ fn next_tick(kind: u32, limit: Duration) -> (u64, Duration) {
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval: SIXTIETH,
+        own: SIXTIETH,
         first: 0,
     });
     let elapsed = c.start.elapsed().as_nanos();
@@ -267,15 +399,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_test_frame_rate_changes_the_interval_only_when_valid() {
-        let requested = Duration::from_micros(33_333);
-        assert_eq!(
-            test_interval(requested, Some("60")),
-            Duration::from_nanos(16_666_666)
-        );
-        for value in [None, Some("0"), Some("invalid"), Some("1000000001")] {
-            assert_eq!(test_interval(requested, value), requested);
+    fn another_frame_rate_counts_only_when_valid_and_in_the_world() {
+        let own = Duration::from_micros(33_333);
+        assert_eq!(asked_interval(Some("60")), Some(Duration::from_nanos(16_666_666)));
+        assert_eq!(asked_interval(Some(" max ")), Some(Duration::from_secs(1) / MOST_HZ));
+        for value in [None, Some(""), Some("0"), Some("invalid"), Some("1000000001")] {
+            assert_eq!(asked_interval(value), None);
+            for world in [false, true] {
+                assert_eq!(interval_of(own, asked_interval(value).map(|i| (i, true)), world), own);
+            }
         }
+        let (fast, slow) = (Duration::from_millis(16), Duration::from_millis(50));
+        for (wish, now, world, counts) in [
+            (fast, false, false, own),
+            (fast, false, true, fast),
+            (fast, true, false, fast),
+            (slow, false, false, slow),
+            (slow, false, true, slow),
+        ] {
+            assert_eq!(interval_of(own, Some((wish, now)), world), counts, "{wish:?} {now} {world}");
+        }
+    }
+
+    #[test]
+    fn the_least_step_follows_the_clock_and_comes_back() {
+        let (own, ours) = (1.0 / 30.0, SHORTEST_STEP.as_secs_f32());
+        let mut least = Least::default();
+        assert_eq!(least.look(own, false), None, "nothing asked");
+        assert_eq!(least.look(own, true), Some(ours));
+        assert_eq!(least.look(ours, true), None, "it stands");
+        assert_eq!(least.look(own, true), Some(ours), "the title wrote its own again");
+        assert_eq!(least.look(ours, false), Some(own), "back in a menu");
+        assert_eq!(least.look(own, false), None);
+        // The title's own is shorter, or no step at all: left.
+        for other in [0.001, 0.0, -1.0, 1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(Least::default().look(other, true), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_world_is_told_from_the_draws_of_many_frames() {
+        let mut world = World::default();
+        let mut frames = |draws: u64, n: u32| (0..n).map(|_| world.frame(draws)).last().unwrap();
+        assert!(!frames(6, 500), "a menu");
+        assert!(!frames(4_000, WORLD_AFTER - 1), "one frame too few");
+        assert!(!frames(6, 1) && !frames(4_000, WORLD_AFTER - 1), "a menu's frame between them: from the start again");
+        assert!(frames(4_000, 1));
+        assert!(frames(6, GONE_AFTER - 1), "a cut to black");
+        assert!(frames(4_000, 1) && frames(6, GONE_AFTER - 1));
+        assert!(!frames(6, 1), "a menu again");
+        assert!(!frames(WORLD_DRAWS - 1, 500));
+        assert!(frames(WORLD_DRAWS, WORLD_AFTER));
     }
 
     #[test]

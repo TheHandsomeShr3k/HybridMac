@@ -417,6 +417,15 @@ pub fn run(
             Err(why) => println!("stream budget  not applied: {why}"),
         }
     }
+    // macOS port: where the title keeps the least step of its timers, which a
+    // faster frame clock (WINMAC_FRAME_HZ) needs; looked up only when asked for.
+    if winmac_gpu::frame::rate_asked() {
+        match winmac_loader::time_step::least_step(image.base() as u64, image.info().size_of_image as usize) {
+            // SAFETY: a global of the mapped image, checked to be this build's.
+            Some(at) => unsafe { winmac_gpu::frame::title_least_step(at) },
+            None => println!("frame rate     no faster than the title's own: not the build it was written for"),
+        }
+    }
     // macOS port: the longest step the title's clamped timers take in a
     // frame, made longer (winmac_loader::time_step); off unless asked for.
     if let Ok(asked) = std::env::var(winmac_loader::time_step::SWITCH) {

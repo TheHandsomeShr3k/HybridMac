@@ -849,6 +849,9 @@ extern "system" fn present(
         frame,
         if crate::metal::on() { crate::list::title_draws() } else { crate::draw::drawn() },
     );
+    // mac: the frame clock's rate (`WINMAC_FRAME_HZ`).
+    #[cfg(windows)]
+    crate::frame::pace(last_presented().1, crate::metal::memory::swept_after_start(frame));
     // mac: the auto-exposure's step (`WINMAC_EXPOSURE_REALTIME`).
     crate::exposure_rate::presented();
     // mac: `WINMAC_RENDER_SIZE_LOG=1` (`crate::render_size`): its 5 s line.

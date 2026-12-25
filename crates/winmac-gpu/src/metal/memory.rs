@@ -533,6 +533,12 @@ static COLD_REAP_DONE: AtomicBool = AtomicBool::new(false);
 /// Consecutive sweeps in `[COLD_REAP_START_FRAME, COLD_REAP_END_FRAME)` that reaped 0 steps.
 static COLD_REAP_EMPTY_STREAK: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the sweep is over at this frame, or never runs: it counts in frames, so the frame clock
+/// keeps the title's rate until then (`crate::frame::pace`).
+pub(crate) fn swept_after_start(frame: u64) -> bool {
+    !cold_reap_on() || COLD_REAP_DONE.load(Ordering::Acquire) || frame >= COLD_REAP_END_FRAME
+}
+
 #[inline]
 fn should_run_cold_reap(frame: u64, done: bool) -> bool {
     !done
