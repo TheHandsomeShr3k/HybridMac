@@ -78,11 +78,11 @@ Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboa
 
 Letters are the places of a US keyboard, by scan code: a French Z is W here, a German Y is Z.
 
-Click the window to capture the mouse for the camera; F8 or Option+Esc gives the cursor back. The left and right buttons are the right and left triggers, each a full press.
+Click the window to capture the mouse for the camera; F8 or Option+Esc gives the cursor back. So does a change to another app, until the window has the focus again; keys held at that moment are let go. The left and right buttons are the right and left triggers, each a full press.
 
 | Key | Pad input |
 |---|---|
-| W / A / S / D | Left stick (Left Alt walks) |
+| W / A / S / D | Left stick (Left Alt, which is the left Command key of a Mac keyboard, walks) |
 | I / J / K / L | Right stick (camera) |
 | Space, Enter | A |
 | Left Ctrl, C, Backspace | B |

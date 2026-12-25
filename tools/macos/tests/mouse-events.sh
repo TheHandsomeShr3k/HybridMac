@@ -28,6 +28,13 @@ static int pointer_free = 1, cursor_hidden;
 + (void)unhide { cursor_hidden = 0; }
 @end
 #define NSCursor TestCursor
+@interface TestApp : NSObject
+@property(getter=isActive) BOOL active;
+@end
+@implementation TestApp
+@end
+static TestApp *app;
+#define NSApp app
 OBJC
     # The Objective-C source is embedded in the bridge's build script.
     sed -n '/^static os_unfair_lock mouse_lock/,/^\/\/ 2: a Metal layer/p; /^struct poll_mouse_args/,/^}/p' "$root/tools/macos/metal-bridge.sh"
@@ -81,16 +88,32 @@ static void key(CGKeyCode code, int repeat)
 // Wine's window: what it was last told of the keys Shift, Control and Command.
 @interface TestWindow : NSObject
 @property NSEventModifierFlags flags;
+@property(getter=isKeyWindow) BOOL key;
 @property(readonly) NSInteger windowNumber;
 @end
 @implementation TestWindow
 - (void)flagsChanged:(NSEvent *)event { self.flags = event.modifierFlags; }
 @end
 
+static NSUInteger buttons_down;
+static NSUInteger pressed(id self, SEL cmd)
+{
+    (void)self; (void)cmd;
+    return buttons_down;
+}
+
+static u64 captured_after(NSNotificationName name)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+    return polled().captured;
+}
+
 int main(void)
 {
     @autoreleasepool {
         method_setImplementation(class_getClassMethod(NSEvent.class, @selector(addLocalMonitorForEventsMatchingMask:handler:)), (IMP)take);
+        method_setImplementation(class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)), (IMP)pressed);
+        app = [TestApp new];
         install_mouse_monitor_main();
         assert(monitor);
         set_mouse_captured_main(1);
@@ -133,9 +156,22 @@ int main(void)
         mouse_window = (NSWindow *)(id)window;
         set_mouse_captured_main(1);
         window.flags = NSEventModifierFlagShift | NSEventModifierFlagCommand;
-        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:nil];
-        assert(!polled().captured && pointer_free);
+        assert(!captured_after(NSApplicationDidResignActiveNotification) && pointer_free);
         assert(!(window.flags & (NSEventModifierFlagShift | NSEventModifierFlagCommand)));
+
+        // It comes back, to the window first and then to the app: the mouse needs no click.
+        window.key = YES;
+        assert(!captured_after(NSWindowDidBecomeKeyNotification));
+        app.active = YES;
+        assert(captured_after(NSApplicationDidBecomeActiveNotification) && !pointer_free);
+
+        // With a button down the click decides, and a pointer the player had taken back stays with the player.
+        assert(!captured_after(NSApplicationDidResignActiveNotification));
+        buttons_down = 1;
+        assert(!captured_after(NSApplicationDidBecomeActiveNotification));
+        buttons_down = 0;
+        assert(!captured_after(NSApplicationDidResignActiveNotification));
+        assert(!captured_after(NSApplicationDidBecomeActiveNotification) && pointer_free);
     }
 }
 OBJC

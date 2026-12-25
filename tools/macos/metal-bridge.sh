@@ -3220,7 +3220,8 @@ static void install_refit_observers_main(void)
 // Mouse look through AppKit (`WINMAC_MOUSE_PAD`, on unless 0): clicking inside the game window hides the cursor and
 // frees it from the pointer
 // (CGAssociateMouseAndMouseCursorPosition), so event.deltaX/deltaY give relative motion with no screen edge; F8,
-// Option+Esc or the window losing the focus give it back. Plain Esc goes to the title (its pause menu). Buttons while
+// Option+Esc or the window losing the focus give it back; with the focus the mouse is the camera's again, if it was
+// when the focus went. Plain Esc goes to the title (its pause menu). Buttons while
 // captured: bit 0 left, bit 1 right, bit 2 middle (entry 23 hands them out).
 //
 // `WINMAC_TRACKPAD_PRESSURE=1` (original Mac work): the Force Touch trackpad's click pressure as well. AppKit sends
@@ -3232,7 +3233,7 @@ static void install_refit_observers_main(void)
 static os_unfair_lock mouse_lock = OS_UNFAIR_LOCK_INIT;
 static double mouse_dx, mouse_dy, mouse_scroll_y; // the last in notches of the wheel, down positive
 static uint32_t mouse_held, mouse_pressed;
-static int mouse_captured, mouse_cursor_hidden, mouse_monitor_installed;
+static int mouse_captured, mouse_cursor_hidden, mouse_monitor_installed, mouse_returns;
 static __weak NSWindow *mouse_window;
 // The click held now: its last pressure (0..1), stage, and whether a pressure event came since its mouse down.
 // `press_capable`: the click's mouse down came from a pressure device (its associatedEventsMask has
@@ -3323,11 +3324,21 @@ static void set_mouse_captured_main(int on)
 static void focus_went_main(void)
 {
     NSWindow *gw = mouse_window;
+    mouse_returns |= mouse_captured;
     set_mouse_captured_main(0);
     [gw flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
                                  modifierFlags:NSEvent.modifierFlags & NSEventModifierFlagCapsLock
                                      timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:gw.windowNumber context:nil
                                     characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:0]];
+}
+
+// The focus is back, in the order AppKit likes. Not with a button down: that may be a click on the window's title bar,
+// and one into the picture takes the mouse anyway.
+static void focus_came_main(void)
+{
+    if (!mouse_returns || !mouse_window.isKeyWindow || !NSApp.isActive) return;
+    mouse_returns = 0;
+    if (!NSEvent.pressedMouseButtons) set_mouse_captured_main(1);
 }
 
 // A captured click's mouse down: a new press unless the other trigger's button is held already.
@@ -3398,6 +3409,13 @@ static void install_mouse_monitor_main(void)
                 usingBlock:^(__unused NSNotification *note) { WM_X86_ORDER
                     focus_went_main();
                 }];
+    for (NSNotificationName back in @[NSApplicationDidBecomeActiveNotification, NSWindowDidBecomeKeyNotification])
+        [nc addObserverForName:back
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) { WM_X86_ORDER
+                        focus_came_main();
+                    }];
     if (win) {
         archive_install_window_close_observer(win);
         [nc addObserverForName:NSWindowDidResignKeyNotification
@@ -3496,7 +3514,7 @@ static void install_mouse_monitor_main(void)
         }
         if (!mouse_captured) return event;
         if (gw && (!gw.isKeyWindow || !NSApp.isActive)) {
-            set_mouse_captured_main(0);
+            focus_went_main();
             return event;
         }
         if (type == NSEventTypeScrollWheel) {
