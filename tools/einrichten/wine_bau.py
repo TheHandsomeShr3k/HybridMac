@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Wine fuer beide Fassungen, auf diesem Mac gemacht. Nichts davon kommt je ins Repo.
+"""Das ARM64-Wine von HybridMac, auf diesem Mac gemacht. Nichts davon kommt je ins Repo.
 
-klassisch()  CodeWeavers' veroeffentlichter Wine-Quelltext (LGPL) mit den Aenderungen aus tools/macos/patches, x86-64 unter Rosetta
 eigen()      Wines eigener Quelltext (LGPL), hier fuer ARM64 gebaut mit den Aenderungen aus tools/macos/patches-arm64, dazu Apples
              Uebersetzer aus dem eigenen Game Porting Toolkit und ein fertig unterschriebenes Startprogramm (lader.py)
 hybrid()     dasselbe aus einer eigenen CrossOver Preview, fuer alle, die sie haben und behalten wollen. Kopien der eigenen Installation;
@@ -55,7 +54,7 @@ class Kaputt(Exception):
 
 def stand(teil):
     """Der Teil dieses Quelltexts, von dem das Ergebnis abhaengt. Nur wenn er sich aendert, wird Wine oder ein Profil neu gemacht."""
-    dinge = {'klassisch': (klassisch, spiel_plist, KENNUNG), 'hybrid': (hybrid, spiel_plist, KENNUNG, BIBLIOTHEKEN, OHNE),
+    dinge = {'hybrid': (hybrid, spiel_plist, KENNUNG, BIBLIOTHEKEN, OHNE),
              'eigen': (eigen, QUELLTEXT['sha256'], sorted(lader.DATEIEN.items())), 'profil': (profil, sparen, EINSTELLUNGEN, UEBERSETZER)}[teil]
     return '\0'.join(inspect.getsource(x) if callable(x) else repr(x) for x in dinge)
 
@@ -80,24 +79,9 @@ def bauordner():
     return b
 
 
-def ziel_im_bau():
-    """Die Bauskripte nennen ihren Ordner winmac-macos/target. Mit eigenem HOME liegt er hier, getrennt vom Original WinMac."""
-    return bauordner()/'Library/Caches/winmac-macos/target'
-
-
-def quellen_da():
-    """Schon geladene Quellpakete. Die Bauskripte pruefen ihre Pruefsummen und laden nur, was fehlt."""
-    z = ziel_im_bau()
-    return {p.name for o in (z/'deps-src', z/'crossover') if o.is_dir() for p in o.glob('*.tar.*')}
-
-
 def vorrat():
     """Was fuer das eigene ARM64-Wine geladen wurde: Quelltext und Startprogramm. Bleibt liegen, damit ein Update nichts noch einmal laedt."""
     return bauordner()/'quellen'
-
-
-def bibliotheken_da():
-    return all((ziel_im_bau()/'deps-x86/lib'/n).is_file() for n in ('libgnutls.30.dylib', 'libfreetype.6.dylib', 'libSDL2-2.0.0.dylib'))
 
 
 def spiel_plist(starter):
@@ -110,50 +94,6 @@ def spiel_plist(starter):
     if d.get('CFBundleIdentifier') != KENNUNG:
         raise Kaputt('The Wine loader has an unexpected name (%s).' % d.get('CFBundleIdentifier'))
     return plistlib.dumps(dict(d, CFBundleExecutable='wine', LSApplicationCategoryType='public.app-category.games', LSSupportsGameMode=True))
-
-
-# ---- Classic ------------------------------------------------------------------------------------------------------------
-def klassisch(rufe, umgebung, toolkit, ziel):
-    """Baut Wine ganz neu. `rufe(befehl, umgebung, name)` laesst ein Bauskript laufen. Auf einem M5 Pro rund zehn Minuten."""
-    z = ziel_im_bau()
-    z.mkdir(parents=True, exist_ok=True)                              # ein echter Ordner, sonst zeigt er ins Repo
-    for alt in ('crossover/build', 'crossover/sources', 'wine-cx', 'deps', 'deps-build'):
-        shutil.rmtree(z/alt, ignore_errors=True)
-    env = umgebung(HOME=bauordner(), DEPS=z/'deps-x86')
-    leer = REPO/'target'
-    vorher = leer.exists()
-    rufe(['/bin/zsh', REPO/'tools/macos/build-deps.sh', z/'deps-x86'], env, 'wine-libraries')
-    rufe(['/bin/zsh', REPO/'tools/macos/build-crossover-wine.sh'], env, 'wine')
-    wine = z/'wine-cx'
-    if not (wine/'bin/wine').is_file():
-        raise Kaputt('The build brought no Wine.')
-    # Die Bibliotheken nennen sich mit vollem Pfad im Bauordner. Sie sollen sich neben sich selbst finden.
-    for lib in sorted(p for p in (wine/'lib').glob('*.dylib') if not p.is_symlink()):
-        namen = [t.split()[0] for t in lauf('/usr/bin/otool', '-L', lib).stdout.splitlines()[1:]]
-        neu = [x for n in namen if '/target/deps' in n for x in ('-change', n, '@loader_path/'+Path(n).name)]
-        lauf('/usr/bin/install_name_tool', '-id', '@rpath/'+lib.name, *neu, lib)
-        r = lauf('/usr/bin/codesign', '-f', '-s', '-', lib)
-        if r.returncode or '/target/deps' in lauf('/usr/bin/otool', '-L', lib).stdout:
-            raise Kaputt('%s could not be made movable.' % lib.name)
-    r = lauf('/usr/bin/ditto', toolkit, wine/'lib')
-    if r.returncode:
-        raise Kaputt("Copying Apple's toolkit into Wine failed: %s" % r.stderr.strip()[-200:])
-    app, starter = wine/'WinMac.app/Contents', wine/'lib/wine/x86_64-unix/wine'
-    (app/'MacOS').mkdir(parents=True)
-    (app/'Info.plist').write_bytes(spiel_plist(starter))
-    shutil.copy2(starter, app/'MacOS/wine')
-    (app/'MacOS/ntdll.so').symlink_to('../../../lib/wine/x86_64-unix/ntdll.so')      # der Starter sucht sie neben sich
-    r = lauf('/usr/bin/codesign', '-f', '-s', '-', '-i', KENNUNG, wine/'WinMac.app')
-    if r.returncode:
-        raise Kaputt('The Wine app could not be signed: %s' % r.stderr.strip()[-200:])
-    shutil.rmtree(ziel, ignore_errors=True)
-    ziel.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(wine), str(ziel))
-    for alt in ('crossover/build', 'crossover/sources', 'deps', 'deps-build', 'target'):      # rund 4 GB; die Quellpakete bleiben
-        p = z/alt
-        p.unlink() if p.is_symlink() else shutil.rmtree(p, ignore_errors=True)
-    if not vorher and leer.is_dir() and not any(leer.iterdir()):
-        leer.rmdir()
 
 
 # ---- Hybrid -------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Setup
 
-`einrichten.py` checks this Mac, builds both versions of HybridMac and remembers where everything is.
+`einrichten.py` checks this Mac, builds HybridMac and remembers where everything is.
 In the app it is the page with the steps on a new Mac, and later the button **Run Setup** on the tab **This Mac**. In a terminal:
 
 ```sh
@@ -11,6 +11,9 @@ In the app it is the page with the steps on a new Mac, and later the button **Ru
 
 Run it again at any time: finished steps are skipped, and Ctrl+C loses nothing that is finished.
 
+HybridMac needs macOS 27. On an older one Setup says so in one sentence, before it asks, loads, builds or changes anything: "HybridMac needs macOS 27.
+This Mac has macOS 26.4." An older version of HybridMac that is already there stays in use. `check` says it too.
+
 ## What it asks you
 
 One question: Setup shows a list of everything it would download (what, from where, how big, together) and asks once. If nobody answers, the answer
@@ -19,17 +22,15 @@ anything is loaded, and Setup asks again only for something that was not on it. 
 
 | Download | Source | Size |
 |---|---|---|
-| Build tools: rustup, llvm, lld, mingw-w64, bison, flex, pkgconf, and freetype for the Hybrid's Wine | Homebrew | about 3.3 GB on disk |
+| Build tools: rustup, llvm, lld, mingw-w64, bison, flex, pkgconf and freetype | Homebrew | about 3.3 GB on disk |
 | The Rust version named in `rust-toolchain.toml` with its Windows target | static.rust-lang.org | about 0.7 GB on disk |
 | The Rust packages named with checksums in `Cargo.lock` | crates.io | about 22 MB |
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
 | The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
 | One file of the original WinMac v0.1.15 with its fixes for the water and fog of the game | its author's GitHub page, checked with the checksum in `korrekturen.py` | 16 KB |
 | Three files of the original WinMac v0.1.15 with the places in the game that Series X needs for FSR 4 and MetalFX, and with the program after which the game forgets a barrier | its author's GitHub page, checked with the checksums in `notizen.py` | 72 KB |
-| For Classic: source code of CodeWeavers' Wine 26.3.0 | media.codeweavers.com | 149 MB |
-| For Classic: source code of GMP, Nettle, GnuTLS, FreeType and SDL2 | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
-| For the Hybrid: source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
-| For the Hybrid: a small signed start program for that Wine | the release of MetalSharp Wine 16.0 on GitHub, checksums and signature in `lader.py` | about 7 MB |
+| The source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
+| A small signed start program for that Wine | the release of MetalSharp Wine 16.0 on GitHub, checksums and signature in `lader.py` | about 7 MB |
 
 Three things only you can do:
 
@@ -43,14 +44,13 @@ Three things only you can do:
 
 Your copy of the game is chosen in the starter. Setup never searches your Mac for it.
 
-The first setup took 13 minutes on a MacBook Pro with M5 Pro, with the downloads already there; most of it is Wine for Classic. The Hybrid's own Wine
-adds about 3 minutes. Another version after that took one to two minutes. No other Mac was measured. Setup wants 20 GB of free space: about
-13 GB are in use at the peak and about 9 GB stay, build tools included.
+Wine takes about 3 minutes on a MacBook Pro with M5 Pro. No other Mac was measured. Setup wants 20 GB of free space, and 10 GB for another version
+after the first.
 
 Before a version counts, Setup starts its program once without the game and without a window: it has to answer, and to load its graphics bridge. If
-the Hybrid cannot be built or fails there on a Mac that never had it, Setup names the reason and finishes Classic.
+something cannot be built or fails there, Setup names the reason and switches nothing: the version you had stays in use.
 
-## Where the Hybrid's Wine comes from
+## Where the Wine comes from
 
 Setup builds it from Wine's own source code, with the changes in `tools/macos/patches-arm64`. You do not need another program for it. A finished
 Wine from somewhere else does not work here: it lacks these changes and Apple's translator for the code of the game.
@@ -74,10 +74,9 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
     pfade.json                 where everything is (read by the starter and the shader workshop)
     nur-lokal/                 your private folder, see below; the loaded files of the original, the ray tracing programs built
                                from them, the fixes for water and fog and the title notes for Series X are kept here too
-    fassungen/<commit>/        one folder per built version: winmac.exe, bruecke/ (Classic), bruecke-arm/ (Hybrid), fassung.json
-    wine/<id>/                 Wine for Classic, built here from CodeWeavers' source with the changes in tools/macos/patches
-    wine-arm/<id>/             ARM64 Wine for Hybrid, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
-    prefix/                    an empty Wine profile for each; every start plays on a fresh copy
+    fassungen/<commit>/        one folder per built version: winmac.exe, bruecke-arm/ (the graphics bridge), fassung.json
+    wine-arm/<id>/             ARM64 Wine, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
+    prefix/                    an empty Wine profile for each Wine; every start plays on a fresh copy
     apple/gptk/lib/            the libraries of your own toolkit
     speicher/<graphics chip>/  the shader workshop (tools/shader-werkstatt)
     protokolle/                the output of the last builds
@@ -89,8 +88,10 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
 ## Versions and going back
 
 Each version has its own folder, named after its commit. `build` makes a new one and leaves the one in use alone, `switch` only changes
-`pfade.json`, and the old version and its Wine stay until you `remove` it. An update uses `build` too: it builds Classic, Hybrid or both,
-the same as the version in use. `run` adds what is missing.
+`pfade.json`, and the old version and its Wine stay until you `remove` it. An update uses `build` too.
+
+Earlier versions had a second way to run the game: Classic, with everything under Rosetta. New ones do not have it any more. An earlier version keeps it:
+`versions` names it, `switch` goes back to it, and its Wine in `wine/` stays until the last version that needs it is removed.
 
 ```sh
 einrichten.py versions
@@ -158,9 +159,9 @@ einrichten.py fsr4 "/path/to/folder"   # from this folder; what was there before
 ```
 
 `laufzeit.py` compares the source files with the checksums in `tools/macos/fsr4/build.sh`, copies `src` and the compiled steps of FSR 4.1.2 Lite (up to
-5 MB) and lets `tools/macos/fsr4/smoke.sh` calculate six test pictures on the graphics chip, without a window. Only then the copy counts, and both
-bridges are built with it. If the test fails, everything is finished without FSR 4; updates do not try that runtime again, `run` does. `fassung.json`
-names the runtime a version was built with, so another one means that the bridges are built again.
+5 MB) and lets `tools/macos/fsr4/smoke.sh` calculate six test pictures on the graphics chip, without a window. Only then the copy counts, and the
+graphics bridge is built with it. If the test fails, everything is finished without FSR 4; updates do not try that runtime again, `run` does.
+`fassung.json` names the runtime a version was built with, so another one means that the bridge is built again.
 
 ## The fixes for water and fog
 
@@ -207,8 +208,7 @@ other chip the answers follow from the source and from Apple's documents and are
 
 | | needs |
 |---|---|
-| Hybrid | macOS 27 |
-| Classic | macOS 15 to 27 with Rosetta (Apple promises it up to macOS 27) |
+| HybridMac itself | macOS 27 |
 | FSR 4 | an M5 or newer (Apple GPU family 10) and macOS 26 |
 | Ray tracing in hardware | an M3 or newer (Apple GPU family 9) |
 | Series X profile | 24 GB of memory |

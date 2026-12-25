@@ -124,10 +124,9 @@ d3d, g, schritt = heim/'apple/gptk/lib/external/D3DMetal.framework', geraet.ange
 def schein(s, name, titel, tun):
     def tun_als_ob():
         fehlt.discard(name)
-        neu = [o/n for o in (heim/'fassungen').glob('*.wird') for n in ('winmac.exe', 'bruecke/x86_64-unix/winmac_metal.so', 'bruecke/x86_64-windows/winmac_metal.dll',
-                                                                        'bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll')]
-        for art in {'wine-klassisch': ['klassisch'], 'wine-own': ['hybrid']}.get(name, ()):
-            neu.append(s.m.wine_ordner(art).with_name(s.m.wine_ordner(art).name+'.wird')/'bin/wine')
+        neu = [o/n for o in (heim/'fassungen').glob('*.wird') for n in ('winmac.exe', 'bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll')]
+        if name == 'wine-own':
+            neu.append(s.m.wine_ordner('hybrid').with_name(s.m.wine_ordner('hybrid').name+'.wird')/'bin/wine')
         for p in neu:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('x')
@@ -147,7 +146,7 @@ for wo, was in ((e.Mac, dict(geraet=lambda s: dict(geraet=g, optionen=geraet.opt
     mock.patch.multiple(wo, **was).start()
 sys.exit(e.main())
 """
-PLAN = ['tools', 'wine-klassisch', 'version']
+PLAN = ['tools', 'wine-hybrid', 'version']
 GANZ = [['plan', PLAN], *[['step', t] for t in PLAN]]
 
 
@@ -355,7 +354,7 @@ class Erststart(unittest.TestCase):
 
     def test_leerer_mac(self):
         """Eine Frage, vier Handgriffe in beliebiger Reihenfolge, der Rest von allein"""
-        self.spiel(['ask', self.liste['posten']], ['plan', PLAN], ['step', 'tools'], ['toolkit', None], ['step', 'wine-klassisch'], ['until', 'go'], ['step', 'version'])
+        self.spiel(['ask', self.liste['posten']], ['plan', PLAN], ['step', 'tools'], ['toolkit', None], ['step', 'wine-hybrid'], ['until', 'go'], ['step', 'version'])
         a = self.app()
         self.assertEqual((a.z['page'], a.z['downloads'][:4]), ('question', ['tools', 'rosetta', 'homebrew', 'files']))
         self.assertEqual(a.z['downloads'][4:], [x['id'] for x in self.liste['posten']])
@@ -379,14 +378,14 @@ class Erststart(unittest.TestCase):
         self.assertFalse(self.log('git', 'starter'))                                                     # ohne die Werkzeuge waeren git und python3 nur ein Fenster von macOS
         self.werkzeuge()
         z = a.bis('Setup waits for the toolkit', lambda z: not z['goesOn'] and z['parts'])
-        self.assertEqual((z['parts'], z['steps']['toolkit'], z['question']), ([['tools', 'done'], ['wine-klassisch', 'waiting'], ['version', 'waiting']], 'yours', ''))
+        self.assertEqual((z['parts'], z['steps']['toolkit'], z['question']), ([['tools', 'done'], ['wine-hybrid', 'waiting'], ['version', 'waiting']], 'yours', ''))
         self.assertEqual([x for x in self.log() if x.startswith(('starter setup', 'answer'))], ['starter setup --json window', 'answer yes'])
         a.sag('press toolkit')
         a.bis('Apple\'s page', lambda z: len(self.log('open')) == 2)
         self.assertEqual(self.log('open')[1], 'open '+einrichten.GPTK_SEITE)
         self.laden()
-        z = a.bis('the toolkit', lambda z: dict(z['parts'])['wine-klassisch'] == 'working')
-        self.assertEqual((z['steps']['toolkit'], z['goesOn'], z['hint'], z['saying']), ('done', True, '', 'Now wine-klassisch'))
+        z = a.bis('the toolkit', lambda z: dict(z['parts'])['wine-hybrid'] == 'working')
+        self.assertEqual((z['steps']['toolkit'], z['goesOn'], z['hint'], z['saying']), ('done', True, '', 'Now wine-hybrid'))
         self.assertEqual(self.log('xcode-select'), ['xcode-select --install'])
         (self.d/'go').touch()
         self.fertig(a)
@@ -678,7 +677,7 @@ class Erststart(unittest.TestCase):
 
     def test_ueberall_ausgeschaltet(self):
         """Strom weg in jedem Schritt: Beim naechsten Oeffnen geht es dort weiter, ohne neue Frage, und nichts wird zweimal geladen"""
-        self.spiel(['ask', self.liste['posten']], ['plan', PLAN], ['step', 'tools'], ['toolkit', None], ['step', 'wine-klassisch'], ['until', 'go'], ['step', 'version'])
+        self.spiel(['ask', self.liste['posten']], ['plan', PLAN], ['step', 'tools'], ['toolkit', None], ['step', 'wine-hybrid'], ['until', 'go'], ['step', 'version'])
         self.server.reisst = [200_000]
         a = self.app()
         a.sag('agree')
@@ -687,7 +686,7 @@ class Erststart(unittest.TestCase):
                ('Rosetta', lambda z: z['steps']['rosetta'] == 'done', self.brew),
                ('Homebrew', lambda z: z['steps']['homebrew'] == 'done', self.werkzeuge),
                ('waiting for the toolkit', lambda z: z['parts'] and not z['goesOn'], self.laden),
-               ('building', lambda z: dict(z['parts']).get('wine-klassisch') == 'working', (self.d/'go').touch)]
+               ('building', lambda z: dict(z['parts']).get('wine-hybrid') == 'working', (self.d/'go').touch)]
         for was, wahr, dann in weg:
             a.bis(was, wahr)
             a.tot()
@@ -708,19 +707,19 @@ class Erststart(unittest.TestCase):
     def test_schliessen_und_anhalten(self):
         """Stop und Beenden halten Setup sauber an. Solange gebaut wird, schlaeft der Mac nicht ein, danach darf er wieder"""
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')
-        self.spiel(['plan', PLAN], ['step', 'wine-klassisch'], ['until', 'go'], ['step', 'version'])
+        self.spiel(['plan', PLAN], ['step', 'wine-hybrid'], ['until', 'go'], ['step', 'version'])
         a = self.app()
         a.sag('agree')
-        a.bis('building', lambda z: dict(z['parts']).get('wine-klassisch') == 'working')
+        a.bis('building', lambda z: dict(z['parts']).get('wine-hybrid') == 'working')
         self.assertTrue(self.wach(a))
         a.sag('stop')
         z = a.bis('the stop', lambda z: not z['working'])
-        self.assertEqual((z['steps']['setup'], dict(z['parts'])['wine-klassisch'], z['stopped']), ('waiting', 'waiting', True))
+        self.assertEqual((z['steps']['setup'], dict(z['parts'])['wine-hybrid'], z['stopped']), ('waiting', 'waiting', True))
         self.assertFalse(self.wach(a))
         time.sleep(0.3)
         self.assertEqual((a.sag()['steps']['setup'], self.log('stopped')), ('waiting', ['stopped']))      # es faengt nicht von selbst wieder an
         a.sag('go')
-        a.bis('building again', lambda z: dict(z['parts']).get('wine-klassisch') == 'working')
+        a.bis('building again', lambda z: dict(z['parts']).get('wine-hybrid') == 'working')
         a.sag('close')
         self.assertEqual((a.p.wait(10), self.log('stopped')), (0, ['stopped']*2))
         (self.d/'go').touch()
@@ -787,7 +786,7 @@ class Erststart(unittest.TestCase):
     def test_falsche_datei_frueh(self):
         """Setup sieht sie schon am Anfang an und baut dann lange. Sie bekommt keinen Haken, sonst ginge der Mensch weg"""
         self.da('tools', 'rosetta', 'homebrew')
-        self.spiel(['refuse', 'gptk.dmg'], ['plan', PLAN], ['step', 'tools'], ['until', 'go'], ['toolkit', None], ['step', 'wine-klassisch'], ['step', 'version'])
+        self.spiel(['refuse', 'gptk.dmg'], ['plan', PLAN], ['step', 'tools'], ['until', 'go'], ['toolkit', None], ['step', 'wine-hybrid'], ['step', 'version'])
         self.laden('gptk.dmg', 'something else')
         a = self.app()
         a.sag('agree')
@@ -849,7 +848,7 @@ class Erststart(unittest.TestCase):
         a.sag('press toolkit')
         z = a.bis('the reason', lambda z: "GPTK notes.dmg is not Apple's Game Porting Toolkit" in z['hint'] and not z['goesOn'] or z['question'])
         self.assertEqual((z['question'], z['steps']['toolkit'], z['goesOn'], z['parts']), ('', 'yours', False, [
-            ['tools', 'done'], ['wine-klassisch', 'waiting'], ['wine-hybrid', 'waiting'], ['version', 'waiting'], ['raytracing', 'waiting']]))
+            ['tools', 'done'], ['wine-hybrid', 'waiting'], ['version', 'waiting'], ['raytracing', 'waiting']]))
         (self.d/"Bob's.dmg").write_text('toolkit')
         a.sag("choose %s/Bob's.dmg" % self.d)
         self.fertig(a, 300)
@@ -857,19 +856,19 @@ class Erststart(unittest.TestCase):
         self.assertEqual((plist['WinMacRepo'], [p.name for p in (self.d/'apps').iterdir()]), (str(self.d/'heim/WinMac-Hybrid'), ['HybridMac.app']))
         sp.run(['/usr/bin/codesign', '--verify', '--strict', str(self.d/'apps/HybridMac.app')], check=True)
         setup = [z.split(' Setup: ')[1] for z in (self.d/'heim/Library/Application Support/WinMac-Hybrid/protokolle/installation.log').read_text().splitlines() if ' Setup: ' in z]
-        self.assertEqual([z.split(':')[0] for z in setup if not z.startswith('note')], ['step', 'question', 'plan', 'you', *['step']*3, 'waiting', *['step']*12, 'done'], setup)
-        self.assertIn('Setup finished. Classic and Hybrid are ready', setup[-1])
+        self.assertEqual([z.split(':')[0] for z in setup if not z.startswith('note')], ['step', 'question', 'plan', 'you', *['step']*3, 'waiting', *['step']*9, 'done'], setup)
+        self.assertIn('Setup finished. HybridMac is ready', setup[-1])
         self.assertTrue(json.loads((self.d/'heim/Library/Application Support/WinMac-Hybrid/pfade.json').read_text())['hybrid'])
 
     def test_setup_scheitert_und_gelingt_dann(self):
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')
-        self.spiel(['plan', PLAN], ['step', 'tools'], ['step', 'wine-klassisch'], ['fail', None])
+        self.spiel(['plan', PLAN], ['step', 'tools'], ['step', 'wine-hybrid'], ['fail', None])
         a = self.app()
         a.sag('agree')
         z = a.bis('the failure', lambda z: z['steps']['setup'].startswith('failed'))
-        self.assertEqual(z['steps']['setup'], 'failed: The wine-klassisch did not work. If this Mac was offline, just try again.')
+        self.assertEqual(z['steps']['setup'], 'failed: The wine-hybrid did not work. If this Mac was offline, just try again.')
         self.assertEqual((z['text'], z['log']), ('the whole story', str(self.d/'setup.log')))
-        self.assertEqual(z['parts'], [['tools', 'done'], ['wine-klassisch', 'waiting'], ['version', 'waiting']])
+        self.assertEqual(z['parts'], [['tools', 'done'], ['wine-hybrid', 'waiting'], ['version', 'waiting']])
         self.spiel(['error', 'The disk is full.'])
         a.sag('again setup')
         z = a.bis('its own sentence', lambda z: z['steps']['setup'] == 'failed: The disk is full.')
@@ -879,26 +878,26 @@ class Erststart(unittest.TestCase):
         self.fertig(a)
 
     def test_was_setup_am_ende_sagt(self):
-        """Etwa, dass der Hybrid hier nicht ging: Das zeigt die App, die danach aufgeht"""
+        """Etwa, dass Raytracing hier noch nicht ging: Das zeigt die App, die danach aufgeht"""
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')
-        self.spiel(*GANZ, ['you', 'Only Classic works here.'])
+        self.spiel(*GANZ, ['you', 'Ray tracing stays off for now.'])
         a = self.app()
         a.sag('agree')
         a.ende()
         z = json.loads((self.d/'heim/Library/Application Support/WinMac-Hybrid/install.json').read_text())
-        self.assertEqual(z['notes'], ['Only Classic works here.'])
+        self.assertEqual(z['notes'], ['Ray tracing stays off for now.'])
 
     def test_die_gebaute_app_richtet_selbst_ein(self):
         """Das Projekt und die daraus gebaute App sind da, nur Setup lief noch nie: Alles geschieht in diesem einen Fenster, keine zweite App geht auf"""
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')
         repo = self.d/'heim/WinMac-Hybrid'
         app = self.gebaut('apps')
-        self.spiel(*GANZ, ['you', 'Only Classic works here.'])
+        self.spiel(*GANZ, ['you', 'Ray tracing stays off for now.'])
         a = self.app(app)
         self.assertEqual((a.z['page'], a.z['repo']), ('question', str(repo)))
         a.sag('agree')
         z = a.bis('the window', lambda z: z['page'] == 'none')
-        self.assertEqual((a.p.poll(), z['notice'], self.log('open', 'git')), (None, 'Only Classic works here.', []))
+        self.assertEqual((a.p.poll(), z['notice'], self.log('open', 'git')), (None, 'Ray tracing stays off for now.', []))
         a.tot()
         b = App(self.d, app)                                                      # beim naechsten Mal ist das Fenster gleich da, und der Satz kommt nicht noch einmal
         self.offen.append(b)

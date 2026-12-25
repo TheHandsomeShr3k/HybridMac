@@ -54,7 +54,7 @@ class Geraete(unittest.TestCase):
         'Apple M5 Pro,24,27.2.1': set(),
         'Apple M5 Max,36,27.2.1': set(),
         'Apple M5 Max,64,27.2.1': set(),
-        'Apple M6 Max,64,28.0': {'klassisch'},                       # Rosetta gibt es nur bis macOS 27
+        'Apple M6 Max,64,28.0': set(),
         'Apple M5 Max,36,26.4': {'hybrid'},
         'Apple M3 Max,36,15.5': {'hybrid', 'fsr4', 'metal4', 'frame_generation'},
     }
@@ -113,6 +113,7 @@ class Einrichten(unittest.TestCase):
         self.addCleanup(m.stop)
 
     def fassung(self, k, schluessel, arten=('klassisch', 'hybrid'), wine=None):
+        """Eine Fassung, wie sie Setup frueher baute: Damals gab es noch Classic"""
         o = self.o/'fassungen'/k
         o.mkdir(parents=True)
         (o/'winmac.exe').write_text('exe')
@@ -171,6 +172,36 @@ class Einrichten(unittest.TestCase):
         da = sorted(str(p.relative_to(self.o)) for d in ('fassungen', 'wine', 'wine-arm', 'prefix') for p in (self.o/d).iterdir())
         self.assertEqual(da, ['fassungen/bb', 'prefix/hybrid-beide', 'prefix/klassisch-neu', 'wine-arm/beide', 'wine/neu'])
 
+    def test_von_frueher_auf_neu_und_zurueck(self):
+        """Eine neue Fassung hat kein Classic mehr, also faellt es aus pfade.json heraus. Zurueck auf die alte geht es weiter wie bisher, und wird sie geloescht,
+        gehen ihr Wine und ihr Profil mit"""
+        self.fassung('alt', '11', wine=dict(klassisch='k', hybrid='h'))
+        self.fassung('neueste', '11', wine=dict(hybrid='h'), arten=('hybrid',))
+        f = self.o/'fassungen/neueste/fassung.json'
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), klassisch=False)))      # so schreibt sie Setup
+        for k, soll in (('alt', ['hybrid', 'klassisch']), ('neueste', ['hybrid']), ('alt', ['hybrid', 'klassisch']), ('neueste', ['hybrid'])):
+            self.assertEqual(self.ruf('switch', k)[0], 0)
+            d = json.loads(self.p.read_text())
+            self.assertEqual(sorted({'klassisch', 'hybrid'} & set(d)), soll, k)
+            self.assertTrue(all(Path(d[a]['exe']) == self.o/'fassungen'/k/'winmac.exe' and Path(d[a]['wine']).is_dir() for a in soll))
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'versions']):
+            self.assertEqual(e.main(), 0)
+        zeile = {k: next(z for z in aus.getvalue().splitlines() if k in z.split()) for k in ('alt', 'neueste')}
+        self.assertEqual([('Hybrid' in z, 'Classic' in z) for z in zeile.values()], [(True, True), (True, False)], zeile)
+        self.assertEqual(self.ruf('remove', 'alt')[0], 0)
+        da = sorted(str(p.relative_to(self.o)) for d in ('fassungen', 'wine', 'wine-arm', 'prefix') for p in (self.o/d).iterdir())
+        self.assertEqual(da, ['fassungen/neueste', 'prefix/hybrid-h', 'wine-arm/h'])
+
+    def test_umschalten_geht_auch_ohne_macos_27(self):
+        """Wer auf einem aelteren macOS eine Fassung mit Classic hat, kann weiter zwischen seinen Fassungen wechseln"""
+        self.fassung('a', '11', arten=('klassisch',))
+        g = geraet.angenommen('Apple M3 Max,36,26.4')
+        with mock.patch.object(e.Mac, 'geraet', lambda s: dict(geraet=g, optionen=geraet.optionen(g))):
+            self.assertEqual((self.ruf('switch', 'a')[0], self.ruf('versions')[0], json.loads(self.p.read_text())['fassung']), (0, 0, 'a'))
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'versions']):      # als Text, wie im Terminal
+            self.assertEqual(e.main(), 0)
+        self.assertRegex(aus.getvalue(), r'^\* a .*  Classic$')
+
     def test_halbe_fassung_wird_nie_benutzt(self):
         self.fassung('a', '11')
         (self.o/'fassungen/a/winmac.exe').unlink()
@@ -190,7 +221,8 @@ class Einrichten(unittest.TestCase):
         for worte in (('versions',), ('check',), ('switch', 'a')):
             self.ruf(*worte)
             self.assertEqual(da(reste), reste)
-        with mock.patch.object(e.Setup, 'bauen', return_value=('a', ['hybrid'])):
+        g = geraet.angenommen('Apple M5 Pro,24,27.2.1')
+        with mock.patch.object(e.Setup, 'bauen', return_value='a'), mock.patch.object(e.Mac, 'geraet', lambda s: dict(geraet=g, optionen=geraet.optionen(g))):
             with open(self.o/'einrichten.sperre', 'a+') as h:                     # ein anderes Setup arbeitet noch
                 fcntl.flock(h, fcntl.LOCK_EX)
                 with mock.patch.object(e, 'vorfahren', return_value=set()):
@@ -239,13 +271,6 @@ class Einrichten(unittest.TestCase):
                 self.assertEqual(e.Reden(als_json).gefragt('x', 'Download it?'), soll)
             self.assertEqual(aus.getvalue().count('"art": "question"'), int(als_json))
 
-    def test_jedes_quellpaket_hat_ort_und_groesse(self):
-        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: False):
-            x = e.quellpakete()
-        self.assertEqual(len(x), 6)
-        for name, adresse, byte in x:
-            self.assertTrue(adresse.startswith('https://') and adresse.endswith('/'+name) and byte, name)
-
     def test_nichts_laedt_ohne_frage(self):
         """Geladen wird nur an drei Stellen, jede erst nach ihrer Frage: die Dateien des Originals, Wines Quelltext und (lader.py) sein Startprogramm"""
         for n, soll in (('einrichten.py', ['curl', 'curl']), ('wine_bau.py', []), ('geraet.py', []), ('ersatz.py', [])):
@@ -257,10 +282,10 @@ class Einrichten(unittest.TestCase):
             self.assertIsNone(re.search(r'/Us'+r'ers/\w', p.read_text(encoding='utf-8')), p.name)
 
     def test_wine_wird_nur_neu_gebaut_wenn_noetig(self):
-        """Wine neu zu bauen dauert zehn Minuten. Eine Aenderung am Profil oder am Zaun darf das nicht ausloesen."""
-        teile = {x: wine_bau.stand(x) for x in ('klassisch', 'hybrid', 'eigen', 'profil')}
+        """Wine neu zu bauen dauert Minuten. Eine Aenderung am Profil oder am Zaun darf das nicht ausloesen."""
+        teile = {x: wine_bau.stand(x) for x in ('hybrid', 'eigen', 'profil')}
         self.assertEqual(teile, {x: wine_bau.stand(x) for x in teile})
-        self.assertIn('build-crossover-wine.sh', teile['klassisch'])
+        self.assertIn('BAU_ARM', teile['eigen'])
         self.assertIn('CrossArchitecture.framework', teile['hybrid'])
         with mock.patch.object(wine_bau, 'EINSTELLUNGEN', 'anders'), mock.patch.object(wine_bau, 'zaun', None):
             self.assertEqual([x for x in teile if wine_bau.stand(x) != teile[x]], ['profil'])
@@ -373,10 +398,9 @@ class Ausgedacht(unittest.TestCase):
                 st.enter_context(mock.patch.object(e.Mac, n, f))
             st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was, grenze=None: self.fail('started: %s' % was))))
             st.enter_context(mock.patch.object(e.Setup, 'fassung', getattr(type(self), 'fassung', None) or (
-                lambda s, arten: gebaut.append(arten) or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1')))
+                lambda s: gebaut.append('hybrid') or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1')))
             st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
             st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
-            st.enter_context(mock.patch.object(e, 'quellpakete', getattr(type(self), 'quellpakete', None) or (lambda: [])))
             if self.original_da:
                 st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
             if self.strahlen_da:
@@ -395,7 +419,7 @@ class Fehlendes(Ausgedacht):
 
     def test_alles_da(self):
         code, z, gebaut = self.setup()
-        self.assertEqual((code, z[-1]['art'], gebaut), (0, 'done', [['klassisch', 'hybrid']]))
+        self.assertEqual((code, z[-1]['art'], gebaut), (0, 'done', ['hybrid']))
 
     def test_was_nur_der_mensch_kann(self):
         for anders, satz in ((dict(sdk=lambda s: ('', 'Run in Terminal: xcode-select --install')), 'xcode-select'), (dict(rosetta=lambda s: False), 'softwareupdate --install-rosetta'),
@@ -408,19 +432,72 @@ class Fehlendes(Ausgedacht):
         code, z, _ = self.setup(sdk=lambda s: ('', 'x'), rosetta=lambda s: False, brew=lambda s: None)
         self.assertEqual((code, [x['id'] for x in z if x['art'] == 'you' and 'id' in x]), (4, ['xcode', 'rosetta', 'homebrew']))
 
-    def test_ein_update_baut_nichts_dazu(self):
-        """Wer nur Hybrid hat, bekommt bei einem Update keine Frage nach dem Quelltext fuer das Wine von Classic, und umgekehrt"""
-        p = Path(os.environ['WINMAC_HYBRID_PFADE'])
-        (p.parent/'fassungen/alt').mkdir(parents=True)
-        p.write_text(json.dumps(dict(v=1, fassung='alt')))
-        for da, soll in ((['hybrid'], ['hybrid']), (['klassisch'], ['klassisch']), (['klassisch', 'hybrid'], ['klassisch', 'hybrid']), ([], ['klassisch', 'hybrid'])):
-            (p.parent/'fassungen/alt/fassung.json').write_text(json.dumps({a: a in da for a in e.NAME}))
+    def alte_fassung(self, **was):
+        """Eine Fassung von frueher ist in Benutzung"""
+        heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
+        (heim/'fassungen/alt').mkdir(parents=True, exist_ok=True)
+        (heim/'fassungen/alt/winmac.exe').write_text('x')
+        (heim/'fassungen/alt/fassung.json').write_text(json.dumps(was))
+        (heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='alt')))
+        return heim
+
+    def test_gebaut_wird_nur_der_hybrid(self):
+        """Was die benutzte Fassung auch hat: Das Update und Setup bauen den Hybrid und sonst nichts"""
+        for da in (dict(hybrid=True), dict(klassisch=True, hybrid=False), dict(klassisch=True, hybrid=True), {}):
+            self.alte_fassung(**da)
             code, z, gebaut = self.setup()
-            self.assertEqual((code, gebaut, [x for x in z if x['art'] == 'you']), (0, [soll], []), z)
-            self.assertEqual(self.setup(tun='run')[2], [['klassisch', 'hybrid']])              # Setup baut weiter alles, was hier geht
-        (p.parent/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True)))
-        self.assertEqual(self.setup('--only', 'hybrid')[2], [['hybrid']])
-        self.assertEqual(self.setup(mac='Apple M6 Max,64,28.0')[2], [['hybrid']])              # was dieses macOS nicht mehr kann, haelt kein Update auf
+            self.assertEqual((code, gebaut, [x for x in z if x['art'] == 'you'], 'Classic' in json.dumps(z)), (0, ['hybrid'], [], False), z)
+            with mock.patch.object(e.Setup, 'umschalten', lambda s, k: False):
+                code, z, gebaut = self.setup(tun='run')
+            self.assertEqual((code, gebaut, 'Classic' in json.dumps(z)), (0, ['hybrid'], False), z)
+            self.assertIn('Setup finished. HybridMac is ready, version version1.', z[-1]['text'])
+
+    def test_only_von_frueher(self):
+        """--only hybrid ist, was Setup immer tut. Classic gibt es nicht mehr, das steht dann in einem Satz da"""
+        self.assertEqual(self.setup('--only', 'hybrid')[::2], (0, ['hybrid']))
+        code, z, gebaut = self.setup('--only', 'classic')
+        self.assertEqual((code, gebaut, [x['text'] for x in z]), (1, [], ['There is only one version of HybridMac now, the Hybrid. Please leave out --only.']))
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', '--help']), self.assertRaises(SystemExit):
+            e.main()
+        self.assertEqual((re.findall(r'(?i)classic|--only|both versions', aus.getvalue()), 'macOS older than 27' in aus.getvalue()), ([], True))
+
+    def test_dieser_mac_kann_es_nicht(self):
+        """Das steht ganz am Anfang da, in einem Satz: Nichts wird gefragt, gerufen, gebaut oder geschrieben, und eine Fassung von frueher bleibt in Benutzung"""
+        heim, soll = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, 'HybridMac needs macOS 27. This Mac has macOS %s.'
+        stand = lambda: {str(p.relative_to(heim)): p.read_bytes() if p.is_file() else None for p in heim.rglob('*')}
+        for bleibt in ('', ' The version you have stays in use.'):
+            if bleibt:
+                self.alte_fassung(klassisch=True)
+            vorher = stand()
+            for mac, macos in (('Apple M3 Max,36,26.4', '26.4'), ('Apple M4,16,15.5', '15.5'), ('Apple M2,16,14.5', '14.5')):
+                for tun in ('run', 'build', 'bauen', 'fsr4'):
+                    code, z, gebaut = self.setup(tun=tun, mac=mac, antwort='yes\n', rust=lambda s: 'missing', brew_fehlt=lambda s, eigen=False: ['llvm'])
+                    self.assertEqual((code, [(x['art'], x['text']) for x in z]), (1, [('error', soll % macos+bleibt)]), tun)
+                    self.assertEqual((gebaut, self.gerufen, stand() == vorher), ([], [], True), tun)
+            x = self.setup(tun='check', mac='Apple M3 Max,36,26.4')[1][0]['teile']
+            self.assertEqual([(y['stand'], y['text']) for y in x if y['id'] == 'hybrid'], [('blocked', soll % '26.4')])
+            self.assertNotIn('Classic', json.dumps(x))
+            self.assertEqual(stand(), vorher)
+
+    def test_andere_gruende(self):
+        """Auch was sonst gegen den Hybrid spricht (geraet.py), wird ein ganzer Satz"""
+        gut = geraet.angenommen('Apple M5 Pro,24,27.2.1')
+        for anders, satz in (({}, ''), (dict(macos='26.6.1'), 'HybridMac needs macOS 27. This Mac has macOS 26.6.1.'), (dict(generation=None), 'HybridMac needs a Mac with an Apple chip.'),
+                             (dict(cross_arch=False), 'HybridMac does not run on this Mac. macOS says that this Mac cannot run x86-64 code this way.'),
+                             (dict(seite_4k=False), 'HybridMac does not run on this Mac. This macOS cannot start a program with 4 KiB pages.')):
+            g = dict(gut, **anders)
+            self.assertEqual(e.geht_nicht(dict(geraet=g, optionen=geraet.optionen(g))), satz)
+
+    def test_klappt_es_nicht_bleibt_die_alte(self):
+        """Kein Ausweg auf etwas anderes: Setup nennt den Grund und schaltet nichts um"""
+        heim = self.alte_fassung(klassisch=True, hybrid=True)
+        def fassung(s):
+            raise e.Abbruch('Step "wine-arm64" failed (code 1): no luck')
+        with mock.patch.object(Fehlendes, 'fassung', fassung, create=True):
+            for tun in ('run', 'build'):
+                code, z, _ = self.setup(tun=tun)
+                self.assertEqual((code, z[-1]['art'], z[-1]['text']), (1, 'error', 'Step "wine-arm64" failed (code 1): no luck'))
+                self.assertEqual((json.loads((heim/'pfade.json').read_text()), 'Classic' in json.dumps(z)), (dict(v=1, fassung='alt'), False))
 
     def test_zu_wenig_platz(self):
         code, z, gebaut = self.setup(frei_gb=lambda s: 10.0)
@@ -428,10 +505,10 @@ class Fehlendes(Ausgedacht):
         self.assertIn('10 GB free', z[-1]['text'])
 
     def test_andere_macs(self):
-        for mac, soll in (('Apple M1,16,27.2.1', ['klassisch', 'hybrid']), ('Apple M3 Max,36,26.4', ['klassisch']), ('Apple M4,16,15.5', ['klassisch']),
-                          ('Apple M5 Max,64,27.2.1', ['klassisch', 'hybrid']), ('Apple M6 Max,64,28.0', ['hybrid']), ('Apple M2,16,14.5', None)):
+        for mac, geht in (('Apple M1,16,27.0', True), ('Apple M2,16,27.2.1', True), ('Apple M5 Max,64,27.2.1', True), ('Apple M6 Max,64,28.0', True), ('Apple M3 Max,36,26.4', False),
+                          ('Apple M4,16,15.5', False), ('Apple M2,16,14.5', False)):
             code, z, gebaut = self.setup(mac=mac)
-            self.assertEqual((code, gebaut), (0, [soll]) if soll else (4, []), (mac, z))
+            self.assertEqual((code, gebaut), (0, ['hybrid']) if geht else (1, []), (mac, z))
 
     def test_ohne_ja_wird_nichts_installiert(self):
         for anders in (dict(brew_fehlt=lambda s, eigen=False: ['llvm']), dict(rust=lambda s: 'missing'), dict(rust=lambda s: 'target')):
@@ -446,7 +523,7 @@ class Fehlendes(Ausgedacht):
         fehlt = dict(brew_fehlt=lambda s, eigen=False: ['llvm'], rust=lambda s: 'missing')
         for antwort, soll in (('no\n', 4), ('yes\n', 0)):
             los = []
-            with mock.patch.object(e.Setup, 'werkzeuge', lambda s: los.append(1)), mock.patch.object(e, 'quellpakete', lambda: [('wine.tar.gz', 'https://media.codeweavers.com/x', 149054023)]):
+            with mock.patch.object(e.Setup, 'werkzeuge', lambda s: los.append(1)):
                 code, z, gebaut = self.setup(antwort=antwort, **fehlt)
             fragen = [x for x in z if x['art'] == 'question']
             self.assertEqual((code, len(fragen), [x['id'] for x in fragen[0]['posten']], bool(los), bool(gebaut)), (soll, 1, ['packages', 'rust', 'crates'], not soll, not soll))
@@ -461,28 +538,28 @@ class Fehlendes(Ausgedacht):
 
     def test_liste_fuer_einen_leeren_mac(self):
         """Diese Liste traegt die App in sich, um vor dem ersten Laden zu fragen. Es ist dieselbe wie in der Frage, und dieser Mac spielt keine Rolle"""
-        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: True), redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'downloads', '--json']):
+        with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'downloads', '--json']):
             self.assertEqual(e.main(), 0)
         alles = {x['id']: x for x in json.loads(aus.getvalue())['posten']}
-        self.assertEqual(list(alles), ['packages', 'rust', 'crates', 'original', 'wine-source', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes'])
-        self.assertGreater(len(alles['wine-source']['dateien']), 4)
+        self.assertEqual(list(alles), ['packages', 'rust', 'crates', 'original', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes'])
+        self.assertNotIn('Classic', aus.getvalue())
         self.assertTrue(all(x['kurz'] and x['woher'] and x['mb'] > 0 for x in alles.values()))
         self.strahlen_da = self.klein_da = False
         stellen = dict(quelltext_da=lambda s: None, starter_da=lambda s: None, kisten_da=lambda s: False, original_offen=lambda s: [(x, None) for x in e.lies_json(e.ORIGINAL)])
         self.original_da = False
-        with mock.patch.multiple(e.Setup, **stellen), mock.patch.object(wine_bau, 'quellen_da', lambda: set()):
+        with mock.patch.multiple(e.Setup, **stellen):
             z = self.setup(antwort='no\n', brew_fehlt=lambda s, eigen=False: [*e.BREW, *e.BREW_EIGEN], rust=lambda s: 'missing', crossover=lambda s: (None, ''))[1]
         frage = {x['id']: x for x in next(x for x in z if x['art'] == 'question')['posten']}
-        self.assertEqual({k: x for k, x in alles.items() if k != 'wine-source'}, frage)      # dessen Liste ist in dieser Pruefung leer
+        self.assertEqual(alles, frage)
 
     def test_plan(self):
         """Was das Fenster mit Haken zeigt: nur, was noch kommt"""
         plan = lambda **k: [x['id'] for z in self.setup(antwort='yes\n', **k)[1] if z['art'] == 'plan' for x in z['teile']]
-        self.assertEqual(plan(), ['wine-klassisch', 'wine-hybrid', 'version'])
-        self.assertEqual(plan(mac='Apple M4,16,15.5'), ['wine-klassisch', 'version'])
+        self.assertEqual(plan(), ['wine-hybrid', 'version'])
+        self.assertEqual(plan(wine_da=lambda s, art, kennung=None: Path('/wine')), ['version'])
         with mock.patch.object(e.Setup, 'werkzeuge', lambda s: None):
-            self.assertEqual(plan(rust=lambda s: 'missing'), ['tools', 'wine-klassisch', 'wine-hybrid', 'version'])
-        with mock.patch.object(e.Setup, 'fertig', lambda s, arten: 'version1'):
+            self.assertEqual(plan(rust=lambda s: 'missing'), ['tools', 'wine-hybrid', 'version'])
+        with mock.patch.object(e.Setup, 'fertig', lambda s: 'version1'):
             self.assertEqual(plan(), [])
         self.assertLessEqual(set(e.ZEILE.values()), {*e.ZEILEN, 'gptk'})
 
@@ -564,9 +641,11 @@ class Fehlendes(Ausgedacht):
 
     def test_eigene_shader(self):
         """nativ/bridge.patch.gz: neu hingelegt oder geaendert heisst neu bauen, sonst nicht"""
-        p, k = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, 'version1'
+        p, k, da = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, 'version1', dict(hybrid=True, wine=dict(hybrid='w1'))
         zeile = lambda: next(x['text'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'private')
-        with mock.patch.multiple(e, fassung_ganz=lambda o: True, baum_kennung=lambda: k):
+        e.schreib_json(p/'fassungen'/k/'fassung.json', da)
+        with mock.patch.multiple(e, fassung_ganz=lambda o: True, baum_kennung=lambda: k), mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: Path('/wine/w1')), \
+                mock.patch.object(e.Setup, 'profil', lambda s, w: w):
             for inhalt in (None, b'eins', b'zwei'):
                 if inhalt:
                     (p/'nur-lokal/nativ').mkdir(parents=True, exist_ok=True)
@@ -574,10 +653,12 @@ class Fehlendes(Ausgedacht):
                 self.assertEqual('hand-written shaders' in zeile(), bool(inhalt))
                 s = e.Setup(e.Reden(True))
                 self.assertEqual(s.umgebung().get('WINMAC_BRIDGE_PATCH'), str(p/'nur-lokal/nativ/bridge.patch.gz') if inhalt else None)
-                (p/'fassungen'/k).mkdir(parents=True, exist_ok=True)
-                self.assertEqual(s.fertig([]), None if inhalt else k)
-                e.schreib_json(p/'fassungen'/k/'fassung.json', dict(eigene_shader=s.eigene_summe()))
-                self.assertEqual(s.fertig([]), k)
+                self.assertEqual(s.fertig(), None if inhalt else k)
+                e.schreib_json(p/'fassungen'/k/'fassung.json', dict(da, eigene_shader=s.eigene_summe()))
+                self.assertEqual(s.fertig(), k)
+            for anders in (dict(hybrid=False, klassisch=True), dict(wine=dict(hybrid='w0')), dict(wine=dict(klassisch='w1'))):      # nur mit genau diesem Hybrid ist sie fertig
+                e.schreib_json(p/'fassungen'/k/'fassung.json', dict(da, eigene_shader=s.eigene_summe(), **anders))
+                self.assertIsNone(s.fertig(), anders)
 
     def test_falsche_ordner(self):
         with tempfile.TemporaryDirectory() as t:
@@ -592,14 +673,13 @@ class EineFrage(Ausgedacht):
     """Vom leeren Mac bis zum Update: Die eine Frage nennt genau das, was danach geladen wird. Die Liste, die schon die erste Seite der App zeigt, deckt
     sie, damit niemand zweimal gefragt wird. Und jede Zeile mit Haken, die drankommt, ist angekuendigt."""
     original_da = strahlen_da = klein_da = False
-    ALLES = ['packages', 'rust', 'crates', 'original', 'wine-source', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes']
-    MACS = {'Apple M5 Pro,24,27.2.1': [], 'Apple M1,16,27.2.1': ['raytracing'], 'Apple M3 Max,36,26.4': ['wine-source-arm', 'wine-loader']}      # und was es dort nicht gibt
+    ALLES = ['packages', 'rust', 'crates', 'original', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes']
+    MACS = {'Apple M5 Pro,24,27.2.1': [], 'Apple M1,16,27.2.1': ['raytracing']}      # und was es dort nicht gibt
 
     def setUp(self):
         super().setUp()
         self.heim, self.da, self.geladen = Path(os.environ['WINMAC_HYBRID_PFADE']).parent, set(), []      # da: was dieser Mac schon hat, geladen oder gebaut
-        with mock.patch.object(wine_bau, 'bibliotheken_da', lambda: True):
-            self.app = {x['id']: x['mb'] for x in e.posten()}         # so steht sie in der App (app/build.sh)
+        self.app = {x['id']: x['mb'] for x in e.posten()}             # so steht sie in der App (app/build.sh)
         regel = re.search(r'load\.mb <= \$0 \* ([\d.]+) \+ ([\d.]+)\b', (REPO/'tools/starter/app/Outside.swift').read_text(encoding='utf-8'))
         self.deckt = lambda liste: bool(liste) and all(x['id'] in self.app and x['mb'] <= self.app[x['id']]*float(regel[1])+float(regel[2]) for x in liste)
         hat = lambda x: x in self.da
@@ -611,15 +691,14 @@ class EineFrage(Ausgedacht):
         def rufe(s, cmd, env, was, grenze=None):
             lade(*{'homebrew': ['packages'], 'rust': ['rust']}.get(was, ()))
 
-        def wine(art, wird):
+        def wine(wird):
             (wird/'bin').mkdir(parents=True)
             (wird/'bin/wine').write_text('')
-            self.da.add(art)
+            self.da.add('hybrid')
 
-        def fassung(s, arten):
+        def fassung(s):
             lade(*['crates']*bool(s.online))
-            for a in arten:
-                s.wine(a)
+            s.wine()
             s.schritt('exe', 'Building the program', lambda: self.da.add('version'))
             return 'version1'
         laden = lambda s, pfad, byte, sha256, marke=None, was='original': lade(was) or Path(pfad)
@@ -627,11 +706,11 @@ class EineFrage(Ausgedacht):
         self.mac = dict(brew_fehlt=lambda s, eigen=False: [] if hat('packages') else ['llvm'], rust=lambda s: '' if hat('rust') else 'missing', crossover=lambda s: (None, ''),
                         wine_da=lambda s, art, kennung=None: Path('/wine') if hat(art) else None, strahlen=lambda s: 'gebaut' if hat('raytracing') else 'fehlt',
                         korrekturen=lambda s: 'gebaut' if hat('fixes') else 'fehlt', notizen=lambda s: 'gebaut' if hat('notes') else 'fehlt')
-        for m in (mock.patch.multiple(EineFrage, create=True, rufe=rufe, fassung=fassung, quellpakete=lambda: [('w.tar.gz', 'https://media.codeweavers.com/', 10**8)]),
+        for m in (mock.patch.multiple(EineFrage, create=True, rufe=rufe, fassung=fassung),
                   mock.patch.multiple(e.Setup, kisten_da=lambda s: hat('crates'), quelltext_da=lambda s: hat('wine-source-arm'), starter_da=lambda s: hat('wine-loader'), original_laden=laden,
                                       original_offen=lambda s: [] if hat('original') else [(x, None) for x in e.lies_json(e.ORIGINAL)], original_einsetzen=lambda *_: None, strahlen_bauen=strahlen,
-                                      wine_holen=lambda s: lade('wine-source-arm', 'wine-loader'), fertig=lambda s, arten: 'version1' if hat('version') else None, umschalten=lambda s, k: False),
-                  mock.patch.multiple(wine_bau, quellen_da=lambda: ['w.tar.gz']*hat('wine-source'), klassisch=lambda *w: lade('wine-source') or wine('klassisch', w[-1]), eigen=lambda *w: wine('hybrid', w[-1])),
+                                      wine_holen=lambda s: lade('wine-source-arm', 'wine-loader'), fertig=lambda s: 'version1' if hat('version') else None, umschalten=lambda s, k: False),
+                  mock.patch.object(wine_bau, 'eigen', lambda *w: wine(w[-1])),
                   mock.patch.object(korrekturen, 'machen', lambda *_: None), mock.patch.object(notizen, 'machen', lambda *_: None)):
             m.start()
             self.addCleanup(m.stop)
@@ -670,9 +749,9 @@ class EineFrage(Ausgedacht):
     def test_was_noch_fehlt(self):
         """Fehlt nur, was niemand braucht, haelt ein Nein nichts auf. Sonst wird ohne Ja nichts geladen"""
         braucht_niemand = {'raytracing', *e.KLEIN}
-        for was in (['raytracing'], ['fixes'], ['notes'], ['raytracing', 'notes'], ['fixes', 'notes'], ['raytracing', 'fixes', 'notes'], ['wine-source', 'fixes'], ['rust', 'crates', 'notes'],
+        for was in (['raytracing'], ['fixes'], ['notes'], ['raytracing', 'notes'], ['fixes', 'notes'], ['raytracing', 'fixes', 'notes'], ['wine-source-arm', 'fixes'], ['rust', 'crates', 'notes'],
                     ['wine-source-arm', 'wine-loader', 'fixes', 'notes'], ['original', 'raytracing'], ['crates', 'raytracing', 'fixes']):
-            for gebaut in [(), ('klassisch', 'hybrid')]+[('klassisch', 'hybrid', 'version')]*(set(was) <= braucht_niemand):      # auch: nur noch das fehlt
+            for gebaut in [(), ('hybrid',)]+[('hybrid', 'version')]*(set(was) <= braucht_niemand):      # auch: nur noch das fehlt
                 self.fehlt(*was, gebaut=() if set(was)-braucht_niemand else gebaut)
                 code, frage, geladen, z = self.lauf('run', 'no\n')
                 self.assertEqual((code, frage, geladen), (4 if set(was)-braucht_niemand else 0, was, []), z)
@@ -684,7 +763,7 @@ class EineFrage(Ausgedacht):
     def test_update(self):
         """Wer schon einmal Ja gesagt hat, bekommt die kleinen Dateien ohne Frage und mit Ansage; nach einem Nein kommen sie nicht, und dann steht es da"""
         for was in (['fixes'], ['notes'], ['fixes', 'notes']):
-            for gebaut in ((), ('klassisch', 'hybrid'), ('klassisch', 'hybrid', 'version')):
+            for gebaut in ((), ('hybrid',), ('hybrid', 'version')):
                 for nein in (False, True):
                     self.fehlt(*was, gebaut=gebaut)
                     e.schreib_json(self.heim/'einrichten.json', dict(raytracing='no' if nein else 'yes'))
@@ -718,15 +797,14 @@ class EineFrage(Ausgedacht):
         schon hat, und antwortet selbst"""
         schritt = e.Setup.schritt
         for mac, nie in self.MACS.items():
-            for bei in ('packages', 'rust', 'original', 'wine-klassisch', 'wine-load', 'wine-own', 'exe', 'fixes', 'notes', 'raytracing'):
+            for bei in ('packages', 'rust', 'original', 'wine-load', 'wine-own', 'exe', 'fixes', 'notes', 'raytracing'):
                 def aus(s, name, titel, tun):
                     if name == bei:
                         raise KeyboardInterrupt
                     return schritt(s, name, titel, tun)
                 self.fehlt(*self.ALLES)
                 with mock.patch.object(e.Setup, 'schritt', aus):
-                    gibt_es = bei not in nie and not (bei.startswith('wine-') and bei != 'wine-klassisch' and 'wine-loader' in nie)
-                    self.assertEqual(self.lauf('run', 'yes\n', mac)[0], 3 if gibt_es else 0, (mac, bei))
+                    self.assertEqual(self.lauf('run', 'yes\n', mac)[0], 0 if bei in nie else 3, (mac, bei))
                 code, frage, geladen, z = self.lauf('run', 'yes\n', mac)
                 self.assertEqual((code, set(frage or ()) <= set(geladen), set(self.ALLES)-set(nie)-self.da), (0, True, set()), (mac, bei, z))
 
@@ -766,9 +844,9 @@ class EigenesWine(Ausgedacht):
         self.assertLessEqual(len(fragen), 1)
         return [x['id'] for x in fragen[0]['posten']] if fragen else []
 
-    def test_ohne_crossover_geht_beides(self):
+    def test_ohne_crossover(self):
         code, z, gebaut = self.setup(antwort='yes\n', **self.OHNE)
-        self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']), z)
+        self.assertEqual((code, gebaut, self.fragen(z)), (0, ['hybrid'], ['wine-source-arm', 'wine-loader']), z)
         self.assertNotIn('CrossOver', json.dumps(z))                                             # kein Satz, der wie ein Fehler klingt oder danach verlangt
         for x, ort in zip(next(x for x in z if x['art'] == 'question')['posten'], ('dl.winehq.org', 'github.com')):
             self.assertIn(ort, x['woher'])
@@ -783,7 +861,6 @@ class EigenesWine(Ausgedacht):
             code, z, gebaut = self.setup(antwort=antwort, **self.OHNE)
             self.assertEqual((code, gebaut, len(self.fragen(z))), (4, [], 2))
             self.assertIn('missing: the source code of Wine for Hybrid, its start program.', z[-1]['text'])
-        self.assertEqual(self.setup('--only', 'classic', **self.OHNE)[2], [['klassisch']])       # Classic allein fragt nach nichts davon
 
     def test_freetype_nur_dafuer(self):
         fehlt = dict(brew_fehlt=lambda s, eigen=False: ['freetype']*eigen)
@@ -795,7 +872,7 @@ class EigenesWine(Ausgedacht):
         aus = lambda **k: next(x for x in self.setup(tun='check', **k)[1][0]['teile'] if x['id'] == 'wine-hybrid')['aus']
         self.leg_vorrat()
         code, z, gebaut = self.setup()
-        self.assertEqual((code, gebaut, self.fragen(z), aus()), (0, [['klassisch', 'hybrid']], [], 'crossover'))
+        self.assertEqual((code, gebaut, self.fragen(z), aus()), (0, ['hybrid'], [], 'crossover'))
         self.assertEqual((self.setup('--wine', 'own')[0], aus(), aus(**self.OHNE)), (0, 'own', 'own'))
         self.assertEqual((self.setup('--wine', 'crossover')[0], aus(), aus(**self.OHNE)), (0, 'crossover', 'own'))
         code, z, gebaut = self.setup('--wine', 'crossover', **self.OHNE)
@@ -849,12 +926,11 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
         (self.heim/'pfade.json').write_text(json.dumps(dict(hybrid=dict(wine=str(self.t/'w')))))
         for inhalt, soll in ((b'iohid_bus_init', 1), (b'x libSDL2-2.0.0.dylib x', 0), (b'x _OBJC_CLASS_$_GCController x', 0)):
             p.write_bytes(inhalt)
-            for arten in (['klassisch', 'hybrid'], ['klassisch']):
-                with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: ('version1', arten), umschalten=lambda s, k: False):
-                    code, z, _ = self.setup(tun='run', **self.OHNE)
-                self.assertEqual((code, z[-1]['art'], sum('Other controllers work in Classic' in x['text'] for x in z)), (0, 'done', soll*('hybrid' in arten)), z)
+            with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: 'version1', umschalten=lambda s, k: False):
+                code, z, _ = self.setup(tun='run', **self.OHNE)
+            self.assertEqual((code, z[-1]['art'], sum('Other controllers do not work yet' in x['text'] for x in z)), (0, 'done', soll), z)
         (self.heim/'pfade.json').write_text('{}')                                                          # das Wine fehlt: kein Satz und kein Absturz
-        with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: ('version1', ['hybrid']), umschalten=lambda s, k: False):
+        with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: 'version1', umschalten=lambda s, k: False):
             code, z, _ = self.setup(tun='run', **self.OHNE)
         self.assertEqual((code, [x['art'] for x in z]), (0, ['done']), z)
 
@@ -867,25 +943,28 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
             (o/'bin').mkdir(parents=True)
             (o/'bin/wine').write_text('')
             (o/'fertig.json').write_text('{"art": "hybrid"}')                                     # so sah sie bisher aus
-            self.assertEqual(e.Setup(e.Reden(True)).wine('hybrid'), o)                            # traegt die Fassung nach
+            self.assertEqual(e.Setup(e.Reden(True)).wine(), o)                                    # traegt die Fassung nach
         with mock.patch.multiple(e.Mac, **dict(mit, **self.OHNE)):
             self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('crossover', o))
             (o/'fertig.json').write_text('{"art": "hybrid"}')
             self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('own', None))
 
     def test_update_mit_nur_classic(self):
-        """Wer vor diesem Tag ohne CrossOver eingerichtet hat, hat nur Classic. Das Update laesst es so und sagt, dass Hybrid jetzt geht; Setup baut ihn dazu."""
-        (self.heim/'fassungen/alt').mkdir(parents=True)
-        (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='alt')))
-        (self.heim/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True, hybrid=False)))
-        code, z, gebaut = self.setup(**self.OHNE)
-        self.assertEqual((code, gebaut, self.fragen(z)), (0, [['klassisch']], []))
-        self.assertEqual([x['text'] for x in z if x.get('id') == 'add-hybrid'], [e.HYBRID_DAZU])
-        code, z, gebaut = self.setup(tun='run', antwort='yes\n', **self.OHNE)
-        self.assertEqual((code, gebaut, self.fragen(z)), (1, [['klassisch', 'hybrid']], ['wine-source-arm', 'wine-loader']))      # 1: diese ausgedachte Fassung gibt es nicht wirklich
-        self.assertEqual([x for x in self.setup(mac='Apple M3 Max,36,26.4', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])      # wo er nicht geht, sagt es niemand
-        (self.heim/'fassungen/alt/fassung.json').write_text(json.dumps(dict(klassisch=True, hybrid=True)))
-        self.assertEqual([x for x in self.setup(antwort='yes\n', **self.OHNE)[1] if x.get('id') == 'add-hybrid'], [])
+        """Wer vor dem 24.12.2026 abends ohne CrossOver eingerichtet hat, hat nur Classic. Das Update baut jetzt den Hybrid und fragt vorher einmal, bevor es etwas
+        laedt. Ohne ein Ja bleibt alles, wie es war."""
+        for da in (dict(klassisch=True, hybrid=False), dict(klassisch=True, hybrid=True)):      # auch wer den Hybrid schon hatte, aber mit CrossOvers Wine
+            for n in ('winmac.exe', 'fassung.json'):
+                (self.heim/'fassungen/alt'/n).parent.mkdir(parents=True, exist_ok=True)
+                (self.heim/'fassungen/alt'/n).write_text(json.dumps(da))
+            (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='alt', klassisch=dict(wine='/w'))))
+            stand = lambda: {p: p.read_bytes() for o in ('fassungen', 'pfade.json') for p in [self.heim/o, *(self.heim/o).rglob('*')] if p.is_file()}
+            vorher = stand()
+            for antwort in ('no\n', ''):
+                code, z, gebaut = self.setup(antwort=antwort, **self.OHNE)
+                self.assertEqual((code, gebaut, self.fragen(z), stand() == vorher), (4, [], ['wine-source-arm', 'wine-loader'], True), z)
+            code, z, gebaut = self.setup(antwort='yes\n', **self.OHNE)
+            self.assertEqual((code, gebaut, self.fragen(z), stand() == vorher), (0, ['hybrid'], ['wine-source-arm', 'wine-loader'], True), z)      # umgeschaltet wird erst danach, vom Update
+            self.assertEqual(('Classic' in json.dumps(z), [x for x in z if x.get('id') == 'add-hybrid']), (False, []))
 
     def holen(self, *stuecke):
         """wine_holen() mit einem Netz, das je Aufruf eins der Stuecke liefert. Rueckgabe: was curl jedes Mal schon vorfand"""
@@ -933,21 +1012,21 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
     def test_was_zum_wine_zaehlt(self):
         """Eine Aenderung an einem Patch, ein neuer Patch und ein anderes Bauskript ergeben ein anderes Wine, das Setup neu baut. Alles andere nicht"""
         r, arm = self.t/'repo', self.t/'arm'
-        patches = {'klassisch': (r/'tools/macos/patches', r/'tools/macos/build-crossover-wine.sh', r/'tools/macos/build-deps.sh'), 'hybrid': (arm/'patches-arm64', arm/'build-wine-arm64.sh', r/'tools/hybrid/wine.c')}
-        for ordner, *skripte in patches.values():
-            for p in (ordner/'10-a.patch', *skripte):
-                p.parent.mkdir(parents=True, exist_ok=True)
+        zaehlt = [arm/'patches-arm64/10-a.patch', arm/'patches-arm64/20-neu.patch', arm/'build-wine-arm64.sh', r/'tools/hybrid/wine.c']
+        andere = [r/'README.md', *(r/'tools/macos'/n for n in ('patches/10-a.patch', 'build-crossover-wine.sh', 'build-deps.sh'))]      # damit baut Setup nichts
+        for p in (*zaehlt, *andere):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p != zaehlt[1]:
                 p.write_text('a')
-        with mock.patch.object(e, 'REPO', r), mock.patch.multiple(wine_bau, PATCHES_ARM=patches['hybrid'][0], BAU_ARM=patches['hybrid'][1]), mock.patch.multiple(e.Mac, **self.OHNE):
-            for art, andere in (('klassisch', 'hybrid'), ('hybrid', 'klassisch')):
-                stand, anders, (ordner, *skripte) = [e.Mac().wine_kennung(art)], e.Mac().wine_kennung(andere), patches[art]
-                (r/'README.md').write_text(art)
-                self.assertEqual(e.Mac().wine_kennung(art), stand[0])
-                for p in (ordner/'10-a.patch', ordner/'20-neu.patch', *skripte):
-                    p.write_text('b')
-                    self.assertNotIn(e.Mac().wine_kennung(art), stand, p.name)
-                    stand.append(e.Mac().wine_kennung(art))
-                self.assertEqual(e.Mac().wine_kennung(andere), anders)
+        with mock.patch.object(e, 'REPO', r), mock.patch.multiple(wine_bau, PATCHES_ARM=arm/'patches-arm64', BAU_ARM=arm/'build-wine-arm64.sh'), mock.patch.multiple(e.Mac, **self.OHNE):
+            stand = [e.Mac().wine_kennung()]
+            for p in andere:
+                p.write_text('b')
+                self.assertEqual(e.Mac().wine_kennung(), stand[0], p.name)
+            for p in zaehlt:
+                p.write_text('b')
+                self.assertNotIn(e.Mac().wine_kennung(), stand, p.name)
+                stand.append(e.Mac().wine_kennung())
 
     def test_patches_stehen_in_notice(self):
         """NOTICE sagt von jedem Patch, von wem er ist: dasselbe wie der Kopf der Datei"""
@@ -993,7 +1072,7 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
             for ende, grund, laeufe in (('exit 0', 'not complete', 1), ('exit 3', 'failed', 1), ('exit 3', 'failed', 2)):
                 bau.write_text(ganz % ende)
                 with self.assertRaisesRegex(e.Abbruch, grund):
-                    s.wine('hybrid')
+                    s.wine()
                 self.assertIsNone(s.m.wine_da('hybrid'))
                 stand = list((self.t/'cache/wine-arm64').glob('*/bau/stand'))                     # anderes Bauskript: neuer Arbeitsordner, der alte ist weg. Dasselbe: es geht weiter
                 self.assertEqual([p.read_text() for p in stand], ['weiter\n'*laeufe])
@@ -1004,10 +1083,10 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
                     if ziel.as_posix().endswith(app):
                         (ziel/lader.PROGRAMM).write_bytes(b'anders')
                 with mock.patch.object(wine_bau, 'klonen', klonen), self.assertRaisesRegex(e.Abbruch, 'start program of Wine was changed while it was copied'):
-                    s.wine('hybrid')
+                    s.wine()
                 self.assertIsNone(s.m.wine_da('hybrid'))
-            o = s.wine('hybrid')
-            self.assertEqual((s.m.wine_da('hybrid'), s.wine('hybrid')), (o, o))
+            o = s.wine()
+            self.assertEqual((s.m.wine_da('hybrid'), s.wine()), (o, o))
         self.assertIn('building Wine', aus.getvalue())
         self.assertFalse((self.t/'cache/wine-arm64').exists() and any((self.t/'cache/wine-arm64').iterdir()))
         self.assertTrue((wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']).is_file())                # fuer das naechste Mal
@@ -1078,14 +1157,14 @@ class FSR4(Ausgedacht):
         o = self.heim/'fassungen/version1'
         o.mkdir(parents=True, exist_ok=True)
         (o/'winmac.exe').write_text('x')
-        (o/'fassung.json').write_text(json.dumps(dict(klassisch=True)))
+        (o/'fassung.json').write_text(json.dumps(dict(hybrid=True)))
         (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='version1', **mehr)))
 
     def test_von_selbst(self):
         """Jeder Lauf und jedes Update nimmt sie, wenn WinMac sie hat: eine Kopie nur aus dem, was gebraucht wird, die ohne WinMac auskommt"""
         o = self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
         code, z, gebaut = self.lauf()
-        self.assertEqual((code, gebaut, self.proben, self.mit_fsr4), (0, [['klassisch', 'hybrid']], ['3.2'], self.ziel.resolve()), z)
+        self.assertEqual((code, gebaut, self.proben, self.mit_fsr4), (0, ['hybrid'], ['3.2'], self.ziel.resolve()), z)
         self.assertTrue(any('FSR 4 was copied from the WinMac on this Mac' in x.get('text', '') for x in z), z)
         self.assertTrue(any(x['art'] == 'step' and x['text'].startswith('Testing FSR 4') for x in z))
         namen = {'fsr412_%s_di1_lm1_jm0_cs0_ae%d_o1_up0_pc1_v3' % (s, a) for s in (1080, 2160) for a in (0, 1)} | {'fsr412_native_1080', 'fsr412_native_2160', 'fsr412_model'}
@@ -1226,7 +1305,7 @@ class FSR4(Ausgedacht):
         self.eingerichtet(fsr4='/alter/Ort')
         for ort in (o, o/'src', o/'build', o.parent, d/'metal-fsr4', d/'metal-arm64-fsr4', fremd, fremd.parent, fremd.parents[1], fremd.parents[2]):
             code, z, gebaut = self.lauf(str(ort), tun='fsr4')
-            self.assertEqual((code, z[-1]['art'], z[-1]['setup'], gebaut), (0, 'done', False, [['klassisch']]), (ort, z))
+            self.assertEqual((code, z[-1]['art'], z[-1]['setup'], gebaut), (0, 'done', False, ['hybrid']), (ort, z))
             self.assertIn('FSR 4 is built in', z[-1]['text'])
             self.assertNotIn('in use now', z[-1]['text'])
             self.assertEqual((self.proben.pop(), self.proben, self.mit_fsr4), ('4.8', [], self.ziel.resolve()))
@@ -1252,7 +1331,7 @@ class FSR4(Ausgedacht):
         for name, shader in (('version0', 'alt'), ('version1', 'neu')):
             (self.heim/'fassungen'/name).mkdir(exist_ok=True)
             (self.heim/'fassungen'/name/'winmac.exe').write_text('x')
-            (self.heim/'fassungen'/name/'fassung.json').write_text(json.dumps(dict(klassisch=True, shader_schluessel=shader)))
+            (self.heim/'fassungen'/name/'fassung.json').write_text(json.dumps(dict(hybrid=True, shader_schluessel=shader)))
         (self.heim/'pfade.json').write_text(json.dumps(dict(v=1, fassung='version0')))
         self.laufzeit(self.port)
         code, z, _ = self.lauf(tun='fsr4')
@@ -1517,14 +1596,26 @@ class EigenerOrdner(Ausgedacht):
     def test_muss_setup_noch_einmal(self):
         f = self.heim/'fassungen/alt/fassung.json'
         self.lege(self.heim, {'pfade.json': '{"fassung": "alt"}', 'fassungen/alt/winmac.exe': 'x', 'fassungen/alt/fassung.json': '{}'})
-        with mock.patch.object(e, 'fassung_ganz', lambda o: True):
+        with mock.patch.object(e, 'fassung_ganz', lambda o: True), mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: Path('/wine')):
             code, z, _ = self.hole()
             self.assertEqual((z['setup'], 'Please run Setup once more: the hand-written shaders and FSR 4 have to be built in.' in z['text']), (True, True), z)
-            f.write_text(json.dumps(dict(fsr4=True, eigene_shader=e.pruefsumme(self.ziel/'nativ/bridge.patch.gz'))))
+            f.write_text(json.dumps(dict(hybrid=True, fsr4=True, eigene_shader=e.pruefsumme(self.ziel/'nativ/bridge.patch.gz'))))
             code, z, _ = self.hole()
             self.assertEqual((z['setup'], 'does not have to run again' in z['text']), (False, True), z)
             code, z, _ = self.hole(mac='Apple M4 Pro,24,27.2.1')                                  # dieser Chip kann kein FSR 4
             self.assertIn('FSR 4 stays unused on this Mac. Needs an M5 chip.', z['text'])
+            with mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: None):          # das Wine mit dem heutigen Toolkit gibt es noch nicht
+                code, z, _ = self.hole()
+            self.assertEqual((z['setup'], "Please run Setup once more: Apple's toolkit has to be built in." in z['text']), (True, True), z)
+            ganz, alt = json.loads(f.read_text()), 'HybridMac needs macOS 27. This Mac has macOS 26.4.'
+            with mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: None):          # eine Fassung von frueher, nur mit Classic: Sie braucht nichts davon
+                for mac in ('Apple M5 Pro,24,27.2.1', 'Apple M5 Pro,24,26.4'):
+                    f.write_text(json.dumps(dict(ganz, hybrid=False, klassisch=True)))
+                    code, z, _ = self.hole(mac=mac)
+                    self.assertEqual((z['setup'], 'does not have to run again' in z['text'], alt in z['text']), (False, True, False), z)
+                f.write_text(json.dumps(dict(ganz, hybrid=False, klassisch=True, eigene_shader=None)))      # das muesste eingebaut werden, und hier baut Setup nichts mehr
+                code, z, _ = self.hole(mac='Apple M5 Pro,24,26.4')
+                self.assertEqual((z['setup'], alt in z['text'], 'run Setup' in z['text']), (False, True, False), z)
 
     def im_terminal(self, *antworten):
         """privat_anbieten() in einem gespielten Terminal. Rueckgabe: (Fragen, alles Gesagte)"""
@@ -1784,53 +1875,59 @@ class Toolkit(Ausgedacht):
         self.assertEqual((kopien, e.offenes_abbild(dmg), list((self.heim/'apple').glob('*'))), (['4.0b4', '4.0b4'], None, []))
 
 
-class Rueckfall(unittest.TestCase):
-    """Ein Hybrid, der nicht klappt, haelt Classic nicht auf. Wer schon einen hat, verliert ihn aber nicht durch ein Update"""
+class DieFassung(unittest.TestCase):
+    """fassung(): der Hybrid und sonst nichts. Misslingt ein Schritt, gibt es keine neue Fassung, und die alte bleibt in Benutzung"""
 
-    def lauf(self, kaputt, vorher=None):
-        """fassung() mit gespieltem Bau; `kaputt` nennt den Schritt, der misslingt"""
+    def lauf(self, kaputt, vorher=None, fehlt=()):
+        """fassung() mit gespieltem Bau; `kaputt` nennt den Schritt, der misslingt, `fehlt` eine Datei, die der Bau vergisst. (Grund, fassung.json, Schritte)"""
         with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, WINMAC_HYBRID_PFADE=str(Path(t).resolve()/'pfade.json')):
-            heim = Path(t).resolve()
+            heim, gerufen = Path(t).resolve(), []
             if vorher:
                 e.schreib_json(heim/'pfade.json', dict(v=1, fassung='alt'))
                 e.schreib_json(heim/'fassungen/alt/fassung.json', vorher)
 
             def scheitern(schritt):
+                gerufen.append(schritt)
                 if schritt == kaputt:
                     raise e.Abbruch('no luck with '+schritt)
 
             def rufe(s, cmd, env, was):
-                aus = Path(env['AUS'])
                 scheitern(was)
-                for n in {'exe': ['winmac.exe'], 'bruecke': ['bruecke/x86_64-unix/winmac_metal.so', 'bruecke/x86_64-windows/winmac_metal.dll'],
-                          'bruecke-arm': ['bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll']}[was]:
-                    (aus/n).parent.mkdir(parents=True, exist_ok=True)
-                    (aus/n).write_text('')
-            arten = ['klassisch', 'hybrid']
-            with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s, a: scheitern('wine-'+a) or heim/('wine-'+a), profil=lambda s, a, w: w), \
-                    mock.patch.object(wine_bau, 'antwortet', lambda w, p, h, exe, b: 'silence' if b.name == ('bruecke-arm' if w.name == 'wine-hybrid' else 'bruecke') and 'test-'+w.name[5:] == kaputt else ''), mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), \
+                self.assertEqual(cmd, [e.BAUEN, was])
+                for n in {'exe': ['winmac.exe'], 'bruecke-arm': ['bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll']}[was]:
+                    (Path(env['AUS'])/n).parent.mkdir(parents=True, exist_ok=True)
+                    if n not in fehlt:
+                        (Path(env['AUS'])/n).write_text('')
+            with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s: scheitern('wine') or heim/'wine-arm/w1', profil=lambda s, w: w), \
+                    mock.patch.object(wine_bau, 'antwortet', lambda w, p, h, exe, b: gerufen.append('test') or ('silence' if kaputt == 'test' or b.name != 'bruecke-arm' else '')), \
+                    mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), mock.patch.object(e.Mac, 'wine_aus', lambda s: 'own'), \
                     mock.patch.object(e, 'shader_schluessel', lambda *a: 'x'), mock.patch.object(e, 'baum_kennung', lambda: 'neu'), redirect_stdout(io.StringIO()) as aus:
-                s = e.Setup(e.Reden(True))
+                s, grund = e.Setup(e.Reden(True)), ''
                 s.online = {}
                 try:
-                    s.fassung(arten)
+                    s.fassung()
                 except e.Abbruch as err:
-                    return str(err), arten, None, ''
-            return '', arten, e.lies_json(heim/'fassungen/neu/fassung.json'), aus.getvalue()
+                    grund = str(err)
+            self.assertNotIn('Classic', aus.getvalue())
+            if vorher:
+                self.assertEqual((e.lies_json(heim/'pfade.json'), e.lies_json(heim/'fassungen/alt/fassung.json')), (dict(v=1, fassung='alt'), vorher))
+            f = heim/'fassungen/neu/fassung.json'
+            self.assertEqual(sorted(p.name for p in f.parent.glob('*')), [] if grund else ['bruecke-arm', 'fassung.json', 'winmac.exe'])
+            return grund, e.lies_json(f), gerufen
 
-    def test_hybrid_klappt_nicht(self):
-        for kaputt in ('wine-hybrid', 'bruecke-arm', 'test-hybrid'):
-            fehler, arten, f, text = self.lauf(kaputt)
-            self.assertEqual((fehler, arten, f['klassisch'], f['hybrid'], list(f['wine']), f['wine_aus']), ('', ['klassisch'], True, False, ['klassisch'], None), kaputt)
-            self.assertIn('goes on with Classic alone', text)
-            self.assertIn('no luck' if kaputt != 'test-hybrid' else 'silence', text)
-            self.assertTrue(self.lauf(kaputt, dict(klassisch=True, hybrid=False))[2])
-            self.assertTrue(self.lauf(kaputt, dict(klassisch=True, hybrid=True))[0])      # hier lief er schon: Das Update hoert auf, die alte Fassung bleibt
+    def test_nur_der_hybrid(self):
+        grund, f, gerufen = self.lauf(None)
+        self.assertEqual((grund, gerufen), ('', ['wine', 'exe', 'bruecke-arm', 'test']))
+        self.assertEqual({k: f[k] for k in ('klassisch', 'hybrid', 'wine', 'wine_aus')}, dict(klassisch=False, hybrid=True, wine=dict(hybrid='w1'), wine_aus='own'))      # klassisch: fuer Werkzeuge von frueher
 
-    def test_classic_klappt_nicht(self):
-        for kaputt in ('wine-klassisch', 'bruecke', 'test-klassisch', 'exe'):
-            self.assertTrue(self.lauf(kaputt)[0], kaputt)
-        self.assertEqual(self.lauf(None)[1], ['klassisch', 'hybrid'])
+    def test_etwas_klappt_nicht(self):
+        for vorher in (None, dict(klassisch=True, hybrid=False), dict(klassisch=True, hybrid=True), dict(klassisch=False, hybrid=True)):
+            for kaputt in ('wine', 'exe', 'bruecke-arm', 'test'):
+                grund, f, gerufen = self.lauf(kaputt, vorher)
+                self.assertIn('silence' if kaputt == 'test' else 'no luck with '+kaputt, grund)
+                self.assertEqual((f, gerufen[-1]), (None, kaputt))      # danach geht nichts mehr weiter
+            for n in ('bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll'):
+                self.assertEqual(self.lauf(None, vorher, (n,))[0], 'The graphics bridge for Hybrid is incomplete.')
 
 
 class Startprogramm(unittest.TestCase):
@@ -1999,12 +2096,12 @@ class Bruecke(unittest.TestCase):
                 zusatz = Path(t)/'nur-lokal/nativ/bridge.patch.gz'
                 zusatz.parent.mkdir(parents=True)
                 zusatz.write_bytes(b'x')
-                with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s, a: Path(t)/'w', profil=lambda s, a, w: None, umgebung=lambda s, **mehr: mehr, fsr4=lambda s: None), \
+                with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s: Path(t)/'w', profil=lambda s, w: None, umgebung=lambda s, **mehr: mehr, fsr4=lambda s: None), \
                         mock.patch.multiple(e, baum_kennung=lambda: 'k', shader_schluessel=lambda *a: ''), mock.patch.object(wine_bau, 'antwortet', lambda *a: ''), \
                         redirect_stdout(io.StringIO()) as aus:
                     s = e.Setup(e.Reden(True))
                     s.online = {}
-                    self.assertEqual(s.fassung(['hybrid']), 'k')
+                    self.assertEqual(s.fassung(), 'k')
                 saetze = [json.loads(z) for z in aus.getvalue().splitlines()]
                 self.assertEqual([z['art'] for z in saetze if z.get('id') == 'own-parts'], ['you'] if gesagt else [])
                 self.assertTrue((Path(t).resolve()/'fassungen/k/fassung.json').is_file())
@@ -2213,7 +2310,7 @@ class Strahlen(Ausgedacht):
         """Nein heisst: ohne Raytracing weiter. Ein Update fragt danach nicht noch einmal, Setup schon."""
         fragen = lambda z: [y for x in z if x['art'] == 'question' for y in [x['id'], *(p['id'] for p in x['posten'])]]
         zeile = lambda: next(x['stand'] for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'raytracing')
-        ziel, soll = self.heim/'nur-lokal/ersatz', [['klassisch', 'hybrid']]
+        ziel, soll = self.heim/'nur-lokal/ersatz', ['hybrid']
 
         def rufe(s, cmd, env, was):
             self.assertEqual(was, 'dxc')
@@ -2298,7 +2395,7 @@ class Strahlen(Ausgedacht):
             raise OSError(28, 'No space left on device', str(ziel/'x.dxil'))
         with mock.patch.object(ersatz, 'bauen', voll):
             code, z, gebaut = self.setup()
-        self.assertEqual((code, gebaut, [p.name for p in ziel.parent.iterdir()]), (0, [['klassisch', 'hybrid']], ['original']), z)
+        self.assertEqual((code, gebaut, [p.name for p in ziel.parent.iterdir()]), (0, ['hybrid'], ['original']), z)
         self.assertIn('Ray tracing stays off for now. A file could not be read or written: No space left on device (', next(x['text'] for x in z if x['art'] == 'you'))
         self.setup()
         self.assertEqual(len(list(ziel.glob('*.dxil'))), 4)

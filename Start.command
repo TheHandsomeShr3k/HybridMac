@@ -28,7 +28,7 @@ fi
 if ! $starter ready; then
   print "This Mac is not set up yet. Setup builds WinMac from this folder. It asks once, before it downloads anything.\n"
   if ! $setup; then
-    print "\nSetup is not finished. Open Start.command again whenever you like: it goes on where it stopped."
+    print "\nSetup is not finished, the reason is above. Once that is solved, open Start.command again: it goes on where it stopped."
     exit 1
   fi
   print

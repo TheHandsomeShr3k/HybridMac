@@ -196,15 +196,6 @@ def optionen(g):
           apple('macOS SDK, spawn.h', 'https://developer.apple.com/documentation/apple-silicon',
                 'posix_spawnattr_set_4k_page_size_np(), macOS 26.0: Wine must start with 4 KiB pages'),
           measured('CrossArchitecture.framework of Game Porting Toolkit 4.0 beta 4 is built for macOS 27.0 or newer (otool -l, minos 27.0)')])
-    dazu('klassisch', 'Classic (everything runs through Rosetta)',
-         apple_silicon or ('Needs macOS 15.' if mac < (15,) else '') or
-         ('' if g['rosetta'] else 'Rosetta is not installed.') or
-         ('Rosetta is only promised up to macOS 27.' if mac >= (28,) else ''),
-         'macOS 15 to 27 with Rosetta',
-         [apple('About the Rosetta translation environment',
-                'https://developer.apple.com/documentation/apple-silicon/about-the-rosetta-translation-environment',
-                'Rosetta is available through macOS 27 and translates AVX and AVX2'),
-          code(BRIDGE, '-mmacosx-version-min=')])
     dazu('fsr4', 'FSR 4 upscaling',
          apple_silicon or ('Needs an M5 chip.' if fam < 1010 else '') or ('Needs macOS 26.' if mac < (26,) else ''),
          'Apple GPU family 10 (M5) and macOS 26',
@@ -247,8 +238,8 @@ def optionen(g):
          'Two older runs only, with a smaller picture than this repo allows.', geprueft=False)
     dazu('dichte_voll', 'Pedestrians and traffic at 100 %', apple_silicon, 'costs CPU time on every Mac',
          [code('crates/winmac-hle/src/population.rs', 'WINMAC_CROWD_DENSITY'),
-          measured('Two runs at 100 % on 24 December 2026, classic version only')],
-         'At 100 % only the classic version was run.', geprueft=g['geprueft'])
+          measured('Two runs at 100 % on 24 December 2026, with an older version that ran everything through Rosetta')],
+         'At 100 % only an older version was run.', geprueft=g['geprueft'])
     dazu('lod_voll', 'Draw distance at 100 %', apple_silicon, 'costs GPU and CPU time on every Mac',
          [code('crates/winmac-hle/src/population.rs', 'pub fn draw_scale')], 'Every run so far used 70 %.', geprueft=False)
     dazu('werkstatt', 'Shader workshop', apple_silicon or ('Needs macOS 15.' if mac < (15,) else ''),

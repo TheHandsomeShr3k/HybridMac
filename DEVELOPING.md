@@ -14,11 +14,11 @@ How HybridMac is worked on, on the base of the original's rules. Mac details are
 ## Build and test
 
 ```bash
-./Start.command setup         # first time: tools, both kinds of Wine, everything below
+./Start.command setup         # first time: tools, Wine, everything below
 tools/bauen.sh check          # does it compile
 tools/bauen.sh test           # native tests
-tools/bauen.sh alles          # winmac.exe, both bridges (x86-64 for Classic, ARM64 for Hybrid) and the start helpers, into aus/
-WINE=<a Classic Wine>/bin/wine WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast   # GPU tests under Wine
+tools/bauen.sh alles          # winmac.exe, both bridges (ARM64 for HybridMac, x86-64 for the GPU tests) and the start helpers, into aus/
+WINE=<an x86-64 Wine>/bin/wine WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace --no-fail-fast   # GPU tests under Wine
 ```
 
 `tools/bauen.sh` never downloads anything unless `WINMAC_ONLINE=1` is set, and says what is missing.
