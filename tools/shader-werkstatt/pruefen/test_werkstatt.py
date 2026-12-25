@@ -617,7 +617,7 @@ class Einzelnes(unittest.TestCase):
 
     def test_nur_fahrtschalter_fallen_weg(self):
         for n in ('WINMAC_LOG', 'WINMAC_OFFSCREEN', 'WINMAC_METAL_CACHE', 'WINMAC_SHADER_HINWEIS', 'WINMAC_M4_NOTBREMSE', 'WINMAC_FSR4_ROOT', 'WINMAC_DXIL_PACK',
-                  'WINMAC_PAD_SCRIPT', 'WINMAC_ONE_PAD'):
+                  'WINMAC_PAD_SCRIPT', 'WINMAC_ONE_PAD', 'WINMAC_NATIVE_PADS'):
             self.assertTrue(kern.NUR_FAHRT.fullmatch(n), n)
         for n in ('WINMAC_SHADER_OPT', 'WINMAC_SHADER_REPLACE', 'WINMAC_SHADER_REPLACE_DIR', 'WINMAC_HALVES_WALK', 'WINMAC_TITLE_PROFILE', 'WINMAC_GPU'):
             self.assertFalse(kern.NUR_FAHRT.fullmatch(n), n)

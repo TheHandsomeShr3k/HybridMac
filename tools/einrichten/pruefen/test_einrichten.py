@@ -919,8 +919,8 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
         (w/'wine').write_text('#!/bin/sh\nexit 53\n')
         self.assertEqual(wine_bau.antwortet(self.t/'w', prefix, self.heim, 'winmac.exe', bruecke), 'code 53: no output')
 
-    def test_andere_controller(self):
-        """Alles ausser dem DualSense braucht SDL oder Apples GameController in Wines winebus. Fehlt beides, sagt Setup es am Ende in einem Satz"""
+    def test_controller_ueber_wine(self):
+        """Der Weg ueber Wine braucht SDL oder Apples GameController in Wines winebus. Fehlt beides, sagt Setup es am Ende in einem Satz"""
         p = self.t/'w/lib/wine/aarch64-unix/winebus.so'
         p.parent.mkdir(parents=True)
         (self.heim/'pfade.json').write_text(json.dumps(dict(hybrid=dict(wine=str(self.t/'w')))))
@@ -928,7 +928,7 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
             p.write_bytes(inhalt)
             with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: 'version1', umschalten=lambda s, k: False):
                 code, z, _ = self.setup(tun='run', **self.OHNE)
-            self.assertEqual((code, z[-1]['art'], sum('Other controllers do not work yet' in x['text'] for x in z)), (0, 'done', soll), z)
+            self.assertEqual((code, z[-1]['art'], sum('This Wine knows no controllers itself' in x['text'] for x in z)), (0, 'done', soll), z)
         (self.heim/'pfade.json').write_text('{}')                                                          # das Wine fehlt: kein Satz und kein Absturz
         with mock.patch.multiple(e.Setup, bauen=lambda s, nochmal: 'version1', umschalten=lambda s, k: False):
             code, z, _ = self.setup(tun='run', **self.OHNE)

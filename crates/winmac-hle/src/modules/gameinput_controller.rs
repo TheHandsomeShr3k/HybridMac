@@ -10,6 +10,7 @@
 //!
 //! - `dualsense`: the native way alone. XInput is never called, so no read thread starts and `WINMAC_PAD_REARM`, the
 //!   watchdog of XInput's reads, has nothing to watch. No DualSense: the keyboard's stand-in pad, as with no pad.
+//!   With `WINMAC_NATIVE_PADS=any` it takes every controller macOS has (`pads_from`).
 //! - `xbox`: XInput alone. The native way never starts: no GameController observer, no timer, no haptics. Only with
 //!   `WINMAC_PAD_RESCUE=1` it does, when XInput has had no pad for `RESCUE_AFTER` (`Rescue`).
 //! - `auto`: one of the two awake, by what is there. The native way while it has a DualSense (as before, it takes
@@ -27,6 +28,8 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::OnceLock;
+
+use winmac_gpu::MetalPads;
 
 use super::{PADS, PadState};
 
@@ -93,6 +96,28 @@ pub(super) fn native_on(choice: Choice, own: bool) -> bool {
         Choice::Xbox => false,
         Choice::Auto | Choice::Unset => own,
     }
+}
+
+/// The controllers the native way takes: with `dualsense` and `WINMAC_NATIVE_PADS=any` (`value`) every one macOS has a
+/// gamepad's profile for (DualShock 4, Xbox and others), a DualSense before the rest. Otherwise a DualSense alone: in
+/// `auto` the others are XInput's.
+fn pads_from(choice: Choice, value: Option<&str>) -> MetalPads {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("any") if choice == Choice::DualSense => MetalPads::Any,
+        _ => MetalPads::DualSense,
+    }
+}
+
+/// `WINMAC_NATIVE_PADS`, read once.
+pub(super) fn native_pads() -> MetalPads {
+    static NATIVE: OnceLock<MetalPads> = OnceLock::new();
+    *NATIVE.get_or_init(|| {
+        let pads = pads_from(choice(), std::env::var("WINMAC_NATIVE_PADS").ok().as_deref());
+        if pads == MetalPads::Any {
+            tracing::info!("controller: the native way takes every controller macOS has, a DualSense first (WINMAC_NATIVE_PADS=any)");
+        }
+        pads
+    })
 }
 
 /// Which way is awake.
@@ -569,7 +594,7 @@ mod measure {
         text.split(',').filter_map(|s| s.split_once('-')).filter_map(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).collect()
     }
 
-    fn scripted() -> Option<Sample> {
+    fn scripted(_: winmac_gpu::MetalPads) -> Option<Sample> {
         static NATIVE: LazyLock<Vec<(f64, f64)>> = LazyLock::new(|| spans("WINMAC_MESS_NATIVE"));
         let t = START.elapsed().as_secs_f64();
         let connected = NATIVE.iter().any(|&(a, b)| (a..b).contains(&t));
@@ -862,6 +887,21 @@ mod tests {
             assert_eq!(rescue.stands_in(), since.is_some(), "{what}");
             from += seconds;
         }
+    }
+
+    #[test]
+    fn the_native_way_takes_every_controller_only_on_request() {
+        for value in ["any", " Any "] {
+            assert_eq!(pads_from(Choice::DualSense, Some(value)), MetalPads::Any, "{value:?}");
+            for choice in [Choice::Unset, Choice::Xbox, Choice::Auto] {
+                assert_eq!(pads_from(choice, Some(value)), MetalPads::DualSense, "{choice:?}");
+            }
+        }
+        for value in [None, Some(""), Some("0"), Some("dualsense")] {
+            assert_eq!(pads_from(Choice::DualSense, value), MetalPads::DualSense, "{value:?}");
+        }
+        // The bits of dualsense.m.
+        assert_eq!([MetalPads::DualSense, MetalPads::AnyWhileAsked, MetalPads::Any].map(|p| p as u32), [0, 1, 2]);
     }
 
     #[test]

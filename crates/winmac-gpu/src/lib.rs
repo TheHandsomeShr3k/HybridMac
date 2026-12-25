@@ -421,11 +421,23 @@ pub struct MetalDualSense {
     pub seq: u32,
 }
 
-/// `any`: not only a DualSense will do, from then on.
+/// Which of the Mac's controllers will do for `metal_dualsense_poll`, from then on (`DS_POLL_*` in
+/// `tools/macos/dualsense.m`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MetalPads {
+    /// A DualSense alone.
+    DualSense = 0,
+    /// Any, and none is read any more once nobody asks (`WINMAC_PAD_RESCUE`).
+    AnyWhileAsked = 1,
+    /// Any, for good (`WINMAC_NATIVE_PADS=any`).
+    Any = 2,
+}
+
 #[cfg(windows)]
-pub fn metal_dualsense_poll(any: bool) -> Option<MetalDualSense> {
+pub fn metal_dualsense_poll(pads: MetalPads) -> Option<MetalDualSense> {
     let m = metal::made()?;
-    let mut a = metal::bridge::DualSenseArgs { op: 0, flags: u32::from(any), ..Default::default() };
+    let mut a = metal::bridge::DualSenseArgs { op: 0, flags: pads as u32, ..Default::default() };
     if !m.dualsense(&mut a) {
         return None;
     }

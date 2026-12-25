@@ -175,7 +175,8 @@ The run checks that each place holds those instructions and compares every byte 
 | `WINMAC_STICK_DEADZONE` | `0.15` | A pad's stick dead zone |
 | `WINMAC_PAD_RUMBLE` | `0` | `1` turns pad rumble on |
 | `WINMAC_ONE_PAD` | `leaves` | The game sees one pad, driven by the controllers, the keyboard and the mouse. It goes while the controller you play with is gone, so that the game can pause; with `1` it never goes. `0` gives each its own |
-| `WINMAC_PAD_RESCUE` | `1` with Xbox | When macOS has a controller that Wine's XInput has not had for 3 s, WinMac reads it itself until XInput has one again |
+| `WINMAC_NATIVE_PADS` | `any` with Controller | WinMac reads every controller that macOS knows directly, a DualSense first. Not set: a DualSense alone. Only with `WINMAC_CONTROLLER=dualsense` |
+| `WINMAC_PAD_RESCUE` | `1` with Controller through Wine | When macOS has a controller that Wine's XInput has not had for 3 s, WinMac reads it itself until XInput has one again |
 
 Left click is the right trigger and right click the left trigger, each a full press.
 

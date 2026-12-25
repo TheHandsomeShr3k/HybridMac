@@ -5,9 +5,14 @@
 //! directly into GameInput host slot `0` with all 4 rumble motors (`0xF`),
 //! silencing Wine XInput slots `1..PADS` to avoid double-input while attached
 //! and seamlessly restoring Wine XInput / keyboard+mouse on disconnect.
+//!
+//! With `WINMAC_NATIVE_PADS=any` a DualShock 4, an Xbox controller and every other one macOS has a gamepad's profile
+//! for comes the same way (`gameinput_controller.rs`, `pads_from`).
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::OnceLock;
+
+use winmac_gpu::MetalPads;
 
 use super::{KeyState, PADS, PadState};
 
@@ -112,18 +117,20 @@ pub(super) struct Sample {
 /// Native DualSense slot-0 router owned by `Host`.
 pub(super) struct NativePad {
     enabled: bool,
+    /// Which of the Mac's controllers it takes.
+    pads: MetalPads,
     connected: bool,
     latest: PadState,
     configured: bool,
     /// The bridge's snapshot; a test's script in its place.
     #[cfg(windows)]
-    pub(super) sample: fn() -> Option<Sample>,
+    pub(super) sample: fn(MetalPads) -> Option<Sample>,
 }
 
-/// The bridge's latest snapshot of the DualSense, or of `any` controller; `None` without the Metal bridge.
+/// The bridge's latest snapshot of the controller it reads of these; `None` without the Metal bridge.
 #[cfg(windows)]
-fn bridge_sample(any: bool) -> Option<Sample> {
-    winmac_gpu::metal_dualsense_poll(any).map(|s| Sample {
+fn bridge_sample(pads: MetalPads) -> Option<Sample> {
+    winmac_gpu::metal_dualsense_poll(pads).map(|s| Sample {
         connected: s.connected,
         pad: PadState {
             buttons: s.buttons,
@@ -139,28 +146,26 @@ fn bridge_sample(any: bool) -> Option<Sample> {
 
 impl Default for NativePad {
     fn default() -> Self {
-        Self::new(enabled())
+        Self::new(enabled(), super::controller::native_pads())
     }
 }
 
 impl NativePad {
-    pub(super) fn new(enabled: bool) -> Self {
+    pub(super) fn new(enabled: bool, pads: MetalPads) -> Self {
         Self {
             enabled,
+            pads,
             connected: false,
             latest: PadState::default(),
             configured: false,
             #[cfg(windows)]
-            sample: || bridge_sample(false),
+            sample: bridge_sample,
         }
     }
 
     /// For any controller macOS has (`WINMAC_PAD_RESCUE`).
-    #[cfg(windows)]
     pub(super) fn any() -> Self {
-        let mut pad = Self::new(true);
-        pad.sample = || bridge_sample(true);
-        pad
+        Self::new(true, MetalPads::AnyWhileAsked)
     }
 
     /// Updates state from a freshly polled bridge sample (`slot == 0`) and returns
@@ -173,7 +178,7 @@ impl NativePad {
             match sample {
                 Some(s) if s.connected => {
                     if !self.connected {
-                        tracing::info!("input: native DualSense active on slot 0");
+                        tracing::info!("input: native controller active on slot 0");
                         self.connected = true;
                         self.configured = false;
                     }
@@ -181,7 +186,7 @@ impl NativePad {
                 }
                 _ => {
                     if self.connected {
-                        tracing::info!("input: native DualSense disconnected; restoring Wine fallback");
+                        tracing::info!("input: native controller disconnected; restoring Wine fallback");
                         self.connected = false;
                         self.latest = PadState::default();
                         self.configured = false;
@@ -204,7 +209,7 @@ impl NativePad {
         if !self.enabled {
             return Route::Wine;
         }
-        let sample = if slot == 0 { (self.sample)() } else { None };
+        let sample = if slot == 0 { (self.sample)(self.pads) } else { None };
         let route = self.route_with_sample(slot, sample);
         if slot == 0 && self.connected && !self.configured {
             self.configured = true;
@@ -330,14 +335,14 @@ mod tests {
 
     #[test]
     fn connected_takes_slot0_empties_others_and_disconnect_restores_wine() {
-        let mut disabled = NativePad::new(false);
+        let mut disabled = NativePad::new(false, MetalPads::Any);
         let pressed = PadState { buttons: A, right_trigger: 0.75, ..Default::default() };
         assert_eq!(
             disabled.route_with_sample(0, Some(Sample { connected: true, pad: pressed })),
             Route::Wine
         );
 
-        let mut pad = NativePad::new(true);
+        let mut pad = NativePad::new(true, MetalPads::Any);
         // Unplugged -> Wine fallback on all slots.
         for s in 0..PADS {
             assert_eq!(pad.route_with_sample(s, Some(Sample::default())), Route::Wine);

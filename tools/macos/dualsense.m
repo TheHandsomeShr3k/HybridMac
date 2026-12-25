@@ -1,4 +1,5 @@
-// Native DualSense backend for the WinMac Metal bridge (ABI 29, Call::DualSense = 24).
+// Native DualSense backend for the WinMac Metal bridge (ABI 29, Call::DualSense = 24), and on request the one for every
+// other controller macOS knows: DualShock 4, Xbox and whatever else has a gamepad's profile (GCExtendedGamepad).
 //
 // 1. One serial queue (ds_queue) owns the input: which controller is read, and its 120 Hz reading. Nothing on it waits
 //    for the system. Rumble, triggers and light are requests to the system's controller service, and one about a
@@ -9,16 +10,17 @@
 //    [GCController controllers], until it leaves. Notifications act at once. The list is looked at every 100 ms for
 //    three seconds after each of them, and once a second otherwise. So a notification that is missing, comes in another
 //    order or names another object, the same object coming back, and a DualSense that gets its profile only later all
-//    end with the right controller read. Where two are there, the one that is used is read.
+//    end with the right controller read. Where two are there, the one that is used is read, and before that a DualSense.
 //    (tools/macos/tests/dualsense.sh tries all of it with stand-ins.)
 // 3. A controller that is back within 400 ms (a cable plugged in: Bluetooth goes, USB comes) never leaves for the title;
 //    it is at rest in between.
 // 4. The title gets the controller at rest while its app is not active. AppKit's notifications say so, and it is asked
 //    again on the main queue at every connect, and twice a second while the answer is no: a notification that never
-//    came must not silence the controller for good.
+//    came must not silence the controller for good. One of another kind than a DualSense is at rest also until somebody
+//    uses it: what macOS takes for a gamepad may be a throttle, with an axis at its end.
 // 5. Strictly typed 4-opcode ABI (88-byte wm_dualsense_args):
 //      op 0 = poll latest snapshot; flags bit 0: any controller with a gamepad's profile will do, from then on, and
-//             none is read once nobody has asked for DS_IDLE_MS
+//             none is read once nobody has asked for DS_IDLE_MS; bit 1: the same for good, asked for or not
 //      op 1 = set 4-motor rumble (low, high, left trigger, right trigger in 0..1)
 //      op 2 = shutdown (stops haptics/triggers and the timer, in bounded time; final)
 //      op 3 = lightbar RGB (flags bit 0) / baseline adaptive-trigger resistance (flags bit 1)
@@ -74,6 +76,7 @@ enum {
 
 enum {
     DS_POLL_ANY   = 1u << 0,    // of op 0
+    DS_POLL_EVERY = 1u << 1,
     DS_CFG_LIGHT  = 1u << 0,    // of op 3
     DS_CFG_RESIST = 1u << 1,
 };
@@ -147,6 +150,8 @@ typedef struct {
     uint64_t      left_ms;      // when its disconnect came; 0: it is there
     uint64_t      used_ms;      // when it was last pressed or moved
     wm_ds_reading last;
+    wm_ds_reading from;         // of another kind than a DualSense: the reading that last counted as used, at first where
+    BOOL          known;        // it rests
     BOOL          stale;        // `last` is from before it was let go: one that is gone says the same for good
 }
 @end
@@ -185,7 +190,8 @@ static _Atomic int    ds_inited_fast = 0;
 static _Atomic int    ds_stopped = 0;
 static _Atomic int    ds_app_active = 1;
 static _Atomic int    ds_focus_asked = 0;
-static _Atomic u64    ds_any_ms = 0;            // when any controller was last asked for (DS_POLL_ANY); 0: a DualSense alone
+static _Atomic u64    ds_any_ms = 0;            // when any controller was last asked for (DS_POLL_ANY); 0: never
+static _Atomic int    ds_every = 0;             // any controller will do, for good (DS_POLL_EVERY); neither: a DualSense alone
 static BOOL           ds_initialized = NO;
 
 // Shared state guarded by ds_lock (Wine threads, ds_queue and the queue of the connection).
@@ -531,21 +537,35 @@ static void ds_ask_focus(void)
 
 // ---- Which controller: on ds_queue -----------------------------------------------------------------------------------
 
-// The profile to read; nil while there is none. A controller the system calls a DualSense is read through its general
-// profile as long as it has no DualSense one.
+// A controller the system calls a DualSense is one also as long as it has no DualSense profile.
+static BOOL ds_is_dualsense(GCController *c)
+{
+    return ds_own_profile(c) || [c.productCategory hasPrefix:GCProductCategoryDualSense];
+}
+
+// The profile to read; nil while there is none, or while a DualSense alone will do and this is another controller.
 static GCExtendedGamepad *ds_profile(GCController *c)
 {
     GCExtendedGamepad *gp = c.extendedGamepad;
-    if (!gp || [gp isKindOfClass:[GCDualSenseGamepad class]] || atomic_load_explicit(&ds_any_ms, memory_order_relaxed)) return gp;
-    return [c.productCategory hasPrefix:GCProductCategoryDualSense] ? gp : nil;
+    BOOL any = atomic_load_explicit(&ds_every, memory_order_relaxed) || atomic_load_explicit(&ds_any_ms, memory_order_relaxed);
+    return gp && (any || ds_is_dualsense(c)) ? gp : nil;
 }
 
+// The touchpad's click; nil where there is no touchpad.
+static GCControllerButtonInput *ds_touchpad(GCExtendedGamepad *gp)
+{
+    if ([gp isKindOfClass:[GCDualSenseGamepad class]]) return ((GCDualSenseGamepad *)gp).touchpadButton;
+    if ([gp isKindOfClass:[GCDualShockGamepad class]]) return ((GCDualShockGamepad *)gp).touchpadButton;
+    return nil;
+}
+
+// A, B, X and Y go by their place (GCExtendedGamepad.h): on a DualShock 4 they are cross, circle, square and triangle,
+// Menu and View are Options and Share. What a controller lacks is nil and never pressed.
 static wm_ds_reading ds_read(GCExtendedGamepad *gp)
 {
-    GCDualSenseGamepad *own = [gp isKindOfClass:[GCDualSenseGamepad class]] ? (GCDualSenseGamepad *)gp : nil;
     uint64_t btns = 0;
     if (gp.buttonMenu.pressed)                                  btns |= DS_BTN_MENU;
-    if (gp.buttonOptions.pressed || own.touchpadButton.pressed) btns |= DS_BTN_VIEW;
+    if (gp.buttonOptions.pressed || ds_touchpad(gp).pressed)    btns |= DS_BTN_VIEW;
     if (gp.buttonA.pressed)                                     btns |= DS_BTN_A;
     if (gp.buttonB.pressed)                                     btns |= DS_BTN_B;
     if (gp.buttonX.pressed)                                     btns |= DS_BTN_X;
@@ -569,17 +589,39 @@ static wm_ds_reading ds_read(GCExtendedGamepad *gp)
     };
 }
 
+static BOOL ds_moved(const wm_ds_reading *a, const wm_ds_reading *b)
+{
+    return fabsf(a->lt - b->lt) > 0.4f || fabsf(a->rt - b->rt) > 0.4f || fabsf(a->lx - b->lx) > 0.4f ||
+           fabsf(a->ly - b->ly) > 0.4f || fabsf(a->rx - b->rx) > 0.4f || fabsf(a->ry - b->ry) > 0.4f;
+}
+
 // Used is what changes and is well off rest: the noise of a stick at rest is not, nor is the last reading of a
-// controller that went with a button down.
+// controller that went with a button down. Of another kind than a DualSense nobody knows where it rests (a throttle, a
+// pedal, a switch that is on): there it is a button that goes down, or an axis that goes a good way.
 static void ds_note(WinMacDSPad *p, const wm_ds_reading *r, uint64_t now)
 {
+    BOOL other = !ds_is_dualsense(p->controller);
+    if (other && !p->known) {
+        p->known = YES;
+        p->last = p->from = *r;
+        return;
+    }
     if (memcmp(&p->last, r, sizeof *r) == 0) return;
+    uint64_t pressed = r->buttons & ~p->last.buttons;
     p->last = *r;
     p->stale = NO;
-    if (r->buttons || r->lt > 0.2f || r->rt > 0.2f || fabsf(r->lx) > 0.4f || fabsf(r->ly) > 0.4f ||
-        fabsf(r->rx) > 0.4f || fabsf(r->ry) > 0.4f) {
+    if (other ? pressed || ds_moved(r, &p->from)
+              : r->buttons || r->lt > 0.2f || r->rt > 0.2f || fabsf(r->lx) > 0.4f || fabsf(r->ly) > 0.4f ||
+                fabsf(r->rx) > 0.4f || fabsf(r->ry) > 0.4f) {
         p->used_ms = now;
+        p->from = *r;
     }
+}
+
+// Another kind than a DualSense that nobody has used yet: a DualSense goes before it, and the title gets it at rest.
+static BOOL ds_unused(WinMacDSPad *p)
+{
+    return !p->used_ms && !ds_is_dualsense(p->controller);
 }
 
 static WinMacDSPad *ds_find(GCController *c)
@@ -648,8 +690,13 @@ static void ds_attach(WinMacDSPad *p)
     ds_seq++;
     os_unfair_lock_unlock(&ds_lock);
 
-    fprintf(stderr, "winmac_metal: native DualSense connected (%s%s)\n", c.vendorName.UTF8String ?: "DualSense",
-            ds_own_profile(c) ? "" : ", through its general profile");
+    if (ds_is_dualsense(c)) {
+        fprintf(stderr, "winmac_metal: native DualSense connected (%s%s)\n", c.vendorName.UTF8String ?: "DualSense",
+                ds_own_profile(c) ? "" : ", through its general profile");
+    } else {
+        fprintf(stderr, "winmac_metal: native controller connected (%s, %s)\n", c.vendorName.UTF8String ?: "?",
+                c.productCategory.UTF8String ?: "?");
+    }
     ds_ask_focus();
 }
 
@@ -660,13 +707,16 @@ static BOOL ds_idle(uint64_t now)
     return asked && now > asked + DS_IDLE_MS;
 }
 
-// Takes the newest one that can be read when none is.
+// Takes the newest one that can be read when none is, a DualSense before the others.
 static void ds_choose(uint64_t now)
 {
+    WinMacDSPad *best = nil;
     for (WinMacDSPad *p in ds_pads.reverseObjectEnumerator) {
         if (ds_current || ds_idle(now)) break;
-        if (!p->left_ms && ds_profile(p->controller)) ds_attach(p);
+        if (p->left_ms || !ds_profile(p->controller)) continue;
+        if (!best || (ds_is_dualsense(p->controller) && !ds_is_dualsense(best->controller))) best = p;
     }
+    if (best) ds_attach(best);
     ds_set_timer(now);
 }
 
@@ -741,7 +791,8 @@ static void ds_went(GCController *c, uint64_t now)
     if (p == ds_current) ds_detach("disconnected", NO);
 }
 
-// Another one is there as well: the one that is used is read. YES when that is another than before.
+// Another one is there as well: the one that is used is read, and before that a DualSense. YES when that is another than
+// before.
 static BOOL ds_follow(uint64_t now)
 {
     for (WinMacDSPad *p in ds_pads) {
@@ -749,9 +800,10 @@ static BOOL ds_follow(uint64_t now)
         if (!gp) continue;
         wm_ds_reading r = ds_read(gp);
         ds_note(p, &r, now);
-        if (p->used_ms == now && now >= ds_current->used_ms + DS_SWITCH_MS) {
+        BOOL used = p->used_ms == now && now >= ds_current->used_ms + DS_SWITCH_MS;
+        if (used || (ds_unused(ds_current) && !p->left_ms && !p->stale && ds_is_dualsense(p->controller))) {
             p->left_ms = 0;
-            ds_detach("another one is used", YES);
+            ds_detach(used ? "another one is used" : "a DualSense goes first", YES);
             ds_attach(p);
             return YES;
         }
@@ -791,7 +843,7 @@ static void ds_tick(void)
     if (ds_pads.count > 1 && ds_follow(now)) return;
 
     BOOL active = atomic_load_explicit(&ds_app_active, memory_order_acquire) != 0;
-    if (!active || ds_current->stale) memset(&r, 0, sizeof r);
+    if (!active || ds_current->stale || ds_unused(ds_current)) memset(&r, 0, sizeof r);
     if (!active && now >= ds_focus_ms) {
         ds_focus_ms = now + DS_FOCUS_MS;
         ds_ask_focus();
@@ -927,6 +979,7 @@ NTSTATUS wm_dualsense_call(void *p)
     switch (a->op) {
     case DS_OP_POLL:
         if (a->flags & DS_POLL_ANY) atomic_store_explicit(&ds_any_ms, ds_clock_ms(), memory_order_relaxed);
+        if (a->flags & DS_POLL_EVERY) atomic_store_explicit(&ds_every, 1, memory_order_relaxed);
         os_unfair_lock_lock(&ds_lock);
         a->connected     = ds_connected;
         a->buttons       = ds_latest.buttons;

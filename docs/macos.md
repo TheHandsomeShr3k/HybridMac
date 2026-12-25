@@ -128,6 +128,22 @@ Scripted key presses (`WINMAC_KEYS`) always use this table.
 
 ### Game controllers
 
+HybridMac's launcher does not need Wine for controllers. It sets `WINMAC_CONTROLLER=dualsense` and `WINMAC_NATIVE_PADS=any`, and `tools/macos/dualsense.m` reads every controller that Apple's GameController framework has a gamepad's profile for: a DualSense first, then the one that is used. A, B, X and Y go by their place, Options and Share of a DualShock 4 are Menu and View, and its touchpad is View too. Rumble goes through CoreHaptics where the framework offers it; the triggers of an Xbox controller do not rumble. Only a DualSense was tried with the title. DualShock 4, Xbox and unknown controllers were tried as stand-ins (`tools/macos/tests/dualsense.sh`), not as real devices.
+
+What macOS knows is up to macOS. In the property lists of 27.2 its drivers name, among others, these controllers of Sony and Microsoft by product ID. That is read, not tried:
+
+| Controller | Product IDs | Where |
+|---|---|---|
+| DualShock 4 (`054c`) | `05c4`, `09cc` | `AppleGameControllerPersonality.kext`, which names no connection |
+| Xbox Wireless Controller (`045e`) | `02e0`, `02fd`, `0b20` | the same |
+| Xbox Series X Wireless Controller | `0b13`, `0b23`, `0b4f` | the same |
+| Xbox Elite V2 | `0b02`, `0b05`, `0b22`, `0b3c` | the same |
+| Xbox 360, One S, Elite V2 and Series X with a cable | `028e`, `02ea`, `0b00`, `0b12` | `XboxGamepad.dext`, a driver for USB |
+
+An Xbox One controller that has another product ID on its cable is in none of these lists.
+
+The rest of this section is about the way through Wine and XInput, which the launcher calls "Controller through Wine".
+
 Run `./setup.sh` again to add controller support to an older install, then reconnect the controller and restart the title. Setup builds checksum-verified x86_64 SDL2 2.32.10 (controller, joystick and haptic support, without audio, video or rendering) and rebuilds Wine's HID bus. No game files or saves need to change.
 
 Wine's HID bus delegates gamepads to SDL; building it with `--without-sdl` can leave even an Xbox pad invisible to XInput. SDL supplies the controller mappings and macOS GameController support. A controller must first be recognized by macOS. The keyboard stand-in above remains available when no pad is connected.

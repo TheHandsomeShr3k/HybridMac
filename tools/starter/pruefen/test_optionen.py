@@ -134,6 +134,8 @@ class Alle(unittest.TestCase):
             self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
             self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
             self.assertEqual((e.get('WINMAC_ONE_PAD'), e.get('WINMAC_PAD_RESCUE')), ('leaves', '1' if wahl == 'xbox' else None), wahl)
+            # Der direkte Weg nimmt jeden Controller, den macOS kennt, und ist voreingestellt. Die Namen der Werte in auswahl.json bleiben die alten
+            self.assertEqual((e['WINMAC_CONTROLLER'], e.get('WINMAC_NATIVE_PADS')), ('dualsense', 'any') if wahl == 'dualsense' else ('xbox', None), wahl)
         repo = HIER.parents[2]
         quelle = (repo/'crates/winmac-hle/src/modules/gameinput.rs').read_text(encoding='utf-8')
         tabelle = re.search(r'const PC_BUTTONS: .*?= \[(.*?)\n\];', quelle, re.S)[1]
@@ -164,6 +166,36 @@ class Alle(unittest.TestCase):
                 u.pruefen({**gut, **falsch}, 'series-x')
         with self.assertRaises(ValueError):         # und umgekehrt: gewaehlt, aber nicht an
             u.pruefen(gut, 'series-x', True)
+        an = u.bauen(dict(o.STANDARD, frame_generation='on'), mac())[0]
+        u.pruefen(an, 'series-x', True)
+        with self.assertRaises(ValueError):
+            u.pruefen(dict(an, WINMAC_FRAME_HZ='60'), 'series-x', True)
+
+    def test_die_umgebung_von_vorher_bleibt(self):
+        """Wer nichts Neues waehlt, startet Zeichen fuer Zeichen mit denselben Schaltern wie vor den neuen Groessen und Bildraten: Aendert sich bei der Vorgabe auch
+        nur einer, muss jeder Mac seine Shader noch einmal vorbereiten, und die alten Fahrten belegen nichts mehr. Ist eine andere Aenderung gewollt, gehoeren
+        hier die neuen Summen hin. Der eine Schalter, der seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen"""
+        spiel = dict(o.STANDARD, output='1440p', inner='game')
+        for privat, wahl, soll in ((True, 'standard', (374, 6098)),
+                                   (True, 'max', (374, 39722)),
+                                   (True, 'compact', (376, 21275)),
+                                   (True, spiel, (374, 435)),
+                                   (False, 'standard', (372, 93971)),
+                                   (False, 'compact', (374, 25244)),
+                                   (False, spiel, (372, 58656))):
+            e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(privat=privat))[0]
+            self.assertEqual(e.pop('WINMAC_NATIVE_PADS'), 'any')
+            e = {n: 'Ort' if v[:2] == 'Z:' or v.startswith('/') else v for n, v in e.items() if n not in ('USER', 'LOGNAME')}
+            self.assertEqual((len(e), int(hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest(), 16) % 99991), soll, (privat, wahl))
+
+    def test_dieselben_groessen_wie_im_programm(self):
+        """hooks.rs prueft das Paar noch einmal selbst. Nimmt es eines nicht, liefe das Spiel still in einer anderen Groesse als im Fenster steht"""
+        rust = (HIER.parents[2]/o.HOOKS).read_text(encoding='utf-8')
+        if 'fn render_at' not in rust:
+            self.skipTest('hooks.rs has no render_at yet')
+        listen = [[(int(b), int(h)) for b, h in re.findall(r'\((\d+), (\d+)\)', x)] for x in re.findall(r'\bconst \w+: [^;=]*\(i32, i32\)[^=]*= &?\[(.*?)\];', rust, re.S)]
+        self.assertIn([*o.INNEN.values()], listen)
+        self.assertIn([*o.AUSGABE.values()], listen)
 
 
 def texte(datei):
@@ -252,7 +284,7 @@ class Regeln(unittest.TestCase):
             self.assertEqual(satz(), [])                                                        # drin
 
     def test_hybrid_mit_dem_wine_von_setup(self):
-        """Das ARM64-Wine, das Setup baut, kannte anfangs nur den DualSense, und lange gefahren ist damit noch niemand. Beides steht im Fenster. Mit CrossOvers
+        """Das ARM64-Wine, das Setup baut, kannte anfangs selbst keine Controller, und lange gefahren ist damit noch niemand. Beides steht im Fenster. Mit CrossOvers
         Wine bleibt alles, wie es war."""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d).resolve()
@@ -265,7 +297,7 @@ class Regeln(unittest.TestCase):
                 return (o.sperre('controller', 'xbox', wahl, lage), o.sperre('controller', 'dualsense', wahl, lage),
                         {o.stand(x, wahl[x], wahl, lage)[0] for x in ('version', 'display', 'controller')})
             grund, dualsense, stand = sicht(b'iohid_bus_init', 'own')
-            self.assertRegex(grund, 'only knows a DualSense and the keyboard. Please run Setup again')
+            self.assertRegex(grund, 'knows no controllers itself. Please run Setup again')
             self.assertEqual((dualsense, stand), ('', {o.TESTED if o.EIGENES_WINE_GEFAHREN else o.UNTESTED}))
             self.assertEqual(sicht(b'x GCController x', 'own')[0], '')
             self.assertEqual(sicht(b'x libSDL2-2.0.0.dylib x', 'crossover'), ('', '', {o.TESTED}))

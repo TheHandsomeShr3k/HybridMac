@@ -32,8 +32,9 @@ MITTEL = {'WINMAC_METAL_HITCH_MS': '50', 'WINMAC_M4_SLOW_CB_MS': '100', 'WINMAC_
 STUFEN = {'off': STILL, 'low': dict(STILL, WINMAC_METAL_MEMLOG='1'), 'medium': MITTEL, 'high': dict(MITTEL, WINMAC_METAL_FRAME_LEVELS='1')}
 ANZEIGE = {'apple': ('1', '0'), 'bridge': ('0', '1'), 'off': ('0', '0')}      # MTL_HUD_ENABLED liest macOS selbst
 SDL_AUS = {'SDL_JOYSTICK_HIDAPI': '0', 'SDL_JOYSTICK_IOKIT': '0', 'SDL_JOYSTICK_MFI': '0'}
+# "dualsense" heisst im Fenster "Controller": der direkte Weg, seit WINMAC_NATIVE_PADS fuer jeden Controller, den macOS kennt. "xbox" geht ueber Wine
 CONTROLLER = {
-    'dualsense': dict(SDL_AUS, WINMAC_CONTROLLER='dualsense', WINMAC_DUALSENSE='1', WINMAC_DUALSENSE_LIGHT='0,0,0.25',
+    'dualsense': dict(SDL_AUS, WINMAC_CONTROLLER='dualsense', WINMAC_NATIVE_PADS='any', WINMAC_DUALSENSE='1', WINMAC_DUALSENSE_LIGHT='0,0,0.25',
                       WINMAC_HOST_PADS='1'),
     'xbox': dict(WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='1', WINMAC_PAD_RESCUE='1'),
     'keyboard': dict(SDL_AUS, WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='0')}

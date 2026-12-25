@@ -114,11 +114,11 @@ class Fassung:
         return ''
 
     def ohne_xbox(self):
-        """Jeder Controller ausser dem DualSense laeuft ueber Wine. Dafuer braucht dessen winebus SDL (so in CrossOvers Wine) oder Apples
-        GameController. Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
+        """Fuer den Weg ueber Wine braucht dessen winebus SDL (so in CrossOvers Wine) oder Apples GameController. Der direkte Weg braucht beides nicht.
+        Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
         so = self.wine/'lib/wine'/self.art/'winebus.so' if self.wine else None
         return '' if not so or not so.is_file() or kennt(so, 'libSDL2', 'GCController') else (
-            'The Wine that Setup built on this Mac only knows a DualSense and the keyboard. Please run Setup again, it builds a newer one.')
+            'The Wine that Setup built on this Mac knows no controllers itself. Please run Setup again, it builds a newer one.')
 
     def ohne_fsr4(self):
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""

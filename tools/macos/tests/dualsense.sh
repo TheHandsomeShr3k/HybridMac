@@ -4,7 +4,9 @@
 # What dualsense.m does when a controller goes and comes back, tried with stand-ins: controllers, haptics, light, the
 # system's list, the focus. No real controller is touched, no window opens and nothing sounds or shakes: the list is
 # replaced, and the two notifications have names of our own, so what the system says never arrives here.
-#   tools/macos/tests/dualsense.sh            every case, in about half a minute
+# DualShock 4, Xbox and unknown controllers are stand-ins too: what macOS makes of a real one is not tried here.
+#   tools/macos/tests/dualsense.sh            every case, in about a minute: with a DualSense alone, and again with
+#                                             every controller allowed, as the starter has it (CASE+any)
 #   tools/macos/tests/dualsense.sh CASE ...   these alone
 set -eu
 source="${0:A:h:h}/dualsense.m"
@@ -65,7 +67,7 @@ static void system_call(int place, BOOL gone)
 }
 
 typedef struct Pad Pad;
-enum { NONE, GENERAL, OWN };        // the profile the system gives a controller
+enum { NONE, GENERAL, OWN, SHOCK, XBOX, KINDS };    // the profile the system gives a controller; OWN: a DualSense's
 @interface Input : NSObject { @public _Atomic float v; Pad *pad; Input *x, *y, *up, *down, *left, *right; float seen; }
 @end
 @interface Haptics : NSObject { @public Pad *pad; }
@@ -81,7 +83,7 @@ static NSMutableArray *engines;      // all of them that were ever made
 @end
 
 struct Pad {
-    id controller, profile[3];
+    id controller, profile[KINDS];
     _Atomic int kind;
     _Atomic int gone;
     Input *in[16], *lt, *rt, *ls, *rs, *dpad;
@@ -194,7 +196,12 @@ static Pad *pad_of(id o) { return *(Pad **)object_getIndexedIvars(o); }
 - (id)rightShoulder { return pad_of(self)->in[11]; }
 - (id)leftThumbstickButton { return pad_of(self)->in[12]; }
 - (id)rightThumbstickButton { return pad_of(self)->in[13]; }
-- (id)touchpadButton { return pad_of(self)->in[14]; }
+- (id)touchpadButton
+{
+    // An Xbox controller has none, and the real class does not know the question.
+    if ([self isKindOfClass:[GCXboxGamepad class]]) [NSException raise:@"StandIn" format:@"no touchpad"];
+    return pad_of(self)->in[14];
+}
 - (id)dpad { return pad_of(self)->dpad; }
 - (id)leftThumbstick { return pad_of(self)->ls; }
 - (id)rightThumbstick { return pad_of(self)->rs; }
@@ -235,8 +242,10 @@ static Pad *new_pad(int kind)
     p->controller = make([GCController class], p);
     p->profile[GENERAL] = make([GCExtendedGamepad class], p);
     p->profile[OWN] = make([GCDualSenseGamepad class], p);
+    p->profile[SHOCK] = make([GCDualShockGamepad class], p);
+    p->profile[XBOX] = make([GCXboxGamepad class], p);
     p->kind = kind;
-    p->category = @"DualSense";
+    p->category = kind == SHOCK ? @"DualShock 4" : kind == XBOX ? @"Xbox One" : @"DualSense";
     for (int i = 0; i < 16; i++) p->in[i] = input(p);
     p->lt = input(p); p->rt = input(p); p->light = input(p);
     p->ls = stick(p); p->rs = stick(p); p->dpad = stick(p);
@@ -295,7 +304,9 @@ static void focus(BOOL on, BOOL said)
 
 static _Atomic int connected, buttons, lost, still_us;     // `lost`: how often connected went away
 static _Atomic float left_x;
-static _Atomic int rumbles, polling = 1, polls, any, away; // `any`: not only a DualSense will do; `away`: nobody asks
+static Args latest;                                        // the last answer, for one that stands still
+enum { WHILE_ASKED = 1, FOR_GOOD = 2 };                    // `any`: not only a DualSense will do (WINMAC_PAD_RESCUE,
+static _Atomic int rumbles, polling = 1, polls, any, away; // WINMAC_NATIVE_PADS); `away`: nobody asks
 
 static void *poll_thread(void *u)
 {
@@ -310,6 +321,7 @@ static void *poll_thread(void *u)
         connected = a.connected != 0;
         buttons = (int)a.buttons;
         left_x = a.left_x;
+        latest = a;
         if (a.seq != seq || !connected) { seq = a.seq; moved = ms(); }
         else if ((ms() - moved) * 1000 > still_us) still_us = (int)((ms() - moved) * 1000);
         if (rumbles && ms() - t > 33) {
@@ -696,7 +708,7 @@ static BOOL another_kind_will_do(void)
     comes(a);
     rest(300);
     NEED(!connected, "a pad that is no DualSense is read unasked");
-    any = 1;
+    any = WHILE_ASKED;
     NEED(comes_back(a, 1500), why);
     comes(b);
     rest(300);
@@ -708,7 +720,7 @@ static BOOL another_kind_will_do(void)
 static BOOL nobody_asks(void)
 {
     // Any will do, and then nobody asks any more: it is let go, and read again when somebody does.
-    any = 1;
+    any = WHILE_ASKED;
     Pad *a = playing();
     away = 1;
     rest(3000);
@@ -718,6 +730,185 @@ static BOOL nobody_asks(void)
     NEED(within(500, ^BOOL { return engines_running == 0; }), "its rumble goes on");
     away = 0;
     return comes_back(a, 1500);
+}
+
+// Any will do for good (WINMAC_NATIVE_PADS=any): DualShock 4, Xbox and whatever else macOS knows, with no DualSense about.
+static BOOL says(uint64_t what) { return within(300, ^BOOL { return latest.buttons == what; }); }
+static BOOL every_part(Pad *p)
+{
+    // Menu, View, A, B, X, Y, the shoulders and the sticks pressed; the bit of each is its place in the list.
+    static const int at[] = { 0, 1, 2, 3, 4, 5, 10, 11, 12, 13 };
+    for (int i = 0; i < (int)(sizeof at / sizeof *at); i++) {
+        Input *b = p->in[at[i]];
+        if (!b) continue;
+        b->v = 1;
+        NEED(says(1ull << at[i]), "a button is another one");
+        b->v = 0;
+        NEED(says(0), "a button stays down");
+    }
+    Input *cross[] = { p->dpad->up, p->dpad->down, p->dpad->left, p->dpad->right };
+    for (int i = 0; i < 4; i++) {
+        cross[i]->v = 1;
+        NEED(says(1ull << (6 + i)), "the cross points elsewhere");
+        cross[i]->v = 0;
+        NEED(says(0), "the cross stays down");
+    }
+    p->lt->v = 0.25f; p->rt->v = 0.75f;
+    p->ls->x->v = -0.5f; p->ls->y->v = 0.5f; p->rs->x->v = 0.125f; p->rs->y->v = -1;
+    NEED(within(300, ^BOOL { return latest.left_trigger == 0.25f && latest.right_trigger == 0.75f && latest.left_x == -0.5f &&
+                                    latest.left_y == 0.5f && latest.right_x == 0.125f && latest.right_y == -1; }),
+         "a trigger or a stick says something else");
+    p->lt->v = p->rt->v = p->ls->x->v = p->ls->y->v = p->rs->x->v = p->rs->y->v = 0;
+    return YES;
+}
+static BOOL another_brand(int kind)
+{
+    // Not read unasked. Asked for, all of its parts arrive, it rumbles, and it comes back like a DualSense.
+    Pad *a = new_pad(kind), *b = new_pad(kind);
+    if (kind == GENERAL) a->category = b->category = @"HID";
+    comes(a);
+    a->in[2]->v = 1;
+    rest(400);
+    NEED(!connected && !buttons, "read unasked");
+    a->in[2]->v = 0;
+    any = FOR_GOOD;
+    NEED(comes_back(a, 1500), why);
+    NEED(every_part(a), why);
+    if (kind == SHOCK) {
+        a->in[14]->v = 1;
+        NEED(says(2), "the touchpad is not View");
+        a->in[14]->v = 0;
+    }
+    rumbles = 1;
+    NEED(within(1000, ^BOOL { return shakes > 0; }), "no rumble");
+    NEED(!calls[TRIGGER], "asked for a DualSense's triggers");
+    goes(a);
+    NEED(is_connected(NO, 1000), "the disconnect never showed");
+    rest(300);
+    comes(a);
+    NEED(comes_back(a, 300), why);
+    goes(a);
+    rest(100);
+    comes(b);
+    lost = 0;
+    NEED(comes_back(b, 300), why);
+    NEED(!lost, "the title saw a disconnect");
+    return YES;
+}
+static BOOL dualshock(void) { return another_brand(SHOCK); }
+static BOOL xbox(void) { return another_brand(XBOX); }
+static BOOL unknown_brand(void) { return another_brand(GENERAL); }
+static BOOL parts_missing(void)
+{
+    // No rumble, no light, no second menu button, no buttons in the sticks: the rest works.
+    Args c = { .op = 3, .light_b = 0.25f, .motor_lt = 0.5f, .motor_rt = 0.5f, .flags = 3 };
+    wm_dualsense_call(&c);
+    any = FOR_GOOD;
+    rumbles = 1;
+    Pad *a = new_pad(XBOX);
+    a->haptics = nil;
+    a->light = nil;
+    a->in[1] = a->in[12] = a->in[13] = nil;
+    comes(a);
+    NEED(comes_back(a, 300), why);
+    return every_part(a);
+}
+static BOOL another_brand_hangs(void)
+{
+    // Its rumble is asked for and never answered.
+    any = FOR_GOOD;
+    hangs_only_when_gone = 0;
+    hangs_at = ENGINE_START;
+    rumbles = 1;
+    Pad *a = new_pad(XBOX), *b = new_pad(SHOCK);
+    comes(a);
+    NEED(comes_back(a, 300), why);
+    NEED(within(1000, ^BOOL { return calls[ENGINE_START] > 0; }), "the rumble was never asked for");
+    NEED(comes_back(a, 300), why);
+    goes(a);
+    rest(300);
+    comes(b);
+    return comes_back(b, 300);
+}
+static BOOL dualsense_first(void)
+{
+    // Whatever came first or last: until somebody uses another one. The sticks are a little off rest and say who is read.
+    any = FOR_GOOD;
+    Pad *a = new_pad(XBOX), *b = new_pad(OWN), *c = new_pad(SHOCK);
+    a->ls->x->v = 0.1f; b->ls->x->v = 0.2f; c->ls->x->v = 0.3f;
+    comes(a);
+    NEED(is_connected(YES, 300), "the only one is not read");
+    comes(b);
+    comes(c);
+    NEED(within(300, ^BOOL { return left_x == 0.2f; }), "the DualSense does not go first");
+    NEED(!within(500, ^BOOL { return left_x != 0.2f; }), "the DualSense does not stay");
+    // The others are used in turn.
+    NEED(comes_back(a, 600), why);
+    NEED(left_x == 0.1f, "the one that is used is not read");
+    rest(1200);
+    NEED(left_x == 0.1f, "the DualSense takes over from one that is in use");
+    NEED(comes_back(c, 600) && left_x == 0.3f, "the third one is not read");
+    NEED(!lost, "the title saw a disconnect in between");
+    // The one in use goes: the DualSense is next, also when another one came later and was used. (One let go is at rest
+    // until it moves.)
+    goes(a);
+    rest(50);
+    comes(a);
+    NEED(comes_back(a, 600) && comes_back(c, 600), "they are no longer read in turn");
+    goes(c);
+    a->ls->x->v = 0.15f; b->ls->x->v = 0.25f;
+    NEED(within(300, ^BOOL { return left_x == 0.25f; }), "the DualSense is not next");
+    goes(b);
+    a->ls->x->v = 0.1f;
+    NEED(within(300, ^BOOL { return left_x == 0.1f; }), "the last one is not read");
+    NEED(!lost, "the title saw a disconnect with one still there");
+    goes(a);
+    NEED(is_connected(NO, 1000), "the last disconnect never showed");
+    return comes_back((comes(c), c), 300);
+}
+static BOOL never_at_rest(void)
+{
+    // A throttle that macOS takes for a gamepad: an axis at its end that trembles, and a switch that is on.
+    any = FOR_GOOD;
+    Pad *t = new_pad(GENERAL), *a = new_pad(OWN);
+    t->category = @"HID";
+    __block _Atomic int trembles = 1;
+    t->ls->x->v = -1;
+    t->in[5]->v = 1;
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        while (trembles) { rest(5); t->ls->x->v = -1; rest(5); t->ls->x->v = -0.98f; }
+    });
+    comes(t);
+    NEED(is_connected(YES, 300), "it is not there");
+    NEED(!within(1000, ^BOOL { return left_x != 0 || buttons; }), "the title gets what nobody pressed or moved");
+    comes(a);
+    NEED(comes_back(a, 300), "the DualSense beside it does not work");
+    NEED(!within(1000, ^BOOL { return left_x != 0; }), "it takes over from the DualSense");
+    // Somebody uses it: it is read. And the DualSense again, while it still trembles.
+    t->in[2]->v = 1;
+    NEED(within(600, ^BOOL { return left_x < -0.9f && buttons & 4; }), "it is not read when it is used");
+    t->in[2]->v = 0;
+    rest(300);
+    NEED(comes_back(a, 600) && left_x == 0, "the DualSense does not get back");
+    trembles = 0;
+    return YES;
+}
+static BOOL nobody_asks_for_good(void)
+{
+    // The title asks for nothing for 3 s, as while it loads: the controller stays the title's.
+    any = FOR_GOOD;
+    Pad *a = new_pad(XBOX);
+    comes(a);
+    NEED(comes_back(a, 300), why);
+    away = 1;
+    rest(3000);
+    int before = profiles;
+    rest(200);
+    NEED(profiles - before > 5, "it is no longer read");
+    away = 0;
+    NEED(comes_back(a, 100), why);
+    NEED(!lost, "the title saw a disconnect");
+    return YES;
 }
 static BOOL released_again(void)
 {
@@ -893,8 +1084,9 @@ static BOOL end(void)
     return answer < 500;
 }
 
-#define CASE(name, text) { #name, name, text },
-static const struct { const char *name; BOOL (*run)(void); const char *text; } CASES[] = {
+#define CASE(name, text) { #name, name, text, NO },
+#define FROM_OFF(name, text) { #name, name, text, YES },        // about the time before every controller is allowed
+static const struct { const char *name; BOOL (*run)(void); const char *text; BOOL from_off; } CASES[] = {
     CASE(same_object, "away and back as the same object")
     CASE(new_object, "away and back as a new object")
     CASE(connect_first, "the new one's connect before the old one's disconnect")
@@ -926,9 +1118,17 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; } C
     CASE(haptics_throw, "the haptics raise an exception")
     CASE(slow_haptics, "every haptic request takes 60 ms")
     CASE(two_controllers, "two DualSense, used in turn")
-    CASE(another_kind_too, "a pad of another kind beside it")
-    CASE(another_kind_will_do, "a pad of another kind, and any will do")
-    CASE(nobody_asks, "any will do, and nobody asks for 3 s")
+    FROM_OFF(another_kind_too, "a pad of another kind beside it")
+    FROM_OFF(another_kind_will_do, "a pad of another kind, and any will do")
+    FROM_OFF(nobody_asks, "any will do, and nobody asks for 3 s")
+    FROM_OFF(dualshock, "a DualShock 4, once every controller will do")
+    FROM_OFF(xbox, "the same with an Xbox controller")
+    FROM_OFF(unknown_brand, "the same with one of no known kind")
+    CASE(parts_missing, "a controller without rumble, light, View and stick buttons")
+    CASE(another_brand_hangs, "the rumble of an Xbox controller is never answered")
+    CASE(dualsense_first, "Xbox, DualSense and DualShock 4 at once")
+    CASE(never_at_rest, "a throttle that trembles at its end beside a DualSense")
+    CASE(nobody_asks_for_good, "every controller will do, and nobody asks for 3 s")
     CASE(released_again, "ten times away and back")
     CASE(cable_plugged_in, "Bluetooth goes, USB comes 150 ms later")
     CASE(notifications_late, "both notifications come 3 s late")
@@ -945,7 +1145,12 @@ int main(int n, char **v)
     setvbuf(stdout, NULL, _IOLBF, 0);
     seed = getenv("SEED") ? (unsigned)atoi(getenv("SEED")) : 1;
     const int count = sizeof CASES / sizeof *CASES;
-    if (n == 2 && !strcmp(v[1], "--names")) { for (int i = 0; i < count; i++) puts(CASES[i].name); return 0; }
+    if (n == 2 && !strcmp(v[1], "--names")) {
+        for (int i = 0; i < count; i++) printf(CASES[i].from_off ? "%1$s\n" : "%1$s\n%1$s+any\n", CASES[i].name);
+        return 0;
+    }
+    char *plus = n == 2 ? strstr(v[1], "+any") : NULL;
+    if (plus) { *plus = 0; any = FOR_GOOD; }
     list = [NSMutableArray new];
     engines = [NSMutableArray new];
     framework = dispatch_queue_create("stand-in framework", NULL);
@@ -963,7 +1168,7 @@ int main(int n, char **v)
             within(1000, ^BOOL { return polls > 3; });
             BOOL good;
             @autoreleasepool { good = CASES[i].run(); }
-            printf("%s|%s|%s|%.0f|%s\n", good ? "ok" : "FAIL", CASES[i].name, CASES[i].text, answer, good ? "" : why);
+            printf("%s|%s%s|%s|%.0f|%s\n", good ? "ok" : "FAIL", CASES[i].name, plus ? "+any" : "", CASES[i].text, answer, good ? "" : why);
             _exit(!good);
         });
         dispatch_main();

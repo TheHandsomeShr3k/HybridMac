@@ -60,12 +60,14 @@ OPTIONEN = (
             Beleg('WINMAC_HUD_1080P', 'crates/winmac-loader/src/resolution.rs', 'pub fn hud_1080p_wanted'),
             Beleg('WINMAC_PRESENT_COMPOSITE', 'crates/winmac-gpu/src/queue.rs', 'WINMAC_PRESENT_COMPOSITE=1'))),
     Option('controller', 'Controller', 'game',
-           (Wert('dualsense', 'DualSense', 'Talks to macOS directly. Keyboard and mouse work beside it.'),
-            Wert('xbox', 'Xbox', 'Right for every other controller. Keyboard and mouse work beside it.'),
+           (Wert('dualsense', 'Controller', 'DualSense, DualShock 4, Xbox and every other controller that macOS knows. Only a DualSense is tested so far. '
+                 'Keyboard and mouse work beside it.'),
+            Wert('xbox', 'Controller through Wine', 'Only if yours does not work with the first choice. Keyboard and mouse work beside it.'),
             Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. In a car press G, '
                  'then W is gas and S brakes. The guide lists all keys.')),
            'What you play with. "Keyboard and mouse" ignores connected controllers. With the keys press G in a car: then W is gas and S brakes.',
            (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
+            Beleg('WINMAC_NATIVE_PADS', PADWAHL, 'fn pads_from'),
             Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),
             Beleg('WINMAC_ONE_PAD', 'crates/winmac-hle/src/modules/gameinput_mac.rs', 'fn one_pad_from_env'),
             Beleg('WINMAC_PAD_RESCUE', PADWAHL, 'fn rescue_on'),
@@ -332,7 +334,7 @@ def stand(name, wert, wahl, lage=None):
     if name == 'controller' and wert == 'keyboard':
         return UNTESTED, 'Used in short test runs so far.'
     if name == 'controller' and wert != 'dualsense':
-        return UNTESTED, 'Only DualSense was used so far.'
+        return UNTESTED, 'Only the first choice was used so far, with a DualSense.'
     if name == 'display' and wert == 'fullscreen':
         return UNTESTED, 'Full screen always ran with Game Mode so far.'
     if name == 'display' and wert == 'window':

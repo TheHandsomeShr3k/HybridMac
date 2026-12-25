@@ -94,8 +94,8 @@ and the starter says "not tested" where that is so. FSR 4 needs an M5 or newer, 
 **The Hybrid no longer needs CrossOver Preview.** Setup builds its Wine from the published source code, with a small signed start program of
 [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above the game ran with it in more
 than 40 test drives on 25 December 2026, up to five minutes each, as Series X and as Series S, and the graphics chip reported no error. Almost all of
-them ran without a window. **Full screen with Game Mode, sound and a real controller, a DualSense, were in use for only a few minutes with this Wine.** Xbox
-and other controllers go through Apple's GameController there; that was tried with an artificial one only, not with a real device.
+them ran without a window. **Full screen with Game Mode, sound and a real controller, a DualSense, were in use for only a few minutes with this Wine.** A
+DualShock 4, an Xbox controller and every other one that macOS knows take the same way; that was tried with artificial ones only, not with a real device.
 Our tests without a game gave the same results as in the Wine before it, and all longer test drives used that one, out of CrossOver Preview. If
 something does not work on your Mac, Setup says why, and the version you had stays in use. Who has CrossOver Preview keeps its Wine, or chooses with
 `--wine` ([how](tools/einrichten/README.md)).

@@ -1835,7 +1835,7 @@ def tun(a, r, wahl):
             s.kleiner_rest()
             wine = (s.m.pfade.get('hybrid') or {}).get('wine')
             if wine and not wine_bau.andere_controller(Path(wine)):
-                r.sag('note', 'A DualSense and the keyboard work so far. Other controllers do not work yet.')
+                r.sag('note', 'This Wine knows no controllers itself. Keep the choice "Controller", it does not need Wine for them.')
             r.sag('done', 'Setup finished. HybridMac is ready, version %s.%s' % (k,
                   ' The shaders have to be prepared again.' if neu else '' if s.m.spiel()[0] else ' Next, in the starter: choose your game, then prepare the shaders for this Mac.'), id=k, shaders_again=neu)
         elif a.tun in ('build', 'bauen'):

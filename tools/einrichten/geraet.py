@@ -255,8 +255,8 @@ def optionen(g):
     dazu('vollbild_spielmodus', 'Full screen with Game Mode', apple_silicon or ('Needs macOS 14.' if mac < (14,) else ''),
          'macOS 14, and the game in front in full screen',
          [apple('Use Game Mode on Mac', 'https://support.apple.com/en-us/105118', 'Apple silicon, macOS Sonoma 14, full screen')])
-    dazu('dualsense', 'DualSense controller', apple_silicon, 'any Mac this runs on',
-         [code('crates/winmac-hle/src/modules/gameinput_controller.rs', 'fn choice_from')])
+    dazu('dualsense', 'Controllers that macOS knows', apple_silicon, 'any Mac this runs on',
+         [code('crates/winmac-hle/src/modules/gameinput_controller.rs', 'fn pads_from')])
     return aus
 
 
