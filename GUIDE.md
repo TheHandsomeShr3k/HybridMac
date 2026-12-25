@@ -129,7 +129,8 @@ the repository first.
 **Make native** lets your Mac translate the shaders of your copy for exactly its own graphics chip. You can click **Pause**, close the window, or
 restart the Mac, and go on later. Best plugged in, and with other programs closed.
 
-This is needed once per Mac. Results from another Mac do not help, because they only fit the graphics chip they were made on.
+This is needed once per Mac, and after an update once more for what is new (see "Updates"). Results from another Mac do not help, because they only fit
+the graphics chip they were made on.
 
 ## Playing
 
@@ -211,7 +212,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
 | Ray tracing is grey after Setup | Run **Setup…** again and allow the source of the ray tracing programs. |
 | FSR 4 is grey with Series X, and the reason names title notes | Run **Setup…** again and allow the files for them. |
-| Coloured specks at the edges of water | Run **Setup…** again and allow the file with the fixes for water and fog. Then click **Make native**: only the few shaders they change are prepared, in about a minute and a half on an M5 Pro. |
+| Coloured specks at the edges of water | Run **Setup…** again and allow the file with the fixes for water and fog. Then click **Make native**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
 | The game is slow or has faults | Switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
 | You want the version before | **Go back to previous version** in the window. |
@@ -222,7 +223,9 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so, and also if it is only a small
 part of them.
 
-A new version can know more pipelines than the one before. After an update click **Make native** once: it adds what is new and keeps the rest.
+A new version can know more shaders than the one before. After an update click **Make native** once, the window reminds you: it adds what is new and
+keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on the way, and that
+can stutter.
 
 A Mac that was set up before the evening of 24 December 2026 may have only Classic. After the update the window offers **Add the Hybrid** at the top:
 one click, and one question before the downloads. Classic and the prepared shaders stay as they are.

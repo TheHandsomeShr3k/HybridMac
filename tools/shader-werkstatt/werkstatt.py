@@ -44,6 +44,10 @@ AUSLASSEN_MAX = 20                                                    # so viele
 PLATZ_NEU, PLATZ_WEITER = 15, 8                                       # GB
 FENSTER = 45                                                          # Sekunden, aus denen die Restzeit gerechnet wird
 KLEIN = 'Only a small part is missing: the few shaders that the fixes for water and fog change. Everything else is ready. "Make native" does just this part.'
+KLEIN_NEU = ('Only what is new is missing: the few shaders that the fixes for water and fog change, and any that only this version of HybridMac knows. '
+             '"Make native" adds just these.')
+FERTIG = 'Shaders ready for this graphics chip.'
+FERTIG_NEU = FERTIG+' This version of HybridMac may know more of them than the one before. Click "Make native" once: it adds just these.'
 SCHLUESSEL = re.compile(r'[0-9a-f]{32}')
 PROGRAMM = re.compile(r'\b(?:compute|vertex|mesh|pixel) [0-9a-f]{16}\b')
 
@@ -646,7 +650,7 @@ def status(l):
     w, s = l.w, l.w.stand()
     laeuft = gesperrt(w.sperre) if w.sperre.exists() else False
     fertig_da, gesamt, text = lies_json(w.fertig/'WERKSTATT.json', {}) or {}, s.get('pipelines') or 0, ''
-    aus = dict(v=1, gpu=w.kennung, laeuft=laeuft, fertig=0, gesamt=gesamt, bereit=False, klein=False, text='', ordner=str(w.fertig),
+    aus = dict(v=1, gpu=w.kennung, laeuft=laeuft, fertig=0, gesamt=gesamt, bereit=False, klein=False, ungelesen=False, text='', ordner=str(w.fertig),
                schritte=[dict(id=n, name=t, fertig=x.get('fertig') or 0, gesamt=x.get('gesamt') or 0, sekunden=x.get('voll') or x.get('sekunden'), ende=x.get('ende'))      # voll: der letzte echte Durchgang
                          for n, t in SCHRITTE for x in [l.schritt_stand(n)] if n != 'native' or (HIER/'nativ.py').is_file()])
     try:
@@ -655,7 +659,9 @@ def status(l):
         k, text = None, str(e)
     if k:
         aktuell, aus['klein'] = l.passt(fertig_da)
-        im_bau = l.schritt_stand('warm').get('kennung') == k['warm']
+        liste = l.schritt_stand('collect')
+        aus['ungelesen'] = liste.get('kennung') != k['collect'] or not liste.get('ende')      # eine neue Fassung kennt vielleicht mehr Pipelines, das sagt erst das Paket
+        im_bau = Merkliste.kopf(w.werk/'warm.fertig') == k['gewaermt']      # was je Pipeline erledigt ist, zaehlt auch mit neuen Korrekturen und mit einer laengeren Liste
         liste, offen = set(map(l.marke, l.alle_pipelines())), l.offen()
         nein, warm = (sum(z.endswith(e) and z.split('\t', 1)[0] in liste for z in zeilen(w.werk/n)[1:]) for n, e in (('convert.fertig', '\tno'), ('warm.fertig', '\tyes')))
         warm = warm if im_bau or aus['klein'] else 0
@@ -663,18 +669,18 @@ def status(l):
         aus['fertig'] = aus['gesamt'] if aktuell else None if aus['klein'] and l.varianten is None else warm      # None: Wie viele es sind, sagt erst das Paket
         aus['bereit'] = aktuell
         if aktuell:
-            text = 'Shaders ready for this graphics chip.'
+            text = FERTIG_NEU if aus['ungelesen'] else FERTIG
         elif aus['klein']:
-            text = KLEIN
+            text = KLEIN_NEU if aus['ungelesen'] else KLEIN
         elif fertig_da and fertig_da.get('build') != w.geraet.get('build'):
             text = 'macOS was updated. The pipelines have to be prepared again.'
-        elif fertig_da:
+        elif fertig_da and not warm:
             text = 'The program or the game changed. The shaders have to be prepared again.'
         else:
             text = 'Preparation is running.' if laeuft else 'Preparation was stopped and can continue.' if s.get('schritte') else 'Shaders are not prepared for this graphics chip yet.'
     aus['text'] = text
     if aus['klein']:                                                   # wie lange noch, aus den Messungen auf diesem Mac
-        rest = l.rest_klein(len(offen))
+        rest = None if aus['ungelesen'] else l.rest_klein(len(offen))
         if rest:
             aus['rest_s'] = round(rest)
     elif k and not aus['bereit'] and gesamt:

@@ -83,6 +83,11 @@ class Ablauf(unittest.TestCase):
         """WERKSTATT.json, wie die Werkstatt sie schrieb, bevor es Korrekturen einzelner Programme gab"""
         return {n: x for n, x in d.items() if n not in ('basis', 'ohne', 'mit')}
 
+    def gemerkt(self):
+        """(kennung, basis) des fertigen Speichers. Eine Version, die noch keine Korrekturen kennt, vergleicht nur die Kennung: Sie ist die ohne, sobald auch ohne alles da ist"""
+        d = json.loads((self.speicher/'Warmcache/WERKSTATT.json').read_text())
+        return d['kennung'], d['basis']
+
     def korrigiert(self, **wer):
         """Dem Spiel eine Datei mit Korrekturen mitgeben, wie der Starter es tut: {Pipeline des Schein-Pakets: ein Wort ihrer Korrektur}. Ohne Angabe keine"""
         s, p = json.loads((self.o/'schalter.json').read_text()), self.o/'korrekturen.txt'
@@ -103,11 +108,13 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.ruf('all')[0], 0)
         self.aufrufe()
         self.assertEqual(self.lage(), (True, False, 90, 90))
+        vorher, _ = self.gemerkt()
         self.korrigiert(c3=1, g7=1)
         self.assertEqual((self.lage(), self.stand()['text'], self.aufrufe()), ((False, True, 88, 90), werkstatt.KLEIN, []))
         self.assertIn('rest_s', self.stand())                         # aus den Zeiten, die sie hier selbst gemessen hat
         zeiten = (self.speicher/'tempo.json').read_text()
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.assertEqual(self.gemerkt(), (vorher, vorher))
         self.assertEqual((self.speicher/'tempo.json').read_text(), zeiten)      # zwei Pipelines sagen nichts ueber das Tempo
         w = self.speicher/'Warmcache'
         self.assertEqual(len(list(w.glob('metal-cache-v1-f*/ir/*.ir'))), 92)
@@ -134,13 +141,16 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.lage(), (True, False, 90, 90))
         self.bau('k1', 'c2')
         self.korrigiert(c3=1, g7=1)
-        self.assertEqual((self.lage(), self.stand()['text']), ((False, True, None, 90), werkstatt.KLEIN))
-        self.assertGreaterEqual(self.stand()['rest_s'], 0)
+        s = self.stand()                                               # die neue Fassung kennt vielleicht noch mehr Pipelines: wie lange es dauert, weiss sie nicht
+        self.assertEqual((self.lage(), s['text'], s['ungelesen'], 'rest_s' in s), ((False, True, None, 90), werkstatt.KLEIN_NEU, True, False))
         r = sp.run([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), 'status'], env=self.env, capture_output=True, text=True)
         self.assertIn('All but a few of 90 pipelines ready.', r.stdout)
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
         (w/'programme.tsv').unlink()                                   # fehlt die Liste der Programme, liest sie das Paket noch einmal, auch wenn sonst alles beim Alten ist
         self.korrigiert(c3=2, g7=1)
+        s = self.stand()
+        self.assertEqual((s['text'], s['ungelesen']), (werkstatt.KLEIN, False))
+        self.assertGreaterEqual(s['rest_s'], 0)
         self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, None, 90), 0, ['index', 'shaders 0/256', 'convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
         (w/'programme.tsv').write_text('# eine aeltere Liste\n')         # gehoert nicht zu den Pipelines von heute: Sie sagt nicht, dass es hier nichts zu korrigieren gibt
         self.korrigiert(c3=3, g7=1)
@@ -154,9 +164,12 @@ class Ablauf(unittest.TestCase):
         self.korrigiert(c3=1, g7=1)
         self.assertEqual(self.lage(), (False, False, 0, 0))
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'], (True, False, 90, 90)))
+        mit, basis = self.gemerkt()
+        self.assertNotEqual(mit, basis)                                # hier fehlt ohne Korrekturen noch etwas
         self.korrigiert()
         self.assertEqual(self.lage(), (False, True, 88, 90))
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.assertEqual(self.gemerkt(), (basis, basis))
         self.korrigiert(c3=1, g7=1)
         self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
 
@@ -185,7 +198,7 @@ class Ablauf(unittest.TestCase):
         p = self.speicher/'werkstatt/warm.fertig'
         alles = p.read_text()
         p.write_text('\n'.join(z for z in alles.splitlines() if not z.startswith(self.eins()))+'\n')
-        self.assertEqual(self.lage(), (False, False, 0, 90))
+        self.assertEqual(self.lage(), (False, False, 87, 90))
         p.write_text(alles)
         self.assertEqual(self.lage(), (False, True, 88, 90))
         s, w = self.speicher/'werkstatt/stand.json', self.speicher/'Warmcache/WERKSTATT.json'
@@ -195,6 +208,33 @@ class Ablauf(unittest.TestCase):
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 90', 'warm 90'], (True, False, 90, 90)))
         self.korrigiert()
         self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, 88, 90), 0, ['warm 2', 'warm 2'], (True, False, 90, 90)))
+
+    def test_angehalten_und_dann_ein_update(self):
+        """Was je Pipeline erledigt ist, zaehlt weiter: wenn die erste Vorbereitung halb fertig ist und ein Update Korrekturen bringt, und wenn die einer Fassung
+        mit mehr Pipelines angehalten wurde. Dann ist nicht alles noch einmal zu tun, und das steht da"""
+        self.assertEqual(self.ruf('all')[0], 0)
+        w, p = self.speicher/'werkstatt', self.speicher/'werkstatt/warm.fertig'
+        alles = p.read_text()
+        self.bau('k1', 'c2')
+        self.schein(zeichnen=65)
+        with unittest.mock.patch.dict(os.environ, self.env):
+            l = werkstatt.Lauf(True)
+            l.merke('collect', kennung=l.kennungen()['collect'], ende='jetzt')
+            l.collect(l.kennungen()['collect'])                        # die neue Liste ist gelesen, dann haelt jemand an
+        self.assertEqual((self.lage(), self.stand()['text']), ((False, False, 90, 95), 'Preparation was stopped and can continue.'))
+        self.bau('k1')
+        self.schein(zeichnen=60)
+        self.assertEqual(self.ruf('all')[0], 0)
+        (self.speicher/'Warmcache').rename(self.o/'weg')
+        halb = alles.splitlines()[:46]                                 # der Kopf und 45 Pipelines
+        p.write_text('\n'.join(halb)+'\n')
+        s = json.loads((w/'stand.json').read_text())
+        s['schritte'] = {n: dict(x, ende=None) if n == 'warm' else x for n, x in s['schritte'].items() if n not in ('check', 'publish')}
+        (w/'stand.json').write_text(json.dumps(s))
+        self.assertEqual(self.lage(), (False, False, 45, 90))
+        self.korrigiert(c3=1, g7=1)
+        neu = sum(hashlib.md5(n.encode()).hexdigest()+'\tyes' in halb for n in ('c3', 'g7'))
+        self.assertEqual((self.lage(), self.stand()['text']), ((False, False, 45-neu, 90), 'Preparation was stopped and can continue.'))
 
     def test_alles_und_danach_nichts_mehr(self):
         s = self.stand()
@@ -289,12 +329,16 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.aufrufe()[0], 'index')
 
     def test_neue_fassung_liest_nur_die_liste_neu(self):
-        """Jede Fassung koennte die Pipelines des Pakets anders beschreiben. Gebaut wird aber nur, was in ihrer Liste neu ist."""
+        """Jede Fassung koennte die Pipelines des Pakets anders beschreiben. Gebaut wird aber nur, was in ihrer Liste neu ist. Bis dahin sagt der Stand, dass ein
+        Klick noch etwas bringen kann, denn ob es so ist, weiss sie erst danach."""
+        sagt = lambda: tuple(self.stand()[n] for n in ('bereit', 'ungelesen', 'text'))
         self.ruf('all')
         self.aufrufe()
+        self.assertEqual(sagt(), (True, False, werkstatt.FERTIG))
         self.bau('k1', 'c2')
-        self.assertTrue(self.stand()['bereit'])
+        self.assertEqual(sagt(), (True, True, werkstatt.FERTIG_NEU))
         self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256']))
+        self.assertEqual(sagt(), (True, False, werkstatt.FERTIG))
         self.bau('k1', 'c3')
         self.schein(zeichnen=65)
         self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256', 'convert 5', 'warm 5', 'warm 95']))

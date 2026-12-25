@@ -47,7 +47,7 @@ has a switch.
    Details: [tools/einrichten/README.md](tools/einrichten/README.md).
 2. **Choose game…** and pick the `.exe` of your own copy.
 3. **Make native.** Your Mac translates the game's shaders for exactly its graphics chip. This runs once per Mac and took about 27 minutes on an
-   M5 Pro; you can stop it and go on later. The result stays on that Mac.
+   M5 Pro; you can stop it and go on later. The result stays on that Mac. After an update click it once more: it adds only what is new.
 4. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
 
 Later, open **HybridMac** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:

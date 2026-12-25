@@ -519,13 +519,14 @@ class Werkstatt(unittest.TestCase):
         """Fehlt nur ein kleiner Teil, kommt das beim Fenster an, auch solange sie die Zahl noch nicht kennt. Aeltere Fassungen sagen nichts dazu"""
         with tempfile.TemporaryDirectory() as d:
             p, orte = Path(d)/'werkstatt.py', Orte(dict(klassisch=dict(exe='x')), Path(d))
-            for sie, soll in ((dict(bereit=False, klein=True, fertig=None, gesamt=90, text='Only a small part is missing.', rest_s=40), (True, 0, 90, False, True, 'Only a small part is missing. About 1 min of work left, measured on this Mac.')),
-                              (dict(bereit=False, klein=True, fertig=88, gesamt=90, text='x'), (True, 88, 90, False, True, 'x')), (dict(bereit=True, klein=False, fertig=90, gesamt=90, text='y'), (True, 90, 90, True, False, 'y')),
-                              (dict(bereit=False, fertig=0, gesamt=90, text='z'), (True, 0, 90, False, False, 'z'))):
+            for sie, soll in ((dict(bereit=False, klein=True, fertig=None, gesamt=90, text='Only a small part is missing.', rest_s=40), (True, 0, 90, False, True, False, 'Only a small part is missing. About 1 min of work left, measured on this Mac.')),
+                              (dict(bereit=False, klein=True, fertig=88, gesamt=90, text='x'), (True, 88, 90, False, True, False, 'x')), (dict(bereit=True, klein=False, fertig=90, gesamt=90, text='y'), (True, 90, 90, True, False, False, 'y')),
+                              (dict(bereit=True, klein=False, ungelesen=True, fertig=90, gesamt=90, text='w'), (True, 90, 90, True, False, True, 'w')),
+                              (dict(bereit=False, fertig=0, gesamt=90, text='z'), (True, 0, 90, False, False, False, 'z'))):
                 p.write_text('print(%r)' % json.dumps(sie))
                 with mock.patch.object(werkstatt, 'DATEI', p):
                     s = werkstatt.stand(orte)
-                self.assertEqual(tuple(s[n] for n in ('ok', 'ready', 'total', 'done', 'small', 'text')), soll)
+                self.assertEqual(tuple(s[n] for n in ('ok', 'ready', 'total', 'done', 'small', 'unread', 'text')), soll)
             self.assertFalse(werkstatt.stand(Orte({}, Path(d)))['small'])
 
 

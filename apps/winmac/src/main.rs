@@ -150,7 +150,8 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
-    /// Check the host D3D12 device for mesh shaders and shader model 6.6.
+    /// Check the host D3D12 device for mesh shaders and shader model 6.6;
+    /// with `WINMAC_GPU=metal`, whether the Metal bridge loads.
     GpuCheck,
 }
 
@@ -290,6 +291,11 @@ fn main() -> Result<()> {
 
 #[cfg(windows)]
 fn gpu_check() -> Result<()> {
+    if let Some(ready) = winmac_gpu::metal_ready() {
+        anyhow::ensure!(ready, "the Metal bridge did not load");
+        println!("Metal bridge: loaded");
+        return Ok(());
+    }
     let support = winmac_gpu::host_mesh_support()
         .ok_or_else(|| anyhow::anyhow!("could not initialise WinMac's D3D12 host"))?;
     let status = |feature| match feature {

@@ -70,6 +70,14 @@ struct Click {
         check("in the home folder too", starter.notice?.title == "HybridMac is in the folder Applications in your home folder")
         starter.notice = nil
 
+        // The shader card: a finished store needs no words, only a new version that may know more shaders says so
+        func shaders(done: Bool, small: Bool = false, unread: Bool? = nil) throws -> Shaders {
+            let more = unread.map { ", \"unread\": \($0)" } ?? ""
+            return try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": true, \"done\": \(done), \"small\": \(small)\(more), \"running\": false, \"ready\": 9, \"total\": 9, \"text\": \"t\"}".utf8))
+        }
+        let ready = try shaders(done: true, unread: false), new = try shaders(done: true, unread: true), part = try shaders(done: false, small: true, unread: true), old = try shaders(done: true)
+        check("a new version says that one click may add shaders", [ready.hint, new.hint, part.hint, old.hint] == ["", "t", "t", ""] && [ready, new, part, old].allSatisfy(\.usable))
+
         // Settings
         await starter.load()
         check("a new user sees the steps that are left", StepsCard.needed(starter.status!, nil))

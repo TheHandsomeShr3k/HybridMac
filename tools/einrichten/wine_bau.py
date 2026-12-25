@@ -248,13 +248,13 @@ def zaun(heim):
     return ['/usr/bin/sandbox-exec', '-f', str(p)]
 
 
-def start(wine, prefix, heim, *worte, frist=240):
-    """Ein Windows-Programm ohne Fenster in genau diesem Profil. Danach endet nur der Wine-Server dieses Profils."""
+def start(wine, prefix, heim, *worte, frist=240, **mehr):
+    """Ein Windows-Programm ohne Fenster in genau diesem Profil, `mehr` kommt in seine Umgebung. Danach endet nur der Wine-Server dieses Profils."""
     ort = heim/'wine-heim'
     ort.mkdir(parents=True, exist_ok=True)
     env = dict(SYSENV, HOME=str(ort), TMPDIR=os.environ.get('TMPDIR') or '/tmp', LANG='C', USER='winmac', LOGNAME='winmac', WINEPREFIX=str(prefix),
                WINEDEBUG='-all', WINEMSYNC='1', ROSETTA_ADVERTISE_AVX='1', DIRHELPER_USER_DIR_SUFFIX='winmac-setup',      # eigener Ordner fuer Apples Zwischenspeicher
-               WINEDLLOVERRIDES='winemac.drv,winex11.drv,winewayland.drv,winemenubuilder.exe,mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b')
+               WINEDLLOVERRIDES='winemac.drv,winex11.drv,winewayland.drv,winemenubuilder.exe,mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b', **mehr)
     kopf = zaun(heim)
     try:
         return sp.run([*kopf, str(wine/'bin/wine'), *map(str, worte)], capture_output=True, text=True, errors='replace', env=env, cwd=ort, timeout=frist, stdin=sp.DEVNULL)
@@ -305,14 +305,20 @@ def sparen(prefix, wine):
             os.replace(t, p)
 
 
-def antwortet(wine, prefix, heim, exe):
-    """Startet unser Programm ohne Spiel in einer Wegwerfkopie des Profils. '' = es nennt seine Version, sonst der Grund."""
+def antwortet(wine, prefix, heim, exe, bruecke):
+    """Startet unser Programm ohne Spiel und ohne Fenster in einer Wegwerfkopie des Profils: Es nennt seine Version, dann laedt es die Bruecke in diesem
+    Ordner und laesst sich von ihr die Grafikkarte geben, wie am Anfang eines Spiels. '' = beides geht, sonst der Grund."""
     k = prefix.with_name(prefix.name+'.probe')
     shutil.rmtree(k, ignore_errors=True)
     klonen(prefix, k)
+    dll = 'Z:'+str(bruecke/'x86_64-windows/winmac_metal.dll').replace('/', '\\')
     try:
-        r = start(wine, k, heim, exe, '--version')
+        for wort, soll, was, mehr in (('--version', r'(?i)winmac\D*\d', '', {}),
+                                      ('gpu-check', 'Metal bridge: loaded', 'the graphics bridge does not load, ', dict(WINMAC_GPU='metal', WINEDLLPATH=str(bruecke), WINMAC_METAL_DLL=dll, NO_COLOR='1'))):
+            r = start(wine, k, heim, exe, wort, **mehr)
+            text = (r.stdout+r.stderr).strip()
+            if r.returncode or not re.search(soll, text):
+                return '%scode %d: %s' % (was, r.returncode, text[-300:] or 'no output')
+        return ''
     finally:
         shutil.rmtree(k, ignore_errors=True)
-    text = (r.stdout+r.stderr).strip()
-    return '' if r.returncode == 0 and re.search(r'(?i)winmac\D*\d', text) else 'code %d: %s' % (r.returncode, text[-300:] or 'no output')

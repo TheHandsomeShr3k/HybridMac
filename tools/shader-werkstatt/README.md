@@ -29,7 +29,8 @@ its own.
 Ctrl+C stops at any time. The next call goes on where it stopped; only the block it was working on is done again. A finished step runs again
 only if something it depends on changed: the game's pack, our translator, Apple's converter, the optimizers, macOS or the chip.
 After a macOS update only the last three steps are needed.
-A new version of HybridMac reads the list of pipelines again, about 15 seconds, and makes only what is new in it.
+A new version of HybridMac reads the list of pipelines again, about 15 seconds, and makes only what is new in it. Until then `status` and the
+starter say that this version may know more.
 
 **Fixes for water and fog.** Setup can put a file with fixes for a few programs into your private folder
 ([../einrichten/README.md](../einrichten/README.md)). A program with a fix is another program: it gets files, pipelines and marks of its own, and
@@ -118,8 +119,9 @@ With `--json` every line is one object: `{"v":1, "art":..., "text":...}`.
 | `paused` | stopped by the user, can continue | |
 | `error` | the reason in one sentence | |
 
-`status --json` prints one object: `gpu`, `laeuft`, `bereit`, `klein`, `fertig`, `gesamt`, `text`, `ordner`, `schritte`, and `rest_s` once the speeds are known.
-`klein` is true when only the programs with fixes are missing. `fertig` is null then until the shader pack has been read again.
+`status --json` prints one object: `gpu`, `laeuft`, `bereit`, `klein`, `ungelesen`, `fertig`, `gesamt`, `text`, `ordner`, `schritte`, and `rest_s` once the
+speeds are known. `klein` is true when only the programs with fixes are missing. `fertig` is null then until the shader pack has been read again.
+`ungelesen` is true until this version has read the pack: what is ready stays ready, but there may be more.
 Exit codes: 0 finished, 1 error, 3 stopped. The workshop holds `werkstatt/sperre` and the starter's `starter.lock`, so it never runs next to the game.
 
 ## Files

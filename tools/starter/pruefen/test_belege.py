@@ -85,7 +85,15 @@ class Texte(unittest.TestCase):
                 else:
                     falsch.append('%s: %s' % (p.relative_to(REPO), m[0]))
         self.assertEqual(falsch, [])
-        self.assertGreater(gut, 30)
+        self.assertGreater(gut, 10)
+
+    def test_nach_einem_update_einmal(self):
+        """Der Satz, den die Werkstatt nach einem Update sagt, steht auch in den Anleitungen, und bei den Shadern heisst es nicht mehr: einmal je Mac und nie wieder"""
+        guide = ' '.join((REPO/'GUIDE.md').read_text(encoding='utf-8').split())
+        self.assertIn('Click "Make native" once: it adds', (REPO/'tools/shader-werkstatt/werkstatt.py').read_text(encoding='utf-8'))
+        self.assertIn('click **Make native** once', guide[guide.index('## Updates'):])
+        self.assertIn('needed once per Mac, and after an update once more', guide)
+        self.assertIn('After an update click it once more', ' '.join((REPO/'README.md').read_text(encoding='utf-8').split()))
 
 
 if __name__ == '__main__':

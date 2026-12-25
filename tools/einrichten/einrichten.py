@@ -25,12 +25,13 @@ Options for run:
   --only classic|hybrid
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download. The same
 question covers three small files of that source: one with fixes for the game's water and fog (korrekturen.py), two with the places in the
-game that Series X needs for FSR 4 and MetalFX (notizen.py).
+game that Series X needs for FSR 4 and MetalFX (notizen.py). An update gets these three without asking again and says so. Whoever once said
+no to such a download does not get them; "run" asks again.
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
 puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
 If a WinMac on this Mac has the FSR 4 runtime, Setup copies it by itself and tests it on your graphics chip before it is used.
 
-Nothing is downloaded without your yes: one list names what, from where and how big, and asks once. Programs of Apple and others
+Nothing else is downloaded without your yes: one list names what, from where and how big, and asks once. Programs of Apple and others
 are not part of this repository; they come from their makers or from your own installations. Apple's toolkit only you can download;
 Setup finds it by itself in Downloads or on the Desktop. You choose your copy of the game in the starter.
 With --json every line is one JSON object; a line with "art":"question" waits for "yes" or "no" on standard input.
@@ -1474,7 +1475,7 @@ class Setup:
                        kurz(self.m.eigene_shader), id='own-parts')
         exe = wird/'winmac.exe'
         for a in list(arten):
-            nur(a, lambda: self.probe(a, wine[a], exe))
+            nur(a, lambda: self.probe(a, wine[a], exe, wird/('bruecke' if a == 'klassisch' else 'bruecke-arm')))
         wine = {a: wine[a] for a in arten}
         schreib_json(wird/'fassung.json', dict(v=1, commit=k, gebaut=time.strftime('%Y-%m-%d %H:%M'), shader_schluessel=shader_schluessel(exe, self.ziel),
                                                wine={a: w.name for a, w in wine.items()}, wine_aus=self.m.wine_aus() if 'hybrid' in arten else None, fsr4=bool(self.fsr4()),
@@ -1489,8 +1490,8 @@ class Setup:
         if not all(p.is_file() for p in soll):
             raise Abbruch('The graphics bridge for %s is incomplete.' % NAME[a])
 
-    def probe(self, a, wine, exe):
-        grund = self.schritt('test-'+a, 'Testing %s without a game' % NAME[a], lambda: wine_bau.antwortet(wine, self.profil(a, wine), self.heim, exe))
+    def probe(self, a, wine, exe, bruecke):
+        grund = self.schritt('test-'+a, 'Testing %s without a game' % NAME[a], lambda: wine_bau.antwortet(wine, self.profil(a, wine), self.heim, exe, bruecke))
         if grund:
             raise Abbruch('%s starts, but WinMac does not answer in it (%s).' % (NAME[a], grund))
 

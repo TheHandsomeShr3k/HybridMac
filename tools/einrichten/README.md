@@ -44,7 +44,8 @@ The first setup took 13 minutes on a MacBook Pro with M5 Pro, with the downloads
 adds about 3 minutes. Another version after that took one to two minutes. No other Mac was measured. Setup wants 20 GB of free space: about
 13 GB are in use at the peak and about 9 GB stay, build tools included.
 
-If the Hybrid cannot be built or does not answer on a Mac that never had it, Setup names the reason and finishes Classic.
+Before a version counts, Setup starts its program once without the game and without a window: it has to answer, and to load its graphics bridge. If
+the Hybrid cannot be built or fails there on a Mac that never had it, Setup names the reason and finishes Classic.
 
 ## Where the Hybrid's Wine comes from
 

@@ -42,7 +42,7 @@ Every launcher ends in `tools/macos/winmac.sh`, which takes `winmac.exe`'s argum
 - applies a switch set from `tools/macos/sets/<name>.txt` when `WINMAC_SET=<name>` is given (a variable already set wins over the set);
 - uses `target/wineprefix-play` unless `WINEPREFIX` is set, sets `WINEDLLOVERRIDES` so Wine loads D3DMetal's `d3d12`, `d3d12core` and `dxgi`, and sets `ROSETTA_ADVERTISE_AVX=1` so Rosetta reports AVX and AVX2 to the title.
 
-`tools/macos/winmac.sh gpu-check` needs no game files: it runs the renderer's own D3D12 device and feature checks, prints the result for each feature (`query failed` for a query that failed) and exits successfully when the device reports both mesh shaders and shader model 6.6.
+`tools/macos/winmac.sh gpu-check` needs no game files: it runs the renderer's own D3D12 device and feature checks, prints the result for each feature (`query failed` for a query that failed) and exits successfully when the device reports both mesh shaders and shader model 6.6. With `WINMAC_GPU=metal` there is no D3D12 device: then it loads the Metal bridge that `WINMAC_METAL_DLL` names and exits successfully when that has a Metal device.
 
 ### The launchers
 

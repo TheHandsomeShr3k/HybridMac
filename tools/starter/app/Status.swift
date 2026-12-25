@@ -109,7 +109,11 @@ struct Shaders: Decodable, Sendable {
     let text: String
     /// Everything is there but the few programs with fixes of their own. `ready` is 0 until the workshop has counted them.
     let small: Bool?
+    /// A new version has not looked into the game's shader pack yet, and may know more of them.
+    let unread: Bool?
 
     var usable: Bool { done || small == true }
+    /// What there is to say below the count, nothing when everything is ready
+    var hint: String { done && unread != true ? "" : text }
     var count: String { "\(small == true && ready == 0 ? "All but a few" : ready.asCount) of \(total.asCount) ready for this graphics chip" }
 }

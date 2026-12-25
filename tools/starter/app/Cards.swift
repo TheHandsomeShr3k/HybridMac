@@ -92,7 +92,7 @@ struct ShaderCard: View {
                     Text(shaders.count)
                 }
             }
-            if !working, let shaders, !shaders.done, !shaders.text.isEmpty { Caption(shaders.text) }
+            if !working, let shaders, !shaders.hint.isEmpty { Caption(shaders.hint) }
             HStack {
                 if working {
                     Button("Pause", action: starter.stop).disabled(starter.stopping)

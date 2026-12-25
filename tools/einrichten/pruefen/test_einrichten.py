@@ -627,6 +627,33 @@ class EigenesWine(Ausgedacht):
         self.assertEqual(wine_bau.start(self.t/'w', self.t/'prefix', self.heim, 'x.exe').returncode, 0)
         self.assertEqual((self.heim/'wine-heim/gerufen').read_text().splitlines(), ['wine x.exe zu', 'wineserver -k zu', 'wineserver -w zu'])
 
+    def test_probe_laedt_die_bruecke(self):
+        """Ein Wine, in dem unser Programm antwortet, reicht nicht: Setup nimmt eine Fassung erst, wenn es darin auch seine Bruecke laedt. Beides ohne Fenster und
+        in einer Kopie des Profils, von der nichts bleibt"""
+        w, prefix, bruecke = self.t/'w/bin', self.heim/'prefix/hybrid', self.t/'neue Fassung.wird/bruecke-arm'
+        for o in (w, prefix/'drive_c'):
+            o.mkdir(parents=True)
+        antwort = """#!/bin/sh
+printf '%%s\\n' "$2 ${WINMAC_GPU:-ohne} $WINEDLLPATH $WINMAC_METAL_DLL ${WINEPREFIX##*/} $WINEDLLOVERRIDES" >> "$HOME/gerufen"
+case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
+"""
+        (w/'wineserver').write_text('#!/bin/sh\n')
+        (w/'wineserver').chmod(0o755)
+        gerufen = self.heim/'wine-heim/gerufen'
+        for tut, grund in (('echo "Metal bridge: loaded"', ''), ('echo "no Metal backend: winmac_metal.dll did not load" >&2; exit 1', 'the graphics bridge does not load, code 1: no Metal backend: winmac_metal.dll did not load'),
+                           ('echo "Mesh shaders: supported"', 'the graphics bridge does not load, code 0: Mesh shaders: supported'),
+                           ('echo "Metal bridge: loaded"; exit 5', 'the graphics bridge does not load, code 5: Metal bridge: loaded')):
+            (w/'wine').write_text(antwort % tut)
+            (w/'wine').chmod(0o755)
+            self.assertEqual(wine_bau.antwortet(self.t/'w', prefix, self.heim, 'winmac.exe', bruecke), grund)
+            version, karte = gerufen.read_text().splitlines()
+            self.assertTrue(version.startswith('--version ohne '), version)
+            self.assertTrue(karte.startswith('gpu-check metal %s Z:%s hybrid.probe winemac.drv,' % (bruecke, str(bruecke/'x86_64-windows/winmac_metal.dll').replace('/', '\\'))), karte)
+            self.assertEqual([p.name for p in prefix.parent.iterdir()], ['hybrid'])
+            gerufen.unlink()
+        (w/'wine').write_text('#!/bin/sh\nexit 53\n')
+        self.assertEqual(wine_bau.antwortet(self.t/'w', prefix, self.heim, 'winmac.exe', bruecke), 'code 53: no output')
+
     def test_andere_controller(self):
         """Alles ausser dem DualSense braucht SDL oder Apples GameController in Wines winebus. Fehlt beides, sagt Setup es am Ende in einem Satz"""
         p = self.t/'w/lib/wine/aarch64-unix/winebus.so'
@@ -705,6 +732,49 @@ class EigenesWine(Ausgedacht):
             self.holen(b'x'*len(q), b'y'*len(q))
         self.assertFalse(ziel.exists() or teil.exists())
 
+    def test_vorhandenes_paket_mit_falscher_pruefsumme(self):
+        """Ein Quellpaket, das schon da liegt, zaehlt nur mit der richtigen Pruefsumme: sonst steht es wieder in der Frage und wird ersetzt"""
+        self.leg_vorrat()
+        ziel = wine_bau.vorrat()/wine_bau.QUELLTEXT['datei']
+        self.assertEqual(self.fragen(self.setup(**self.OHNE)[1]), [])
+        ziel.write_bytes(self.quelle[:-1]+b'!')
+        self.assertIsNone(e.Setup(e.Reden(True)).quelltext_da())
+        self.assertEqual(self.fragen(self.setup(antwort='no\n', **self.OHNE)[1]), ['wine-source-arm'])
+        self.assertEqual((self.holen(self.quelle), ziel.read_bytes()), ([0], self.quelle))
+
+    def test_was_zum_wine_zaehlt(self):
+        """Eine Aenderung an einem Patch, ein neuer Patch und ein anderes Bauskript ergeben ein anderes Wine, das Setup neu baut. Alles andere nicht"""
+        r, arm = self.t/'repo', self.t/'arm'
+        patches = {'klassisch': (r/'tools/macos/patches', r/'tools/macos/build-crossover-wine.sh', r/'tools/macos/build-deps.sh'), 'hybrid': (arm/'patches-arm64', arm/'build-wine-arm64.sh', r/'tools/hybrid/wine.c')}
+        for ordner, *skripte in patches.values():
+            for p in (ordner/'10-a.patch', *skripte):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('a')
+        with mock.patch.object(e, 'REPO', r), mock.patch.multiple(wine_bau, PATCHES_ARM=patches['hybrid'][0], BAU_ARM=patches['hybrid'][1]), mock.patch.multiple(e.Mac, **self.OHNE):
+            for art, andere in (('klassisch', 'hybrid'), ('hybrid', 'klassisch')):
+                stand, anders, (ordner, *skripte) = [e.Mac().wine_kennung(art)], e.Mac().wine_kennung(andere), patches[art]
+                (r/'README.md').write_text(art)
+                self.assertEqual(e.Mac().wine_kennung(art), stand[0])
+                for p in (ordner/'10-a.patch', ordner/'20-neu.patch', *skripte):
+                    p.write_text('b')
+                    self.assertNotIn(e.Mac().wine_kennung(art), stand, p.name)
+                    stand.append(e.Mac().wine_kennung(art))
+                self.assertEqual(e.Mac().wine_kennung(andere), anders)
+
+    def test_patches_stehen_in_notice(self):
+        """NOTICE sagt von jedem Patch, von wem er ist: dasselbe wie der Kopf der Datei"""
+        text, stand = ' '.join((REPO/'NOTICE').read_text(encoding='utf-8').split()), {'fremd': [], 'beides': [], 'unser': []}
+        for p in sorted(wine_bau.PATCHES_ARM.glob('*.patch')):
+            kopf = p.read_text(encoding='utf-8').split('\n--- ')[0]
+            woher = ' '.join(re.search(r'^From: +(.*?)^Changed: ', kopf, re.S | re.M)[1].split())
+            self.assertRegex(kopf, r'(?m)^Licence: +LGPL-2\.1-or-later, like Wine$', p.name)
+            stand['unser' if woher == 'WinMac Hybrid' else 'beides' if woher.startswith('WinMac Hybrid') else 'fremd'].append(p.name[:2])
+            self.assertEqual('the original WinMac (https://github.com/' in woher, woher != 'WinMac Hybrid', p.name)
+        m = re.search(r'patches-arm64/: changes to Wine (\S+) for .*?as Wine\)\. (.*?) are patches of the original WinMac .*?; (\d\d) builds on one of its sound patches; (.*?) are ours\.', text)
+        self.assertEqual((m[1], *(re.findall(r'\d\d', x) for x in m.groups()[1:])), (wine_bau.QUELLTEXT['version'], *stand.values()))
+        for n in re.findall(r'(?:tools/macos/patches/|patches in tools/macos/patches, )([\w-]+\.patch)', text):
+            self.assertTrue((REPO/'tools/macos/patches'/n).is_file(), n)
+
     def test_startprogramm_von_vorhandenem_wine(self):
         """Wurde der Vorrat geleert, liegt das Startprogramm noch im gebauten Wine. Ein veraendertes nimmt niemand."""
         s, o = e.Setup(e.Reden(True)), self.heim/'wine-arm/w1/lib/wine/aarch64-unix/wine.app'
@@ -740,6 +810,14 @@ class EigenesWine(Ausgedacht):
                 stand = list((self.t/'cache/wine-arm64').glob('*/bau/stand'))                     # anderes Bauskript: neuer Arbeitsordner, der alte ist weg. Dasselbe: es geht weiter
                 self.assertEqual([p.read_text() for p in stand], ['weiter\n'*laeufe])
             bau.write_text(ganz % '')
+            for app in ('lib/wine/aarch64-unix/wine.app', 'spiel/wine.app'):                      # kommt eine der beiden Kopien veraendert an, nimmt dieses Wine niemand
+                def klonen(quelle, ziel, app=app, echt=wine_bau.klonen):
+                    echt(quelle, ziel)
+                    if ziel.as_posix().endswith(app):
+                        (ziel/lader.PROGRAMM).write_bytes(b'anders')
+                with mock.patch.object(wine_bau, 'klonen', klonen), self.assertRaisesRegex(e.Abbruch, 'start program of Wine was changed while it was copied'):
+                    s.wine('hybrid')
+                self.assertIsNone(s.m.wine_da('hybrid'))
             o = s.wine('hybrid')
             self.assertEqual((s.m.wine_da('hybrid'), s.wine('hybrid')), (o, o))
         self.assertIn('building Wine', aus.getvalue())
@@ -1434,7 +1512,7 @@ class Rueckfall(unittest.TestCase):
                     (aus/n).write_text('')
             arten = ['klassisch', 'hybrid']
             with mock.patch.multiple(e.Setup, rufe=rufe, wine=lambda s, a: scheitern('wine-'+a) or heim/('wine-'+a), profil=lambda s, a, w: w), \
-                    mock.patch.object(wine_bau, 'antwortet', lambda w, p, h, exe: 'silence' if 'test-'+w.name[5:] == kaputt else ''), mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), \
+                    mock.patch.object(wine_bau, 'antwortet', lambda w, p, h, exe, b: 'silence' if b.name == ('bruecke-arm' if w.name == 'wine-hybrid' else 'bruecke') and 'test-'+w.name[5:] == kaputt else ''), mock.patch.object(e.Mac, 'toolkit', lambda s, o=None: (None, '')), \
                     mock.patch.object(e, 'shader_schluessel', lambda *a: 'x'), mock.patch.object(e, 'baum_kennung', lambda: 'neu'), redirect_stdout(io.StringIO()) as aus:
                 s = e.Setup(e.Reden(True))
                 s.online = {}
@@ -2066,7 +2144,8 @@ class Korrekturen(Ausgedacht):
         return next(x for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == id)
 
     def test_beim_update_ohne_frage(self):
-        """Wer schon eingerichtet hat, bekommt sie beim naechsten Update: Der Schritt sagt, was woher kommt, gefragt wird nicht"""
+        """Wer schon eingerichtet hat, bekommt sie beim naechsten Update: Der Schritt sagt, was woher kommt, gefragt wird nicht. Das steht auch in der Hilfe"""
+        self.assertIn('An update gets these three without asking again and says so. Whoever once said no to such a download does not get them; "run" asks again.', ' '.join(e.__doc__.split()))
         for vorher in ({}, dict(raytracing='yes'), dict(raytracing='no', fixes='yes')):
             self.merke(**vorher)
             z, fragen, da = self.lauf()

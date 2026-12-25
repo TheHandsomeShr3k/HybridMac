@@ -487,6 +487,13 @@ pub fn metal_inflate(src: &[u8], out: &mut [u8]) -> Option<usize> {
     metal::made()?.inflate(src, out)
 }
 
+/// Whether this process loads the Metal bridge and gets a device from it, as a run does; the log says why not.
+/// `None` without `WINMAC_GPU=metal`. For `gpu-check`: no game, no window, no work for the GPU.
+#[cfg(windows)]
+pub fn metal_ready() -> Option<bool> {
+    metal::on().then(|| metal::metal().is_some())
+}
+
 /// Removes the direct-mapped Metal physical-page reservation starting at `base`.
 #[cfg(windows)]
 pub fn metal_physical_released(base: usize) {
