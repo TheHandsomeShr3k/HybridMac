@@ -2,7 +2,7 @@
 
 A Windows game brings its shaders in a form no Mac can run. The workshop turns the shaders of **your own copy of the game** into
 programs for **the graphics chip of this Mac**, improves them and prepares the pipelines, so the game does not have to do it while you
-play. In the starter it is the card **Shaders**; in a terminal:
+play. In the starter it is the tab **Shaders**; in a terminal:
 
 ```sh
 /usr/bin/python3 tools/shader-werkstatt/werkstatt.py trial     # a small sample first: does it work here?

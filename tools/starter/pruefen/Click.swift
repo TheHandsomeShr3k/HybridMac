@@ -15,6 +15,15 @@ extension GuidePage.Kind {
     }
 }
 
+extension Status {
+    /// The same Mac with something else about it
+    func but(setup: Setup? = nil, start: Start? = nil, blocked: String? = nil) -> Status {
+        Status(mac: mac, setup: setup ?? self.setup, profile: profile, recommended: recommended, recommendation: recommendation, profiles: profiles, game: game, choice: choice,
+               notes: notes, options: options, size: size, saves: saves, guard: self.guard, start: start ?? self.start, benchmark: benchmark, blocked: blocked ?? self.blocked,
+               running: running, logs: logs, keys: keys, updates: updates)
+    }
+}
+
 @main
 struct Click {
     @MainActor static func main() async throws {
@@ -73,16 +82,18 @@ struct Click {
         starter.notice = nil
 
         // The shader card: a finished store needs no words, only a new version that may know more shaders says so
-        func shaders(done: Bool, small: Bool = false, unread: Bool? = nil) throws -> Shaders {
+        func shaders(ok: Bool = true, done: Bool, small: Bool = false, unread: Bool? = nil) throws -> Shaders {
             let more = unread.map { ", \"unread\": \($0)" } ?? ""
-            return try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": true, \"done\": \(done), \"small\": \(small)\(more), \"running\": false, \"ready\": 9, \"total\": 9, \"text\": \"t\"}".utf8))
+            return try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": \(ok), \"done\": \(done), \"small\": \(small)\(more), \"running\": false, \"ready\": 9, \"total\": 9, \"text\": \"t\"}".utf8))
         }
         let ready = try shaders(done: true, unread: false), new = try shaders(done: true, unread: true), part = try shaders(done: false, small: true, unread: true), old = try shaders(done: true)
         check("a new version says that one click may add shaders", [ready.hint, new.hint, part.hint, old.hint] == ["", "t", "t", ""] && [ready, new, part, old].allSatisfy(\.usable))
 
         // Settings
         await starter.load()
-        check("a new user sees the steps that are left", StepsCard.needed(starter.status!, nil))
+        check("a new user sees the steps that are left", starter.page == .game && StepsCard.needed(starter.status!, nil))
+        check("the strip says why there is no start, but not twice beside the steps", PageName.allCases.map(starter.topic) == [nil, .locked, .locked, .locked, .locked]
+            && starter.obstacle == "Choose the game first." && !starter.needsSetup)
         check("the window has everything it shows", starter.status != nil && starter.notice == nil)
         check("a new user gets the recommended profile", starter.status?.profile == starter.status?.recommended)
         starter.choose(game: wrong)
@@ -91,9 +102,33 @@ struct Click {
         check("without a game there is no start", starter.status?.start.ok == false)
         starter.choose(game: game)
         await wait("the right file is taken") { starter.status?.game.ok == true && starter.status?.start.ok == true }
-        let big = NSHostingController(rootView: PlayButton(status: starter.status!).environment(starter))
+        check("then there is nothing to say", PageName.allCases.allSatisfy { starter.topic(on: $0) == nil && starter.news(on: $0).isEmpty })
+        let big = NSHostingController(rootView: PlayButton().environment(starter))
         let widths = [60, 1000].map { big.sizeThatFits(in: CGSize(width: $0, height: 200)).width }
         check("the title of the big button is never cut off \(widths)", widths[0] == widths[1] && widths[1] > 60)
+
+        // The strip above the cards: one message, always the one that matters most. Work with a card of its own is not shown twice
+        let fine = starter.status!, offers = fine.but(setup: .init(done: true, possible: true, hybrid: true, own: "")), lacking = offers.but(start: .init(ok: false, reason: "A file is missing: wine."))
+        func strip(_ status: Status, _ work: Starter.Work = .none) -> [Topic?] {
+            let one = Starter(status: status, shaders: nil, work: work, messages: [Message(text: "Something")])
+            return PageName.allCases.map(one.topic)
+        }
+        check("the last message comes last", strip(fine) == Array(repeating: .last, count: 5))
+        check("before it the Hybrid, where it is of use", strip(offers) == [.offer, .last, .last, .last, .offer])
+        check("before that what keeps the game from starting", strip(lacking) == Array(repeating: .locked, count: 5))
+        check("before that what is at work", strip(lacking, .setup) == Array(repeating: .working, count: 5) && strip(lacking, .shaders) == [.working, .working, nil, .working, .working]
+            && strip(lacking, .updating) == [.working, .working, .working, .working, nil])
+        check("while the game runs its messages", strip(offers, .playing(since: .now)) == Array(repeating: .last, count: 5))
+        check("first of all a hang", strip(lacking.but(blocked: "Restart"), .setup) == Array(repeating: .blocked, count: 5))
+        let missing = try shaders(done: false), unknown = try shaders(ok: false, done: false)
+        func dots(_ status: Status, _ work: Starter.Work = .none, shaders: Shaders? = nil, found: Bool = false) -> [PageName] {
+            let one = Starter(status: status, shaders: shaders ?? missing, work: work, update: found ? Message(state: "new") : nil)
+            return PageName.allCases.filter { !one.news(on: $0).isEmpty }
+        }
+        check("a dot is where there is something to do", dots(lacking) == [.shaders, .mac] && dots(fine, found: true) == [.shaders, .mac])
+        check("and gone while it is being done", dots(fine, .shaders).isEmpty && dots(lacking, .setup) == [.shaders] && dots(fine, .updating, found: true) == [.shaders])
+        check("a click that may add shaders has one, wherever the window is open", [ready, new, part, old].map { dots(fine, shaders: $0) } == [[], [.shaders], [.shaders], []])
+        check("before Setup only Setup has one", dots(lacking, shaders: unknown) == [.mac])
 
         // A save from somewhere else
         check("nothing is offered to somebody who has a save", starter.status?.saves?.kind == "original" && starter.status?.saves?.offer == nil)
@@ -143,6 +178,7 @@ struct Click {
         try script("gut")
         starter.play()
         await wait("the game runs") { if case .playing = starter.work { true } else { false } }
+        check("its messages are on every page", !starter.messages.isEmpty && PageName.allCases.allSatisfy { starter.topic(on: $0) == .last })
         await wait("the game ends") { !starter.busy }
         check("a clean end only shows the log", starter.notice == nil && starter.openLog != nil)
         let noted = await starter.note("It ran fine.", on: starter.openLog!)
@@ -208,7 +244,7 @@ struct Click {
         try script("absturz")
         starter.play()
         await wait("a crash is said") { !starter.busy && starter.notice != nil }
-        check("its log can still be saved", starter.notice?.unsaved != nil)
+        check("its log can still be saved", starter.notice?.unsaved != nil && !starter.news(on: .performance).isEmpty)
         starter.saveLog(of: starter.notice!.unsaved!)
         await wait("and is saved") { starter.openLog != nil }
         await wait("four logs are listed") { starter.status?.logs.list.count == 4 }
@@ -222,6 +258,7 @@ struct Click {
         // Updates, with a question on the way
         starter.checkForUpdates()
         await wait("an update is found") { starter.update?.state == "new" && starter.update?.subjects?.count == 2 }
+        check("its page has a dot", !starter.news(on: .mac).isEmpty)
         for yes in [false, true] {
             starter.install()
             await wait("a download asks first") { starter.question != nil }
@@ -234,6 +271,7 @@ struct Click {
         await wait("the new version is used") { !starter.busy && starter.update?.text == "switched" }
         starter.goBack()
         await wait("a longer step shows how far it is") { starter.work == .updating && starter.progress?.fertig == 1 }
+        check("on every page but its own", starter.share == 0.5 && PageName.allCases.map(starter.topic) == [.working, .working, .working, .working, nil])
         starter.stop()
         await wait("Stop ends it") { !starter.busy }
 
@@ -266,7 +304,7 @@ struct Click {
         try script("bremse")
         starter.play()
         await wait("a hang is said") { !starter.busy && starter.notice?.title == "Please restart your Mac" }
-        check("the start stays locked", starter.status?.blocked.isEmpty == false)
+        check("the start stays locked", starter.status?.blocked.isEmpty == false && starter.obstacle == "Restart your Mac first." && PageName.allCases.allSatisfy { starter.topic(on: $0) == .blocked })
         starter.deleteLogs()
         await wait("the logs are deleted") { starter.status?.logs.list.isEmpty == true }
         print("everything works")

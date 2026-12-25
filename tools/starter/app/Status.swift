@@ -58,7 +58,13 @@ struct Status: Decodable, Sendable {
     struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }
     struct Built: Decodable, Sendable, Identifiable { let id, commit, built: String }
     struct Original: Decodable, Sendable { let tag, commit: String; let ready: Bool }
-    struct Updates: Decodable, Sendable { let commit, date, base, version, previous: String; let versions: [Built]; let original: Original }
+    struct Updates: Decodable, Sendable {
+        let commit, date, base, version, previous: String
+        let versions: [Built]
+        let original: Original
+        /// The newest one that was built here, if it was never in use
+        var unused: Built? { versions.first.flatMap { [version, previous].contains($0.id) ? nil : $0 } }
+    }
 
     let mac: Mac
     let setup: Setup
@@ -78,18 +84,30 @@ struct Status: Decodable, Sendable {
     let logs: Logs
     let updates: Updates?
 
+    /// What this Mac can do, in a few words
+    var able: String {
+        mac.missing.isEmpty ? setup.done ? "Everything available" : "This chip can do everything" : "\(mac.missing.count) not available here"
+    }
     func option(_ id: String) -> Option? { options.first { $0.id == id } }
     func options(on card: String) -> [Option] { options.filter { $0.card == card } }
 }
 
 struct SessionLog: Decodable, Sendable, Identifiable {
     struct File: Decodable, Sendable, Identifiable { let name: String; let bytes: Int; var id: String { name } }
+    /// `chip` and `next`: how long the graphics chip needs for a frame, and the time from one frame to the next, in ms. `rows`: for every
+    /// minute the FPS, the median in ms and how busy the chip was, in %. In `text` the number that matters stands between **.
+    struct Numbers: Decodable, Sendable {
+        let text: String
+        let chip, next: Double
+        let rows: [[Double]]
+    }
     struct Benchmark: Decodable, Sendable {
         struct Scene: Decodable, Sendable, Identifiable { let id, name: String }
         let reason: String      // why this session makes none, empty if it does
         let builtin: String     // the console, if this was the built-in benchmark
         let result: String      // in one line, empty if there is none
         let scenes: [Scene]
+        let numbers: Numbers?   // only of the built-in benchmark, and only if it has a result
     }
     let path, name, day, version, level, note, summary: String
     let bytes, seconds: Int
@@ -124,6 +142,8 @@ struct Shaders: Decodable, Sendable {
     let unread: Bool?
 
     var usable: Bool { done || small == true }
+    /// A click on "Make native" is due. Not while it cannot work yet (`ok`), then `text` says why.
+    var due: Bool { ok && (!done || unread == true) }
     /// What there is to say below the count, nothing when everything is ready
     var hint: String { done && unread != true ? "" : text }
     var count: String { "\(small == true && ready == 0 ? "All but a few" : ready.asCount) of \(total.asCount) ready for this graphics chip" }

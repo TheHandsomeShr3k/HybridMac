@@ -21,6 +21,7 @@ final class Starter {
     private(set) var update: Message?               // answers of the two update checks
     private(set) var checking = false
     private(set) var uploads = false                // may logs go to the own private repo?
+    var page = PageName.game { didSet { showingKeys = false } }     // the open tab. It is not kept: the window opens with the game
     var openLog: SessionLog?
     var notice: Notice?
     var importing: SaveImport?                      // the sheet "Import a save" is open
@@ -41,6 +42,27 @@ final class Starter {
     }
 
     var busy: Bool { work != .none }
+
+    /// How much of the running work is done, nil as long as it does not say so
+    var share: Double? {
+        guard let ready = progress?.fertig, let total = progress?.gesamt, total > 0 else { return nil }
+        return min(1, Double(ready) / Double(total))
+    }
+
+    /// Why the game cannot be started now, empty if it can
+    var obstacle: String {
+        guard let status else { return "" }
+        if !status.blocked.isEmpty { return "Restart your Mac first." }
+        if busy { return "Not while something else is running." }
+        if status.running { return "The game or the shader work is running already." }
+        return status.start.ok ? "" : status.start.reason
+    }
+
+    /// The game is there but parts of HybridMac are not, and Setup can build them.
+    var needsSetup: Bool {
+        guard let status, status.setup.possible, status.choice["version"]?.name != "original" else { return false }
+        return !status.start.ok && status.start.reason != status.game.reason
+    }
 
     // MARK: Settings
 

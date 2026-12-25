@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Draws the window into a PNG file without showing it. Only for looking at it after a change, see bilder.sh.
-//   Picture STATUS.json SHADERS.json OUT.png [idle|playing|shaders|benchmark|log|share|inside|update|guide=REPO|install=NAME] [dark] [small]
+//   Picture STATUS.json SHADERS.json OUT.png [SCENE] [TAB] [dark] [small|wide]
+//   TAB: game, picture, shaders, performance or mac. A scene without one is on the tab where it happens.
+//   SCENE of the window: idle, loading, starting, playing, preparing (the shaders), paused, setup, updating, update (one was found), result
+//   SCENE for a sheet or another window: benchmark, log, share, inside, messages, guide=REPO, import=FOUND.json, install=NAME
 //   NAME, the pages of the first start: question, full, begin, build, wait, failed, stopped, log=FILE. For these the two JSON files may be missing.
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.
 // The scene import=FOUND.json draws the sheet "Import a save" with what `starter.py saves list --json` has said.
@@ -45,39 +48,54 @@ struct Picture {
         let shaders = try? JSONDecoder().decode(Shaders.self, from: Data(contentsOf: URL(filePath: words[2])))
         NSApplication.shared.setActivationPolicy(.prohibited)
         if let icon = NSImage(contentsOf: Bundle.main.bundleURL.appending(path: "WinMac.icns")) { NSApplication.shared.applicationIconImage = icon }
+        let said = [Message(text: "Everything is checked."), Message(text: "Making fresh copies of the Wine profile, your save and the prepared shaders …"),
+                    Message(text: "macOS checks for malware at 14:20 at the latest, even in the middle of a game. It takes 3 to 8 minutes and slows things down that long.")]
+        let found = Message(art: "done", text: "3 new changes.", state: "new", subjects: ["Example: first change", "Example: second change", "Example: third change"])
         let starter: Starter = switch scene {
         case _ where install != nil: Starter(status: nil, shaders: nil, installer: .scene(install!))
-        case "playing": Starter(status: status, shaders: shaders, work: .playing(since: .now - 754), messages: [
-            Message(text: "Making fresh copies of the Wine profile, your save and the prepared shaders …"),
-            Message(text: "macOS checks for malware at 14:20 at the latest, even in the middle of a game. It takes 3 to 8 minutes and slows things down that long.")])
-        case "shaders": Starter(status: status, shaders: shaders, work: .shaders,
-                                progress: Message(art: "progress", text: "Translating: 1,204 of 3,782, about 18 min left", fertig: 1204, gesamt: 3782))
-        case "update": Starter(status: status, shaders: shaders, update: Message(art: "done", text: "3 new changes.", state: "new", subjects: [
-            "Example: first change", "Example: second change", "Example: third change"]))
+        case "loading": Starter(status: nil, shaders: nil)
+        case "starting": Starter(status: status, shaders: shaders, work: .starting, messages: Array(said.prefix(2)))
+        case "playing": Starter(status: status, shaders: shaders, work: .playing(since: .now - 754), messages: said)
+        case "preparing": Starter(status: status, shaders: shaders, work: .shaders,
+                                  progress: Message(art: "progress", text: "Translating: 1,204 of 3,782, about 18 min left", fertig: 1204, gesamt: 3782))
+        case "paused": Starter(status: status, shaders: shaders, messages: [Message(art: "paused", text: "Paused. What is finished stays, you can go on any time.")])
+        case "setup": Starter(status: status, shaders: shaders, work: .setup, messages: [
+            Message(text: "Checking this Mac …"), Message(text: "Building Wine for the Hybrid (about 5 minutes on an M5 Pro)")])
+        case "updating": Starter(status: status, shaders: shaders, work: .updating, progress: Message(art: "progress", text: "Building the new version, step 2 of 5", fertig: 2, gesamt: 5), update: found)
+        case "update": Starter(status: status, shaders: shaders, update: found)
         default: Starter(status: status, shaders: shaders)
         }
-        let size = ["log", "inside", "share", "benchmark"].contains(scene) ? CGSize(width: 560, height: 620) : install?.hasPrefix("log=") == true ? CGSize(width: 720, height: 520)
-            : words.contains("small") ? CGSize(width: 860, height: 760) : install != nil ? CGSize(width: 960, height: 880) : CGSize(width: 960, height: 1060)
+        starter.page = PageName.allCases.first { words.contains($0.rawValue) } ?? (scene == "preparing" ? .shaders : scene.hasPrefix("updat") ? .mac : .game)
+        let size = ["log", "inside", "share", "benchmark", "messages"].contains(scene) ? CGSize(width: 560, height: 620) : install?.hasPrefix("log=") == true ? CGSize(width: 720, height: 520)
+            : scene == "keys" ? CGSize(width: Look.Keys.width, height: 575) : words.contains("small") ? CGSize(width: 860, height: 560) : words.contains("wide") ? CGSize(width: 1400, height: 1000) : CGSize(width: 960, height: 880)
         let root: AnyView = switch scene {
         case _ where scene.hasPrefix("import="):
             AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))
         case "log": AnyView(LogSheet(log: status!.logs.list[0]))
+        case "result": AnyView(LogSheet(log: status!.logs.list.first { !$0.benchmark.result.isEmpty } ?? status!.logs.list[0]))      // of a benchmark
         case "inside": AnyView(Contents(log: status!.logs.list[0]).padding())
         case "benchmark": AnyView(BenchmarkSheet(benchmark: status!.benchmark))
         case "share": AnyView(BenchmarkPart(log: status!.logs.list[0]).padding())
+        case "messages": AnyView(Messages(list: said).fixedSize())
         case _ where scene.hasPrefix("install=log="): AnyView(LogFileSheet(file: URL(filePath: String(scene.dropFirst(12)))))
         case _ where scene.hasPrefix("guide="): AnyView(GuideWindow(repo: URL(filePath: String(scene.dropFirst(6)))))
         default: AnyView(MainWindow())
         }
-        let view = NSHostingView(rootView: root.environment(starter).environment(\.controlActiveState, .key)
-            .frame(width: size.width, height: size.height, alignment: .top).background(Color(nsColor: .windowBackgroundColor)))
-        let window = KeyWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        let sheet = ["log", "inside", "share", "benchmark", "messages", "import=", "install=log="].contains { scene.hasPrefix($0) }
+        let view = NSHostingView(rootView: root.look().environment(starter).environment(\.controlActiveState, .key)
+            .frame(width: size.width, height: size.height - (sheet ? 0 : Look.titleBar), alignment: .top))
+        // Like the window of the app: what is in it goes up to the edge, behind the three buttons
+        let window = KeyWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: sheet ? [.titled] : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+        (window.titlebarAppearsTransparent, window.titleVisibility) = (true, .hidden)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.colorSpace = .sRGB            // the numbers in Look.swift are, the screen of this Mac need not be
         window.contentView = view
         RunLoop.main.run(until: .now + 1)
-        view.layoutSubtreeIfNeeded()
-        guard let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Trouble(text: "no picture") }
-        view.cacheDisplay(in: view.bounds, to: picture)
+        let whole = sheet ? view : view.superview ?? view
+        whole.layoutSubtreeIfNeeded()
+        guard let picture = whole.bitmapImageRepForCachingDisplay(in: whole.bounds) else { throw Trouble(text: "no picture") }
+        whole.cacheDisplay(in: whole.bounds, to: picture)
         try picture.representation(using: .png, properties: [:])!.write(to: URL(filePath: words[3]))
     }
 }

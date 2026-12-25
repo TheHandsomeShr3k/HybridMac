@@ -125,6 +125,20 @@ def ergebnis(b):
     return '%.1f FPS on average, %.1f in the median%s' % (b['average_fps'], b['median_fps'], ', the limit of the game' if am_anschlag else '')
 
 
+def zahlen(s):
+    """Fuer die Seite mit dem Ergebnis im Fenster: wie lange die Karte an einem Bild rechnet, wie viel Zeit von einem zum naechsten vergeht, was das heisst
+    (die wichtigste Zahl zwischen **), und der Verlauf in Minuten. None = kein eingebauter Benchmark oder kein Ergebnis."""
+    from .protokoll import GRENZE_SPIEL
+    b = s.get('benchmark')
+    if not b or not s.get('benchmark_run'):
+        return None
+    zahl = 'The graphics chip needed **%.1f of the %.1f ms** ' % (b['gpu_ms'], b['median_ms'])
+    satz = {GRENZE_SPIEL: 'The game itself asks for 30 frames per second and no more. ' + zahl + 'it has for each.',
+            'graphics chip': zahl + 'from one frame to the next. It is what limits the speed here.',
+            'processor': zahl + 'from one frame to the next. The processor is what limits the speed here.'}[b['limited_by']]
+    return dict(text=satz, chip=b['gpu_ms'], next=b['median_ms'], rows=[x[:3] for x in b['rows']])
+
+
 def warum_nicht(s, namen=()):
     """Warum aus diesem Log kein Benchmark wird, '' = es geht."""
     if s.get('benchmark_run') and not s['benchmark_run']['finished']:

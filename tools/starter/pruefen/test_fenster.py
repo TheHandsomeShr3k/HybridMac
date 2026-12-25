@@ -5,6 +5,7 @@ einem Scheinprogramm statt Wine. Baut dafuer die Quellen der App, braucht also d
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""
 import json
 import os
+import re
 import subprocess as sp
 import sys
 import tempfile
@@ -57,10 +58,56 @@ elif was == ['back']:
 
 
 class Quellen(unittest.TestCase):
+    def test_kontrast(self):
+        """Schrift braucht 4,5 : 1 gegen ihren Grund, ein Zeichen 3 : 1, gerechnet nach WCAG. Mit "Kontrast erhoehen" gelten die 3 : 1 auch fuer das,
+        was sonst nur begleitet: Linien, leere Ringe und den Schalter mit seinem Knopf."""
+        farben = {n: (hell, dunkel, hell2 or hell, dunkel2 or dunkel) for n, hell, dunkel, hell2, dunkel2 in re.findall(
+            r'static var (\w+): Paint \{ Paint\(0x(\w{6}), 0x(\w{6})(?:, strong: \(0x(\w{6}), 0x(\w{6})\))?\) \}', (HIER.parent/'app/Look.swift').read_text(encoding='utf-8'))}
+
+        def helligkeit(farbe):
+            teile = [int(farbe[i:i+2], 16)/255 for i in (0, 2, 4)]
+            return sum(f*(t/12.92 if t <= 0.04045 else ((t+0.055)/1.055)**2.4) for f, t in zip((0.2126, 0.7152, 0.0722), teile))
+
+        def pruefen(mindestens, aussehen, **paare):
+            for vorn, gruende in paare.items():
+                for grund in gruende.split():
+                    for i in aussehen:
+                        tief, hoch = sorted((helligkeit(farben[vorn][i]), helligkeit(farben[grund][i])))
+                        self.assertGreaterEqual((hoch+0.05)/(tief+0.05), mindestens, f'{vorn} auf {grund}, {("hell", "dunkel", "hell kraeftig", "dunkel kraeftig")[i]}')
+        pruefen(4.5, range(4), text='ground card popover hover button buttonHover headButton headButtonHover chosen sky1', textSoft='ground card popover hover',
+                onMain='main mainHover', ink='turn turnHover', onDanger='danger', onSticker='sticker')
+        pruefen(3, range(4), on='ground card', onMark='on', good='card', danger='card', field='ground card track')
+        pruefen(3, (2, 3), line='ground card', ring='ground card', off='card', knob='on off')
+
+    def test_nichts_laeuft_von_selbst(self):
+        """Neben dem Fenster laeuft das Spiel und braucht den ganzen Mac: nichts dreht sich und nichts zeichnet immer wieder neu, nur die Uhr (Text mit
+        style: .timer) zaehlt."""
+        for p in (HIER.parent/'app').glob('*.swift'):
+            self.assertNotRegex(p.read_text(encoding='utf-8'), r'TimelineView|repeatForever|phaseAnimator|keyframeAnimator|symbolEffect|\bTimer\b|CADisplayLink|timerInterval', p.name)
+
+    def test_farben_stehen_an_einem_ort(self):
+        """Ein neues Aussehen ist eine Aenderung an Look.swift. Also waehlen die Bauteile und die Zeichnung selbst keine Farbe und keine Schrift."""
+        for name in ('Controls.swift', 'Panels.swift', 'Seaside.swift'):
+            self.assertNotRegex((HIER.parent/'app'/name).read_text(encoding='utf-8'), r'\.font\(\.|\.secondary\b|\.accentColor|Color\.(?!clear)|NSColor|0x[0-9A-Fa-f]{6}', name)
+
     def test_ohne_xcode(self):
         """Was nur mit Xcode zu uebersetzen ist, darf nicht hinein: Auf dem Zielmac liegen vielleicht nur die Command Line Tools."""
         for p in (HIER.parent/'app').glob('*.swift'):
             self.assertNotRegex(p.read_text(encoding='utf-8'), r'@State |@Entry|@Animatable|@Previewable|#Preview', p.name)
+
+    def test_ring_der_tastatur(self):
+        """`isFocused` ist in einem ButtonStyle immer falsch. Den Ring sieht nur, wer seinen Stil mit .push, .textLink oder Single(style:) setzt:
+        Den Ring von macOS schaltet look() ab, und wer das Fenster ohne Maus bedient, wuesste sonst nicht, wo er ist."""
+        for p in (HIER.parent/'app').glob('*.swift'):
+            text = p.read_text(encoding='utf-8')
+            self.assertNotIn(r'\.isFocused', text, p.name)
+            self.assertEqual([z.strip() for z in text.splitlines() if re.search(r'\.buttonStyle\((?!Single\()[A-Z]', z) and '.menuStyle(.button)' not in z], [], p.name)
+
+    def test_ein_log_geht_einmal_auf(self):
+        """Das Ergebnis eines Benchmarks ist eine Seite, jedes andere Log ein Blatt. Das entscheidet nur OpenLog in Result.swift: Mit einem .sheet
+        fuer dasselbe Log daneben ginge ein Ergebnis zweimal auf."""
+        alles = ''.join(p.read_text(encoding='utf-8') for p in (HIER.parent/'app').glob('*.swift'))
+        self.assertEqual((alles.count('.modifier(OpenLog())'), alles.count('$starter.openLog')), (1, 0))
 
 
 class Fenster(unittest.TestCase):

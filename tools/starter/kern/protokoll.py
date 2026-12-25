@@ -466,7 +466,8 @@ def angaben(p):
                 ended=s['ended'], version=s['version']['name'], level=s['level'], note=s['note'], summary=text,
                 files=[dict(name=n, bytes=b) for n, b in dateien],
                 benchmark=dict(reason=bericht.warum_nicht(s, [n for n, _ in dateien]), scenes=[dict(id=k, name=v) for k, v in bericht.SZENEN.items()],
-                               builtin=bericht.KONSOLE.get((s.get('benchmark_run') or {}).get('profile'), ''), result=bericht.ergebnis(s.get('benchmark'))))
+                               builtin=bericht.KONSOLE.get((s.get('benchmark_run') or {}).get('profile'), ''), result=bericht.ergebnis(s.get('benchmark')),
+                               numbers=bericht.zahlen(s)))
 
 
 def dauer_s(s):

@@ -140,6 +140,13 @@ class Belege(unittest.TestCase):
 class Texte(unittest.TestCase):
     """Die Anleitungen und die Saetze der Programme passen zum Fenster"""
 
+    def test_jeder_genannte_reiter_ist_im_fenster(self):
+        """Nennt eine Anleitung einen Reiter, gibt es ihn im Fenster auch"""
+        titel = re.search(r'enum PageName.*?var title: String \{(.*?)\n    \}\n', lesen('tools/starter/app', endung='Window.swift'), re.S)[1]
+        genannt = {n for p in (*REPO.glob('*.md'), *(REPO/'tools').glob('*/README.md')) for n in re.findall(r'\btab\s+\*\*(.+?)\*\*', p.read_text(encoding='utf-8'))}
+        self.assertGreater(len(genannt), 3)
+        self.assertLessEqual(genannt, set(re.findall(r'"([^"]+)"', titel)))
+
     def test_jeder_genannte_knopf_heisst_so(self):
         """Was jemand anklicken soll, steht genau so im Fenster oder gehoert zu macOS. Und Start.command fragt nicht, was es tun soll"""
         fenster = [z for z in lesen('tools/starter/app', endung='.swift').splitlines() if re.search(r'\b(?:Button|GuideButton|Menu|Link)\(', z)]

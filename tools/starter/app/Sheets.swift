@@ -15,90 +15,125 @@ struct BenchmarkSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Benchmark").font(.title2.bold())
-                Spacer(minLength: 12)
-                Text("Console")
-                Segments(title: "Console", values: benchmark.values, selected: console) { console = $0 }.fixedSize()
+        Sheet(title: "Benchmark") {
+            VStack(alignment: .leading, spacing: Look.Card.gap) {
+                HStack {
+                    Text("Console").lettering(.label).accessibilityHidden(true)
+                    Spacer()
+                    Segments(title: "Console", values: benchmark.values, selected: console) { console = $0 }.fixedSize()
+                }
+                Caption("Series X shows more detail, Series S needs less memory. Compare your result only with others of the same console.")
+                ForEach(benchmark.values.filter { !$0.blocked.isEmpty }) { Caption($0.blocked) }
             }
-            Caption("Series X shows more detail, Series S needs less memory. Compare your result only with others of the same console.")
-            ForEach(benchmark.values.filter { !$0.blocked.isEmpty }) { Caption($0.blocked) }
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Look.Sheet.between) {
                 ForEach(Array(benchmark.steps.enumerated()), id: \.offset) { number, step in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(number + 1)").font(.headline).foregroundStyle(.tint).frame(width: 14)
-                        Text(step).fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .top, spacing: Look.Banner.gap) {
+                        Sign(.number(number + 1))
+                        Text(step).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
                     }
                 }
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background.secondary, in: .rect(cornerRadius: 10))
+            .padding(Look.Sheet.steps).frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(Cardboard(radius: Look.Banner.radius, edge: 0))
             Caption(benchmark.settings)
             if let text = benchmark.values.first(where: { $0.id == console })?.text, !text.isEmpty { Caption("On this Mac: " + text) }
-            if let shaders = starter.shaders, !shaders.usable { Banner(symbol: "exclamationmark.triangle.fill", tint: .orange, text: benchmark.shaders) }
-            HStack {
+            if let shaders = starter.shaders, !shaders.usable { Banner(.attention, benchmark.shaders) }
+            HStack(spacing: Look.Sheet.between) {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Start benchmark") {
                     dismiss()
                     starter.play(benchmark: console)
                 }
-                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.push(.main)).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20).frame(width: 560)
     }
 }
 
-/// After the game: what the log says, what is in it, and three ways to pass it on. Nothing is sent without a click.
+/// After the game: what the log says, what is in it, and three ways to pass it on. Nothing is sent without a click. The log of a
+/// benchmark is a page of its own (Result.swift).
 struct LogSheet: View {
     @Environment(Starter.self) private var starter
-    @Environment(\.dismiss) private var dismiss
     @Held private var log: SessionLog
     @Held private var note: String
+    @Held private var inside: Bool
+    @Held private var sharing: Bool
     @Held private var working = false
     @Held private var sent: String?
 
-    init(log: SessionLog) {
+    /// `inside`, `sharing`: what is unfolded from the beginning, for pictures of the sheet (pruefen/Picture.swift).
+    init(log: SessionLog, inside: Bool = false, sharing: Bool = false) {
         _log = State(initialValue: log)
         _note = State(initialValue: log.note)
+        _inside = State(initialValue: inside)
+        _sharing = State(initialValue: sharing)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if log.benchmark.builtin.isEmpty {
-                Text("Session log ready").font(.title2.bold())
-                Text(log.line).foregroundStyle(.secondary)
-            } else {
-                Text(log.benchmark.result.isEmpty ? "Benchmark not finished" : log.benchmark.result).font(.title2.bold())
-                Text("Benchmark, \(log.benchmark.builtin)").foregroundStyle(.secondary)
-                BenchmarkPart(log: log)
-                Divider()
+        Group { if log.benchmark.builtin.isEmpty { asSheet } else { asPage } }
+            .task { await starter.findOutAboutUploads() }
+            .task(id: note) {       // written into the file shortly after the last key, so that every way out has it
+                try? await Task.sleep(for: .milliseconds(700))
+                if !Task.isCancelled { await saveNote() }
             }
-            TextField("What happened? (optional)", text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
-            DisclosureGroup("What's inside") { Contents(log: log) }
-            if log.benchmark.builtin.isEmpty { DisclosureGroup("Share the frame rate") { BenchmarkPart(log: log) } }
-            Caption("Names, addresses, serial numbers and the place of your game are already replaced.")
-            if let sent { Label(sent, systemImage: "checkmark.circle").foregroundStyle(.green) }
-            HStack {
-                ShareLink("Share…", item: log.url)
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log.url]) }
-                if starter.uploads { Button("Upload to private repo", action: upload) }
-                if working { ProgressView().controlSize(.small) }
-                Spacer()
-                // after a benchmark the big button is the one that sends it
-                Button("Done") { Task { if await saveNote() { dismiss() } } }
-                    .keyboardShortcut(log.benchmark.builtin.isEmpty || log.benchmark.result.isEmpty ? .defaultAction : .cancelAction)
+    }
+
+    private var asSheet: some View {
+        Sheet(title: "Session log ready") {
+            Text(log.line).fontWeight(.bold).monospacedDigit().padding(.top, -2)
+            field(above: Look.Field.roomy)
+            VStack(alignment: .leading, spacing: 0) {
+                DisclosureGroup("What's inside", isExpanded: $inside) { Contents(log: log) }
+                DisclosureGroup("Share the frame rate", isExpanded: $sharing) { BenchmarkPart(log: log).padding(.leading, Look.Fold.inside).padding(.bottom, 6) }
+            }
+            replaced
+            if let sent { Worked(sent) }
+            HStack(spacing: Look.Sheet.between) {
+                ways
+                Spacer(minLength: 0).overlay { if working { ProgressView() } }
+                // One big button at a time: while the ways to share are in sight, it is the one that sends
+                Button("Done", action: done).buttonStyle(.push(sharing && log.benchmark.reason.isEmpty ? .normal : .main)).keyboardShortcut(.defaultAction)
             }
             .disabled(working)
         }
-        .padding(20).frame(width: 560)
-        .task { await starter.findOutAboutUploads() }
-        .task(id: note) {       // written into the file shortly after the last key, so that every way out has it
-            try? await Task.sleep(for: .milliseconds(700))
-            if !Task.isCancelled { await saveNote() }
+    }
+
+    private var asPage: some View {
+        ResultPage(log: log) {
+            Button("Done", action: done).buttonStyle(.push(.sky)).keyboardShortcut(.cancelAction).disabled(working)
+                .background {       // after a benchmark the big button is the one that sends it, but without a result there is none
+                    if log.benchmark.result.isEmpty { Button("Done", action: done).keyboardShortcut(.defaultAction).disabled(working).hidden() }
+                }
+        } session: {
+            HStack(alignment: .top, spacing: Look.Sheet.side) {
+                field(above: Look.Field.above)
+                Flow {
+                    ways
+                    if working { ProgressView().frame(minHeight: Push.Kind.normal.height) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).disabled(working)
+            }
+            HStack(spacing: 18) {
+                DisclosureGroup("What's inside", isExpanded: $inside) {}.fixedSize()
+                replaced
+            }
+            .padding(.top, -Look.Card.gap / 2).padding(.bottom, inside ? 0 : -Look.Result.end / 2)     // there is room enough above and below its words
+            if inside { Contents(log: log) }
+            if let sent { Worked(sent) }
         }
     }
+
+    private func field(above: CGFloat) -> some View { Entry(title: "What happened? (optional)", text: $note, lines: 2...5, above: above) }
+    private var replaced: some View { Caption("Names, addresses, serial numbers and the place of your game are already replaced.") }
+
+    @ViewBuilder private var ways: some View {
+        ShareLink(item: log.url) { Text("Share…") }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log.url]) }
+        if starter.uploads { Button("Upload to private repo", action: upload) }
+    }
+
+    private func done() { Task { if await saveNote() { starter.openLog = nil } } }
 
     @discardableResult
     private func saveNote() async -> Bool {
@@ -120,6 +155,20 @@ struct LogSheet: View {
     }
 }
 
+/// A word or a sentence about something that has worked
+struct Worked: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill").lettering(.symbol(16, .bold)).accessibilityHidden(true)
+            Text(text).lettering(.label).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.good)
+    }
+}
+
 /// A short text about the speed of this session, for others to compare. Everything opens in the browser, and only the player can send it.
 struct BenchmarkPart: View {
     @Environment(Starter.self) private var starter
@@ -129,23 +178,25 @@ struct BenchmarkPart: View {
     let log: SessionLog
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Look.Sheet.between) {
             if log.benchmark.reason.isEmpty {
                 if log.benchmark.builtin.isEmpty {
-                    Picker("Scene", selection: $scene) {
-                        Text("Choose where you played").tag("")
-                        ForEach(log.benchmark.scenes) { Text($0.name).tag($0.id) }
+                    let scenes = [Status.Value("", "Choose where you played")] + log.benchmark.scenes.map { Status.Value($0.id, $0.name) }
+                    HStack {
+                        Text("Scene").lettering(.label).accessibilityHidden(true)
+                        Spacer()
+                        PopUp(title: "Scene", values: scenes, selected: scene, short: scenes.first { $0.id == scene }?.name.beginning) { scene = $0 }
                     }
-                    TextField("What did you do there? (optional)", text: $what).textFieldStyle(.roundedBorder)
+                    Entry(title: "What did you do there? (optional)", text: $what)
                 }
-                HStack {
+                Flow {
                     Button("Send to HybridMac…") {
                         make { report in
                             if report.attach { NSWorkspace.shared.activateFileViewerSelecting([log.url]) }      // the file to drag into the message
                             NSWorkspace.shared.open(report.issue)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.push(.main))
                     Button("Send to MetalWatch…") { make { NSWorkspace.shared.open($0.link) } }
                     Button("Copy text") {
                         make { report in
@@ -155,7 +206,7 @@ struct BenchmarkPart: View {
                         }
                     }
                     Button("Save text…") { make(save) }
-                    if let done { Image(systemName: "checkmark.circle").foregroundStyle(.green).help(done).accessibilityLabel(done) }
+                    if let done { Worked(done).frame(minHeight: Push.Kind.normal.height) }
                 }
                 .disabled(log.benchmark.builtin.isEmpty && scene.isEmpty)
                 Caption("“Send to HybridMac…” opens a message in your browser, filled in"
@@ -166,7 +217,6 @@ struct BenchmarkPart: View {
                 Caption(log.benchmark.reason)
             }
         }
-        .padding(.top, 6)
         .onChange(of: [scene, what]) { done = nil }
     }
 
@@ -185,26 +235,27 @@ struct BenchmarkPart: View {
     }
 }
 
+private extension String {
+    /// Of the long name of a scene: up to the first of its examples or what is said about it. Its button has no room for more.
+    var beginning: String { String(prefix(upTo: [firstRange(of: " / "), firstRange(of: " (")].compactMap { $0?.lowerBound }.min() ?? endIndex)) }
+}
+
 /// The files of a log and the text of its summary.
 struct Contents: View {
     let log: SessionLog
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 2) {
+        VStack(alignment: .leading, spacing: Look.Card.gap) {
+            Grid(alignment: .leading, horizontalSpacing: Look.Sheet.side, verticalSpacing: 4) {
                 ForEach(log.files) { file in
                     GridRow {
                         Text(file.name)
-                        Text(file.bytes.asSize).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                        Text(file.bytes.asSize).monospacedDigit().foregroundStyle(.textSoft).gridColumnAlignment(.trailing)
                     }
                 }
             }
-            .font(.callout)
-            ScrollView {
-                Text(verbatim: log.summary).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }
-            .frame(height: 220).background(.background.secondary, in: .rect(cornerRadius: 6))
+            .lettering(.small).padding(.leading, Look.Fold.inside)
+            Printout(text: log.summary, height: Look.Sheet.log)
         }
-        .padding(.top, 6)
     }
 }

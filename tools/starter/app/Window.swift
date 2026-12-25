@@ -1,7 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-// One window: this Mac, the profile, the cards, and at the bottom the one big button.
+// The one window: the sky with the name, this Mac and the big button, the bar with the five tabs, and the open page. What there is to
+// say stands in one strip above its cards. The cards are in Pages.swift.
 import SwiftUI
+
+/// The tabs in their order, which is also that of Command-1 to Command-5.
+enum PageName: String, CaseIterable, Identifiable {
+    case game, picture, shaders, performance, mac
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .game: "Game"
+        case .picture: "Picture"
+        case .shaders: "Shaders"
+        case .performance: "Performance"
+        case .mac: "This Mac"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .game: "gamecontroller.fill"
+        case .picture: "display"
+        case .shaders: "wand.and.stars"
+        case .performance: "gauge.with.needle"
+        case .mac: "laptopcomputer"
+        }
+    }
+}
 
 struct MainWindow: View {
     @Environment(Starter.self) private var starter
@@ -9,18 +36,15 @@ struct MainWindow: View {
 
     var body: some View {
         @Bindable var starter = starter
-        VStack(spacing: 0) {
-            let page = starter.installer.page
-            if page == .question || page == .steps {
-                InstallPage()
-            } else if page == .none, let status = starter.status {
-                ScrollView { Cards(status: status).padding(20) }
-                Divider()
-                Footer(status: status)
-            } else {
-                ProgressView("Looking at this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            switch starter.installer.page {
+            case .question, .steps: InstallPage()
+            case .looking: Home(status: nil)
+            case .none: Home(status: starter.status)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()              // the sky goes up to the edge, behind the three buttons of the window
         .task { await starter.open() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if starter.status != nil, !starter.busy { Task { await starter.load() } }
@@ -30,8 +54,8 @@ struct MainWindow: View {
             if starter.installer.page == .steps { starter.installer.choose(toolkit: url) } else if url.hasDirectoryPath { starter.use(privateFolder: url) } else { starter.choose(game: url) }
             return true
         } isTargeted: { dropping = $0 }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 3).padding(4) } }
-        .sheet(item: $starter.openLog) { LogSheet(log: $0) }
+        .overlay { if dropping { Look.corner(Look.Drop.radius).strokeBorder(.on, lineWidth: Look.Drop.line).padding(Look.Drop.inside).ignoresSafeArea().allowsHitTesting(false) } }
+        .modifier(OpenLog())
         .alert(starter.notice?.title ?? "", isPresented: Binding { starter.notice != nil } set: { if !$0 { starter.notice = nil } },
                presenting: starter.notice) { notice in
             if let session = notice.unsaved { Button("Save log") { starter.saveLog(of: session) } }
@@ -48,219 +72,275 @@ struct MainWindow: View {
     }
 }
 
-struct Cards: View {
+/// The sky and the tabs stay where they are, only the page below them scrolls.
+private struct Home: View {
     @Environment(Starter.self) private var starter
-    let status: Status
+    @Environment(\.accessibilityReduceMotion) private var still
+    let status: Status?                 // nil until the core has answered
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Header(status: status)
-            if !status.blocked.isEmpty { Banner(symbol: "exclamationmark.triangle.fill", tint: .red, text: status.blocked) }
-            if status.setup.hybrid || starter.work == .setup { SetupBanner() }
-            if StepsCard.needed(status, starter.shaders) { StepsCard(status: status).disabled(starter.busy) }
-            Group {
-                ProfileRow(status: status)
-                HStack(alignment: .top, spacing: 16) {
-                    VStack(spacing: 16) {
-                        GameCard(status: status).disabled(starter.busy)
-                        BenchmarkCard(benchmark: status.benchmark).disabled(starter.busy || status.running || !status.blocked.isEmpty)
-                        LogCard(status: status).disabled(starter.busy)
-                        SetupCard(setup: status.setup).disabled(starter.busy)
+        GeometryReader { window in
+            let width = min(Look.widest, window.size.width - 2 * Look.side), left = (window.size.width - width) / 2
+            VStack(spacing: 0) {
+                Head(status: status, width: width, narrow: window.size.width < Look.narrow)
+                if let status {
+                    ZStack { OpenPage(page: starter.page, status: status, width: width, left: left).id(starter.page).transition(.opacity) }
+                        .animation(still ? nil : Look.turnPage, value: starter.page)
+                } else {
+                    VStack(spacing: Look.Head.waitingGap) {
+                        Ring()
+                        Text("Looking at this Mac…").lettering(.lead)
                     }
-                    VStack(spacing: 16) {
-                        PictureCard(status: status).disabled(starter.busy)
-                        ShaderCard(status: status)
-                        if let updates = status.updates { UpdateCard(updates: updates) }
-                    }
+                    .padding(.top, Look.Head.waiting).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .accessibilityElement(children: .combine)
                 }
             }
+            .environment(\.isLow, window.size.height < Look.low)
         }
     }
 }
 
-struct Header: View {
-    @Held private var showing = false
-    let status: Status
+// MARK: The sky
+
+private struct Head: View {
+    @Environment(Starter.self) private var starter
+    @Environment(\.isLow) private var low
+    let status: Status?
+    let width: CGFloat, narrow: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(status.mac.line).font(.title3.weight(.semibold))
-            Spacer(minLength: 12)
-            if status.mac.missing.isEmpty {
-                Label(status.setup.done ? "Everything available" : "This chip can do everything", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
-                Button("\(status.mac.missing.count) not available here", systemImage: "info.circle") { showing = true }
-                    .buttonStyle(.link)
-                    .popover(isPresented: $showing, arrowEdge: .bottom) {
-                        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
-                            ForEach(status.mac.missing, id: \.self) { missing in
-                                GridRow {
-                                    Text(missing.name).fontWeight(.medium)
-                                    Text(missing.reason).foregroundStyle(.secondary).frame(width: 300, alignment: .leading)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                        .padding(16)
+        let at = Look.Head.self
+        ZStack(alignment: .top) {
+            Sky(stage: low ? .low : .tall)
+            ZStack(alignment: .topLeading) {
+                Wordmark(text: "HybridMac").frame(height: at.nameHeight).offset(x: at.nameLeft, y: at.name).allowsHitTesting(false)
+                if let status {
+                    Text(status.mac.line).lettering(narrow ? .belowSmall : .below).lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(maxWidth: width - at.houses, minHeight: at.macHeight, alignment: .leading).offset(x: at.macLeft, y: at.mac).allowsHitTesting(false)
+                    PlayButton().offset(y: low ? at.startLow : at.start)
+                }
+                HStack(spacing: at.between) {
+                    if let status {
+                        Button(status.able, systemImage: status.mac.missing.isEmpty ? "checkmark.circle.fill" : "info.circle.fill") { starter.page = .mac }
+                            .help("What this Mac can do is on the tab This Mac.")
                     }
-            }
-            GuideButton(title: "Guide")
-        }
-    }
-}
-
-/// Something that needs attention before you can play.
-struct Banner<Content: View>: View {
-    let symbol: String
-    let tint: Color
-    let text: String
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            content
-        }
-        .padding(14)
-        .background(tint.opacity(0.12), in: .rect(cornerRadius: 10))
-    }
-}
-
-/// One click for a Mac that has only Classic. While Setup works, this shows how far it is.
-struct SetupBanner: View {
-    @Environment(Starter.self) private var starter
-
-    var body: some View {
-        if starter.work == .setup {
-            Working().padding(14).background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 10))
-        } else {
-            Banner(symbol: "sparkles", tint: .accentColor,
-                   text: "This Mac can also run the faster Hybrid version. Setup builds it here and asks once, before it downloads anything. Classic stays as it is.") {
-                Button("Add the Hybrid", action: starter.runSetup).disabled(starter.busy)
-            }
-        }
-    }
-}
-
-extension Banner where Content == EmptyView {
-    init(symbol: String, tint: Color, text: String) { self.init(symbol: symbol, tint: tint, text: text) { EmptyView() } }
-}
-
-struct ProfileRow: View {
-    @Environment(Starter.self) private var starter
-    let status: Status
-
-    var body: some View {
-        let current = status.profiles.first { $0.id == status.profile }
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Picker("Profile", selection: Binding { status.profile } set: { starter.use(profile: $0) }) {
-                    ForEach(status.profiles) { Text($0.name).tag($0.id) }
-                    if current == nil { Text("Custom").tag(status.profile) }
+                    GuideButton(title: "Guide")
                 }
-                .fixedSize()
-                if let current {
-                    Label(current.label, systemImage: current.tested ? "checkmark.seal" : "questionmark.diamond")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if status.profile != status.recommended {
-                    Button("Use the recommended one") { starter.use(profile: status.recommended) }.buttonStyle(.link)
-                }
+                .buttonStyle(.push(.sky)).frame(maxWidth: .infinity, alignment: .trailing).offset(y: at.buttons)
             }
-            .disabled(starter.busy)
-            Caption(status.recommendation)
-            if let current, current.id != status.recommended { Caption(current.note) }
-            ForEach(status.notes, id: \.self) { Label($0, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
+            .frame(width: width)
+            if status != nil {
+                Tabs(pages: PageName.allCases.map { Tabs.Page(id: $0.rawValue, title: $0.title, symbol: $0.symbol, news: starter.news(on: $0)) }, selected: starter.page.rawValue) {
+                    starter.page = PageName(rawValue: $0) ?? .game
+                }
+                .offset(y: low ? at.tabsLow : at.tabs)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-struct Footer: View {
+/// The place, which is also what the window is moved by, so words on it let the pointer through. The sun rises while the shaders are prepared.
+private struct Sky: View {
     @Environment(Starter.self) private var starter
-    let status: Status
+    @Environment(\.accessibilityReduceMotion) private var still
+    let stage: Seaside.Stage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !starter.messages.isEmpty, starter.work != .shaders { LastMessage() }
-            HStack(spacing: 16) {
-                if let hud = status.option("hud") {
-                    HStack {
-                        Text(hud.title).fixedSize()
-                        OptionControl(option: hud).fixedSize()
-                        Badge(option: hud)
-                    }
-                    .disabled(starter.busy || !hud.applies)
-                }
-                Label(status.guard.on ? status.guard.text : "No hang protection", systemImage: status.guard.on ? "lock.shield" : "exclamationmark.shield")
-                    .foregroundStyle(status.guard.on ? .secondary : Color.orange)
-                    .help(status.guard.on ? "If the graphics chip hangs, the game is closed before the whole Mac freezes. This cannot be switched off." : status.guard.text)
-                Spacer(minLength: 12)
-                PlayButton(status: status)
-            }
-        }
-        .padding(.horizontal, 20).padding(.vertical, 14)
+        let left = starter.work == .shaders && !still ? 1 - (starter.share ?? 0) : 0
+        Seaside(stage: stage, sunDown: (left * Look.Head.sunDown).rounded())
+            .background { Color.clear.contentShape(.rect).gesture(WindowDragGesture()).allowsWindowActivationEvents() }
     }
 }
 
-/// What the core said last, and everything before it on a click.
-struct LastMessage: View {
-    @Environment(Starter.self) private var starter
-    @Held private var showing = false
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(starter.messages.last?.text ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(2)
-            Spacer(minLength: 12)
-            if starter.messages.count > 1 {
-                Button("Show all") { showing = true }.buttonStyle(.link)
-                    .popover(isPresented: $showing, arrowEdge: .top) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(starter.messages) { Text($0.text ?? "").textSelection(.enabled) }
-                            }
-                            .frame(width: 440, alignment: .leading).padding(16)
-                        }
-                        .frame(maxHeight: 360)
-                    }
-            }
-        }
-    }
-}
-
+/// The big button. It starts the game, and while the game starts and runs the same button ends it. Why it is locked says the strip.
 struct PlayButton: View {
     @Environment(Starter.self) private var starter
-    let status: Status
 
     var body: some View {
-        HStack(spacing: 14) {
+        Group {
             switch starter.work {
-            case .playing(let since):
-                HStack(spacing: 4) {
-                    Text("Playing for")
-                    Text(since, style: .timer).monospacedDigit()
-                }
-                .foregroundStyle(.secondary)
-                Button("Quit game", action: starter.stop).controlSize(.extraLarge).fixedSize().disabled(starter.stopping)
             case .starting:
-                ProgressView().controlSize(.small)
-                Button("Stop", action: starter.stop).controlSize(.extraLarge).fixedSize().disabled(starter.stopping)
+                ending("Stop", Text("Starting…")) { Ring(size: Look.Head.ring, paint: starter.stopping ? .field : .onMain) }
+            case .playing(let since):
+                ending("Quit game", Text("Playing for \(Text(since, style: .timer))").monospacedDigit()) { Image(systemName: "stop.fill") }
             default:
-                if !reason.isEmpty { Text(reason).font(.callout).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 260, alignment: .trailing) }
-                Button(action: starter.play) { Label("Start game", systemImage: "play.fill").padding(.horizontal, 8) }
-                    .buttonStyle(.borderedProminent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
-                    .fixedSize()                    // in a narrow window the reason beside it gives way, not its title
-                    .disabled(!reason.isEmpty)
+                Button("Start game", systemImage: "play.fill", action: starter.play).keyboardShortcut(.defaultAction)
+                    .disabled(!starter.obstacle.isEmpty).help(starter.obstacle).accessibilityHint(starter.obstacle)
+            }
+        }
+        .buttonStyle(.push(.start)).fixedSize()
+    }
+
+    private func ending(_ title: String, _ state: Text, @ViewBuilder icon: () -> some View) -> some View {
+        Button(action: starter.stop) {
+            Label {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).frame(height: Look.Head.startLine)
+                    state.lettering(.startSmall).frame(height: Look.Head.startSmall)
+                }
+            } icon: { icon() }
+        }
+        .disabled(starter.stopping)
+    }
+}
+
+// MARK: The page
+
+/// Every visit begins at the top of a page, and nothing half done waits on the others.
+private struct OpenPage: View {
+    @Environment(Starter.self) private var starter
+    @Environment(\.isLow) private var low
+    @Held private var scrolled = false
+    let page: PageName
+    let status: Status
+    let width, left: CGFloat
+
+    var body: some View {
+        let gap = low ? Look.gapLow : Look.gap
+        ScrollView {
+            VStack(spacing: gap) {
+                StatusStrip(page: page, status: status)
+                if page == .game, StepsCard.needed(status, starter.shaders) { StepsCard(status: status).disabled(starter.busy) }
+                switch page {
+                case .game: GamePage()
+                case .picture: PicturePage()
+                case .shaders: ShadersPage()
+                case .performance: PerformancePage()
+                case .mac: MacPage()
+                }
+            }
+            .frame(width: width).padding(.top, low ? Look.Head.pageLow : Look.gap).padding(.bottom, Look.end)
+            .padding(.leading, left).frame(maxWidth: .infinity, alignment: .leading)        // not in the middle: a scroll bar would push it to the left
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 0 } action: { scrolled = $1 }
+        .overlay(alignment: .top) {
+            if scrolled {               // the cards go under the tabs. At the top of a page nothing covers the sticker that looks out there
+                Rectangle().fill(.ground).mask { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom) }
+                    .frame(height: Look.Head.fade).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// What the strip is about. Only one of these is shown, the first that applies, so this order is their rank.
+enum Topic: CaseIterable { case blocked, working, locked, offer, last }
+
+extension Starter {
+    /// Setup, an update or the shaders are at work. The game is not: the big button shows that.
+    private var works: Bool { [.shaders, .updating, .setup].contains(work) }
+
+    /// Work that no card on this page shows. The shaders and an update have a card of their own.
+    func works(awayFrom page: PageName) -> Bool { works && page != (work == .shaders ? .shaders : work == .updating ? .mac : nil) }
+
+    func topic(on page: PageName) -> Topic? {
+        guard let status else { return nil }
+        return Topic.allCases.first { topic in
+            switch topic {
+            case .blocked: !status.blocked.isEmpty
+            case .working: works(awayFrom: page)
+            // the first of the steps says it already, with the same button
+            case .locked: !busy && !obstacle.isEmpty && !(page == .game && !status.game.ok && status.start.reason == status.game.reason)
+            case .offer: !busy && status.setup.hybrid && [.game, .mac].contains(page)
+            case .last: !works && !messages.isEmpty
             }
         }
     }
 
-    private var reason: String {
-        if !status.blocked.isEmpty { return "Restart your Mac first." }
-        if starter.busy { return "Not while something else is running." }
-        if status.running { return "The game or the shader work is running already." }
-        return status.start.ok ? "" : status.start.reason
+    /// What there is to do on a page, for VoiceOver. A dot on its tab shows that there is something. What is at work already is not to be done.
+    func news(on page: PageName) -> String {
+        guard let status else { return "" }
+        return switch page {
+        case .shaders where work != .shaders && shaders?.due == true: "Make native is needed"
+        case .performance where !status.logs.unsaved.isEmpty: "The log of the last session is not saved"
+        case .mac where work != .updating && (update?.state == "new" || status.updates?.unused != nil): "There is a new version"
+        case .mac where work != .setup && needsSetup: "Setup is needed"
+        default: ""
+        }
+    }
+}
+
+/// One message above the cards, on every page the same.
+private struct StatusStrip: View {
+    @Environment(Starter.self) private var starter
+    let page: PageName
+    let status: Status
+
+    var body: some View {
+        switch starter.topic(on: page) {
+        case .blocked:
+            Banner(.trouble, status.blocked)
+            if starter.works(awayFrom: page) { WorkStrip() }        // whoever starts Setup all the same can stop it
+        case .working: WorkStrip()
+        case .locked:
+            Banner(.attention, starter.obstacle) {
+                if starter.needsSetup { Button("Run Setup", action: starter.runSetup) } else if !status.game.ok { Button("Choose game…", action: starter.chooseGame) }
+            }
+        case .offer:
+            Banner(.offer, "This Mac can also run the faster Hybrid version. Setup builds it here and asks once, before it downloads anything. Classic stays as it is.") {
+                Button("Add the Hybrid", action: starter.runSetup).buttonStyle(.push(.main))
+            }
+        case .last: Banner(kind, starter.messages.last?.text ?? "") { ShowAll() }
+        case nil: EmptyView()
+        }
+    }
+
+    private var kind: Sign.Kind {
+        if starter.work == .starting { return .working }
+        return switch starter.messages.last?.art {
+        case "done": .done
+        case "error": .trouble
+        case "you": .attention
+        default: .note
+        }
+    }
+}
+
+/// How far the work is that shows no card of its own on this page.
+private struct WorkStrip: View {
+    @Environment(Starter.self) private var starter
+
+    var body: some View {
+        HStack(spacing: Look.Banner.gap) {
+            Sign(.working)
+            VStack(alignment: .leading, spacing: Look.Banner.line) {
+                if let share = starter.share { ProgressView(value: share) }
+                Text(starter.progress?.text ?? starter.messages.last?.text ?? "Starting…").monospacedDigit().lines(.plain)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if starter.work != .shaders { ShowAll() }
+            Button(starter.work == .shaders ? "Pause" : "Stop", action: starter.stop).fixedSize().disabled(starter.stopping)
+        }
+        .modifier(Strip())
+    }
+}
+
+/// For whoever wants more than the last sentence.
+private struct ShowAll: View {
+    @Environment(Starter.self) private var starter
+    @Held private var showing = false
+
+    var body: some View {
+        if starter.messages.count > 1 {
+            Button("Show all") { showing = true }.buttonStyle(.textLink)
+                .popover(isPresented: $showing, arrowEdge: .bottom) { Messages(list: starter.messages) }
+        }
+    }
+}
+
+/// Everything the core has said since the last click, the newest at the end.
+struct Messages: View {
+    let list: [Message]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Look.Popover.gap) {
+                ForEach(list) { message in
+                    if message.id != list.first?.id { Line() }
+                    Text(message.text ?? "").lines(.plain).textSelection(.enabled)
+                }
+            }
+            .padding(Look.Popover.inside).frame(width: Look.Popover.width, alignment: .leading)
+        }
+        .defaultScrollAnchor(.bottom).frame(maxHeight: Look.Popover.height).look(on: .popover)
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-// The two pages of the first start: one question, then the steps with their check marks (Installer.swift does the work).
+// The two pages of the first start: one question, then the steps with their check marks (Installer.swift does the work). Beside them
+// stands a house with a floor for every step.
 import AppKit
 import SwiftUI
 
@@ -9,51 +10,107 @@ struct InstallPage: View {
 
     var body: some View {
         @Bindable var installer = starter.installer
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if installer.page == .question { InstallQuestion(installer: installer) } else { InstallSteps(installer: installer) }
-                }
-                .padding(20)
+        let m = Look.Setup.self, right = m.left + m.house + m.right
+        GeometryReader { window in
+            let size = window.size, margin = max(0, (size.width - Look.widest) / 2), column = size.width - 2 * margin - Look.side - right
+            Seaside(stage: .page) { context, width, shore in context.sun(width - margin - (width < Look.narrow ? 262 : right), shore - 22, radius: 52) }
+            PageHead(title: installer.page == .question ? "Install HybridMac" : "Installing HybridMac", text: installer.summary) {
+                Link(destination: URL(string: Outside.guidePage)!) { Label("Guide", systemImage: "book") }.buttonStyle(.push(.sky))
             }
-            Divider()
-            HStack(spacing: 12) {
-                if installer.page == .question {
-                    Link("Guide", destination: URL(string: Outside.guidePage)!)
-                    Spacer(minLength: 12)
-                    Button("Not now") { installer.outside.quit() }.controlSize(.extraLarge)
-                    Button("Install", action: installer.agree)
-                        .buttonStyle(.borderedProminent).controlSize(.extraLarge).keyboardShortcut(.defaultAction).disabled(!installer.hasSpace)
-                } else {
-                    Button("Show log") { installer.openLog = LogFile(url: installer.log) }.buttonStyle(.link)
-                    Link("Guide", destination: URL(string: Outside.guidePage)!)
-                    Spacer(minLength: 12)
-                    if installer.stopped {
-                        Text(installer.working ? "Stopping…" : "What is finished stays.").foregroundStyle(.secondary)
-                        Button("Continue", action: installer.go).controlSize(.extraLarge).disabled(installer.working)
-                    } else if installer.working {
-                        Button("Stop", action: installer.stop).controlSize(.extraLarge)
+            .padding(.horizontal, margin)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: m.gap) {
+                        if installer.page == .question { InstallQuestion(installer: installer) } else { InstallSteps(installer: installer) }
+                    }
+                    .frame(width: column).padding(.top, m.top - m.sky).padding(.bottom, 10).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: m.fade)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: m.fadeFoot)
                     }
                 }
+                InstallFoot(installer: installer).padding(.bottom, m.below).frame(height: m.foot, alignment: .bottom).padding(.trailing, m.scroller + 4)
             }
-            .padding(.horizontal, 20).padding(.vertical, 14)
+            .frame(width: column + m.scroller).padding(.top, m.sky).padding(.leading, margin + Look.side)
+            Hotel(installer: installer, floor: min(m.floor.upperBound, max(m.floor.lowerBound, (size.height - 282) / 7)), beside: margin + m.right)
+                .padding(.trailing, margin + m.right).padding(.bottom, m.ground)
+                .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
         }
+        .ignoresSafeArea(edges: .top)
         .sheet(item: $installer.openLog) { LogFileSheet(file: $0.url) }
         .modifier(Asking(question: installer.question, answer: installer.answer))
     }
 }
 
-struct InstallTitle: View {
-    let title, text: String
+/// The buttons at the bottom.
+private struct InstallFoot: View {
+    let installer: Installer
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 56, height: 56).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Caption(text)
+        HStack(spacing: 10) {
+            if installer.page == .question {
+                Button("Not now") { installer.outside.quit() }
+                Spacer(minLength: 12)
+                Button("Install", action: installer.agree).buttonStyle(.push(.large)).keyboardShortcut(.defaultAction).disabled(!installer.hasSpace)
+            } else {
+                Button("Show log") { installer.openLog = LogFile(url: installer.log) }.buttonStyle(.textLink)
+                Spacer(minLength: 12)
+                if installer.stopped {
+                    Caption(installer.working ? "Stopping…" : "What is finished stays.")
+                    Button("Continue", action: installer.go).buttonStyle(.push(.main)).disabled(installer.working)
+                } else if installer.working {
+                    Button("Stop", action: installer.stop)
+                }
             }
         }
+    }
+}
+
+// MARK: The cards
+
+/// A card with rows. Between two of them is a line where one has something to read.
+private struct StepCard<Corner: View, Content: View>: View {
+    let title: String
+    var turn = false
+    @ViewBuilder let corner: Corner
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let m = Look.Step.self
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: m.gap) {
+                Text(title).lettering(.heading).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                corner
+            }
+            .frame(minHeight: Look.Card.title).padding(.bottom, m.belowTitle)
+            Group(subviews: content) { rows in
+                ForEach(Array(zip(rows.indices, rows)), id: \.1.id) { i, row in
+                    let open = row.containerValues.isOpen, afterOpen = i > 0 && rows[i - 1].containerValues.isOpen
+                    if i > 0, open || afterOpen { Line() }
+                    row.padding(.top, afterOpen && !open ? m.after : 0)
+                }
+            }
+        }
+        .padding(m.inside).frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(Cardboard())
+        .overlay(alignment: .topTrailing) { if turn { Sticker(text: "Your turn", turn: true).offset(x: -19.5, y: -8.5) } }
+    }
+}
+
+extension StepCard where Corner == EmptyView {
+    init(title: String, turn: Bool = false, @ViewBuilder content: () -> Content) { self.init(title: title, turn: turn, corner: { EmptyView() }, content: content) }
+}
+
+/// Whether a row has a sentence below its name
+private struct OpenRow: ContainerValueKey { static let defaultValue = false }
+
+extension ContainerValues {
+    fileprivate var isOpen: Bool {
+        get { self[OpenRow.self] }
+        set { self[OpenRow.self] = newValue }
     }
 }
 
@@ -61,43 +118,44 @@ struct InstallQuestion: View {
     let installer: Installer
 
     var body: some View {
-        let downloads = installer.downloads
-        InstallTitle(title: "Install HybridMac", text: "It is built on this Mac from its source code. That takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured.")
+        let downloads = installer.downloads, m = Look.Setup.self
         if !installer.hasSpace {
-            Banner(symbol: "externaldrive.badge.exclamationmark", tint: .orange,
-                   text: "This needs \(Int(installer.space)) GB of free space. This Mac has \(Int(installer.free)) GB. As soon as there is room, you can go on here.")
+            Banner(.full, "This needs \(Int(installer.space)) GB of free space. This Mac has \(Int(installer.free)) GB. As soon as there is room, you can go on here.")
         }
-        Card(title: "You need", symbol: "person") {
-            if !installer.done(.homebrew) { need("lock", "The password of this Mac, once. Apple's Installer asks for it, this app never does.") }
+        let memory = ProcessInfo.processInfo.physicalMemory >> 30
+        if memory < 16 {
+            Banner(.attention, "The game needs 16 GB of memory. This Mac has \(memory) GB: HybridMac can be built here, but the game will not start.")
+        }
+        StepCard(title: "You need") {
+            if !installer.done(.homebrew) { need("lock", "The password of an administrator of this Mac, once. Apple's Installer asks for it, this app never does.") }
             if !installer.done(.toolkit) { need("person.crop.circle", "An Apple Account, for one file from Apple. A free one is enough.") }
             need("gamecontroller", "Your own copy of the game.")
         }
-        Card(title: "This is downloaded", symbol: "arrow.down.circle") {
-            Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 6) {
+        StepCard(title: "This is downloaded") {
+            Text("Together at most").lettering(.label).frame(height: 30)
+            Text(Int(downloads.map(\.mb).reduce(0, +) * 1e6).asSize).lettering(.lead).monospacedDigit()
+        } content: {
+            Grid(alignment: .topLeading, horizontalSpacing: m.between, verticalSpacing: m.line) {
                 ForEach(downloads) { load in
                     GridRow {
-                        Text(load.kurz ?? load.was).help(load.was).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(load.woher).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(load.woher).frame(maxWidth: 330, alignment: .leading)
-                        Text(load.size).monospacedDigit().gridColumnAlignment(.trailing).fixedSize()
+                        Text(load.kurz ?? load.was).fixedSize().help(load.was)
+                        Text(load.woher).foregroundStyle(.textSoft).truncationMode(.tail).help(load.woher).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(load.size).fontWeight(.bold).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
                     }
                 }
-                Divider()
-                GridRow {
-                    Text("Together at most").fontWeight(.semibold)
-                    Text("")
-                    Text(Int(downloads.map(\.mb).reduce(0, +) * 1e6).asSize).fontWeight(.semibold).monospacedDigit().fixedSize()
-                }
             }
+            .lettering(.small).lineLimit(1).padding(.vertical, m.line)
             Caption("What this Mac already has is not loaded again."
-                    + (installer.outside.macOS < 27 ? " The faster Hybrid version needs macOS 27; on this macOS you get Classic." : ""))
+                    + (installer.outside.macOS < 27 ? " The faster Hybrid version needs macOS 27; on this macOS you get Classic." : "")).padding(.top, m.above)
         }
     }
 
     private func need(_ symbol: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).frame(width: 22).accessibilityHidden(true)
-            Text(text).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: symbol).lettering(.symbol(Look.Setup.symbol, .semibold)).frame(width: Look.Setup.column).accessibilityHidden(true)
+            Text(text).lines(.plain)
         }
+        .frame(minHeight: Look.Setup.need)
     }
 }
 
@@ -105,25 +163,24 @@ struct InstallSteps: View {
     let installer: Installer
 
     var body: some View {
-        InstallTitle(title: installer.page == .steps ? "Installing HybridMac" : "HybridMac", text: summary)
-        Card(title: "Your part", symbol: "person") {
+        StepCard(title: "Your part", turn: Installer.Step.own.contains { installer.states[$0] == .yours }) {
             row(.tools, "Apple's developer tools", tools) {
-                if installer.tools == .missing { Button("Show the window again") { installer.press(.tools) } }
-                if installer.tools == .old { Button("Open Software Update") { installer.press(.tools) } }
+                if installer.tools == .missing { Button("Show the window again") { installer.press(.tools) }.buttonStyle(.push(.turn)) }
+                if installer.tools == .old { Button("Open Software Update") { installer.press(.tools) }.buttonStyle(.push(.turn)) }
             }
             row(.rosetta, "Rosetta", "Lets Macs with Apple's chip run the game. With the button you agree to Apple's licence for it.") {
-                Link("Licence", destination: URL(string: Outside.licencePage)!)
-                Button("Agree and install") { installer.press(.rosetta) }
+                Link("Licence", destination: URL(string: Outside.licencePage)!).buttonStyle(.textLink)
+                Button("Agree and install") { installer.press(.rosetta) }.buttonStyle(.push(.turn))
             }
             row(.homebrew, "Homebrew", "Brings the build tools. Apple's Installer opens and asks for the password of an administrator of this Mac.") {
                 Button("Open the installer") { installer.press(.homebrew) }.buttonStyle(.push(.turn))
             }
             row(.toolkit, "Apple's Game Porting Toolkit", toolkit) {
                 Button("Choose file…", action: installer.chooseToolkit)
-                Button("Open Apple's page") { installer.press(.toolkit) }
+                Button("Open Apple's page") { installer.press(.toolkit) }.buttonStyle(.push(.turn))
             }
         }
-        Card(title: "Goes by itself", symbol: "gearshape.2") {
+        StepCard(title: "Goes by itself") {
             row(.files, "Source code of HybridMac", "Loading it from GitHub.") {}
             if installer.parts.isEmpty || installer.states[.setup].map(\.isFailed) == true {
                 row(.setup, "Building everything", installer.saying) {}
@@ -131,16 +188,6 @@ struct InstallSteps: View {
             ForEach(installer.parts) { InstallRow(title: $0.text, state: $0.state, text: installer.saying) {} }
             row(.app, "The app in Applications", "It opens by itself when it is ready.") {}
         }
-    }
-
-    private var summary: String {
-        if installer.stopped { return "Stopped." }
-        if !installer.working, installer.states.values.contains(where: \.isFailed) { return "One step did not work. Try again goes on from there, what is finished stays." }
-        if installer.done(.setup) { return "Almost there." }
-        let open = [Installer.Step.tools, .rosetta, .homebrew, .toolkit].filter { !installer.done($0) }
-        if open == [.toolkit], installer.done(.files), !installer.goesOn { return "Everything waits for Apple's Game Porting Toolkit now." }
-        if open.isEmpty { return "Your part is done. The rest takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
-        return "Do your part in any order. The rest starts by itself, and goes on next time if you close the app."
     }
 
     private var tools: String {
@@ -156,29 +203,35 @@ struct InstallSteps: View {
         return "Load it on Apple's page and leave the file in Downloads. A free Apple Account is enough."
     }
 
-    @ViewBuilder private func row(_ step: Installer.Step, _ title: String, _ text: String, @ViewBuilder action: () -> some View) -> some View {
+    private func row(_ step: Installer.Step, _ title: String, _ text: String, @ViewBuilder action: () -> some View) -> some View {
         let state = installer.states[step] ?? .waiting
-        InstallRow(title: title, state: state, text: step == .homebrew && state.isWorking ? "Loading it, \(installer.loaded.asSize) of \(Outside.packageBytes.asSize)." : text) {
+        return InstallRow(title: title, state: state, text: step == .homebrew && state.isWorking ? "Loading it, \(installer.loaded.asSize) of \(Outside.packageBytes.asSize)." : text) {
             if state == .yours { action() }
             if state.isFailed {
-                Button("Show log") { installer.openLog = LogFile(url: installer.log) }
-                Button("Try again") { installer.again(step) }
+                Button("Show log") { installer.openLog = LogFile(url: installer.log) }.buttonStyle(.textLink)
+                Button("Try again") { installer.again(step) }.buttonStyle(.push(.main))
             }
         }
     }
 }
 
-extension Installer.State {
-    /// What VoiceOver says for the picture in front
-    var name: String {
-        switch self {
-        case .waiting: "Not started"
-        case .yours: "Your turn"
-        case .working: "Working"
-        case .done: "Done"
-        case .failed: "Failed"
-        }
+extension Installer {
+    /// The sentence below the title: what comes now
+    var summary: String {
+        if page == .question { return "It is built on this Mac from its source code. That takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
+        if stopped { return "Stopped." }
+        if !working, states.values.contains(where: \.isFailed) { return "One step did not work. Try again goes on from there, what is finished stays." }
+        if done(.setup) { return "Almost there." }
+        let open = Step.own.filter { !done($0) }
+        if open == [.toolkit], done(.files), !goesOn { return "Everything waits for Apple's Game Porting Toolkit now." }
+        if open.isEmpty { return "Your part is done. The rest takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
+        return "Do your part in any order. The rest starts by itself, and goes on next time if you close the app."
     }
+}
+
+extension Installer.Step {
+    /// Those that need the user
+    static let own: [Self] = [.tools, .rosetta, .homebrew, .toolkit]
 }
 
 struct InstallRow<Action: View>: View {
@@ -187,26 +240,50 @@ struct InstallRow<Action: View>: View {
     let text: String
     @ViewBuilder let action: Action
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            picture.frame(width: 18).accessibilityLabel(state.name)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(state == .done || state == .waiting ? .regular : .semibold).foregroundStyle(state == .waiting ? .secondary : .primary)
-                if case .failed(let why) = state { Caption(why) } else if state != .done, state != .waiting, !text.isEmpty { Caption(text) }
-            }
-            Spacer(minLength: 12)
-            if case .working(let since) = state { Text(since, style: .timer).monospacedDigit().foregroundStyle(.secondary) }
-            action
+    /// What waits or is done needs no more words.
+    private var sentence: String {
+        switch state {
+        case .failed(let why): why
+        case .waiting, .done: ""
+        case .yours, .working: text
         }
     }
 
-    @ViewBuilder private var picture: some View {
+    var body: some View {
+        let open = !sentence.isEmpty
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Look.Step.gap) {
+                words
+                end
+            }
+            VStack(alignment: .trailing, spacing: Look.Card.gap) {
+                words
+                end
+            }
+        }
+        .padding(.vertical, open ? Look.Setup.row : 0).frame(minHeight: Look.Step.height)
+        .containerValue(\.isOpen, open)
+    }
+
+    private var words: some View {
+        HStack(spacing: Look.Step.gap) {
+            Sign(state.sign, small: true).frame(width: Look.Step.sign)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).lines([.waiting, .done].contains(state) ? .stepQuiet : .step).foregroundStyle(state == .waiting ? .textSoft : .text)
+                if !sentence.isEmpty { Caption(sentence) }
+            }
+            .frame(minWidth: Look.Setup.words, idealWidth: Look.Setup.words, maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// On the right: its buttons, or how it stands. VoiceOver has that from the sign.
+    @ViewBuilder private var end: some View {
         switch state {
-        case .waiting: Image(systemName: "circle").foregroundStyle(.secondary)
-        case .yours: Image(systemName: "hand.point.up.left.fill").foregroundStyle(.tint)
-        case .working: ProgressView().controlSize(.small)
-        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .waiting: Caption("Not started").accessibilityHidden(true)
+        case .done: Caption("Done").accessibilityHidden(true)
+        case .working(let since): Text(since, style: .timer).lettering(.time).monospacedDigit().fixedSize()
+        case .yours, .failed: HStack(spacing: 10) { action }.fixedSize()
         }
     }
 }
@@ -368,21 +445,17 @@ struct LogFileSheet: View {
 
     var body: some View {
         let text = Self.text(file)
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Log").font(.title2.bold())
-            ScrollView { Text(verbatim: text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
-                .defaultScrollAnchor(.bottom)
-                .frame(height: 380).background(.background.secondary, in: .rect(cornerRadius: 6))
-            HStack {
+        Sheet(title: "Log", width: 720) {
+            Printout(text: text, height: 372).defaultScrollAnchor(.bottom, for: .initialOffset)
+            HStack(spacing: 10) {
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.buttonStyle(.push(.main)).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20).frame(width: 720)
     }
 }

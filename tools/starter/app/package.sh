@@ -23,7 +23,7 @@ trap cleanup EXIT
 git clone --quiet --no-local "$root" "$work/source"      # not file by file: right after a commit Git may still be tidying up here
 app="$work/source/tools/starter/app"
 HYBRIDMAC_PACKAGE=1 "$app/build.sh" "$work" > /dev/null
-swiftc -module-cache-path "$work/cache" -o "$work/background" "$app/package/Background.swift"
+swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/cache" -o "$work/background" "$app"/{Look,Seaside,package/Background}.swift
 
 hdiutil create -quiet -size 40m -fs HFS+ -volname HybridMac "$work/first.dmg"
 mkdir "$volume"

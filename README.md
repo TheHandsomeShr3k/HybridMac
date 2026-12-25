@@ -65,10 +65,15 @@ In one test drive on an M5 Pro the screen showed 49 pictures per second instead 
    Details: [tools/einrichten/README.md](tools/einrichten/README.md).
 2. **Choose game…** and pick the `.exe` of your own copy.
 3. **Make native.** Your Mac translates the game's shaders for exactly its graphics chip. This runs once per Mac and took about 27 minutes on an
-   M5 Pro; you can stop it and go on later. The result stays on that Mac. After an update click it once more: it adds only what is new.
+   M5 Pro; you can stop it and go on later. The result stays on that Mac. After an update click it once more, on the tab **Shaders**: it adds only
+   what is new.
 4. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
 
-**Benchmark…** measures how fast your Mac is: 4 minutes with the same save and the same settings as on every other Mac. [How it works](GUIDE.md#benchmark).
+The window has five tabs now instead of one long page. It opens with **Game**, where steps 2 to 4 are. The others are **Picture**, **Shaders**,
+**Performance** and **This Mac**.
+
+**Benchmark…** on the tab **Performance** measures how fast your Mac is: 4 minutes with the same save and the same settings as on every other Mac.
+[How it works](GUIDE.md#benchmark).
 
 Later, open **HybridMac** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:
 `./Start.command --help`.
@@ -79,7 +84,7 @@ way, and the first update has to load the history first, so the download above i
 ## On another Mac
 
 The same again. Setup, shaders and profile are made anew for that Mac. If you have private parts (see below), send their folder over by AirDrop:
-Setup finds it in Downloads and asks whether to use it. Later you can choose it in the window with **Private folder…**.
+Setup finds it in Downloads and asks whether to use it. Later you can choose it with **Private folder…** on the tab **This Mac**.
 
 Nothing translated is ever copied through this repository, and it would not help: compiled shaders only fit the graphics chip they were made on.
 
@@ -108,7 +113,7 @@ few minutes, on 25 Dec 2026, on an M5 Pro with Series X and FSR 4:
 | *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, to mend two faults of the game itself, and to let the graphics chip wait only where the game asks for it (three files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The two faults stay, and every frame takes 1 to 2 ms longer. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | More numbers and lists that come from the game, which only title notes of our own have | Some savings are off. |
-| An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder in the window. |
+| An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder on the tab **Picture**. |
 | Three files of the original WinMac (0.2 MB) that we do not pass on: `mips.rs`, `pager.rs`, `bcpack-tables.bin` ([why](docs/asset-policy.md)) | No build. Setup looks for copies on the Mac, and otherwise asks and gets them from the original's page. |
 
 Most people have none of them and need none. If you have some, keep them in one folder, `nur-lokal`; [tools/starter/README.md](tools/starter/README.md)

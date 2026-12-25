@@ -295,6 +295,9 @@ class Benchmark(MitLauf):
         for stueck in ('p5=30.0', '>=30:100%', 'gpu_ms=29.7', 'asks for 30 frames per second and no more'):
             self.assertIn(stueck, t)
         self.assertNotIn('no more', bericht.text(s, s['benchmark'], 'world'))
+        for ms, karte, satz in ((33.34, 29.7, 'no more. The graphics chip needed **29.7 of the 33.3 ms** it has for each.'),       # auf der Seite mit dem Ergebnis im Fenster
+                                (40, 39, '**39.0 of the 40.0 ms** from one frame to the next. It is what'), (40, 20, '**20.0 of the 40.0 ms** from one frame to the next. The processor is what')):
+            self.assertIn(satz, bericht.zahlen(dict(benchmark_run=dict(finished=True), benchmark=zahlen(ms, karte)))['text'])
         for anteil, gesagt in ((None, False), (100, False), (95, False), (94, True), (1, True)):
             t = bericht.text(dict(s, benchmark_run=dict(profile='x', differs=[], finished=True, front_pct=anteil)), voll, 'world')
             self.assertEqual('please note: the game was in front for only %s %% of the time' % anteil in t, gesagt)
@@ -316,6 +319,8 @@ class Benchmark(MitLauf):
         self.assertEqual((namen, s['benchmark_run']['finished'], s['other_programs']),
                          ({'summary.txt', 'summary.json', 'seconds.csv', 'frames.csv', 'threads.csv', 'buffers.csv'}, True, dict(summe_kerne=1.5)))
         self.assertNotIn(b'Tagebuch', alles)
+        z = protokoll.angaben(p)['benchmark']['numbers']            # die Strasse und die Tabelle im Fenster
+        self.assertEqual((z['chip'], z['next'], len(z['rows']), z['rows'][0]), (45.0, 50.0, 4, [19.9, 50.0, 90]))
         r = bericht.machen(p, self.orte, '')
         self.assertTrue(r['attach'])
         self.assertIn('Please drag this file in here', urllib.parse.unquote(r['issue']))
@@ -327,6 +332,7 @@ class Benchmark(MitLauf):
             p, namen, s, alles = fahrt(name, bilder, fest)
             self.assertIn('game.log', namen)
             self.assertIn(b'Tagebuch', alles)
+            self.assertIsNone(protokoll.angaben(p)['benchmark']['numbers'])
         r = bericht.machen(p, self.orte, 'world')
         self.assertFalse(r['attach'])
         self.assertNotIn('drag', urllib.parse.unquote(r['issue']))

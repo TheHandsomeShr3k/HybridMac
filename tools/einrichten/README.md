@@ -1,7 +1,7 @@
 # Setup
 
 `einrichten.py` checks this Mac, builds both versions of HybridMac and remembers where everything is.
-In the app it is the page with the steps on a new Mac, and later the button **Run Setup**. In a terminal:
+In the app it is the page with the steps on a new Mac, and later the button **Run Setup** on the tab **This Mac**. In a terminal:
 
 ```sh
 /usr/bin/python3 tools/einrichten/einrichten.py check     # what is there and what is missing; changes nothing
@@ -134,7 +134,7 @@ Setup never deletes anything in this folder. If something is in the way, it gets
 somewhere else and run Setup again.
 
 For a second Mac, send this folder there by AirDrop. Setup finds it in Downloads or on the Desktop and asks before it builds anything whether to use it.
-Later, choose it with **Private folder…** in the window or here:
+Later, choose it with **Private folder…** on the tab **This Mac**, or here:
 
 ```sh
 einrichten.py private "/path/to/nur-lokal"     # or a folder around it; Apple's toolkit beside it is taken too

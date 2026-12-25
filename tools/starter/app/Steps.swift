@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
+// What is left to do before the first game.
+import SwiftUI
+
+/// Three steps, one after the other. The card is gone as soon as everything is ready.
+struct StepsCard: View {
+    @Environment(Starter.self) private var starter
+    let status: Status
+
+    static func needed(_ status: Status, _ shaders: Shaders?) -> Bool { !status.game.ok || shaders.map { !$0.usable } == true }
+
+    var body: some View {
+        let native = starter.shaders?.usable == true
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Getting started").lettering(.heading).frame(height: Look.Card.title).padding(.bottom, Look.Step.belowTitle).accessibilityAddTraits(.isHeader)
+            StepRow(number: 1, title: "Choose your copy of the game", done: status.game.ok, next: !status.game.ok,
+                    text: "Pick the .exe in its folder. Nothing in there is changed.") {
+                Button("Choose game…", action: starter.chooseGame)
+            }
+            StepRow(number: 2, title: "Make the shaders native", done: native, next: status.game.ok && !native,
+                    text: "Your Mac translates the shaders of your copy for its own graphics chip. 27 minutes on an M5 Pro, once per Mac. "
+                        + "You can pause and go on later. Without it the game does this work while you play, and stutters.") {
+                Button("Make native") { starter.prepareShaders(all: true) }.disabled(starter.shaders?.ok != true)
+            }
+            StepRow(number: 3, title: "Start the game", done: false, next: status.game.ok && native,
+                    text: "With the big button at the top left.") { EmptyView() }
+        }
+        .padding(Look.Step.inside).modifier(Cardboard())
+    }
+}
+
+/// One step. Only the next one says what to do and has its button, between two lines.
+struct StepRow<Action: View>: View {
+    let number: Int
+    let title: String
+    let done, next: Bool
+    let text: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        let m = Look.Step.self
+        VStack(spacing: 0) {
+            if next, number > 1 { Line() }
+            HStack(spacing: m.gap) {
+                HStack(spacing: m.gap) {
+                    sign.frame(width: m.sign, height: m.sign)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).lettering(next ? .step : .stepQuiet).foregroundStyle(done || next ? .text : .textSoft)
+                        if next { Caption(text) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+                if next { action.buttonStyle(.push(.main)) }
+            }
+            .frame(minHeight: m.height).padding(.vertical, next ? m.around : 0)
+            if next, number < 3 { Line().padding(.bottom, m.after) }
+        }
+    }
+
+    private var sign: some View {
+        ZStack {
+            if done {
+                Image(systemName: "checkmark.circle.fill").lettering(.symbol(Look.Step.tick, .bold)).foregroundStyle(.good)
+            } else {
+                Text("\(number)").lettering(.marker).foregroundStyle(next ? .text : .textSoft)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { if next { Circle().fill(.chosen) } else { Circle().strokeBorder(.ring, lineWidth: Look.chosenLine) } }
+            }
+        }
+        .accessibilityElement().accessibilityLabel(done ? "Step \(number), done" : "Step \(number)")
+    }
+}

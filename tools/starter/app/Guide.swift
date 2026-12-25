@@ -1,55 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-// The guide inside the app: the steps that are left before the first game, and GUIDE.md from this repo in a window of its own.
-// The window shows the very file, so there is one text to keep right.
+// The guide inside the app: GUIDE.md from this repo in a window of its own. It shows the very file, so there is one text to keep right.
 import SwiftUI
-
-/// What is left to do before the first game. The card is gone as soon as everything is ready.
-struct StepsCard: View {
-    @Environment(Starter.self) private var starter
-    let status: Status
-
-    static func needed(_ status: Status, _ shaders: Shaders?) -> Bool { !status.game.ok || shaders.map { !$0.usable } == true }
-
-    var body: some View {
-        let native = starter.shaders?.usable == true
-        Card(title: "Getting started", symbol: "list.number") {
-            StepRow(number: 1, title: "Choose your copy of the game", done: status.game.ok, next: !status.game.ok,
-                    text: "Pick the .exe in its folder. Nothing in there is changed.") {
-                Button("Choose game…", action: starter.chooseGame)
-            }
-            StepRow(number: 2, title: "Make the shaders native", done: native, next: status.game.ok && !native,
-                    text: "Your Mac translates the shaders of your copy for its own graphics chip. 27 minutes on an M5 Pro, once per Mac. "
-                        + "You can pause and go on later. Without it the game does this work while you play, and stutters.") {
-                Button("Make native") { starter.prepareShaders(all: true) }.disabled(starter.shaders?.ok != true)
-            }
-            StepRow(number: 3, title: "Start the game", done: false, next: status.game.ok && native,
-                    text: "With the button at the bottom right.") { EmptyView() }
-        }
-    }
-}
-
-struct StepRow<Action: View>: View {
-    let number: Int
-    let title: String
-    let done, next: Bool
-    let text: String
-    @ViewBuilder let action: Action
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: done ? "checkmark.circle.fill" : next ? "\(number).circle.fill" : "\(number).circle")
-                .foregroundStyle(done ? AnyShapeStyle(.green) : next ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .accessibilityLabel(done ? "Step \(number), done" : "Step \(number)")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(next ? .semibold : .regular).foregroundStyle(done || next ? .primary : .secondary)
-                if next { Caption(text) }
-            }
-            Spacer(minLength: 12)
-            if next { action }
-        }
-    }
-}
 
 /// The part of Markdown our own texts use: headings, paragraphs, lists, tables and commands.
 struct GuidePage: Sendable {
@@ -65,8 +17,20 @@ struct GuidePage: Sendable {
 
     init(_ markdown: String, beside file: URL) {
         func inline(_ text: String) -> AttributedString {
-            (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
-                                   baseURL: file.deletingLastPathComponent())) ?? AttributedString(text)
+            var words = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
+                                               baseURL: file.deletingLastPathComponent())) ?? AttributedString(text)
+            for run in words.runs {
+                let kind = run.inlinePresentationIntent ?? []
+                words[run.range].inlinePresentationIntent = nil
+                if kind.contains(.code) {
+                    words[run.range].font = Lettering.codeInText.font
+                    words[run.range].swiftUI.backgroundColor = Color(.ground)
+                } else if kind.contains(.stronglyEmphasized) || run.link != nil {
+                    words[run.range].font = Lettering.label.font
+                }
+                if run.link != nil { words[run.range].underlineStyle = .single }
+            }
+            return words
         }
         var count = 0, part = Part(id: 0, title: ""), all: [Part] = []
         func add(_ kind: Kind) {
@@ -136,35 +100,75 @@ struct GuidePage: Sendable {
     }
 }
 
+/// Where the guide opens. It has one window, whoever opens it, so there is one of these.
+@MainActor @Observable
+final class GuidePlace {
+    static let shared = GuidePlace()
+    var part: String?                       // the heading of the part a button asked for
+}
+
+/// Opens the guide, at the part with that heading if there is one.
 struct GuideButton: View {
     @Environment(\.openWindow) private var openWindow
     let title: String
+    var part: String?
 
-    var body: some View { Button(title, systemImage: "book") { openWindow(id: "guide") } }
+    var body: some View {
+        Button(title, systemImage: "book") {
+            GuidePlace.shared.part = part
+            openWindow(id: "guide")
+        }
+    }
 }
 
 struct GuideWindow: View {
     let repo: URL?
     @Held private var file: URL?
     @Held private var page: GuidePage?
-    @Held private var part: Int?
+    @Held private var part: Int?            // the one that is in sight
 
     private var guide: URL? { repo?.appending(path: "GUIDE.md") }
 
+    /// To the part a button asked for, once
+    private func goThere() {
+        if let there = page?.parts.first(where: { $0.title == GuidePlace.shared.part }) { part = there.id }
+        GuidePlace.shared.part = nil
+    }
+
     var body: some View {
-        NavigationSplitView {
-            List(page?.parts.filter { !$0.title.isEmpty } ?? [], selection: $part) { Text($0.title) }
-                .navigationSplitViewColumnWidth(min: 190, ideal: 230)
-        } detail: {
+        let m = Look.Guide.self
+        VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                Text(page?.title ?? "Guide").lettering(.sheet).lineLimit(1).frame(height: 34).padding(.top, m.title).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 12)
+                if file != nil { Button("Back to the guide", systemImage: "chevron.backward") { file = nil }.buttonStyle(.push(.sky)).padding(.top, m.corner) }
+            }
+            .padding(.leading, m.left).padding(.trailing, Look.side).frame(height: Seaside.Stage.guide.height, alignment: .top)
+            .background { Seaside(stage: .guide) }
             if let page {
-                GuideText(page: page, part: part)
+                HStack(spacing: m.gap) {
+                    GuideParts(parts: page.parts.filter { !$0.title.isEmpty }, part: $part)
+                    GuideText(page: page, part: $part)
+                }
+                .padding(.leading, m.side).padding(.trailing, m.right)
             } else {
-                ContentUnavailableView("The guide was not found", systemImage: "book.closed", description: Text("It is GUIDE.md in the folder you cloned."))
+                VStack(spacing: 10) {
+                    Image(systemName: "book.closed").lettering(.symbol(38, .bold)).foregroundStyle(.textSoft).accessibilityHidden(true)
+                    Text("The guide was not found").lettering(.lead)
+                    Text("It is GUIDE.md in the folder you cloned.").foregroundStyle(.textSoft)
+                }
+                .padding(.top, m.missing).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
+        .look()
+        .ignoresSafeArea(edges: .top)
         .navigationTitle(page?.title ?? "Guide")
-        .toolbar { if file != nil { Button("Back to the guide", systemImage: "chevron.backward") { file = nil }.labelStyle(.titleAndIcon) } }
-        .task(id: file) { (page, part) = ((file ?? guide).flatMap { try? GuidePage(file: $0) }, nil) }
+        .toolbar(removing: .title).toolbarBackgroundVisibility(.hidden, for: .windowToolbar)       // it is drawn here, on the sky
+        .onChange(of: file ?? guide, initial: true) { _, file in
+            (page, part) = (file.flatMap { try? GuidePage(file: $0) }, nil)
+            goThere()
+        }
+        .onChange(of: GuidePlace.shared.part) { if file == nil { goThere() } else if GuidePlace.shared.part != nil { file = nil } }
         // Our own texts open here, everything else where macOS opens it.
         .environment(\.openURL, OpenURLAction { url in
             guard url.isFileURL, url.pathExtension == "md" else { return .systemAction }
@@ -174,29 +178,78 @@ struct GuideWindow: View {
     }
 }
 
-struct GuideText: View {
-    let page: GuidePage
-    let part: Int?
+/// The list on the left. The one the text is at is chosen, also while you scroll.
+private struct GuideParts: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    let parts: [GuidePage.Part]
+    @Binding var part: Int?
 
     var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    ForEach(page.parts) { part in
-                        VStack(alignment: .leading, spacing: 12) {
-                            if !part.title.isEmpty { Text(part.title).font(.title2.bold()).accessibilityAddTraits(.isHeader) }
-                            ForEach(part.blocks) { GuideBlock(kind: $0.kind) }
-                        }
-                        .id(part.id)
-                    }
-                }
-                .textSelection(.enabled)
-                .frame(maxWidth: 720, alignment: .leading)
-                .padding(24)
-                .frame(maxWidth: .infinity)
-            }
-            .onChange(of: part) { if let part { withAnimation { reader.scrollTo(part, anchor: .top) } } }
+        let m = Look.Guide.self, here = parts.last { $0.id <= part ?? 0 } ?? parts.first
+        ScrollView {
+            Choices(title: "Parts of this text", values: parts.map { Status.Value("\($0.id)", $0.title) }, selected: here.map { "\($0.id)" } ?? "", layout: AnyLayout(VStackLayout(spacing: m.between))) { id in
+                withAnimation(still ? nil : .default) { part = Int(id) }
+            } style: { Entry(chosen: $0.id == here.map { "\($0.id)" }) } face: { Text($0.name) }
+            .padding(.vertical, m.top - Seaside.Stage.guide.height)
         }
+        .scrollIndicators(.never)
+        .frame(width: m.list)
+    }
+
+    private struct Entry: ButtonStyle {
+        let chosen: Bool
+        func makeBody(configuration: Configuration) -> some View { Face(chosen: chosen, configuration: configuration) }
+    }
+
+    private struct Face: View {
+        @Environment(\.accessibilityDifferentiateWithoutColor) private var needsSign
+        @Held private var over = false
+        let chosen: Bool
+        let configuration: ButtonStyleConfiguration
+
+        var body: some View {
+            let m = Look.Guide.self, shape = Look.corner(m.entryRadius)
+            configuration.label.lettering(chosen ? .partChosen : .part).underline(chosen && needsSign).lineLimit(1).minimumScaleFactor(0.9).foregroundStyle(chosen ? .onMain : .text)
+                .padding(.leading, m.entrySide).padding(.trailing, m.entrySide / 2).frame(maxWidth: .infinity, alignment: .leading).frame(height: m.entry)
+                .background(chosen ? AnyShapeStyle(.main) : configuration.isPressed ? AnyShapeStyle(.button) : over ? AnyShapeStyle(.hover) : AnyShapeStyle(.clear), in: shape)
+                .modifier(FocusRing(radius: m.entryRadius))
+                .contentShape(shape)
+                .onHover { over = $0 }
+        }
+    }
+}
+
+struct GuideText: View {
+    let page: GuidePage
+    @Binding var part: Int?
+
+    var body: some View {
+        let m = Look.Guide.self, sheet = UnevenRoundedRectangle(topLeadingRadius: Look.Card.radius, topTrailingRadius: Look.Card.radius, style: .circular)
+        GeometryReader { card in
+            let width = min(m.widest, card.size.width - 2 * m.inside)
+            ScrollViewReader { text in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(page.parts) { part in
+                            VStack(alignment: .leading, spacing: m.block) {
+                                if !part.title.isEmpty { Text(part.title).lettering(.heading).frame(minHeight: Look.Card.title).accessibilityAddTraits(.isHeader) }
+                                ForEach(part.blocks) { GuideBlock(kind: $0.kind) }
+                            }
+                            .padding(.top, m.above)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .tint(Paint.text).textSelection(.enabled)
+                    .frame(width: width, alignment: .leading).padding(.top, Look.line).padding(.bottom, m.above)
+                    .padding(.leading, (card.size.width - width) / 2).frame(maxWidth: .infinity, alignment: .leading)       // a scroll bar does not move it
+                }
+                .scrollPosition(id: $part, anchor: .top)
+                .onAppear { if let part { text.scrollTo(part, anchor: .top) } }        // it does not begin there by itself
+            }
+        }
+        .background(.card, in: sheet).clipShape(sheet)
+        .overlay { sheet.strokeBorder(.line, lineWidth: Look.line).padding(.bottom, -Look.Card.radius).clipped() }
+        .padding(.top, m.top - Seaside.Stage.guide.height)
     }
 }
 
@@ -205,8 +258,8 @@ struct GuideBlock: View {
 
     var body: some View {
         switch kind {
-        case .heading(let text): Text(text).font(.headline).accessibilityAddTraits(.isHeader)
-        case .text(let text): Text(text).fixedSize(horizontal: false, vertical: true)
+        case .heading(let text): Text(text).lines(.lead).accessibilityAddTraits(.isHeader)
+        case .text(let text): Text(text).lines(.reading)
         case .points(let entries): GuideList(entries: entries, numbered: false)
         case .steps(let entries): GuideList(entries: entries, numbered: true)
         case .table(let rows): GuideTable(rows: rows)
@@ -220,54 +273,64 @@ struct GuideList: View {
     let numbered: Bool
 
     var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 6) {
+        VStack(alignment: .leading, spacing: Look.Guide.row) {
             ForEach(Array(entries.enumerated()), id: \.offset) { entry in
-                GridRow {
-                    Text(numbered ? "\(entry.offset + 1)." : "•").foregroundStyle(.secondary).monospacedDigit().gridColumnAlignment(.trailing)
-                    Text(entry.element).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .firstTextBaseline, spacing: Look.Card.gap) {
+                    Text(numbered ? "\(entry.offset + 1)." : "•").lettering(.label).foregroundStyle(.textSoft).monospacedDigit().fixedSize().frame(minWidth: Look.Guide.number, alignment: .trailing)
+                    Text(entry.element).lines(.reading)
                 }
             }
         }
     }
 }
 
-/// The first row is the head of the table.
+/// The first row is the head of the table. The first column is narrow, unless whole sentences stand in it.
 struct GuideTable: View {
     let rows: [[AttributedString]]
 
     var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
+        let m = Look.Guide.self, shape = Look.corner(m.radius), sentences = rows.contains { ($0.first?.characters.count ?? 0) > 45 }
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { row in
-                GridRow {
+                if row.offset > 0 { Line() }
+                HStack(alignment: .firstTextBaseline, spacing: m.radius) {
                     ForEach(Array(row.element.enumerated()), id: \.offset) { cell in
-                        Text(cell.element).fontWeight(row.offset == 0 ? .semibold : nil)
-                            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(cell.element).font(row.offset == 0 ? Lettering.label.font : Lettering.plain.font).lines(.plain)
+                            .frame(maxWidth: cell.offset > 0 ? .infinity : sentences ? m.firstLong : m.first, alignment: .leading)
                     }
                 }
-                if row.offset < rows.count - 1 { Divider() }
+                .padding(.vertical, m.cell)
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator) }
+        .padding(.horizontal, m.radius).padding(.top, 4).padding(.bottom, 6)
+        .background(.ground, in: shape).overlay { shape.strokeBorder(.line, lineWidth: Look.line) }
     }
 }
 
 struct GuideCommand: View {
+    @Held private var copied = false
     let text: String
 
     var body: some View {
+        let m = Look.Guide.self, shape = Look.corner(Look.Field.radius)
         HStack(alignment: .top) {
             // Never broken into two lines: macOS would split a long address with a hyphen that is not part of it.
-            ScrollView(.horizontal) { Text(text).font(.callout.monospaced()).fixedSize() }.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.horizontal) { Text(text).lettering(.code).fixedSize().padding(.vertical, 9.5) }.scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            Button("Copy", systemImage: "doc.on.doc") {
+            Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
+                copied = true
+            } label: {
+                Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly).lettering(.symbol(14, .bold)).frame(width: m.copy, height: m.copy)
             }
-            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Copy")
+            .buttonStyle(.textLink(underlined: false)).help("Copy")
+            .task(id: copied) {
+                if copied { try? await Task.sleep(for: .seconds(1.5)) }
+                copied = false
+            }
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+        .padding(.leading, Look.Field.side).padding(.trailing, 6).padding(.vertical, 2)
+        .background(.ground, in: shape).overlay { shape.strokeBorder(.line, lineWidth: Look.line) }
     }
 }
