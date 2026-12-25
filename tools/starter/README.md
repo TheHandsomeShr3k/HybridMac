@@ -14,6 +14,7 @@ a window of its own.
 ./Start.command start --benchmark x           # 4 minutes with the same save and settings on every Mac (or s)
 ./Start.command game "/path/to/the game.exe"  # choose your own copy of the game
 ./Start.command shaders all                   # prepare the shaders for exactly this graphics chip
+./Start.command saves list                    # your saves, and those of other ports on this Mac
 ./Start.command update check                  # look for changes; nothing is loaded or built without "install"
 ./Start.command setup                         # build what is missing here, for example the Hybrid
 ./Start.command --help
@@ -55,9 +56,16 @@ The FSR 4 runtime names the place of its weights with a full path. The starter c
    restart the Mac. This cannot be switched off. Only the original WinMac has no such guard.
 4. After the game your progress is kept as a copy, with the last ten sessions to go back to. Your original save is never changed.
 
-A save from somewhere else, for example from WinMac, comes in with **Choose save…** or `./Start.command saves take "/path/to/folder"`. It is copied to
-`Saves/<title>/original`; one that was there before stays beside it. The next start begins with it, but only if there is no session yet: until you say
-so, that one goes on.
+A save from somewhere else comes in with **Import save…** or `./Start.command saves take "/path/to/it"`: from a folder at any height, a ZIP file, or one of
+the three files of a slot. `./Start.command saves list` shows what other ports have on this Mac. For that it looks only at the places those ports describe,
+and at folders in your home folder and its Applications, never in Desktop, Documents or Downloads: macOS would ask for permission there.
+
+Everything is checked before anything is written: sizes, links, paths that lead out of a ZIP file, the game it belongs to, and whether the files of a slot
+belong together. What the game has encrypted stays closed. The copy goes to `Saves/<title>/original`, in the form the program itself writes and with the
+times of the slots. The next start begins with it, but only if there is no session yet: until you say so, or with `--play`, that one goes on. `--add` puts
+only those slots beside yours whose place is free. What has to make way goes to `Saves/<title>/earlier`: the last ten sessions, and the last ten states
+before slots were added. What you leave yourself for another save, your own progress or a copied one, is never deleted there. **Go back…** or
+`./Start.command saves restore NAME` brings one back. If the Mac went off while you played, that progress is saved before anything else.
 
 ## Session log
 
@@ -99,7 +107,7 @@ save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of 
 | `kern/umgebung.py`, `kern/grundschalter.json` | from your choice to the switches of the program |
 | `kern/lage.py`, `kern/profile.py` | what this Mac can do, and which profile suits it |
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
-| `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
+| `kern/kopie.py`, `kern/staende.py`, `kern/einfuhr.py`, `kern/zaun.py` | copies, saves, saves from somewhere else, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
 | `kern/bericht.py` | from a session log to a text others can compare |
 | `kern/benchmark.py`, `benchmark/save.zip` | the built-in benchmark, and the one save it plays on |

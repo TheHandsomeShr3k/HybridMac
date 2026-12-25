@@ -117,6 +117,19 @@ def spiel_bauen(ordner, titel='0000BEEF'):
     return ordner/'probe_titel.exe'
 
 
+def platz_bauen(ort, name, titel='', inhalt='erfunden', wann=1766600000, fassung=1):
+    """Ein erfundener Speicherplatz, abgelegt wie von unserem Programm (xgamesave.rs), mit einem Kopf wie dem, den das Spiel dazu schreibt (siehe einfuhr.py).
+    Rueckgabe: sein Ordner"""
+    from kern import einfuhr
+    v = ort/einfuhr.behaelter(name)/('v%d' % fassung)
+    v.mkdir(parents=True)
+    kopf = struct.pack('<4xI8xQ12x', len(inhalt.encode()), wann)+titel.encode('utf-16-le')
+    for datei, b in (('0', inhalt.encode()), ('1', kopf.ljust(296, b'\0')), ('manifest', einfuhr.manifest(name, name, ('Content', 'Header')))):
+        (v/datei).write_bytes(b)
+        os.utime(v/datei, (wann, wann))
+    return v.parent
+
+
 def original_bauen(zustand, tag='v0.1.1'):
     o = zustand/'original'/tag
     for d in ('tools/macos', 'target/wine-cx/bin', 'target/metal/x86_64-windows'):

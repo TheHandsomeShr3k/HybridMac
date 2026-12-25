@@ -15,6 +15,7 @@ struct HybridMac: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Choose Game…", action: starter.chooseGame).keyboardShortcut("o").disabled(starter.busy)
+                Button("Import Save…", action: starter.importSave).disabled(starter.busy || starter.status?.saves == nil)
                 Button("Choose Private Folder…", action: starter.choosePrivateFolder).disabled(starter.busy)
             }
             CommandGroup(replacing: .help) { GuideButton(title: "HybridMac Guide").keyboardShortcut("?") }

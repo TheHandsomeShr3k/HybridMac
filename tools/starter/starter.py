@@ -9,7 +9,8 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py start   [options]         start the game
   starter.py game    [PATH TO .exe]    show or choose your copy of the game
   starter.py shaders status|all|warm   shaders for exactly this graphics chip: progress, prepare all, only prewarm
-  starter.py saves   list|original|restore ID|take [FOLDER]      which save the next start uses; take copies one, for example of a WinMac on this Mac
+  starter.py saves   list|original|restore ID|take      which save the next start uses, and which ones other ports on this Mac have
+  starter.py saves   take [FILE OR FOLDER] [--play|--add]      copy a save from somewhere else; --play starts from it at once, --add only adds its slots
   starter.py logs    list|show|pack|note|report|upload|delete
   starter.py update  status|check|install|switch|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
@@ -21,6 +22,7 @@ Without options the last settings count. --profile NAME takes one of the profile
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess as sp
 import sys
@@ -229,26 +231,39 @@ def shader(args):
 
 
 def staende(args):
-    from kern import fenster, lauf
+    from kern import fenster, lauf, wache
     from kern.staende import Staende
     orte = Orte.lesen(args.pfade)
     grund = spiel.pruefen(orte.spiel_exe)
     if grund:
         raise ValueError(grund)
     s = Staende(orte)
+    da = []
     if args.what == 'list':
-        satz = s.satz()
+        satz, da = s.satz(), fenster.gefundene(orte, args.id)
     else:
+        wache.FUER_APP = args.json
         with lauf.allein(orte):
-            satz = s.zuruecksetzen() if args.what == 'original' else s.uebernehmen(args.id) if args.what == 'take' else s.holen(args.id or '')
+            # Ging der Mac beim Spielen aus, wird erst der Fortschritt gerettet. Sonst taete es der naechste Start und begaenne damit, statt mit dem, was jemand hier waehlt
+            retten = lambda: lauf.nachholen(orte)
+            if args.what == 'restore':
+                satz = s.holen(args.id or '', retten)
+            else:
+                retten()
+                satz = s.zuruecksetzen() if args.what == 'original' else s.dazu(args.id) if args.add else s.uebernehmen(args.id, args.play)
     if args.json:
-        json_zeile(dict(fenster.spielstaende(orte), note=satz if args.what == 'take' else ''))
-    else:
-        sagen(satz)
-        if args.what == 'take' and s.quelle()[1] == 'session':
-            sagen('To begin with the copied one:  ./Start.command saves original')
-        for n in s.liste():
-            sagen('  %s   %s' % (n, fenster.zeit(n)))
+        json_zeile(dict(fenster.spielstaende(orte), note=satz if args.what == 'take' else '', found=da))
+        return 0
+    sagen(satz)
+    if args.what == 'take' and not args.add and s.quelle()[1] == 'session':
+        sagen('To begin with the copied one:  ./Start.command saves original')
+    for n in s.liste():
+        sagen('  %-22s   %s' % (n, fenster.vorher(n)))
+    if da:
+        sagen('\nWhat you can take over, with  ./Start.command saves take "PLACE"')
+    for x in da:                    # die Namen stehen vielleicht in einer Datei aus dem Netz: Steuerzeichen darin lenkten das Terminal
+        sagen(re.sub(r'[\0-\t\x0b-\x1f\x7f-\x9f]', '?', '  %s, saved %s, %d slot%s: %s\n    %s' % (
+            x['port'], x['label'], len(x['slots']), '' if len(x['slots']) == 1 else 's', ', '.join(p['name'] for p in x['slots']), x['path'])))
     return 0
 
 
@@ -354,7 +369,10 @@ def parser():
     q.set_defaults(los=shader)
     q = u.add_parser('saves', help='which save the next start uses')
     q.add_argument('what', choices=('list', 'original', 'restore', 'take'), nargs='?', default='list')
-    q.add_argument('id', nargs='?', metavar='ID or FOLDER')
+    q.add_argument('id', nargs='?', metavar='ID or FILE or FOLDER')
+    wie = q.add_mutually_exclusive_group()
+    wie.add_argument('--play', action='store_true', help='for take: the next start begins with it, also if you have already played here')
+    wie.add_argument('--add', action='store_true', help='for take: only add its slots to your save, where a place is free')
     q.set_defaults(los=staende)
     q = u.add_parser('logs', help='session logs')
     q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'report', 'upload', 'can-upload', 'delete'), nargs='?', default='list')

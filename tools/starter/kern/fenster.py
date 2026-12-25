@@ -25,8 +25,10 @@ def option(x, wahl, lage):
                 range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [])
 
 
-def zeit(name):
-    return time.strftime('%d %b %Y, %H:%M', time.strptime(name, '%Y%m%d-%H%M%S'))
+def vorher(name):
+    """Was in earlier/ unter diesem Namen liegt (staende.NAME)"""
+    was = {'': 'Before the session of', '-add': 'Before slots were added on', '-import': 'Copied save, replaced on', '-own': 'Your progress until'}[name[15:]]
+    return was+time.strftime(' %d %b %Y, %H:%M', time.strptime(name[:15], '%Y%m%d-%H%M%S'))
 
 
 def spielstaende(orte):
@@ -34,8 +36,15 @@ def spielstaende(orte):
         return None
     s = Staende(orte)
     da = s.angebot()
-    return dict(kind=s.quelle()[1], text=s.satz(), original=bool(s.original), earlier=[dict(id=n, label=zeit(n)) for n in s.liste()],
-                offer=dict(path=str(da), label=datum(da)) if da else None)
+    return dict(kind=s.quelle()[1], text=s.satz(), original=bool(s.original), earlier=[dict(id=n, label=vorher(n)) for n in s.liste()],
+                offer=dict(path=da.pfad, port=da.port, label=datum(da.wann)) if da else None)
+
+
+def gefundene(orte, ort=None):
+    """Was "Import save…" zur Auswahl stellt: alles, was andere Ports auf diesem Mac haben, oder was in einer gewaehlten Datei oder einem Ordner steckt"""
+    s = Staende(orte)
+    return [dict(path=x.pfad, port=x.port, place=x.stelle, label=datum(x.wann), slots=[dict(name=p.titel or p.name, label=datum(p.wann)) for p in x.plaetze],
+                 free=len(s.freie(x)), settings=len(x.alle) > len(x.plaetze), damaged=len(x.kaputt)) for x in s.andere(ort)]
 
 
 def groessentext(wahl):

@@ -4,6 +4,7 @@
 einem Scheinprogramm statt Wine. Baut dafuer die Quellen der App, braucht also die Command Line Tools und etwa 20 Sekunden.
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""
 import json
+import os
 import subprocess as sp
 import sys
 import tempfile
@@ -12,8 +13,11 @@ from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
-from bausteine import STARTER, mac_bauen, programm_bauen, uebrig      # noqa: E402
-from kern.spiel import spielstand_ort                                # noqa: E402
+from bausteine import STARTER, mac_bauen, platz_bauen, programm_bauen, uebrig      # noqa: E402
+from kern.lauf import WIR                                                        # noqa: E402
+from kern.optionen import STANDARD  # noqa: E402
+from kern.orte import Orte                                                       # noqa: E402
+from kern.spiel import spielstand_ort                                            # noqa: E402
 
 RUFEN = '''import json, os, sys
 if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden und bauen
@@ -78,14 +82,20 @@ class Fenster(unittest.TestCase):
             for ort, text in ((pfade.parent/'nur-lokal/titel.toml', 'hier'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/titel.toml', 'dort'), (w/'Andere Macs/WinMac-Hybrid/nur-lokal/schattenliste.txt', 'dort')):
                 ort.parent.mkdir(parents=True, exist_ok=True)
                 ort.write_text(text)
-            fassung = w/'WinMac/target/wineprefix-play/drive_c/users/player/AppData/Local/winmac/data'/spielstand_ort(spiel.parent)/'Slot~1/v1'
-            fassung.mkdir(parents=True)
-            for name in ('manifest', '0'):
-                (fassung/name).write_text('erfunden')
-            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'WinMac')], capture_output=True, text=True, timeout=300)
-            self.assertEqual({p.name: p.read_text() for p in (pfade.parent/'nur-lokal').iterdir()}, {'titel.toml': 'hier', 'schattenliste.txt': 'dort'})
+            fremd = w/'heim/WinMac/target/wineprefix-play/drive_c/users/player/AppData/Local/winmac/data'/spielstand_ort(spiel.parent)
+            for name, titel in (('Slot0001', 'Chapter 1'), ('Settings', '')):
+                platz_bauen(fremd, name, titel)
+            platz_bauen(w/'Größe é', 'Slot0002', 'Chapter 2')
+            run = Orte.lesen(pfade).laeufe/'20261224-100000-000001_Hybrid_1'       # in der allerersten Sitzung ging der Mac aus
+            platz_bauen(run/'Spielkopie/prefix/drive_c/users/player/AppData/Local/winmac/data'/spielstand_ort(spiel.parent), 'Slot0001', 'Cut off')
+            (run/'Start.json').write_text(json.dumps(dict(starter=WIR, wahl=dict(STANDARD, log='off'), command=['x'])))
+            (run/'Spiel.log').write_text('cut off\n')
+            sp.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', w/'Größe é', w/'Chapter 2.zip'], check=True)      # so packt der Finder
+            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'heim/WinMac'), str(w/'Chapter 2.zip')],
+                       capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(w/'heim')))
             self.assertEqual(r.returncode, 0, r.stdout[-3000:]+r.stderr[-2000:])
             self.assertIn('everything works', r.stdout)
+            self.assertEqual({p.name: p.read_text() for p in (pfade.parent/'nur-lokal').iterdir()}, {'titel.toml': 'hier', 'schattenliste.txt': 'dort'})
             self.assertEqual(uebrig(w), [], 'still running after the test')
             print(r.stdout.count('ok     '), 'steps of the window work')
 

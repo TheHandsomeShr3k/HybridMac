@@ -3,6 +3,7 @@
 // Draws the window into a PNG file without showing it. Only for looking at it after a change, see bilder.sh.
 //   Picture STATUS.json SHADERS.json OUT.png [idle|playing|shaders|benchmark|log|share|inside|update|guide=REPO] [dark] [small]
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.
+// The scene import=FOUND.json draws the sheet "Import a save" with what `starter.py saves list --json` has said.
 import SwiftUI
 
 /// Controls look inactive in a window that is not in front. This one is never shown but says it is.
@@ -31,6 +32,8 @@ struct Picture {
         let size = ["log", "inside", "share", "benchmark"].contains(scene) ? CGSize(width: 560, height: 620) : words.contains("small") ? CGSize(width: 860, height: 760)
             : CGSize(width: 960, height: 1060)
         let root: AnyView = switch scene {
+        case _ where scene.hasPrefix("import="):
+            AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))
         case "log": AnyView(LogSheet(log: status.logs.list[0]))
         case "inside": AnyView(Contents(log: status.logs.list[0]).padding())
         case "benchmark": AnyView(BenchmarkSheet(benchmark: status.benchmark))

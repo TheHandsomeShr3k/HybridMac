@@ -40,9 +40,8 @@ struct SavesRow: View {
             if back {
                 Menu("Go back…") {
                     if saves.kind == "session" { Button(saves.original ? "To your original save" : "To a new game") { starter.useSave("original") } }
-                    if saves.kind == "session", let offer = saves.offer { Button("To the save of your WinMac, \(offer.label)") { starter.take(save: offer.path) } }
                     if !saves.earlier.isEmpty {
-                        Section("Before the session of") {
+                        Section("Earlier") {
                             ForEach(saves.earlier) { earlier in Button(earlier.label) { starter.useSave("restore", earlier.id) } }
                         }
                     }
@@ -52,12 +51,12 @@ struct SavesRow: View {
                 Caption(saves.text)
             }
             Spacer(minLength: 12)
-            Button("Choose save…", action: starter.chooseSave)
-                .help("Takes over a save you already have, for example from WinMac. It is copied, and the folder you choose is never changed.")
+            Button("Import save…", action: starter.importSave)
+                .help("Shows the saves other ports have on this Mac, and opens a ZIP file or a folder with one. It is copied, and the place it comes from is never changed.")
         }
         if saves.kind != "session", let offer = saves.offer {
             HStack {
-                Caption("Your WinMac has a save from \(offer.label).")
+                Caption("Your \(offer.port) has a save from \(offer.label).")
                 Spacer(minLength: 12)
                 Button("Use this save") { starter.take(save: offer.path) }
             }

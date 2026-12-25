@@ -48,8 +48,8 @@ struct Status: Decodable, Sendable {
         let buttons: [Remedy]
     }
     struct Earlier: Decodable, Sendable, Identifiable { let id, label: String }
-    /// The save of a WinMac on this Mac that nobody has taken yet
-    struct Offer: Decodable, Sendable { let path, label: String }
+    /// The save of another port on this Mac that nobody has taken yet
+    struct Offer: Decodable, Sendable { let path, port, label: String }
     struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier]; let offer: Offer?; let note: String? }
     struct Guard: Decodable, Sendable { let on: Bool; let text: String }
     struct Start: Decodable, Sendable { let ok: Bool; let reason: String }

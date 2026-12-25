@@ -71,7 +71,7 @@ project, open `Start.command` in it once; then the app finds it again.
 
 ## How to remove it
 
-Copy `Saves` to another place first if you want to keep your progress; **Choose save…** takes it back later. Then quit the app and move the three
+Copy `Saves` to another place first if you want to keep your progress; **Import save…** takes it back later. Then quit the app and move the three
 things in the table to the Trash. Setup's work files in `~/Library/Caches/winmac-hybrid` can go too. The build tools from Homebrew stay, because other
 programs may use them. Your copy of the game was never changed.
 
@@ -137,9 +137,7 @@ the graphics chip they were made on.
 The profile that suits this Mac is already chosen. The game opens full screen in Game Mode.
 
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
-- You already have a save, from WinMac or from another Mac? Click **Choose save…** and pick its folder, the folder of that WinMac, or the folder `Saves`
-  of the other HybridMac. It is copied, and the folder you pick is never changed. If a WinMac in your home folder or in its folder Applications has
-  one, the window offers it by itself. If you have already played here, it asks before it switches, and the session you had stays under **Go back…**.
+- You already have a save, from WinMac, from another port of the game or from another Mac? Click **Import save…**, see "Importing a save" below.
 - Connect the controller before the start, and choose **DualSense** for a DualSense or **Xbox** for any other one. In the Hybrid an Xbox or other
   controller goes through Apple's GameController. That was tried with an artificial controller only, not with a real one yet.
 - Without a controller you play with keyboard and mouse, see "Keyboard and mouse" below.
@@ -147,6 +145,30 @@ The profile that suits this Mac is already chosen. The game opens full screen in
 - In the Hybrid macOS shows the running game as **MetalSharp Wine**, for example in the menu bar and in the Dock. That is the start program of the Wine
   that Setup builds.
 - Full screen, Game Mode, sound and the controller are not tested with that Wine yet. If one of them does not work, choose **Classic**.
+
+## Importing a save
+
+**Import save…** shows the saves that WinMac and other ports have on this Mac: when you played last, and what the slots are called. Choose one. Or click
+**Choose a file or folder…** for a ZIP file, the folder of a port you have played with, the folder `Saves` of another HybridMac, or one of the three files
+of a slot (`manifest`, `0` or `1`).
+
+HybridMac looks in the places other ports use, in your home folder and in its Applications. It does not look in Desktop, Documents or Downloads by itself,
+because macOS would ask you for permission. If a port is there, choose its folder.
+
+If you already have a save here, it asks what should happen:
+
+| Answer | What it does |
+|---|---|
+| **Play from this save** | The next start begins with it. Your own progress is not lost, it stays under **Go back…**. |
+| **Add its slots to my save** | Its slots come in beside yours. If you already use the place of one, that one is left out. Nothing of yours is replaced. |
+| **Only copy it, for later** | You go on with your own progress. To switch later, choose **Go back…**, **To your original save**. |
+
+A save is always copied, and what you choose is never changed. If you had copied another one before, that one moves to **Go back…**. What you leave for
+another save, your own progress or a copied one, stays there for good. Beside it are your last ten sessions.
+
+Every slot keeps its time. Which one the game offers first when an added one is newer than yours is not tested yet, so look at the name before you load.
+A whole save from somebody else also has their settings in it, for example their language. You can change that in the game. Saves of a PlayStation or of the
+Xbox app for Windows do not work. A RAR file has to be unpacked first.
 
 ## Keyboard and mouse
 
@@ -278,7 +300,8 @@ In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
 ./Start.command private "/path/to/folder" # take over a private folder from another Mac
 ./Start.command fsr4 "/path/to/folder"    # take over an FSR 4 runtime; without a folder, the one of a WinMac on this Mac
 ./Start.command game "/path/to/the.exe"   # choose the game
-./Start.command saves take "/path/folder" # take over a save; without a folder, the one of a WinMac in your home folder
+./Start.command saves list                # which saves there are, here and in other ports on this Mac
+./Start.command saves take "/path/to/it"  # copy one, from a folder or a ZIP file; with --play the next start begins with it, --add only adds its slots
 ./Start.command shaders all               # prepare the shaders
 ./Start.command check                     # is everything ready? starts nothing
 ./Start.command start                     # play

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
-//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE
+//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE ONE-SLOT.zip
 import SwiftUI
 
 extension GuidePage.Kind {
@@ -97,11 +97,38 @@ struct Click {
         check("nothing is offered to somebody who has a save", starter.status?.saves?.kind == "original" && starter.status?.saves?.offer == nil)
         starter.take(save: words[5])
         await wait("a folder without a save is refused") { starter.notice?.title == "The save was not copied" && starter.notice?.text.hasPrefix("There is no save of this game") == true }
+        await wait("the Mac went off during the first session: that one is saved before anything else") { starter.status?.saves?.kind == "session" }
         starter.notice = nil
         starter.take(save: words[6])
-        await wait("the save of a WinMac is copied, and it says what comes next") { starter.notice?.title == "Your save is here" && starter.notice?.text.hasSuffix("The next start begins with it.") == true }
-        check("without a session nobody is asked", starter.newSave == nil && starter.status?.saves?.kind == "original")
+        await wait("the save of a WinMac is copied, and it says what comes next") { starter.notice?.title == "Your save is here" && starter.notice?.text.contains("The next start begins with it. Your own session is not lost") == true }
         starter.notice = nil
+        await wait("and the session is kept beside it") { starter.status?.saves?.kind == "original" && starter.status?.saves?.earlier.count == 1 }
+        func sheet(_ place: String? = nil) async -> SaveImport {
+            starter.importSave()
+            let model = starter.importing!
+            await model.look()
+            if let place { await model.look(in: URL(filePath: place)) }
+            return model
+        }
+        let found = await sheet()
+        check("the save of a WinMac on this Mac is found, with its slots", found.saves?.count == 1 && found.chosen?.port == "WinMac" && found.chosen?.place == "~/WinMac"
+            && found.chosen?.slots.map(\.name) == ["Chapter 1"] && found.trouble.isEmpty)
+        check("without a session nobody is asked, but it says where the one before goes", found.uses == [.play]
+            && found.meaning == "The next start begins with this save and its settings. The one you copied before is not lost: it moves to “Go back…”.")
+        await found.look(in: URL(filePath: words[5]))
+        check("a folder without a save is refused, and the sheet stays as it was", found.trouble.hasPrefix("There is no save of this game") && found.saves?.count == 1 && starter.importing != nil)
+        await found.look(in: URL(filePath: words[7]))
+        check("a ZIP file comes first in the list", found.saves?.map(\.port) == ["Chapter 2.zip", "WinMac"] && found.chosen?.slots.map(\.name) == ["Chapter 2"]
+            && found.chosen?.place == "Größe é" && found.trouble.isEmpty)
+        starter.importing = nil
+        func height(_ saves: Int, slots: Int, damaged: Int = 0) throws -> CGFloat {
+            let slot = "{\"name\": \"Chapter\", \"label\": \"27 Nov 2026, 18:01\"}"
+            let list = (0..<saves).map { "{\"path\": \"/\($0)\", \"port\": \"All.zip\", \"place\": \"\($0)\", \"label\": \"27 Nov 2026, 18:01\", \"slots\": [\(Array(repeating: slot, count: slots).joined(separator: ", "))], \"free\": 1, \"damaged\": \(damaged), \"settings\": true}" }
+            let answer = try JSONDecoder().decode(SaveImport.Answer.self, from: Data("{\"kind\": \"session\", \"found\": [\(list.joined(separator: ", "))]}".utf8))
+            return NSHostingController(rootView: ImportSheet(model: SaveImport(answer)).environment(starter)).sizeThatFits(in: CGSize(width: 560, height: CGFloat.infinity)).height
+        }
+        let few = try [height(1, slots: 1), height(1, slots: 2), height(2, slots: 2), height(2, slots: 2, damaged: 1)], many = try [height(10, slots: 4), height(11, slots: 1, damaged: 1), height(40, slots: 30)]
+        check("the sheet is as high as its list, and fits on every screen \(few) \(many)", few == few.sorted() && Set(few).count == 4 && Set(many).count == 1 && many[0] > few[3] && many[0] < 640)
         starter.set("traffic", to: .number(0.8))
         check("a slider moves at once", starter.status?.option("traffic").map { starter.value($0) } == .number(0.8))
         await wait("a change makes the profile Custom") { starter.status?.choice["traffic"] == .number(0.8) && starter.status?.profile == "custom" }
@@ -125,12 +152,31 @@ struct Click {
         starter.notice = nil
         starter.openLog = nil
         check("the session is where the next start goes on", starter.status?.saves?.kind == "session")
-        starter.take(save: words[6])
-        await wait("whoever has played is asked first") { starter.newSave?.contains("the next start still continues from your last session") == true }
-        check("until then the session stays", starter.notice == nil && starter.status?.saves?.kind == "session")
-        starter.newSave = nil
-        starter.useSave("original")
-        await wait("a yes switches, and the session can come back") { starter.status?.saves?.kind == "original" && starter.status?.saves?.earlier.count == 1 }
+        let asked = await sheet()
+        check("whoever has played is asked first", asked.uses == [.play, .keep] && asked.use == .play && asked.meaning.hasSuffix("Your own progress is not lost: it moves to “Go back…”."))
+        asked.use = .keep
+        check("a copy for later says where to find it", asked.meaning.hasSuffix("choose “To your original save” under “Go back…”."))
+        await starter.finish(asked)
+        check("only copied, the session stays", starter.importing == nil && starter.notice?.text.contains("the next start still continues from your last session") == true && starter.status?.saves?.kind == "session")
+        starter.notice = nil
+        await starter.finish(sheet())
+        check("the sheet closes and says what comes next", starter.importing == nil && starter.notice?.text.contains("The next start begins with it. Your own session is not lost") == true)
+        starter.notice = nil
+        await wait("a yes switches, and the session can come back") { starter.status?.saves?.kind == "original" && starter.status?.saves?.earlier.count == 2 }
+        let one = await sheet(words[7])
+        check("one slot from the net belongs beside the own ones", one.use == .add && one.uses == [.play, .add] && one.meaning == "It comes in beside your own slots. None of yours is replaced.")
+        await starter.finish(one)
+        check("and is there", starter.notice?.text == "Added to your save: “Chapter 2”." && starter.status?.saves?.kind == "session" && starter.status?.saves?.earlier.count == 2)
+        starter.notice = nil
+        let twice = await sheet(words[7])
+        check("a second time its place is taken", twice.use == .play && !twice.uses.contains(.add))
+        await starter.finish(twice)
+        let earlier = starter.status?.saves?.earlier ?? []
+        check("what has to make way can come back, a copied save too \(earlier.map(\.label))", starter.notice?.text.hasSuffix("The one you copied before is kept too, you can go back to it at any time.") == true
+            && earlier.count == 4 && zip(earlier, ["Your progress until ", "Copied save, replaced on ", "Your progress until ", "Your progress until "]).allSatisfy { $0.label.hasPrefix($1) })
+        starter.notice = nil
+        starter.useSave("restore", earlier[1].id)
+        await wait("and does") { starter.status?.saves?.kind == "session" }
 
         // The benchmark: own save, own settings, it ends by itself, and nothing of it stays
         let before = starter.status!, offered = before.benchmark
@@ -164,6 +210,11 @@ struct Click {
         starter.saveLog(of: starter.notice!.unsaved!)
         await wait("and is saved") { starter.openLog != nil }
         await wait("four logs are listed") { starter.status?.logs.list.count == 4 }
+        check("the dot stays for the session the Mac went off in", !starter.news(on: .performance).isEmpty)
+        starter.openLog = nil
+        starter.saveLog(of: starter.status!.logs.unsaved)
+        await wait("its log is saved too") { starter.openLog != nil && starter.status?.logs.list.count == 5 }
+        check("and the dot is gone", starter.news(on: .performance).isEmpty)
         (starter.openLog, starter.notice) = (nil, nil)
 
         // Updates, with a question on the way

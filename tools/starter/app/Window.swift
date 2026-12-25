@@ -49,11 +49,7 @@ struct MainWindow: View {
             Button(question.yes ?? "Download") { starter.answer(true) }
             Button(question.no ?? "Don't download", role: .cancel) { starter.answer(false) }
         } message: { Text($0.text ?? "") }
-        .confirmationDialog("Start from the copied save?", isPresented: Binding { starter.newSave != nil } set: { if !$0 { starter.newSave = nil } },
-                            presenting: starter.newSave) { _ in
-            Button("Start from the copied save") { starter.useSave("original") }
-            Button("Keep my last session", role: .cancel) {}
-        } message: { Text($0 + " If you switch, that session is not lost: it moves to “Go back…”.") }
+        .sheet(item: $starter.importing) { ImportSheet(model: $0) }
     }
 }
 
