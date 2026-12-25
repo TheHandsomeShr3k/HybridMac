@@ -36,7 +36,8 @@ comes as the signed package of its makers, checked before it is opened, and Appl
 
 All profiles and the rules for the recommendation are in `profiles.json`. **Standard** was tested most, on an M5 Pro with 24 GB. **Compact** ran there
 once, as the benchmark with Series S. Every other one is an estimate, and all but Standard say so. A setting that this Mac cannot do is grey, with the
-reason. So is one that an older `winmac.exe` does not know, after going back to the version before. Without title notes, yours or the ones Setup makes,
+reason. So is one that an older `winmac.exe` does not know, after going back to the version before, and a size that does not go with the console or the
+output you chose. With Series S a button below **Output** changes to Series X, if this Mac can do that. Without title notes, yours or the ones Setup makes,
 the game uses its own upscaler with Series X: **Standard**, **Max** and **MetalFX Max** then run at 1080p, rendered at 1280 × 720, and their texts say so.
 Your choice is kept and counts in full as soon as the parts are there. A new profile needs only an entry in that file; `pruefen/test_optionen.py` then
 checks it on twelve simulated Macs, with the private folder, without it, and with the title notes from Setup.
@@ -149,7 +150,8 @@ for t in test_*.py; do /usr/bin/python3 -I -B $t; done
 ```
 
 `test_lauf.py` plays whole sessions with a stand-in for Wine: a clean end, a crash, a hang, a full emergency stop, the app closed in the middle.
-`test_fenster.py` clicks through the window without showing it, with the same stand-in. `test_erststart.py` does the same with the first start, on a
-Mac made of stand-ins: every step missing, the network or the power gone, a wrong signature, no room. `test_paket.py` packs the `.dmg` from the last
-commit and looks into it. `test_belege.py` looks up every switch in the source of this repo. `test_optionen.py` calculates every allowed combination.
-`bilder.sh` builds a small tool that draws the window into a picture file: every tab, sheet and page, light or dark. `Picture.swift` names them all.
+`test_fenster.py` clicks through the window without showing it, with the same stand-in, and reads what its pages and menus say. `test_erststart.py` does the
+same with the first start, on a Mac made of stand-ins: every step missing, the network or the power gone, a wrong signature, no room. `test_paket.py` packs
+the `.dmg` from the last commit and looks into it. `test_belege.py` looks up every switch in the source of this repo. `test_optionen.py` calculates every
+allowed combination. `bilder.sh` builds a small tool that draws the window into a picture file: every tab, sheet and page, light or dark. `Picture.swift`
+names them all.

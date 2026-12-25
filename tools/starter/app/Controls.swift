@@ -386,11 +386,17 @@ struct PopUp: View {
 
     var body: some View {
         let chosen = values.first { $0.id == selected }?.name ?? ""
+        // A grey line of a menu has no help, so it says itself why. The row around it does so for what this Mac lacks, and once for all of them where
+        // nothing is left to choose.
+        let alone = values.filter(\.blocked.isEmpty).count < 2 && values.allSatisfy { $0.rule || $0.blocked.isEmpty }
         Menu(short ?? chosen) {
             Picker(title, selection: Binding { selected } set: { choose($0) }) {
-                ForEach(values) { Text($0.name).tag($0.id).selectionDisabled(!$0.blocked.isEmpty) }
+                ForEach(values) { value in
+                    Text(!alone && value.rule && !value.blocked.isEmpty ? "\(value.name): \(value.blocked)" : value.name).tag(value.id).selectionDisabled(!value.blocked.isEmpty)
+                }
             }
             .pickerStyle(.inline).labelsHidden()
+            .toggleStyle(.automatic)            // the menu ticks the chosen line itself: the tick box of this window would be a second tick
         }
         .menuStyle(Unfolding(kind: kind, arrow: "chevron.up.chevron.down"))
         .accessibilityLabel(title).accessibilityValue(chosen)
@@ -501,16 +507,19 @@ struct OptionRow: View {
     let option: Status.Option
     var note = ""
 
-    /// Of a choice between sizes only what this Mac lacks: the rest follows from the other settings. A grey switch always says why.
-    /// Values that are grey for the same reason share a line.
+    /// Of a choice between sizes only what this Mac lacks: the rest follows from the other settings. A grey switch always says why, and so does
+    /// a choice with nothing left to choose. Values that are grey for the same reason share a line.
     private var blocked: [Blocked] {
-        option.values.filter { !$0.blocked.isEmpty && (!$0.rule || option.isSwitch) }.reduce(into: []) { lines, value in
+        let grey = option.values.filter { !$0.blocked.isEmpty }, lacking = grey.filter { !$0.rule || option.isSwitch }
+        let alone = lacking.isEmpty && !grey.isEmpty && grey.count >= option.values.count - 1
+        let lines: [Blocked] = (alone ? grey : lacking).reduce(into: []) { lines, value in
             if let same = lines.firstIndex(where: { $0.reason == value.blocked }) {
                 lines[same].names += ", " + value.name
             } else {
                 lines.append(Blocked(names: value.name, reason: value.blocked))
             }
         }
+        return alone && lines.count == 1 || option.isSwitch ? lines.map { Blocked(names: "", reason: $0.reason) } : lines
     }
 
     private struct Blocked: Hashable { var names: String; let reason: String }
@@ -532,12 +541,12 @@ struct OptionRow: View {
                 if !option.values.isEmpty { Percent(option: option) }
             }
             Group {
-                ForEach(blocked, id: \.self) { Caption(option.isSwitch ? $0.reason : "\($0.names): \($0.reason)") }
+                ForEach(blocked, id: \.self) { Caption($0.names.isEmpty ? $0.reason : "\($0.names): \($0.reason)") }
                 if !note.isEmpty { Caption(note) }
             }
             .padding(.bottom, Look.Card.after)
             if !option.buttons.isEmpty {
-                Flow { ForEach(option.buttons) { remedy in Button(remedy.title) { starter.addFSR4(asking: remedy.folder) } } }.padding(.vertical, Look.Card.part)
+                Flow { ForEach(option.buttons) { remedy in Button(remedy.title) { starter.follow(remedy) } } }.padding(.vertical, Look.Card.part)
             }
         }
         .help(option.text)

@@ -33,10 +33,13 @@ struct Status: Decodable, Sendable {
     struct Game: Decodable, Sendable { let ok: Bool; let reason, folder, file: String }
     struct Value: Decodable, Sendable, Identifiable, Hashable { let id, name, text, blocked: String; let rule: Bool }
     struct Span: Decodable, Sendable { let low, high, step: Double }
-    /// Something the window can do about an option that is not possible yet. With `folder` it asks for a folder first.
+    /// Something the window can do about an option that is not possible yet. With `folder` it asks for a folder first, with `sets` it changes
+    /// another option.
     struct Remedy: Decodable, Sendable, Identifiable {
+        struct Change: Decodable, Sendable { let option, value: String }
         let title: String
         let folder: Bool
+        let sets: Change?
         var id: String { title }
     }
     struct Option: Decodable, Sendable, Identifiable {

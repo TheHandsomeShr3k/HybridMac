@@ -315,6 +315,11 @@ final class Starter {
 
     func use(privateFolder url: URL) { setUp(["private", url.path, "--json"], title: "Private folder") }
 
+    /// A button under an option that is not possible: it changes another one, or gets what is missing.
+    func follow(_ remedy: Status.Remedy) {
+        if let change = remedy.sets { set(change.option, to: .name(change.value)) } else { addFSR4(asking: remedy.folder) }
+    }
+
     /// The FSR 4 runtime: from the WinMac on this Mac, or from a folder the user picks. It is copied, tested and built in.
     func addFSR4(asking: Bool) {
         if !asking {

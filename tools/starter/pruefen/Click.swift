@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
-//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE ONE-SLOT.zip
+//   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE ONE-SLOT.zip OTHER-MACS.jsonl
 import SwiftUI
 
 extension GuidePage.Kind {
@@ -24,6 +24,44 @@ extension Status {
     }
 }
 
+extension SessionLog {
+    /// The same session, long enough for others to compare
+    var long: SessionLog {
+        SessionLog(path: path, name: name, day: day, version: version, level: level, note: note, summary: summary, bytes: bytes, seconds: seconds, fps: fps, files: files,
+                   benchmark: Benchmark(reason: "", builtin: "", result: "", scenes: benchmark.scenes, numbers: nil))
+    }
+}
+
+/// What a view shows and offers, without a window: SwiftUI makes a menu of it (NSHostingMenu), and nobody opens that. Every text and button is a line in it, and a
+/// menu a line with those a click would show. What draws itself lazily stays empty.
+@MainActor
+struct Lines {
+    private let root: NSMenu
+    let all: [NSMenuItem]
+
+    init(_ view: some View, _ starter: Starter) {
+        func deep(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.update()
+            return menu.items.flatMap { [$0] + ($0.submenu.map(deep) ?? []) }
+        }
+        root = NSHostingMenu(rootView: view.look().environment(starter))         // the same around it as in App.swift
+        all = deep(root)
+    }
+
+    static func pages(_ starter: Starter) -> [Lines] {
+        [Lines(GamePage(), starter), Lines(PicturePage(), starter), Lines(ShadersPage(), starter), Lines(PerformancePage(), starter), Lines(MacPage(), starter)]
+    }
+
+    var texts: [String] { all.map { $0.title.replacing("\u{A0}", with: " ") } }
+    /// The lines of each menu. One without a title is none, but a view that can lie in two ways.
+    var menus: [[NSMenuItem]] { all.filter { !$0.title.isEmpty }.compactMap { $0.submenu?.items } }
+
+    func press(_ title: String) {
+        guard let line = all.first(where: { $0.title == title }), let menu = line.menu else { return }
+        menu.performActionForItem(at: menu.index(of: line))
+    }
+}
+
 @main
 struct Click {
     @MainActor static func main() async throws {
@@ -40,6 +78,17 @@ struct Click {
             let end = Date.now + seconds
             while !done(), .now < end { try? await Task.sleep(for: .milliseconds(20)) }
             check(what, done())
+        }
+        /// What is wrong with the options and menus on these pages
+        func faults(_ status: Status, _ pages: [Lines]) -> [String] {
+            let texts = pages.flatMap(\.texts), values = status.options.filter(\.applies).flatMap(\.values)
+            // Whatever is grey says why: with its name in front, or alone where one reason is meant for all
+            let silent = values.filter { value in !value.blocked.isEmpty && !texts.contains { $0 == value.blocked || $0.contains(value.name) && $0.hasSuffix(": \(value.blocked)") } }
+            // macOS ticks the chosen line itself. A picture in a line is a second tick: once the style for the tick boxes of the window put one there
+            let twice = pages.flatMap(\.menus).filter { lines in lines.contains { $0.image != nil } || lines.count { $0.state == .on } > 1 }
+            let way = status.choice["console"] == .name("s") && status.option("console")?.values.first { $0.id == "x" }?.blocked == ""
+            return silent.map { "\($0.name) is grey without a reason" } + twice.map { "a second tick in the menu \($0.map(\.title))" }
+                + (texts.contains("Use Series X") == way ? [] : ["Use Series X is \(way ? "missing" : "there")"])
         }
         func script(_ text: String) throws { try text.write(to: game.deletingLastPathComponent().appending(path: "drehbuch"), atomically: true, encoding: .utf8) }
 
@@ -194,6 +243,21 @@ struct Click {
         check("its card has room for all of them \(room)", room > 200 && room < 340 && page.sizeThatFits(in: CGSize(width: 390, height: CGFloat.infinity)).height > 100)
         starter.use(profile: "standard")
         await wait("Standard is 1080p, 1280 × 720 and 30 again") { starter.status?.profile == "standard" && starter.status?.choice["frame_rate"] == .name("30") && starter.status?.choice["inner"] == .name("1280x720") }
+        // Series S leaves no size to choose. The page says why, and has the way out: the console itself is on another page
+        func free(_ option: String) -> [String] { starter.status?.option(option)?.values.filter(\.blocked.isEmpty).map(\.id) ?? [] }
+        starter.set("console", to: .name("s"))
+        await wait("with Series S there is one size of each") { free("output") == ["1080p"] && free("inner") == ["1280x720"] }
+        let picture = Lines(PicturePage(), starter), trouble = faults(starter.status!, Lines.pages(starter))
+        let why = [reason("output", "4k"), reason("inner", "1920x1080")], said = why.map { reason in picture.texts.count { $0.contains(reason) } }
+        check("the page says why, once for all of them \(said)", said == [1, 1] && why.allSatisfy { $0.hasPrefix("Series S ") })
+        check("and nothing is wrong with it \(trouble)", trouble.isEmpty)
+        picture.press("Use Series X")
+        await wait("one click is Series X, and all is as it was") { starter.status?.choice["console"] == .name("x") && starter.status?.profile == "standard" }
+        check("then the button is gone, and there is something to choose", !Lines(PicturePage(), starter).texts.contains("Use Series X") && free("output").count == 3 && free("inner").count == 4)
+        // The same on other Macs: with less memory, with an older chip, without the title notes
+        let others = try String(contentsOf: URL(filePath: words[8]), encoding: .utf8).split(separator: "\n").map { try JSONDecoder().decode(Status.self, from: Data($0.utf8)) }
+        let bad = others.compactMap { other in faults(other, Lines.pages(Starter(status: other, shaders: nil))).first.map { "\(other.mac.line): \($0)" } }
+        check("whatever is grey says why, on other Macs too \(others.count) \(bad.first ?? "")", others.count > 20 && bad.isEmpty)
         starter.set("log", to: .name("on"))
         await wait("the log is on") { starter.status?.choice["log"] == .name("on") }
 
@@ -301,6 +365,11 @@ struct Click {
         starter.saveLog(of: starter.status!.logs.unsaved)
         await wait("its log is saved too") { starter.openLog != nil && starter.status?.logs.list.count == 5 }
         check("and the dot is gone", starter.news(on: .performance).isEmpty)
+        // By now every menu of the window has something in it. The one for the scene is in the sheet of a log
+        let pages = Lines.pages(starter) + [Lines(BenchmarkPart(log: noted!.long), starter)], wrongs = faults(starter.status!, pages)
+        let ticked = Set(pages.flatMap(\.menus).joined().filter { $0.state == .on }.map(\.title))
+        check("the menus tick what is chosen \(ticked.sorted())", ticked == ["Standard", "Keyboard and mouse", "Full screen, Game Mode", "1280 × 720", "Choose where you played"])
+        check("only once, and nothing else is wrong \(wrongs)", wrongs.isEmpty && Set(pages.flatMap(\.texts)).isSuperset(of: ["Go back…", "To your original save", "Delete logs…"]))
         (starter.openLog, starter.notice) = (nil, nil)
 
         // Updates, with a question on the way

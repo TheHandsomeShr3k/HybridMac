@@ -130,7 +130,7 @@ For experiments, `WINMAC_UPSCALER_MODE` also accepts whole percentages from `58%
 
 ### Output size (`WINMAC_OUTPUT`)
 
-`WINMAC_OUTPUT=<width>x<height>` makes the title's output that size, one of its display modes; on the Series S profile at most 1920x1080 (its back buffers hold no more). At 1280×720 output, Balanced renders at 736×416 on the supported build. It is the way to run `RAYS=compute` faster:
+`WINMAC_OUTPUT=<width>x<height>` makes the title's output that size, one of its display modes; on the Series S profile at most 1920x1080 (its back buffers hold no more). Five short runs on 25 December 2026 tried more there: a larger output, or a larger render size than that profile's own, ends the title while it loads, with a larger pool for its pictures too. At 1280×720 output, Balanced renders at 736×416 on the supported build. It is the way to run `RAYS=compute` faster:
 
 ```bash
 RAYS=compute WINMAC_OUTPUT=1280x720 tools/macos/repro-native.sh "/path/to/<title executable>.exe"

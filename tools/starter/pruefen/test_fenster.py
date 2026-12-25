@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Bedient das Fenster ohne Fenster (Click.swift): jeder Klick mit dem echten Starter, aber an einem kleinen nachgebauten Mac mit
-einem Scheinprogramm statt Wine. Baut dafuer die Quellen der App, braucht also die Command Line Tools und etwa 20 Sekunden.
+einem Scheinprogramm statt Wine. Liest auch, was die Seiten und die Menues zeigen, hier und auf anderen Macs. Baut dafuer die Quellen
+der App, braucht also die Command Line Tools und etwa 20 Sekunden.
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""
+import itertools
 import json
 import os
 import re
@@ -15,10 +17,12 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import STARTER, mac_bauen, platz_bauen, programm_bauen, uebrig      # noqa: E402
+from kern import fenster                                                         # noqa: E402
 from kern.lauf import WIR                                                        # noqa: E402
-from kern.optionen import STANDARD  # noqa: E402
+from kern.optionen import AUSGABE, STANDARD                                      # noqa: E402
 from kern.orte import Orte                                                       # noqa: E402
 from kern.spiel import spielstand_ort                                            # noqa: E402
+from test_optionen import MACS, mac                                              # noqa: E402
 
 RUFEN = '''import json, os, sys
 if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden und bauen
@@ -55,6 +59,14 @@ elif was == ['back']:
         sagen('note', 'Stopped.')
         sys.exit(130)
 '''
+
+
+def andere_macs():
+    """Was das Fenster auf den Macs aus test_optionen.py bekommt, mit beiden Konsolen und jeder Ausgabe, mit und ohne privaten Ordner. Was dieselben Optionen
+    zeigt, nur einmal"""
+    alle = (fenster.aufbauen(mac(name, privat=privat), dict(STANDARD, console=konsole, output=ausgabe))
+            for name, privat, konsole, ausgabe in itertools.product(MACS, (True, False), 'xs', AUSGABE))
+    return {json.dumps(z['options']): json.dumps(z) for z in alle}.values()
 
 
 class Quellen(unittest.TestCase):
@@ -139,7 +151,8 @@ class Fenster(unittest.TestCase):
             (run/'Start.json').write_text(json.dumps(dict(starter=WIR, wahl=dict(STANDARD, log='off'), command=['x'])))
             (run/'Spiel.log').write_text('cut off\n')
             sp.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', w/'Größe é', w/'Chapter 2.zip'], check=True)      # so packt der Finder
-            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'heim/WinMac'), str(w/'Chapter 2.zip')],
+            (w/'macs.jsonl').write_text('\n'.join(andere_macs()))
+            r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'heim/WinMac'), str(w/'Chapter 2.zip'), str(w/'macs.jsonl')],
                        capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(w/'heim')))
             self.assertEqual(r.returncode, 0, r.stdout[-3000:]+r.stderr[-2000:])
             self.assertIn('everything works', r.stdout)

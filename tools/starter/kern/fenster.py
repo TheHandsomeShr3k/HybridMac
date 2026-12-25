@@ -13,6 +13,14 @@ def zur_wahl(x, wahl, lage):
     return [w for w in x.werte if w.id != 'original' or wahl['version'] == 'original' or original.stand(lage.orte)]
 
 
+def knoepfe(x, wahl, lage):
+    """Was das Fenster unter einer Option anbietet, die nicht geht: [{title, folder, sets}]. `sets` stellt eine andere Option um, so wie ein Klick auf sie:
+    Mit Series S ist bei den Groessen nichts zu waehlen, und die Konsole steht auf einer anderen Seite."""
+    if x.id == 'output' and (wahl['console'], wahl['version']) == ('s', 'hybrid') and not o.sperre('console', 'x', wahl, lage):
+        return [dict(title='Use Series X', folder=False, sets=dict(option='console', value='x'))]
+    return lage.fsr4_wege(wahl) if x.id == 'fsr4' else []
+
+
 def option(x, wahl, lage):
     wert = wahl[x.id]
     satz = o.stand(x.id, wert, wahl, lage)[1]
@@ -25,7 +33,7 @@ def option(x, wahl, lage):
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
                 values=[dict(id=w.id, name=o.wertname(x.id, w, wahl), text=statt.get(w.id, w.text), blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
                         for w in zur_wahl(x, wahl, lage)],
-                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [])
+                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=knoepfe(x, wahl, lage))
 
 
 def vorher(name):

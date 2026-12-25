@@ -21,7 +21,7 @@ HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
 from kern import fenster, lauf, optionen as o, profile, umgebung as u, umstieg, werkstatt, zaun      # noqa: E402
-from kern.lage import M3, M5, Lage                          # noqa: E402
+from kern.lage import M3, M5, RAM_X, Lage                   # noqa: E402
 from kern.orte import Orte                                  # noqa: E402
 
 REGLER = {'draw_distance': (0.2, 0.7, 1.0, 1.5), 'pedestrians': (0.0, 0.5, 1.5), 'traffic': (0.0, 1.0, 1.5), 'sharpness': (0, 50, 100)}
@@ -293,6 +293,35 @@ class Regeln(unittest.TestCase):
             self.assertTrue(werte_[paar]['blocked'] and not werte_[paar]['rule'])
         z = fenster.aufbauen(m5, dict(o.STANDARD, console='s', output='1440p'))
         self.assertTrue(z['notes'][0].startswith('Output: 1080p. Series S stops at 1080p'))
+
+    def test_series_s_nennt_den_grund_und_den_ausweg(self):
+        """Mit Series S ist bei den Groessen nichts zu waehlen. Alle anderen nennen denselben Grund, also steht er im Fenster nur einmal, und unter der Ausgabe
+        stellt ein Knopf auf Series X um. Den gibt es nur, wo dieser Mac das kann, und nie mit Series X. Der Leitfaden sagt es mit denselben Worten"""
+        ausgabe, knopf = o.NACH_ID['output'], dict(title='Use Series X', folder=False, sets=dict(option='console', value='x'))
+        for name, (_, _, _, gb) in MACS.items():
+            for lage in (mac(name), mac(name, privat=False)):
+                for konsole, aus, innen in itertools.product('xs', o.AUSGABE, (*o.INNEN, 'game')):
+                    wahl = o.angepasst(dict(o.STANDARD, console=konsole, output=aus, inner=innen), lage)[0]
+                    self.assertEqual(fenster.knoepfe(ausgabe, wahl, lage), [knopf] if konsole == 's' and gb >= RAM_X else [], (name, konsole, aus, innen))
+        nur_s = dict(o.STANDARD, console='s')
+        self.assertEqual(fenster.knoepfe(ausgabe, nur_s, mac(pruefung={'series_x': dict(geht='nein', grund='x')})), [])
+        self.assertEqual(fenster.knoepfe(ausgabe, dict(nur_s, version='original'), mac()), [])
+
+        def optionen(wahl):
+            return {x['id']: x for x in fenster.aufbauen(mac(), wahl)['options']}
+        s = optionen(nur_s)
+        self.assertEqual(s['output']['buttons'], [knopf])
+        x = optionen(o.fertig({knopf['sets']['option']: knopf['sets']['value']}, nur_s))
+        self.assertEqual((x['console']['value'], x['output']['buttons'], [w['id'] for w in x['output']['values'] if w['blocked']]), ('x', [], []))
+        leitfaden = dict(re.findall(r'^\| \*\*(.+?)\*\* \| (.+) \|$', (HIER.parents[2]/'GUIDE.md').read_text(encoding='utf-8'), re.M))
+        for option, einzige, zeile in (('output', '1080p', 'Console'), ('inner', '1280x720', 'Rendered at')):
+            grau = [w for w in s[option]['values'] if w['id'] != einzige]
+            self.assertEqual((len({w['blocked'] for w in grau}), {w['rule'] for w in grau}), (1, {True}), option)
+            satz = grau[0]['blocked'].split('. ')[0].rstrip('.')
+            self.assertTrue(satz.startswith('Series S '), satz)
+            self.assertIn(satz[9:], leitfaden[zeile])
+        for wort in ('**%s**' % knopf['title'], '%d GB of memory' % RAM_X, *(w.name for w in ausgabe.werte)):
+            self.assertIn(wort, leitfaden['Output'])
 
     def test_zwischenbilder(self):
         """Von sich aus aus, in jedem Profil. An gehen sie nur, wo MetalFX sie anbietet und einer unserer Skalierer Tiefe und Bewegung bekommt. Sonst ist der

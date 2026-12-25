@@ -278,10 +278,10 @@ def sperre(name, wert, wahl, lage=None):
     """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
     s, aus = wahl['console'] == 's', AUSGABE[wahl['output']]
     if name == 'output' and wert != '1080p' and s:
-        return 'Series S stops at 1080p, the game has no room for more there.'
+        return 'Series S stops at 1080p: the game has no room for more there. Series X goes up to 4K.'
     if name == 'inner':
         if s and wert != '1280x720':
-            return 'Series S always renders at 1280 × 720.'
+            return 'Series S always renders at 1280 × 720. Series X has the other sizes.'
         if wert == 'game' and wahl['output'] == '1080p':
             return 'At 1080p the game chooses 1280 × 720 anyway.'
         if wert != 'game' and not paar(aus, INNEN[wert]):
