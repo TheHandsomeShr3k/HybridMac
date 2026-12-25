@@ -128,7 +128,7 @@ Scripted key presses (`WINMAC_KEYS`) always use this table.
 
 ### Game controllers
 
-HybridMac's launcher does not need Wine for controllers. It sets `WINMAC_CONTROLLER=dualsense` and `WINMAC_NATIVE_PADS=any`, and `tools/macos/dualsense.m` reads every controller that Apple's GameController framework has a gamepad's profile for: a DualSense first, then the one that is used. A, B, X and Y go by their place, Options and Share of a DualShock 4 are Menu and View, and its touchpad is View too. Rumble goes through CoreHaptics where the framework offers it; the triggers of an Xbox controller do not rumble. Only a DualSense was tried with the title. DualShock 4, Xbox and unknown controllers were tried as stand-ins (`tools/macos/tests/dualsense.sh`), not as real devices.
+HybridMac's launcher does not need Wine for controllers. It sets `WINMAC_CONTROLLER=dualsense` and `WINMAC_NATIVE_PADS=any`, and `tools/macos/dualsense.m` reads every controller that Apple's GameController framework has a gamepad's profile for: a DualSense first, then the one that is used. When that one goes and nobody has used any of the others yet, the title is told, and gets the first of them that somebody uses. A, B, X and Y go by their place, Options and Share of a DualShock 4 are Menu and View, and its touchpad is View too. Rumble goes through CoreHaptics where the framework offers it; the triggers of an Xbox controller do not rumble. Only a DualSense was tried with the title. DualShock 4, Xbox and unknown controllers were tried as stand-ins (`tools/macos/tests/dualsense.sh`), not as real devices.
 
 What macOS knows is up to macOS. In the property lists of 27.2 its drivers name, among others, these controllers of Sony and Microsoft by product ID. That is read, not tried:
 

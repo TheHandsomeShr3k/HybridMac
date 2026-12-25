@@ -13,11 +13,13 @@
 //    end with the right controller read. Where two are there, the one that is used is read, and before that a DualSense.
 //    (tools/macos/tests/dualsense.sh tries all of it with stand-ins.)
 // 3. A controller that is back within 400 ms (a cable plugged in: Bluetooth goes, USB comes) never leaves for the title;
-//    it is at rest in between.
+//    it is at rest in between. One that only lies beside it, on a charger perhaps, does not take its place: the title is
+//    told that the controller is gone, and can pause, until somebody uses the other one or the first is back. (Only with
+//    bit 1 of op 0, below. Without it a second DualSense takes over at once, as it always did.)
 // 4. The title gets the controller at rest while its app is not active. AppKit's notifications say so, and it is asked
 //    again on the main queue at every connect, and twice a second while the answer is no: a notification that never
 //    came must not silence the controller for good. One of another kind than a DualSense is at rest also until somebody
-//    uses it: what macOS takes for a gamepad may be a throttle, with an axis at its end.
+//    uses it: what macOS takes for a gamepad may be a throttle, with an axis at its end (ds_note).
 // 5. Strictly typed 4-opcode ABI (88-byte wm_dualsense_args):
 //      op 0 = poll latest snapshot; flags bit 0: any controller with a gamepad's profile will do, from then on, and
 //             none is read once nobody has asked for DS_IDLE_MS; bit 1: the same for good, asked for or not
@@ -108,6 +110,7 @@ enum {
     DS_MISSING_MS  = 80,    // not in the list for this long: it is gone
     DS_LEFT_MS     = 1000,  // still in the list this long after its disconnect: it is there again
     DS_SWITCH_MS   = 250,   // the one that is read has not been used for this long and another is: read that one
+    DS_REST_MS     = 400,   // a new one that macOS only calls a HID device: this long an axis that jumps is one at rest
     DS_IDLE_MS     = 2000,  // any controller will do, and nobody has asked for it this long: it is not read
     DS_FOCUS_MS    = 500,   // from one question whether the app is active again to the next
     DS_REMAKE_MS   = 1000,  // from one try to get rumble out of the system to the next
@@ -145,13 +148,15 @@ typedef struct {
 @public
     GCController *controller;
     BOOL          listed;       // the list has named it (it need not: some versions of macOS had an empty one)
+    uint64_t      since_ms;     // when it was first named
     uint64_t      missing_ms;   // since when the list no longer names it; 0: it does
     uint64_t      came_ms;      // when its connect came while it was being read; 0: none did
     uint64_t      left_ms;      // when its disconnect came; 0: it is there
     uint64_t      used_ms;      // when it was last pressed or moved
+    BOOL          beside;       // the one in use left, and nobody had used this one: it waits until somebody does
     wm_ds_reading last;
-    wm_ds_reading from;         // of another kind than a DualSense: the reading that last counted as used, at first where
-    BOOL          known;        // it rests
+    uint64_t      known_ms;     // of another kind than a DualSense: when it was first read; 0: not yet
+    wm_ds_reading from;         // the reading that last counted as used, at first where it rests
     BOOL          stale;        // `last` is from before it was let go: one that is gone says the same for good
 }
 @end
@@ -405,7 +410,7 @@ static void ds_haptics_make(WinMacDSOutputs *o)
         o->ready = ds_haptic_setup(o->left, c, o->queue, loc, 0.45f);
     }
     if (!o->made_ms) {
-        fprintf(stderr, "winmac_metal: native DualSense rumble %s after %llu ms (split_haptics=%d)\n",
+        fprintf(stderr, "winmac_metal: native controller rumble %s after %llu ms (split_haptics=%d)\n",
                 o->ready ? "ready" : "refused by the system", ds_clock_ms() - now, (int)o->split);
     }
     o->made_ms = now;
@@ -434,7 +439,7 @@ static void ds_try(dispatch_block_t request)
     } @catch (NSException *e) {
         static _Atomic int told = 0;
         if (atomic_fetch_add(&told, 1) < 3) {
-            fprintf(stderr, "winmac_metal: native DualSense: rumble or light refused: %s\n", e.reason.UTF8String ?: "?");
+            fprintf(stderr, "winmac_metal: native controller: rumble or light refused: %s\n", e.reason.UTF8String ?: "?");
         }
     }
 }
@@ -489,7 +494,7 @@ static void ds_outputs_ask(WinMacDSOutputs *o, uint64_t now)
     os_unfair_lock_unlock(&ds_lock);
     if (start) dispatch_async(o->queue, ^{ ds_outputs_run(o); });
     if (hung) {
-        fprintf(stderr, "winmac_metal: native DualSense: the system has not answered about rumble or light for 2 seconds; "
+        fprintf(stderr, "winmac_metal: native controller: the system has not answered about rumble or light for 2 seconds; "
                         "the input goes on without them\n");
     }
 }
@@ -509,7 +514,7 @@ static void ds_outputs_close(WinMacDSOutputs *o, BOOL there, dispatch_block_t do
             ds_try(^{ ds_haptic_teardown(o->right); });
             o->controller = nil;
         }
-        fprintf(stderr, "winmac_metal: native DualSense rumble ended after %llu ms\n", ds_clock_ms() - from);
+        fprintf(stderr, "winmac_metal: native controller rumble ended after %llu ms\n", ds_clock_ms() - from);
         if (done) done();
     });
 }
@@ -595,14 +600,27 @@ static BOOL ds_moved(const wm_ds_reading *a, const wm_ds_reading *b)
            fabsf(a->ly - b->ly) > 0.4f || fabsf(a->rx - b->rx) > 0.4f || fabsf(a->ry - b->ry) > 0.4f;
 }
 
+// A gamepad the system has a name for (DualShock 4, Xbox and so on): its sticks and triggers go back to zero by themselves.
+// Of what it only calls a HID device nobody knows that: a throttle stays where it was left, and may tremble there for good.
+static BOOL ds_springs_back(GCController *c)
+{
+    NSString *kind = c.productCategory;
+    return kind && ![kind isEqualToString:GCProductCategoryHID];
+}
+
 // Used is what changes and is well off rest: the noise of a stick at rest is not, nor is the last reading of a
 // controller that went with a button down. Of another kind than a DualSense nobody knows where it rests (a throttle, a
-// pedal, a switch that is on): there it is a button that goes down, or an axis that goes a good way.
+// pedal, a switch that is on): there it is a button that goes down, or an axis that goes a good way. The very first
+// reading may be from before the controller has said anything: in the first DS_REST_MS an axis that jumps only says where
+// that way begins. That goes for what macOS only calls a HID device. A gamepad rests at zero, so what jumps there is
+// held, by somebody whose controller was away for a moment. A gamepad that somebody has used counts like a DualSense from
+// then on: who holds the stick and the trigger does not lose the game to a knock at the controller beside.
 static void ds_note(WinMacDSPad *p, const wm_ds_reading *r, uint64_t now)
 {
+    static const wm_ds_reading zero;
     BOOL other = !ds_is_dualsense(p->controller);
-    if (other && !p->known) {
-        p->known = YES;
+    if (other && !p->known_ms) {
+        p->known_ms = now;
         p->last = p->from = *r;
         return;
     }
@@ -610,9 +628,16 @@ static void ds_note(WinMacDSPad *p, const wm_ds_reading *r, uint64_t now)
     uint64_t pressed = r->buttons & ~p->last.buttons;
     p->last = *r;
     p->stale = NO;
-    if (other ? pressed || ds_moved(r, &p->from)
-              : r->buttons || r->lt > 0.2f || r->rt > 0.2f || fabsf(r->lx) > 0.4f || fabsf(r->ly) > 0.4f ||
-                fabsf(r->rx) > 0.4f || fabsf(r->ry) > 0.4f) {
+    BOOL used;
+    if (other) {
+        if (now < p->known_ms + DS_REST_MS && ds_moved(r, &p->from) && !ds_springs_back(p->controller)) p->from = *r;
+        BOOL held = p->used_ms && (r->buttons || ds_moved(r, &zero)) && ds_springs_back(p->controller);
+        used = pressed || held || ds_moved(r, &p->from);
+    } else {
+        used = r->buttons || r->lt > 0.2f || r->rt > 0.2f || fabsf(r->lx) > 0.4f || fabsf(r->ly) > 0.4f ||
+               fabsf(r->rx) > 0.4f || fabsf(r->ry) > 0.4f;
+    }
+    if (used) {
         p->used_ms = now;
         p->from = *r;
     }
@@ -622,6 +647,22 @@ static void ds_note(WinMacDSPad *p, const wm_ds_reading *r, uint64_t now)
 static BOOL ds_unused(WinMacDSPad *p)
 {
     return !p->used_ms && !ds_is_dualsense(p->controller);
+}
+
+// It lay there unused when the one in use left: not the title's before somebody uses it.
+static BOOL ds_waits(WinMacDSPad *p)
+{
+    return p->beside && !p->used_ms && !p->left_ms;
+}
+
+// None is read, and one waits.
+static BOOL ds_waiting(void)
+{
+    if (ds_current) return NO;
+    for (WinMacDSPad *p in ds_pads) {
+        if (ds_waits(p)) return YES;
+    }
+    return NO;
 }
 
 static WinMacDSPad *ds_find(GCController *c)
@@ -636,39 +677,59 @@ static WinMacDSPad *ds_add(GCController *c)
 {
     WinMacDSPad *p = [WinMacDSPad new];
     p->controller = c;
+    p->since_ms = ds_clock_ms();
     [ds_pads addObject:p];
     if (!ds_profile(c)) {
-        fprintf(stderr, "winmac_metal: native DualSense: the system names a controller that is none, or not yet (%s)\n",
+        fprintf(stderr, "winmac_metal: native controller: the system names one that is not read, or not yet (%s)\n",
                 c.productCategory.UTF8String ?: "?");
     }
     return p;
 }
 
-// The timer reads the controller 120 times a second; without one it only looks whether there is one.
+// The timer reads the controller 120 times a second, also one that waits; without one it only looks whether there is one.
 static void ds_set_timer(uint64_t now)
 {
-    uint64_t step = ds_current         ? NSEC_PER_SEC / 120
+    BOOL reads = ds_current || ds_waiting();
+    uint64_t step = reads              ? NSEC_PER_SEC / 120
                   : now < ds_settle_ms ? DS_LOOK_FAST * NSEC_PER_MSEC
                                        : DS_LOOK_MS * NSEC_PER_MSEC;
     if (step == ds_timer_step) return;
     ds_timer_step = step;
-    dispatch_source_set_timer(ds_timer, dispatch_time(DISPATCH_TIME_NOW, ds_current ? 0 : (int64_t)step), step,
-                              ds_current ? NSEC_PER_MSEC : step / 5);
+    dispatch_source_set_timer(ds_timer, dispatch_time(DISPATCH_TIME_NOW, reads ? 0 : (int64_t)step), step,
+                              reads ? NSEC_PER_MSEC : step / 5);
 }
 
-// The title first, the system after: at rest at once, and gone when none is back within DS_GRACE_MS (ds_tick).
+// The one that is read has left. If somebody had used it, and nobody any of the others, these wait. One that came only
+// just before does not: that is the same controller again, by its cable.
+static void ds_others_wait(uint64_t now)
+{
+    if (!atomic_load_explicit(&ds_every, memory_order_relaxed) || !ds_current->used_ms) return;
+    for (WinMacDSPad *p in ds_pads) {
+        if (p != ds_current && p->used_ms && !p->left_ms && !p->missing_ms) return;
+    }
+    for (WinMacDSPad *p in ds_pads) {
+        if (p == ds_current || p->beside || now < p->since_ms + DS_SETTLE_MS || !ds_profile(p->controller)) continue;
+        p->beside = YES;
+        fprintf(stderr, "winmac_metal: native controller: another one is there (%s); it is read once somebody uses it\n",
+                p->controller.productCategory.UTF8String ?: "?");
+    }
+}
+
+// The title first, the system after: at rest at once, and gone when none is back within DS_GRACE_MS (ds_tick). `there`:
+// the controller still is.
 static void ds_detach(const char *why, BOOL there)
 {
     WinMacDSOutputs *o = ds_outputs;
+    ds_gone_ms = ds_clock_ms();
+    if (!there) ds_others_wait(ds_gone_ms);
     ds_current->stale = YES;
     ds_current = nil;
     ds_outputs = nil;
-    ds_gone_ms = ds_clock_ms();
     os_unfair_lock_lock(&ds_lock);
     memset(&ds_latest, 0, sizeof ds_latest);
     ds_seq++;
     os_unfair_lock_unlock(&ds_lock);
-    fprintf(stderr, "winmac_metal: native DualSense no longer read (%s)\n", why);
+    fprintf(stderr, "winmac_metal: native controller no longer read (%s)\n", why);
     ds_outputs_close(o, there, nil);
 }
 
@@ -707,13 +768,13 @@ static BOOL ds_idle(uint64_t now)
     return asked && now > asked + DS_IDLE_MS;
 }
 
-// Takes the newest one that can be read when none is, a DualSense before the others.
+// Takes the newest one that can be read when none is, a DualSense before the others, and none that waits.
 static void ds_choose(uint64_t now)
 {
     WinMacDSPad *best = nil;
     for (WinMacDSPad *p in ds_pads.reverseObjectEnumerator) {
         if (ds_current || ds_idle(now)) break;
-        if (p->left_ms || !ds_profile(p->controller)) continue;
+        if (p->left_ms || ds_waits(p) || !ds_profile(p->controller)) continue;
         if (!best || (ds_is_dualsense(p->controller) && !ds_is_dualsense(best->controller))) best = p;
     }
     if (best) ds_attach(best);
@@ -791,8 +852,8 @@ static void ds_went(GCController *c, uint64_t now)
     if (p == ds_current) ds_detach("disconnected", NO);
 }
 
-// Another one is there as well: the one that is used is read, and before that a DualSense. YES when that is another than
-// before.
+// Another one is there as well: the one that is used is read, and before that a DualSense, unless it waits. YES when that
+// is another than before.
 static BOOL ds_follow(uint64_t now)
 {
     for (WinMacDSPad *p in ds_pads) {
@@ -801,7 +862,8 @@ static BOOL ds_follow(uint64_t now)
         wm_ds_reading r = ds_read(gp);
         ds_note(p, &r, now);
         BOOL used = p->used_ms == now && now >= ds_current->used_ms + DS_SWITCH_MS;
-        if (used || (ds_unused(ds_current) && !p->left_ms && !p->stale && ds_is_dualsense(p->controller))) {
+        BOOL first = ds_unused(ds_current) && !p->left_ms && !p->stale && !ds_waits(p) && ds_is_dualsense(p->controller);
+        if (used || first) {
             p->left_ms = 0;
             ds_detach(used ? "another one is used" : "a DualSense goes first", YES);
             ds_attach(p);
@@ -816,7 +878,7 @@ static void ds_tick(void)
     if (ds_is_stopped()) return;
     uint64_t now = ds_clock_ms();
     if (ds_current && ds_idle(now)) ds_detach("nobody asks for it", YES);
-    if (!ds_current || now >= ds_look_ms) {
+    if (now >= ds_look_ms || (!ds_current && !ds_waiting())) {
         ds_look_ms = now + (now < ds_settle_ms ? DS_LOOK_FAST : DS_LOOK_MS);
         ds_ask_list();
     }
@@ -829,7 +891,13 @@ static void ds_tick(void)
             ds_seq++;
         }
         os_unfair_lock_unlock(&ds_lock);
-        ds_choose(now);     // one that can be read only now
+        for (WinMacDSPad *p in ds_pads) {
+            GCExtendedGamepad *gp = ds_waits(p) ? ds_profile(p->controller) : nil;
+            if (!gp) continue;
+            wm_ds_reading r = ds_read(gp);
+            ds_note(p, &r, now);
+        }
+        ds_choose(now);     // one that can be read, or is used, only now
         return;
     }
 
@@ -850,7 +918,7 @@ static void ds_tick(void)
     }
     if (ds_rests == active) {
         ds_rests = !active;
-        fprintf(stderr, "winmac_metal: native DualSense %s\n",
+        fprintf(stderr, "winmac_metal: native controller %s\n",
                 active ? "read again: the title is in front" : "at rest: the title is not in front");
     }
 

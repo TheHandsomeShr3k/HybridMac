@@ -873,10 +873,11 @@ static BOOL never_at_rest(void)
     Pad *t = new_pad(GENERAL), *a = new_pad(OWN);
     t->category = @"HID";
     __block _Atomic int trembles = 1;
+    __block _Atomic float at = -1;
     t->ls->x->v = -1;
     t->in[5]->v = 1;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        while (trembles) { rest(5); t->ls->x->v = -1; rest(5); t->ls->x->v = -0.98f; }
+        while (trembles) { rest(5); t->ls->x->v = at; rest(5); t->ls->x->v = at + 0.02f; }
     });
     comes(t);
     NEED(is_connected(YES, 300), "it is not there");
@@ -890,8 +891,135 @@ static BOOL never_at_rest(void)
     t->in[2]->v = 0;
     rest(300);
     NEED(comes_back(a, 600) && left_x == 0, "the DualSense does not get back");
+    // Its lever is pushed and stays there: read as well, but it does not keep the game by trembling.
+    rest(300);
+    at = 0.6f;
+    NEED(within(600, ^BOOL { return left_x > 0.5f; }), "it is not read when its lever is pushed");
+    rest(300);
+    NEED(comes_back(a, 600) && left_x == 0, "the DualSense does not get back from a lever off its rest");
+    NEED(!within(1000, ^BOOL { return left_x != 0; }), "the lever takes over again");
     trembles = 0;
     return YES;
+}
+static BOOL rests_late(void)
+{
+    // Connected, it has not said anything yet: all zero. Only then comes where its axis is, and nobody has moved that.
+    any = FOR_GOOD;
+    Pad *t = new_pad(GENERAL), *a = new_pad(OWN);
+    t->category = @"HID";
+    comes(t);
+    rest(120);
+    t->ls->x->v = -1;
+    NEED(!within(800, ^BOOL { return left_x != 0; }), "the title gets an axis that nobody moved");
+    goes(t);
+    NEED(is_connected(NO, 1000), "the disconnect never showed");
+    comes(a);
+    NEED(comes_back(a, 300), why);
+    rest(400);
+    t->ls->x->v = 0;
+    comes(t);
+    rest(120);
+    t->ls->x->v = -1;
+    NEED(!within(800, ^BOOL { return left_x != 0; }), "it takes over from the DualSense");
+    // A button counts at any time.
+    goes(t);
+    rest(300);
+    comes(t);
+    return comes_back(t, 300);
+}
+static BOOL holds_on(int kind)
+{
+    // Somebody drives, with the stick and the trigger held; the hand trembles a little. The DualSense beside gets a knock.
+    any = FOR_GOOD;
+    Pad *a = new_pad(kind), *b = new_pad(OWN);
+    comes(b);
+    comes(a);
+    NEED(comes_back(a, 600), why);
+    __block _Atomic int held = 1;
+    a->rt->v = 1;
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        while (held) { a->ls->y->v = 0.9f; rest(5); a->ls->y->v = 0.89f; rest(5); }
+    });
+    rest(1000);
+    NEED(latest.right_trigger == 1, "it is not read");
+    for (int i = 0; i < 3; i++) {
+        b->rs->x->v = 0.5f;
+        rest(40);
+        b->rs->x->v = 0;
+        NEED(!within(300, ^BOOL { return latest.right_trigger != 1; }), "a knock at the other one takes the game away");
+    }
+    // Let go, it no longer keeps the game.
+    held = 0;
+    rest(50);
+    a->rt->v = a->ls->y->v = 0;
+    rest(400);
+    return comes_back(b, 600);
+}
+// The connection of the only controller breaks off for a moment while somebody holds the trigger. Its first word comes a
+// little after it is back, and the trigger is there again at once.
+static BOOL back_held(int kind)
+{
+    any = FOR_GOOD;
+    Pad *a = new_pad(kind);
+    comes(a);
+    NEED(comes_back(a, 600), why);
+    for (int away = 150; away <= 1000; away += 850) {
+        a->rt->v = 1;
+        NEED(within(300, ^BOOL { return latest.right_trigger == 1; }), "it is not read");
+        goes(a);
+        rest(away);
+        a->rt->v = 0;
+        comes(a);
+        rest(60);
+        a->rt->v = 1;
+        NEED(within(200, ^BOOL { return latest.right_trigger == 1; }), "the trigger that is held is not there any more");
+        a->rt->v = 0;
+        NEED(within(300, ^BOOL { return latest.right_trigger == 0; }), "let go, it is still down");
+    }
+    return YES;
+}
+static BOOL dualshock_back_held(void) { return back_held(SHOCK); }
+static BOOL xbox_back_held(void) { return back_held(XBOX); }
+static BOOL dualshock_holds_on(void) { return holds_on(SHOCK); }
+static BOOL xbox_holds_on(void) { return holds_on(XBOX); }
+static BOOL unused_beside(void)
+{
+    // The one in use goes, and another one is there that nobody has used. With a DualSense alone allowed a second one takes
+    // over at once, as it always did.
+    Pad *a = playing(), *b = new_pad(OWN), *c = new_pad(OWN), *more[] = { new_pad(SHOCK), new_pad(XBOX), new_pad(GENERAL), b };
+    more[2]->category = @"HID";
+    comes(b);
+    rest(3200);
+    goes(a);
+    NEED(!is_connected(NO, 1000), "the second DualSense does not take over");
+    // Every controller allowed: the title is told, and that lasts until somebody uses one.
+    any = FOR_GOOD;
+    for (int i = 0; i < 3; i++) comes(more[i]);
+    comes(a);
+    NEED(comes_back(a, 600), why);
+    rest(3200);
+    goes(a);
+    NEED(is_connected(NO, 1000), "the title is not told");
+    NEED(!is_connected(YES, 1500), "one that nobody uses takes over");
+    // The first one is back, and nobody has pressed anything yet.
+    comes(a);
+    NEED(is_connected(YES, 300), "the first one is back, and the title is not told");
+    NEED(comes_back(a, 300), why);
+    // The cable: a new object comes, the old one goes, and nobody else takes its place.
+    lost = 0;
+    comes(c);
+    rest(100);
+    goes(a);
+    NEED(!is_connected(NO, 1000), "the title is told although the same controller is there by its cable");
+    NEED(comes_back(c, 300), why);
+    // Each of the others is used in turn and goes.
+    goes(c);
+    for (int i = 0; i < 4; i++) {
+        NEED(is_connected(NO, 1000), "the title is not told the next time");
+        NEED(comes_back(more[i], 300), why);
+        goes(more[i]);
+    }
+    return is_connected(NO, 1000);
 }
 static BOOL nobody_asks_for_good(void)
 {
@@ -1128,6 +1256,12 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; BOO
     CASE(another_brand_hangs, "the rumble of an Xbox controller is never answered")
     CASE(dualsense_first, "Xbox, DualSense and DualShock 4 at once")
     CASE(never_at_rest, "a throttle that trembles at its end beside a DualSense")
+    CASE(rests_late, "a throttle that says only after 120 ms where its axis is")
+    CASE(dualshock_holds_on, "a DualShock 4 is held, the DualSense beside it gets a knock")
+    CASE(xbox_holds_on, "the same with an Xbox controller")
+    CASE(dualshock_back_held, "a DualShock 4 is away for a moment with its trigger held")
+    CASE(xbox_back_held, "the same with an Xbox controller")
+    FROM_OFF(unused_beside, "the one in use goes, and nobody has used the others")
     CASE(nobody_asks_for_good, "every controller will do, and nobody asks for 3 s")
     CASE(released_again, "ten times away and back")
     CASE(cable_plugged_in, "Bluetooth goes, USB comes 150 ms later")
