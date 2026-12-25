@@ -101,7 +101,7 @@ def programm_bauen(ziel, laedt=('d3d12_xs.dll', 'kernel32.dll'), dll=False, masc
     ziel.write_bytes((b'MZ'.ljust(0x3c, b'\0')+struct.pack('<I', 0x40)+kopf+wahl.ljust(240, b'\0')+abschnitt).ljust(0x400, b'\0')+inhalt)
 
 
-def bruecke_bauen(ziel, prozessor='x86_64', namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame')):
+def bruecke_bauen(ziel, prozessor='arm64', namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame')):
     """Eine winzige echte Bibliothek, die nur die Namen der Schutzschalter und von FSR 4 enthaelt, fuer einen oder mehrere Prozessoren."""
     quelle = ziel.with_suffix('.c')
     quelle.write_text('const char *namen[] = {%s, "GPUCLOCK %%c"};\n' % ', '.join('"%s"' % n for n in namen))
@@ -143,8 +143,8 @@ def original_bauen(zustand, tag='v0.1.1'):
     return o
 
 
-def mac_bauen(w, *fassungen):
-    """Ein kleiner nachgebauter Mac in einem Ordner. Rueckgabe: pfade.json"""
+def mac_bauen(w, eintrag='hybrid'):
+    """Ein kleiner nachgebauter Mac in einem Ordner. `eintrag`: unter welchem Namen pfade.json ihn nennt. Rueckgabe: pfade.json"""
     for d in ('stand/Slot~1', 'ersatz', 'fsr4/build/fsr411_1080', 'fsr4/build/fsr412_1080', 'fsr4/build/modell', 'fsr4/src', 'titel', 'zustand'):
         (w/d).mkdir(parents=True)
     spiel_bauen(w/'spiel')
@@ -162,28 +162,23 @@ def mac_bauen(w, *fassungen):
                  fsr4=str(w/'fsr4'), msc=str(w/'msc.dylib'), ersatz=str(w/'ersatz'), titel=str(w/'titel'))
     from kern import spiel
     wine = WINE.replace('@STAND@', str(spiel.spielstand_ort(w/'spiel'))).replace('@KOEDER@', KOEDER).replace('@GEHEIM@', str(w/'geheim'))
-    for name in fassungen or ('klassisch',):
-        f, arm = w/name, name == 'hybrid'
-        for d in ('wine/bin', 'bruecke/'+('aarch64-unix' if arm else 'x86_64-unix'), 'bruecke/x86_64-windows',
-                  'prefix/dosdevices', 'prefix/drive_c/users/crossover', 'prefix/drive_c/users/Public',
-                  'warm/metal-cache-v1-f1010/ir', 'warm/pipelines', 'warm/images'):
-            (f/d).mkdir(parents=True)
-        os.symlink('../drive_c', f/'prefix/dosdevices/c:')
-        os.symlink('/', f/'prefix/dosdevices/z:')
-        (f/'prefix/user.reg').write_text('WINE REGISTRY\n')
-        app = f/('wine/bin/wine-app' if arm else 'wine/WinMac.app/Contents/MacOS/wine')
-        app.parent.mkdir(parents=True, exist_ok=True)
-        for p, text in ((f/'wine/bin/wine', wine), (app, wine), (f/'wine/bin/wineserver', SERVER)):
-            p.write_text(text)
-            p.chmod(0o755)
-        (f/'warm/pipelines/early-pipelines.txt').write_text('0'*32)
-        (f/'warm/metal-cache-v1-f1010/alt.metallib').write_text('alt')
-        (f/'warm/images/kopie.dll').write_text('kopie')
-        so = next(p for p in (f/'bruecke').iterdir() if p.name.endswith('-unix'))/'winmac_metal.so'
-        bruecke_bauen(so, 'arm64' if arm else 'x86_64')
-        (f/'bruecke/x86_64-windows/winmac_metal.dll').write_text('dll')
-        (f/'probe.exe').write_text('exe WINMAC_CLOCK_START')       # kennt die feste Uhr, sonst liefe der Benchmark in diesen Pruefungen irgendwann ab
-        pfade[name] = {n: str(f/x) for n, x in (('wine', 'wine'), ('exe', 'probe.exe'), ('bruecke', 'bruecke'), ('prefix', 'prefix'), ('warmcache', 'warm'))}
+    f = w/'hybrid'
+    for d in ('wine/bin', 'bruecke/aarch64-unix', 'bruecke/x86_64-windows', 'prefix/dosdevices', 'prefix/drive_c/users/crossover', 'prefix/drive_c/users/Public',
+              'warm/metal-cache-v1-f1010/ir', 'warm/pipelines', 'warm/images'):
+        (f/d).mkdir(parents=True)
+    os.symlink('../drive_c', f/'prefix/dosdevices/c:')
+    os.symlink('/', f/'prefix/dosdevices/z:')
+    (f/'prefix/user.reg').write_text('WINE REGISTRY\n')
+    for name, text in (('wine', wine), ('wine-app', wine), ('wineserver', SERVER)):
+        (f/'wine/bin'/name).write_text(text)
+        (f/'wine/bin'/name).chmod(0o755)
+    (f/'warm/pipelines/early-pipelines.txt').write_text('0'*32)
+    (f/'warm/metal-cache-v1-f1010/alt.metallib').write_text('alt')
+    (f/'warm/images/kopie.dll').write_text('kopie')
+    bruecke_bauen(f/'bruecke/aarch64-unix/winmac_metal.so')
+    (f/'bruecke/x86_64-windows/winmac_metal.dll').write_text('dll')
+    (f/'probe.exe').write_text('exe WINMAC_CLOCK_START')       # kennt die feste Uhr, sonst liefe der Benchmark in diesen Pruefungen irgendwann ab
+    pfade[eintrag] = {n: str(f/x) for n, x in (('wine', 'wine'), ('exe', 'probe.exe'), ('bruecke', 'bruecke'), ('prefix', 'prefix'), ('warmcache', 'warm'))}
     bruecke_bauen(w/'msc.dylib', 'arm64 x86_64')
     (w/'zustand/pfade.json').write_text(json.dumps(pfade))
     return w/'zustand/pfade.json'

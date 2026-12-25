@@ -28,7 +28,7 @@ LAEUFT_SCHON = lauf.laeuft_schon
 
 
 class Basis(unittest.TestCase):
-    fassung, im_einrichten = 'classic', 'klassisch'
+    fassung = 'hybrid'
 
     def setUp(self):
         # Im Benutzerordner, denn nur dort (und auf anderen Laufwerken) sperrt der Zaun das Lesen.
@@ -36,7 +36,7 @@ class Basis(unittest.TestCase):
         self.addCleanup(self.ort.cleanup)
         self.w = Path(self.ort.name).resolve()
         self.addCleanup(lambda: self.assertEqual(uebrig(self.w), [], 'still running after the test'))
-        self.pfade = mac_bauen(self.w, self.im_einrichten)
+        self.pfade = mac_bauen(self.w)
         fremd = mock.patch.object(lauf, 'laeuft_schon', lambda namen: False)      # wie in bausteine.py: ein fremdes probe.exe geht die Pruefung nichts an
         fremd.start()
         self.addCleanup(fremd.stop)
@@ -96,7 +96,7 @@ class Lauf(Basis):
         self.assertEqual(vorher, {p: p.read_bytes() for p in vorher if p.is_file()})      # die Originale sind unberuehrt
         # Der Fortschritt ist aufgehoben, der naechste Start macht dort weiter
         self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), 1)
-        gelernt = kopie.gelernt_ordner(self.lage.orte, self.fassung, 1010)
+        gelernt = kopie.gelernt_ordner(self.lage.orte, 1010)
         self.assertEqual({str(p.relative_to(gelernt)) for p in gelernt.rglob('*') if p.is_file()},
                          {'early-pipelines.txt', 'metal-cache-v1-f1010/ir/neues', 'metal-cache-v1-f1010/pipelines-delta-late-1-2.metallib'})
         z = next(x for x in zeilen if x['art'] == 'log')['log']
@@ -156,7 +156,7 @@ class Lauf(Basis):
     def test_korrekturen_kommen_an(self):
         """Die Korrekturen fuer Wasser und Nebel: Setup legt sie in den privaten Ordner. Das Spiel bekommt sie und darf sie durch den Zaun lesen, auch wenn der
         Ordner ein Verweis ist. Eine Version, die den Schalter nicht kennt, bekommt ihn nicht. Die Werkstatt hat dieselbe Umgebung."""
-        p, exe = self.w/'zustand/nur-lokal/korrekturen/korrekturen.txt', self.w/self.im_einrichten/'probe.exe'
+        p, exe = self.w/'zustand/nur-lokal/korrekturen/korrekturen.txt', self.w/'hybrid'/'probe.exe'
         (self.w/'privat').mkdir()
         (self.w/'zustand/nur-lokal').symlink_to(self.w/'privat')
 
@@ -181,7 +181,7 @@ class Lauf(Basis):
         daten, nur = json.loads(self.pfade.read_text()), self.w/'zustand/nur-lokal'
         eigene = Path(daten.pop('titel'))/'titel.toml'
         eigene.write_text('title notes: own\n')
-        (self.w/self.im_einrichten/'probe.exe').write_text('exe WINMAC_METAL_BARRIER_AFTER_LOCKS, a direct call of another program waits')      # ein aelteres liesse mehr Rechenschritte warten (umgebung.py)
+        (self.w/'hybrid'/'probe.exe').write_text('exe WINMAC_METAL_BARRIER_AFTER_LOCKS, a direct call of another program waits')      # ein aelteres liesse mehr Rechenschritte warten (umgebung.py)
         self.pfade.write_text(json.dumps(daten))
         (nur/'notizen').mkdir(parents=True)
 
@@ -201,15 +201,15 @@ class Lauf(Basis):
         self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: own'], '\\titel.toml', '0', '412'))
 
     def test_bruecke_ohne_fsr4(self):
-        bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
+        bruecke_bauen(self.w/'hybrid'/'bruecke/aarch64-unix/winmac_metal.so', namen=SCHUTZ)
         self.neu_lesen()
         self.assertIn('built without FSR 4', self.lage.sperre('fsr4', 'on', self.wahl))
         self.assertEqual(self.lage.sperre('fsr4', 'off', self.wahl), '')
 
     def test_zwischenbilder_nur_mit_der_neuen_bruecke(self):
         """"Go back to previous version" nimmt die fruehere Bruecke, dort laufen sie noch an der Notbremse vorbei. Dann sind sie grau, und der Start laesst sie weg"""
-        grund = lambda: (self.neu_lesen(), self.lage.sperre('frame_generation', 'on', dict(self.wahl, version=self.fassung)))[1]
-        so = self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so'
+        grund = lambda: (self.neu_lesen(), self.lage.sperre('frame_generation', 'on', self.wahl))[1]
+        so = self.w/'hybrid'/'bruecke/aarch64-unix/winmac_metal.so'
         self.assertNotIn('does not have it yet', grund())
         bruecke_bauen(so, namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT'))
         self.assertEqual(grund(), 'The version in use does not have it yet.')
@@ -247,16 +247,16 @@ class Lauf(Basis):
             self.assertEqual(lage(), ('FSR 4 is not fully built.', ['Choose FSR 4 folder…']))
             plan.with_name('ae.metallib').write_text('x')
             self.assertEqual(lage(), ('', []))
-            bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
+            bruecke_bauen(self.w/'hybrid'/'bruecke/aarch64-unix/winmac_metal.so', namen=SCHUTZ)
             self.assertEqual(lage()[1], ['Build FSR 4 in'])
             (self.w/'fsr4/src/fsr411_runtime.h').write_text('eine Fassung, die build.sh nicht nennt')
             self.assertEqual((lage()[0][:42], lage()[1]), ('HybridMac does not know this version of th', ['Choose FSR 4 folder…']))
-            bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so')
+            bruecke_bauen(self.w/'hybrid'/'bruecke/aarch64-unix/winmac_metal.so')
             self.assertEqual(lage(), ('', []))                        # eingebaut ist eingebaut
 
     def test_eine_andere_laufzeit_in_der_bruecke(self):
         """Kam eine andere Fassung von FSR 4, und der Bau danach brach ab, passen Bruecke und Laufzeit nicht zusammen: Das Fenster sagt es und bietet den Bau an"""
-        kopf, zettel = self.w/'fsr4/src/fsr411_runtime.h', self.w/self.im_einrichten/'fassung.json'
+        kopf, zettel = self.w/'fsr4/src/fsr411_runtime.h', self.w/'hybrid'/'fassung.json'
         kopf.write_text('neu')
 
         def lage():
@@ -269,9 +269,14 @@ class Lauf(Basis):
         with mock.patch.object(laufzeit, 'bekannt', lambda o: True):
             self.assertEqual(lage(), ('This graphics bridge was built with another version of FSR 4. Please run Setup again.', ['Build FSR 4 in']))
 
-    def test_nur_eine_fassung_eingerichtet(self):
-        """Der Hybrid fehlt hier, ist auf macOS 27 aber die Vorgabe. Mit FSR 4 aus dem privaten Ordner ging das Fenster dann nicht auf."""
-        self.assertEqual(self.lage.sperre('fsr4', 'on', dict(self.wahl, version='hybrid')), '')
+    def test_nicht_ganz_eingerichtet(self):
+        """Der Hybrid ist hier nur halb da. Mit FSR 4 aus dem privaten Ordner ging das Fenster dann nicht auf."""
+        p = self.w/'zustand/pfade.json'
+        z = json.loads(p.read_text())
+        del z['hybrid']['wine']
+        p.write_text(json.dumps(z))
+        self.neu_lesen()
+        self.assertEqual(self.lage.sperre('fsr4', 'on', self.wahl), '')
         for befehl in ('state', '--json'), ('state', '--json', '--choice', json.dumps(dict(version='hybrid'))):
             code, text = self.rufen(*befehl)
             self.assertEqual(code, 0, text)
@@ -411,7 +416,7 @@ class Abbruch(Basis):
         self.assertEqual(len(self.runs()), 1)
         self.assertFalse(self.stand_ordner.exists())
         # Dazu ein juengerer Ordner, in dem es schon beim Kopieren endete: Er darf den echten Lauf nicht verdraengen.
-        neuer = self.w/'Laeufe.noindex/20991231-235959-000000_Classic_1'
+        neuer = self.w/'Laeufe.noindex/20991231-235959-000000_Hybrid_1'
         (neuer/'Spielkopie').mkdir(parents=True)
         (neuer/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR)))
         code, zeilen, _ = self.starten()
@@ -529,7 +534,7 @@ class Benchmark(Basis):
             t += ms
             bilder.append((i, t*10**6, ms, 30., 5., 0., 8))
         self.assertEqual(bericht.strecke(bilder), [])
-        run = self.w/'Laeufe.noindex/20261225-100000-000000_Classic_1'
+        run = self.w/'Laeufe.noindex/20261225-100000-000000_Hybrid_1'
         run.mkdir(parents=True)
         (run/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR, command=['wine'], wahl=dict(self.wahl, log='on'))))
         with mock.patch.object(lauf.protokoll, 'packen', side_effect=IndexError), mock.patch.object(wache, 'sagen'):
@@ -588,8 +593,8 @@ class Benchmark(Basis):
         self.assertRegex(x['blocked'], r'^Series X: Needs \d+ GB of memory')
         self.assertIn('FSR 4: Off. Needs an M5 chip.', s['text'])
         self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['FSR 4 Off', 'Start prewarmed Off'])
-        alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Needs macOS 26.'))))
-        self.assertIn('needs macOS 26', benchmark.anzeige(alt, self.wahl)['reason'])
+        alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Metal says this Mac has no Metal 4.'))))
+        self.assertIn('needs Metal 4', benchmark.anzeige(alt, self.wahl)['reason'])
         self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %.')
 
     def test_zu_wenig_speicher_fuer_beide(self):
@@ -601,9 +606,9 @@ class Benchmark(Basis):
     def test_frage_im_terminal(self):
         """Ohne vorbereitete Shader steht vor dem Start, dass das Ergebnis zu niedrig wird. Strg+D an der Frage ist kein Absturz."""
         pfade = json.loads(self.pfade.read_text())
-        pfade['klassisch'].pop('warmcache')
+        pfade['hybrid'].pop('warmcache')
         self.pfade.write_text(json.dumps(pfade))
-        befehl, text = self.befehl('start', '--version', 'classic', '--benchmark', 'X'), b''
+        befehl, text = self.befehl('start', '--version', 'hybrid', '--benchmark', 'X'), b''
         pid, fd = pty.fork()
         if not pid:
             os.execv(befehl[0], befehl)
@@ -620,7 +625,7 @@ class Benchmark(Basis):
         """Drei Wochen nach dem Speichern begaenne das Spiel woanders. Nur wenn winmac.exe die Uhr stellen kann, gilt der Spielstand fuer immer."""
         spaet = benchmark.gespeichert()+20*86400
         for exe, jetzt, geht in (('exe', spaet-1, True), ('exe', spaet, False), ('exe '+benchmark.UHR, spaet, True)):
-            (self.w/self.im_einrichten/'probe.exe').write_text(exe)
+            (self.w/'hybrid'/'probe.exe').write_text(exe)
             self.neu_lesen()
             with mock.patch.object(benchmark.time, 'time', lambda: jetzt):
                 grund = benchmark.anzeige(self.lage, self.wahl)['reason']
@@ -640,8 +645,8 @@ class Benchmark(Basis):
     def test_strom_weg_im_benchmark(self):
         """Der Spielstand des Benchmarks darf nie zum eigenen werden, und ein eigener Lauf davor wird trotzdem gerettet."""
         for tag, bench in (('20261224', {}), ('20261225', dict(benchmark=dict(profile='x', differs=[])))):
-            run = self.w/('Laeufe.noindex/%s-100000-000000_Classic_1' % tag)
-            hier = kopie.im_profil(self.w/self.im_einrichten/'prefix', lauf.Staende(self.lage.orte).ziel).relative_to(self.w/self.im_einrichten)
+            run = self.w/('Laeufe.noindex/%s-100000-000000_Hybrid_1' % tag)
+            hier = kopie.im_profil(self.w/'hybrid'/'prefix', lauf.Staende(self.lage.orte).ziel).relative_to(self.w/'hybrid')
             (run/'Spielkopie'/hier/'Slot~1').mkdir(parents=True)
             (run/'Spielkopie'/hier/'Slot~1/daten').write_text('vom '+tag)
             (run/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR, command=['wine'], wahl=self.wahl, **bench)))
@@ -714,9 +719,7 @@ class Gelernt(unittest.TestCase):
 
 
 class Hybrid(Basis):
-    fassung, im_einrichten = 'hybrid', 'hybrid'
-
-    def test_gutes_ende(self):
+    def test_abgestuerzt_und_noch_einmal(self):
         code, zeilen, run = self.starten(art='absturz')
         self.assertEqual(code, 5, zeilen)
         self.assertTrue(json.loads((run/'Start.json').read_text())['command'][3].endswith('/wine/bin/wine-app'))
@@ -734,6 +737,35 @@ class Hybrid(Basis):
         code, zeilen, run = self.starten()
         self.assertEqual((code, run), (1, None))
         self.assertIn('no hang protection', zeilen[-1]['text'])
+
+    def test_nur_die_fruehere_fassung(self):
+        """Ein Mac, auf dem nur Classic eingerichtet ist: Nichts startet, auch nicht das Original, und der Satz nennt Setup"""
+        original_bauen(self.w/'zustand')
+        pfade = json.loads(self.pfade.read_text())
+        pfade['klassisch'] = pfade.pop('hybrid')
+        self.pfade.write_text(json.dumps(pfade))
+        (self.w/'zustand/auswahl.json').write_text(json.dumps(dict(self.wahl, version='classic', draw_distance=.6)))
+        self.neu_lesen()
+        self.assertEqual((self.lage.orte.da, self.rufen('ready')[0]), (False, 1))
+        satz = 'This Mac was set up with Classic, which is no longer part of HybridMac. Run Setup once'
+        p = sp.run(self.befehl('start', '--for-app'), capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, self.runs()), (1, []), p.stdout+p.stderr)
+        self.assertIn(satz, json.loads(p.stdout.splitlines()[-1])['text'])
+        z = json.loads(self.rufen('state', '--json')[1].splitlines()[-1])
+        self.assertEqual((z['choice']['version'], z['choice']['draw_distance'], z['start']['ok']), ('hybrid', .6, False))
+        self.assertIn(satz, z['start']['reason'])
+
+    def test_logs_der_frueheren_fassung(self):
+        """Ging der Mac mitten in einem Lauf mit Classic aus, rettet auch diese Fassung den Spielstand und das Log. Das Log nennt weiter seinen Namen"""
+        run = self.w/'Laeufe.noindex/20261225-100000-000000_Classic_1'
+        hier = kopie.im_profil(self.w/'hybrid'/'prefix', lauf.Staende(self.lage.orte).ziel).relative_to(self.w/'hybrid')
+        (run/'Spielkopie'/hier/'Slot~1').mkdir(parents=True)
+        (run/'Spielkopie'/hier/'Slot~1/daten').write_text('mit Classic')
+        (run/'Spiel.log').write_text('winmac 0.1.1\n')
+        (run/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR, command=['wine'], wahl=dict(self.wahl, version='classic', log='on'))))
+        lauf.nachholen(self.lage.orte)
+        self.assertEqual([lauf.protokoll.angaben(p)['version'] for p in lauf.protokoll.alle(self.lage.orte)], ['Classic'])
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text(), 'mit Classic')
 
 
 class Original(Basis):
@@ -774,10 +806,10 @@ class Original(Basis):
     def test_nur_zur_wahl_wenn_es_da_ist(self):
         def zur_wahl(version):
             return [w['id'] for w in fenster.option(o.NACH_ID['version'], dict(o.STANDARD, version=version), self.lage)['values']]
-        self.assertEqual(zur_wahl('hybrid'), ['hybrid', 'classic', 'original'])
+        self.assertEqual(zur_wahl('hybrid'), ['hybrid', 'original'])
         (self.w/'zustand/original/original.json').unlink()
-        self.assertEqual(zur_wahl('hybrid'), ['hybrid', 'classic'])
-        self.assertEqual(zur_wahl('original'), ['hybrid', 'classic', 'original'])        # gewaehlt und danach geloescht: grau, mit dem Grund
+        self.assertEqual(zur_wahl('hybrid'), ['hybrid'])
+        self.assertEqual(zur_wahl('original'), ['hybrid', 'original'])        # gewaehlt und danach geloescht: grau, mit dem Grund
 
 
 class Wachen(Basis):

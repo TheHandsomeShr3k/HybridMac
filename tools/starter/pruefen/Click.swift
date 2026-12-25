@@ -108,17 +108,16 @@ struct Click {
         check("the title of the big button is never cut off \(widths)", widths[0] == widths[1] && widths[1] > 60)
 
         // The strip above the cards: one message, always the one that matters most. Work with a card of its own is not shown twice
-        let fine = starter.status!, offers = fine.but(setup: .init(done: true, possible: true, hybrid: true, own: "")), lacking = offers.but(start: .init(ok: false, reason: "A file is missing: wine."))
+        let fine = starter.status!, lacking = fine.but(setup: .init(done: true, possible: true, own: ""), start: .init(ok: false, reason: "A file is missing: wine."))
         func strip(_ status: Status, _ work: Starter.Work = .none) -> [Topic?] {
             let one = Starter(status: status, shaders: nil, work: work, messages: [Message(text: "Something")])
             return PageName.allCases.map(one.topic)
         }
         check("the last message comes last", strip(fine) == Array(repeating: .last, count: 5))
-        check("before it the Hybrid, where it is of use", strip(offers) == [.offer, .last, .last, .last, .offer])
         check("before that what keeps the game from starting", strip(lacking) == Array(repeating: .locked, count: 5))
         check("before that what is at work", strip(lacking, .setup) == Array(repeating: .working, count: 5) && strip(lacking, .shaders) == [.working, .working, nil, .working, .working]
             && strip(lacking, .updating) == [.working, .working, .working, .working, nil])
-        check("while the game runs its messages", strip(offers, .playing(since: .now)) == Array(repeating: .last, count: 5))
+        check("while the game runs its messages", strip(fine, .playing(since: .now)) == Array(repeating: .last, count: 5))
         check("first of all a hang", strip(lacking.but(blocked: "Restart"), .setup) == Array(repeating: .blocked, count: 5))
         let missing = try shaders(done: false), unknown = try shaders(ok: false, done: false)
         func dots(_ status: Status, _ work: Starter.Work = .none, shaders: Shaders? = nil, found: Bool = false) -> [PageName] {

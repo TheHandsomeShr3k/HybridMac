@@ -143,7 +143,7 @@ struct Printout: View {
 
 /// The round sign in front of a message or a step. `small`: in a row of steps
 struct Sign: View {
-    enum Kind: Equatable { case note, offer, attention, full, trouble, done, number(Int), yours, open, working, fine, unknown, guarded, waiting, unguarded }
+    enum Kind: Equatable { case note, attention, full, trouble, done, number(Int), yours, open, working, fine, unknown, guarded, waiting, unguarded }
     let kind: Kind, small: Bool
     init(_ kind: Kind, small: Bool = false) { (self.kind, self.small) = (kind, small) }
 
@@ -154,7 +154,6 @@ struct Sign: View {
     @ViewBuilder private var picture: some View {
         switch kind {
         case .note: disc("info", .text, on: .chosen)
-        case .offer: disc("sparkles", .text, on: .chosen)
         case .attention: disc("exclamationmark", .ink, on: .turn)
         case .full: disc("externaldrive.badge.exclamationmark", .ink, on: .turn)
         case .done where small: Image(systemName: "checkmark.circle.fill").lettering(.symbol(Look.Step.tick, .bold)).foregroundStyle(.good)
@@ -189,7 +188,6 @@ struct Sign: View {
     private var name: String {
         switch kind {
         case .note: "Note"
-        case .offer: "Tip"
         case .attention, .full: "Attention"
         case .trouble: "Problem"
         case .done: "Done"

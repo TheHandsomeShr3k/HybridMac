@@ -118,7 +118,7 @@ class Fenster(unittest.TestCase):
             r = sp.run(['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-target', 'arm64-apple-macos15.0',
                         '-module-cache-path', str(w/'cache'), '-o', str(w/'Click'), *quellen, str(HIER/'Click.swift')], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr[-4000:])
-            pfade = mac_bauen(w/'mac', 'hybrid', 'klassisch')
+            pfade = mac_bauen(w/'mac')
             alles = json.loads(pfade.read_text())
             spiel = Path(alles.pop('spiel'))/alles.pop('spiel_exe')         # das Spiel waehlt erst der Klick
             pfade.write_text(json.dumps(alles))

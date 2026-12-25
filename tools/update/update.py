@@ -242,7 +242,7 @@ def fassungen(orte):
                 continue
             z = json.loads(p.read_text(encoding='utf-8'))
             aus.append(dict(id=p.parent.name, commit=str(z.get('commit') or p.parent.name)[:12], built=str(z.get('gebaut') or ''),
-                            key=str(z.get('shader_schluessel') or '')))
+                            key=str(z.get('shader_schluessel') or ''), hybrid=z.get('hybrid') is not False))
     return sorted(aus, key=lambda x: x['built'], reverse=True)
 
 
@@ -343,10 +343,10 @@ def minuten(orte):
 
 def vorige(orte):
     """Die Fassung vor der benutzten oder ''. Setup schaltet auch selbst um (der Knopf "Build FSR 4 in", setup nach einem git pull),
-    ohne update.json zu schreiben: Dann ist die vorige die, die dort zuletzt als benutzt steht."""
+    ohne update.json zu schreiben: Dann ist die vorige die, die dort zuletzt als benutzt steht. Eine nur mit Classic startet hier nichts mehr."""
     z, hier = zustand(orte), aktuelle(orte)
     alt = z.get('previous') if z.get('current') in (None, hier) else z['current']
-    return alt if alt != hier and any(x['id'] == alt for x in fassungen(orte)) else ''
+    return alt if alt != hier and any(x['id'] == alt and x['hybrid'] for x in fassungen(orte)) else ''
 
 
 def umschalten(orte, kennung, ja=False, repo=REPO):

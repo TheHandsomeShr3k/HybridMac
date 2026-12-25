@@ -304,14 +304,6 @@
   "WINEDLLOVERRIDES": "winemenubuilder.exe,mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b",
   "WINEMSYNC": "1"
  },
- "ton_bisherige": {
-  "WINMAC_TON_POLSTER_MS": "20",
-  "WINMAC_TON_TAKT": "2",
-  "WINMAC_TON_TAKT_RT": "1",
-  "WINMAC_TON_VOLL": "1",
-  "WINMAC_TON_WACHE": "1",
-  "WINMAC_TON_WAISE": "1"
- },
  "umbauten": {
   "WINMAC_APU_FAST": "1",
   "WINMAC_APU_MEMO": "128",

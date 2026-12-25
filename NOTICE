@@ -176,9 +176,10 @@ Setup looks for these on the Mac it runs on, or builds them there, and asks
 before it downloads anything. None of them is part of this repository, and each
 has a licence of its own:
 - Apple's Game Porting Toolkit and Metal Shader Converter;
-- the source of Wine: CodeWeavers' for CrossOver (for Classic) and Wine 11.23
-  from dl.winehq.org (for the Hybrid), both LGPL-2.1-or-later;
-- the start program for the Hybrid's Wine, six files out of the release of
+- the source of Wine 11.23 from dl.winehq.org (LGPL-2.1-or-later). Only whoever
+  builds the version under Rosetta by hand also needs CodeWeavers' source for
+  CrossOver (LGPL-2.1-or-later);
+- the start program for this Wine, six files out of the release of
   MetalSharp Wine 16.0 (https://github.com/metalsharp/MetalSharp-Wine). It is
   Wine's loader (LGPL-2.1-or-later), signed by that project, whose own material
   is under AGPL-3.0. Setup uses the files as published, signature included;

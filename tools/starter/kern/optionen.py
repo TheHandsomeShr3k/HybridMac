@@ -51,10 +51,9 @@ PAD, PADWAHL = 'crates/winmac-hle/src/modules/gameinput.rs', 'crates/winmac-hle/
 OPTIONEN = (
     Option('version', 'Version', 'game',
            (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively, only the game and WinMac itself are translated.'),
-            Wert('classic', 'Classic', 'Everything runs through Rosetta, the way WinMac always did.'),
             Wert('original', 'Original', 'The unchanged WinMac by its author, installed next to this one. It uses its own settings, only generated frames are off.')),
            'Which build of WinMac runs the game.',
-           (Beleg('', 'tools/starter/kern/orte.py', 'def fassung'),)),
+           (Beleg('', 'tools/starter/kern/orte.py', 'class Fassung'),)),
     Option('console', 'Console', 'game', (Wert('x', 'Series X'), Wert('s', 'Series S')),
            'The console the game believes it runs on. Series S shows less detail, needs less memory and stops at 1080p.',
            (Beleg('', 'apps/winmac/src/main.rs', 'console: Console'),
@@ -98,7 +97,7 @@ OPTIONEN = (
            (Beleg('WINMAC_METALFX_SHARPNESS', BRUECKE, 'WINMAC_METALFX_SHARPNESS'),), Regler(0, 100, 5)),
     Option('frame_generation', 'Frame generation', 'picture', AN_AUS,
            'MetalFX makes one picture between every two real ones. It is meant to look smoother, but the game gets no faster: it costs graphics time and a little '
-           'input delay, and fast pans can show streaks. Needs macOS 26. F10 switches it in the game.',
+           'input delay, and fast pans can show streaks. F10 switches it in the game.',
            (Beleg('WINMAC_METALFX_FG', BRUECKE, 'static void mfx_fg_init_once'),
             Beleg('WINMAC_METALFX_FG_EXPLICIT', 'crates/winmac-hle/src/settings.rs', 'fn launch_pick'))),
     Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS,
@@ -145,9 +144,9 @@ NACH_ID = {o.id: o for o in OPTIONEN}
 # Wer einen anderen Controller nimmt, faehrt immer noch "Standard".
 IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'frame_generation', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
 STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off'}      # so ruft die Shader-Werkstatt den Starter noch auf
+FRUEHER = {'classic': 'Classic'}                    # bis zum 25.12.2026 gab es eine zweite Fassung, alles unter Rosetta. Alte Logs nennen sie noch
 
-# So lief der Hybrid am 24.12.2026 ab 11:27, um 10:57 dieselbe Einstellung mit der bisherigen Fassung ("classic"). Dort
-# lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
+# So lief der Hybrid am 24.12.2026 ab 11:27. Dort lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
                 fsr4='on', sharpness='game', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
                 pedestrians=0.5, traffic=0.5, prewarmed='on', hud='apple', log='off', log_level='medium')
@@ -161,6 +160,13 @@ def fertig(wahl, grund=STANDARD):
             raise ValueError('There is no such option: ' + str(name))
         aus[name] = wert_lesen(name, wert)
     return aus
+
+
+def gemerkt(z):
+    """Eine Einstellung, die diese oder eine andere Fassung aufgeschrieben hat. Was erst eine neuere dazuschrieb, zaehlt nicht, und statt der Fassung,
+    die es nicht mehr gibt, laeuft der Hybrid: Sonst waere die ganze Einstellung weg."""
+    z = {k: v for k, v in z.items() if k in NACH_ID}
+    return dict(z, version=STANDARD['version']) if z.get('version') in FRUEHER else z
 
 
 def wert_lesen(name, wert):
@@ -204,6 +210,8 @@ def zeigen(name, wert):
     for w in o.werte:
         if w.id == wert:
             return w.name
+    if name == 'version':
+        return FRUEHER.get(wert, str(wert))
     return '%d %%' % round(wert if o.regler.bis > 2 else wert * 100)
 
 
@@ -261,7 +269,7 @@ def angepasst(wahl, lage=None):
         grund = sperre(name, wahl[name], wahl, lage)
         if not grund:
             continue
-        frei = moeglich(name, wahl, lage)
+        frei = [w for w in moeglich(name, wahl, lage) if w != 'original']      # auf das unveraenderte WinMac wechselt nur der Mensch
         if frei:
             alt, wahl[name] = wahl[name], frei[0]
             if name != 'inner':      # ergibt sich aus der Ausgabe, das muss niemand gesagt bekommen
@@ -271,7 +279,7 @@ def angepasst(wahl, lage=None):
 
 def fehler(wahl, lage=None):
     """Alle gesperrten Werte der Wahl mit Grund."""
-    return ['%s "%s" does not work here. %s' % (NACH_ID[n].titel, zeigen(n, wahl[n]), g) for n in REIHE
+    return [('HybridMac cannot start here. ' if n == 'version' else '%s "%s" does not work here. ' % (NACH_ID[n].titel, zeigen(n, wahl[n])))+g for n in REIHE
             for g in [sperre(n, wahl[n], wahl, lage)] if g]
 
 
@@ -281,24 +289,22 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, lage.ungeprueft()
     neues_wine = lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN
     if (name, wert) == ('version', 'hybrid') and neues_wine:
-        return UNTESTED, ('With the Wine that Setup builds the game ran in more than 40 test drives on 25 Dec 2026, up to five minutes each, only one of them in full screen with '
-                          'Game Mode. Sound and a real controller are not tested with it yet. All longer test drives used the Wine out of CrossOver Preview.')
-    hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
+        return UNTESTED, ('With the Wine that Setup builds the game ran in more than 40 test drives on 25 Dec 2026, up to five minutes each, but full screen '
+                          'with Game Mode, sound and a real controller for only a few minutes. All longer test drives used the Wine out of CrossOver Preview.')
+    s = wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
     if name == 'console' and wert == 's' or name == 'inner' and s and wert == '1280x720':
-        return (TESTED, '') if hybrid else (UNTESTED, 'Classic was never run with Series S at 1280 × 720, only the Hybrid was.')
+        return TESTED, ''
     ohne = lage is not None and not s and not lage.notizen        # dann nimmt das Spiel seinen eigenen Skalierer (lage.py, notizen)
     if name == 'output' and wert == '1440p' and wahl['inner'] == 'game':
         return UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'
     if name == 'output' and wert == '1440p' or name == 'inner' and wert == '1472x828':
-        satz = '20 test runs on 22 and 23 Dec 2026 with an older classic build, none with this build.'
-        return (UNTESTED if hybrid else OLDER), satz
+        return UNTESTED, '20 test runs on 22 and 23 Dec 2026 with an older build that ran through Rosetta, none with this one.'
     if name == 'inner' and wert == 'game':
         return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
-    if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not (GEHOLTE_NOTIZEN_GEFAHREN and hybrid):
-        return UNTESTED, ('With the title notes from Setup only the Hybrid was run with FSR 4, not Classic.' if GEHOLTE_NOTIZEN_GEFAHREN else
-                          'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.')
+    if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not GEHOLTE_NOTIZEN_GEFAHREN:
+        return UNTESTED, 'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.'
     if name == 'fsr4' and wert == 'off':
         return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs title notes, which Setup can get. '
                           'Every run used FSR 4.' if ohne else 'Every run used FSR 4. MetalFX was only the fallback so far.')
@@ -306,8 +312,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, "It does nothing here: it sharpens after FSR 4 and MetalFX, and the game uses its own upscaler."
     if name == 'sharpness' and wert != 'game':
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
-    if (name, wert) == ('frame_generation', 'on') and (s or not hybrid):
-        return UNTESTED, 'Only the Hybrid was driven with it, with Series X.'
+    if (name, wert) == ('frame_generation', 'on') and s:
+        return UNTESTED, 'It was only driven with Series X.'
     if (name, wert) == ('frame_generation_cleanup', 'off'):
         return UNTESTED, 'Nobody has turned it off yet.'
     if name == 'raytracing' and wert == 'off':
@@ -316,30 +322,27 @@ def stand(name, wert, wahl, lage=None):
     if name == 'draw_distance' and wert != 0.7:
         return UNTESTED, 'Every run used 70 %.'
     if name in ('pedestrians', 'traffic') and wert != 0.5:
-        if wert == 1.0 and not hybrid:
-            return TESTED, ''      # zwei Messfahrten vom 24.12. mit genau diesem Stand
         if wert == 1.0:
-            return OLDER, 'Run at 100 % on 24 and 25 Dec 2026 with an older build of the Hybrid, with this build only at 50 %.'
+            return OLDER, 'Run at 100 % on 24 and 25 Dec 2026 with an older build, with this one only at 50 %.'
         return UNTESTED, 'Only 50 % and 100 % were run.'
     if name == 'prewarmed' and wert == 'off':
         return UNTESTED, 'Every run started with a prepared cache.'
-    if name == 'controller' and wert == 'xbox' and hybrid and neues_wine:
+    if name == 'controller' and wert == 'xbox' and neues_wine:
         return UNTESTED, "It goes through Apple's GameController here. That was tried with an artificial controller only, not with a real one yet."
     if name == 'controller' and wert == 'keyboard':
-        return UNTESTED, 'Used in short test runs with the Hybrid so far, not with Classic yet.'
+        return UNTESTED, 'Used in short test runs so far.'
     if name == 'controller' and wert != 'dualsense':
         return UNTESTED, 'Only DualSense was used so far.'
     if name == 'display' and wert == 'fullscreen':
-        return UNTESTED, 'Full screen always ran with Game Mode so far.' if hybrid else 'Only one short run so far.'
-    if name == 'display' and wert == 'window' and hybrid:
+        return UNTESTED, 'Full screen always ran with Game Mode so far.'
+    if name == 'display' and wert == 'window':
         return UNTESTED, 'Only in short test drives so far.'
-    if name in ('controller', 'display') and hybrid and neues_wine:
-        return UNTESTED, 'Not tested yet with the Wine that Setup builds for the Hybrid.'
+    if name in ('controller', 'display') and neues_wine:
+        return UNTESTED, 'In use for only a few minutes with the Wine that Setup builds.'
     if name == 'hud' and wert == 'bridge':
         return UNTESTED, 'The switch is in the source, nobody has used it yet.'
     if name == 'log' and wert == 'off':
-        satz = 'Runs without recording were on 22 Dec 2026, none with this build.'
-        return (UNTESTED if hybrid else OLDER), satz
+        return UNTESTED, 'Runs without recording were on 22 Dec 2026, none with this build.'
     if name == 'log_level' and wert == 'low':
         return UNTESTED, 'The test drives recorded with Medium or High.'
     return TESTED, ''

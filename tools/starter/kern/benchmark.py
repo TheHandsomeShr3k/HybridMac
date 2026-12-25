@@ -76,14 +76,14 @@ def gueltig_bis():
     return time.strftime('%d %b %Y', time.localtime(gespeichert()+TAGE*86400))
 
 
-def feste_uhr(lage, version):
-    f = lage.orte.fassung(version)
-    return bool(f.exe) and bool(lage.einmal('uhr '+version, lambda: kennt(f.exe, UHR)))
+def feste_uhr(lage):
+    exe = lage.orte.hybrid.exe
+    return bool(exe) and bool(lage.einmal('uhr', lambda: kennt(exe, UHR)))
 
 
-def abgelaufen(lage, version):
+def abgelaufen(lage):
     zeit = gespeichert()
-    if time.time() < zeit+TAGE*86400 or feste_uhr(lage, version):
+    if time.time() < zeit+TAGE*86400 or feste_uhr(lage):
         return ''
     return ('The save of this benchmark is from %s and too old by now: the game would begin in another place, and results could not be compared. '
             'A newer version of HybridMac has a newer one, please check for updates.' % time.strftime('%d %b %Y', time.localtime(zeit)))
@@ -99,12 +99,13 @@ def wunsch(art, eigener):
 def fehlt(art, wahl, lage):
     """Warum es hier nicht geht, '' = es kann losgehen. `wahl`: der Wunsch ohne das, was dieser Mac nicht kann."""
     if wahl['version'] == 'original':
-        return 'The benchmark needs Hybrid or Classic, and neither is ready here.'
-    if (lage.pruefung.get('metal4') or {}).get('geht') == 'nein':      # nur mit Metal 4 schreibt die Bruecke eine Zeile je Bild (metal-bridge.sh, tm_zeit)
-        return 'The benchmark needs macOS 26 or newer: before that the graphics bridge does not say when a frame is finished.'
+        return 'The benchmark needs the Hybrid, the Original cannot run it.'
     if wahl['console'] != art:
         return '%s: %s' % (ART[art], lage.sperre('console', art, wahl) or 'not possible on this Mac.')
-    return lage.start_fehlt(wahl) or abgelaufen(lage, wahl['version'])
+    warum = lage.start_fehlt(wahl)
+    if not warum and (lage.pruefung.get('metal4') or {}).get('geht') == 'nein':      # nur damit schreibt die Bruecke eine Zeile je Bild (metal-bridge.sh, tm_zeit)
+        warum = 'The benchmark needs Metal 4: without it the graphics bridge does not say when a frame is finished.'
+    return warum or abgelaufen(lage)
 
 
 def anders(art, wahl):

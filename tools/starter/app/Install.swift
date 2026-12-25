@@ -54,7 +54,7 @@ private struct InstallFoot: View {
             if installer.page == .question {
                 Button("Not now") { installer.outside.quit() }
                 Spacer(minLength: 12)
-                Button("Install", action: installer.agree).buttonStyle(.push(.large)).keyboardShortcut(.defaultAction).disabled(!installer.hasSpace)
+                Button("Install", action: installer.agree).buttonStyle(.push(.large)).keyboardShortcut(.defaultAction).disabled(!installer.hasSpace || !installer.newEnough)
             } else {
                 Button("Show log") { installer.openLog = LogFile(url: installer.log) }.buttonStyle(.textLink)
                 Spacer(minLength: 12)
@@ -119,6 +119,11 @@ struct InstallQuestion: View {
 
     var body: some View {
         let downloads = installer.downloads, m = Look.Setup.self
+        if !installer.newEnough {
+            Banner(.attention, "HybridMac needs macOS \(Outside.needed). This Mac has macOS \(installer.outside.macOS). Nothing was downloaded or changed. After the update of macOS you can go on here.") {
+                Button("Open Software Update", action: installer.openSoftwareUpdate)
+            }
+        }
         if !installer.hasSpace {
             Banner(.full, "This needs \(Int(installer.space)) GB of free space. This Mac has \(Int(installer.free)) GB. As soon as there is room, you can go on here.")
         }
@@ -145,8 +150,7 @@ struct InstallQuestion: View {
                 }
             }
             .lettering(.small).lineLimit(1).padding(.vertical, m.line)
-            Caption("What this Mac already has is not loaded again."
-                    + (installer.outside.macOS < 27 ? " The faster Hybrid version needs macOS 27; on this macOS you get Classic." : "")).padding(.top, m.above)
+            Caption("What this Mac already has is not loaded again.").padding(.top, m.above)
         }
     }
 
@@ -218,13 +222,13 @@ struct InstallSteps: View {
 extension Installer {
     /// The sentence below the title: what comes now
     var summary: String {
-        if page == .question { return "It is built on this Mac from its source code. That takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
+        if page == .question { return "It is built on this Mac from its source code. That takes about 6 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
         if stopped { return "Stopped." }
         if !working, states.values.contains(where: \.isFailed) { return "One step did not work. Try again goes on from there, what is finished stays." }
         if done(.setup) { return "Almost there." }
         let open = Step.own.filter { !done($0) }
         if open == [.toolkit], done(.files), !goesOn { return "Everything waits for Apple's Game Porting Toolkit now." }
-        if open.isEmpty { return "Your part is done. The rest takes about 15 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
+        if open.isEmpty { return "Your part is done. The rest takes about 6 minutes on an M5 Pro, plus the downloads. Other Macs are not measured." }
         return "Do your part in any order. The rest starts by itself, and goes on next time if you close the app."
     }
 }

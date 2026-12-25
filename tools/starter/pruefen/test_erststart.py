@@ -534,6 +534,24 @@ class Erststart(unittest.TestCase):
         a.sag('answer yes')
         self.fertig(a)
 
+    def test_zu_altes_macos(self):
+        """Dort wird nichts geladen, auch nicht fuer den, der in einer frueheren Version schon Ja gesagt hat und nicht fertig wurde"""
+        self.da('tools', 'rosetta', 'toolkit')
+        a = self.app()
+        a.sag('agree')
+        a.bis("Homebrew's package", lambda z: z['steps']['homebrew'] == 'yours')
+        a.tot()
+        (self.d/'log').unlink()
+        (self.d/'macos').write_text('26')
+        a = self.app()
+        for was in ['agree']+['look']*10:
+            z = a.sag(was)
+            time.sleep(0.05)
+        self.assertEqual((z['page'], self.log('curl', 'pkgutil', 'git', 'starter', 'open')), ('question', []))
+        a.tot()
+        (self.d/'macos').write_text('27')                                         # nach dem Update von macOS geht es dort weiter
+        self.assertEqual(self.app().z['page'], 'steps')
+
     def test_neues_auf_der_liste(self):
         """Etwas, das nicht auf der Liste stand, wird gefragt; dieselbe Liste nicht"""
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')

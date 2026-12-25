@@ -17,18 +17,19 @@ extension Installer {
         return switch name {
         case "question": Installer(page: .question)
         case "full": Installer(page: .question, done: [.tools, .rosetta], free: 12.4)
+        case "old": Installer(page: .question, done: [.tools, .rosetta], outside: Outside(macOS: 26))
         case "begin": Installer(page: .steps, yours: [.tools, .rosetta, .toolkit], working: [.homebrew], loaded: 48_300_000)
         case "wait": Installer(page: .steps, yours: [.toolkit], working: [.setup], done: [.tools, .rosetta, .homebrew, .files], parts: [
-            part("tools", "Build tools", .done), part("wine-klassisch", "Wine for Classic"), part("wine-hybrid", "Wine for the Hybrid"), part("version", "HybridMac itself"),
+            part("tools", "Build tools", .done), part("wine-hybrid", "Wine for the Hybrid"), part("version", "HybridMac itself"),
             part("raytracing", "Ray tracing programs")], hint: "gptk-notes.dmg is not Apple's Game Porting Toolkit. Waiting for Apple's toolkit in Downloads.", waits: true)
-        case "failed": Installer(page: .steps, done: own + [.files], failed: [.setup: "Wine for Classic did not work. If this Mac was offline, just try again."], parts: [
-            part("tools", "Build tools", .done), part("wine-klassisch", "Wine for Classic"), part("wine-hybrid", "Wine for the Hybrid"), part("version", "HybridMac itself"),
+        case "failed": Installer(page: .steps, done: own + [.files], failed: [.setup: "Wine for the Hybrid did not work. If this Mac was offline, just try again."], parts: [
+            part("tools", "Build tools", .done), part("wine-hybrid", "Wine for the Hybrid"), part("version", "HybridMac itself"),
             part("raytracing", "Ray tracing programs")])
         case "stopped": Installer(page: .steps, yours: [.toolkit], done: [.tools, .rosetta, .homebrew, .files], stopped: true)
         default: Installer(page: .steps, working: [.setup], done: own + [.files], parts: [
-            part("tools", "Build tools", .done), part("wine-klassisch", "Wine for Classic", .working(since: .now - 254)), part("wine-hybrid", "Wine for the Hybrid"),
+            part("tools", "Build tools", .done), part("wine-hybrid", "Wine for the Hybrid", .working(since: .now - 154)),
             part("version", "HybridMac itself"), part("raytracing", "Ray tracing programs")],
-            saying: "Building Wine for Classic (about 10 minutes on an M5 Pro)")
+            saying: "Building Wine for the Hybrid (about 3 minutes on an M5 Pro)")
         }
     }
 }
@@ -60,7 +61,7 @@ struct Picture {
                                   progress: Message(art: "progress", text: "Translating: 1,204 of 3,782, about 18 min left", fertig: 1204, gesamt: 3782))
         case "paused": Starter(status: status, shaders: shaders, messages: [Message(art: "paused", text: "Paused. What is finished stays, you can go on any time.")])
         case "setup": Starter(status: status, shaders: shaders, work: .setup, messages: [
-            Message(text: "Checking this Mac …"), Message(text: "Building Wine for the Hybrid (about 5 minutes on an M5 Pro)")])
+            Message(text: "Checking this Mac …"), Message(text: "Building Wine for the Hybrid (about 3 minutes on an M5 Pro)")])
         case "updating": Starter(status: status, shaders: shaders, work: .updating, progress: Message(art: "progress", text: "Building the new version, step 2 of 5", fertig: 2, gesamt: 5), update: found)
         case "update": Starter(status: status, shaders: shaders, update: found)
         default: Starter(status: status, shaders: shaders)

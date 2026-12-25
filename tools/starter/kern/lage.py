@@ -24,8 +24,8 @@ M3 = 1009      # Apple9, Strahlen in Hardware
 RAM_X = 24     # GB, kleiner ist die Series X nie gelaufen
 FAMILIE = {1: 1007, 2: 1008, 3: 1009, 4: 1009, 5: 1010}     # nur Ersatz, wenn die Geraetepruefung fehlt
 # Option und Wert -> Kennung in der Geraetepruefung
-KENNUNG = {('version', 'hybrid'): 'hybrid', ('version', 'classic'): 'klassisch', ('fsr4', 'on'): 'fsr4',
-           ('fsr4', 'off'): 'metalfx', ('frame_generation', 'on'): 'frame_generation', ('raytracing', 'on'): 'hw_raytracing', ('console', 'x'): 'series_x',
+KENNUNG = {('version', 'hybrid'): 'hybrid', ('fsr4', 'on'): 'fsr4', ('fsr4', 'off'): 'metalfx',
+           ('frame_generation', 'on'): 'frame_generation', ('raytracing', 'on'): 'hw_raytracing', ('console', 'x'): 'series_x',
            ('console', 's'): 'series_s', ('controller', 'dualsense'): 'dualsense',
            ('display', 'gamemode'): 'vollbild_spielmodus', ('prewarmed', 'on'): 'vorwaermen'}
 
@@ -141,48 +141,45 @@ class Lage:
     def _von_den_teilen(self, name, wert, wahl):
         """Was auf diesem Mac noch nicht da ist."""
         teile = self.orte
-        if (name, wert) == ('version', 'hybrid') and self.hybrid_dazu:
-            return 'Not built on this Mac yet. "Add the Hybrid" builds it.'
         if name == 'version':
-            return self.einmal('version '+wert, teile.fassung(wert).fehlt)
+            return self.einmal('version', teile.hybrid.fehlt)
         if (name, wert) == ('fsr4', 'on'):
-            return self._fsr4(wahl['version'])[0]
+            return self._fsr4()[0]
         if (name, wert) == ('frame_generation', 'on'):
-            return self.einmal('zwischenbilder '+wahl['version'], teile.fassung(wahl['version']).ohne_zwischenbilder)
+            return self.einmal('zwischenbilder', teile.hybrid.ohne_zwischenbilder)
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
         if (name, wert) == ('controller', 'xbox'):
-            return self.einmal('xbox '+wahl['version'], teile.fassung(wahl['version']).ohne_xbox)
+            return self.einmal('xbox', teile.hybrid.ohne_xbox)
         if (name, wert) == ('prewarmed', 'on'):
-            return self.einmal('warm '+wahl['version'], lambda: teile.fassung(wahl['version']).warm(self.familie))
+            return self.einmal('warm', lambda: teile.hybrid.warm(self.familie))
         if (name, wert) == ('display', 'gamemode'):
-            f = teile.fassung(wahl['version'])
-            return '' if f.wine and f.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
-        if (name, wert) == ('display', 'fullscreen') and wahl['version'] == 'hybrid' and teile.hybrid.eigenes_wine:
+            return '' if teile.hybrid.wine and teile.hybrid.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
+        if (name, wert) == ('display', 'fullscreen') and teile.hybrid.eigenes_wine:
             return 'With the Wine that Setup builds, macOS turns Game Mode on in full screen anyway. Choose Window to play without it.'
         return ''
 
-    def _fsr4(self, version):
-        """(Was dieser Fassung zu FSR 4 noch fehlt, hilft dagegen nur eine andere Laufzeit?)"""
+    def _fsr4(self):
+        """(Was zu FSR 4 noch fehlt, hilft dagegen nur eine andere Laufzeit?)"""
         def nachsehen():
             fehlt = self.orte.fsr4_fehlt() or ('' if all(laufzeit.gebaut(p, plan) for p, plan, _ in self.orte.fsr4_plaene()) else 'FSR 4 is not fully built.')
             if fehlt:
                 return fehlt, True
-            f, hier = self.orte.fassung(version), laufzeit.fassung(self.orte.fsr4)
+            f, hier = self.orte.hybrid, laufzeit.fassung(self.orte.fsr4)
             fehlt = f.ohne_fsr4()
             if not fehlt and hier and f.fsr4_laufzeit not in (None, hier):      # kam eine andere, und der Bau brach ab, naehme das Spiel still MetalFX
                 fehlt = 'This graphics bridge was built with another version of FSR 4. Please run Setup again.'
             if fehlt and not laufzeit.bekannt(self.orte.fsr4):
                 return 'HybridMac does not know this version of the FSR 4 runtime. It knows 3.2, 4.7 and 4.8.', True
             return fehlt, False
-        return self.einmal('fsr4 '+version, nachsehen)
+        return self.einmal('fsr4', nachsehen)
 
     def fsr4_wege(self, wahl):
         """Die Knoepfe unter FSR 4, wenn nur die Laufzeit fehlt oder noch nicht eingebaut ist: [{title, folder: fragt nach einem Ordner}]. Leer = es
         geht schon, oder es fehlt etwas, woran sie nichts aendern."""
         if wahl['version'] == 'original' or self._vom_chip('fsr4', 'on') or self.ohne_notizen('fsr4', 'on', wahl):
             return []
-        fehlt, andere = self._fsr4(wahl['version'])
+        fehlt, andere = self._fsr4()
         if andere:
             return [dict(title='Use FSR 4 from WinMac', folder=False)]*bool(laufzeit.hier())+[dict(title='Choose FSR 4 folder…', folder=True)]
         return [dict(title='Build FSR 4 in', folder=False)]*bool(self.orte.da and fehlt)
@@ -194,17 +191,15 @@ class Lage:
             return ''
         return self._vom_chip(name, wert) or self._ohne_ordner(name, wert, wahl) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')
 
-    @property
-    def hybrid_dazu(self):
-        """Eingerichtet, aber nur mit Classic, obwohl dieser Mac den Hybrid kann: So sieht jeder Mac aus, der vor dem 24.12.2026 abends ohne CrossOver
-        eingerichtet wurde. Das Update baut nur, was schon da war, darum bietet das Fenster ihn an."""
-        x = self.pruefung.get(KENNUNG['version', 'hybrid']) or {}
-        return bool(self.orte.da and self.orte.classic.wine and not self.orte.hybrid.wine and x and x.get('geht') != 'nein')
-
     def start_fehlt(self, wahl):
         """Warum der Knopf "Start game" grau ist, '' = es kann losgehen."""
         if wahl['version'] == 'original':
             return original.fehlt(self.orte)
+        nie = self._vom_chip('version', 'hybrid')
+        if nie:                           # dann hilft auch Setup nicht
+            return 'HybridMac cannot start here. '+nie
+        if self.orte.nur_frueher:
+            return 'This Mac was set up with Classic, which is no longer part of HybridMac. Run Setup once: it builds the Hybrid and asks before it downloads anything.'
         if not self.orte.da:
             return 'This Mac is not set up yet.'
         return self.orte.fehlt() or ' '.join(o.fehler(wahl, self))
@@ -226,7 +221,7 @@ class Lage:
             satz = self._vom_chip(n, w) or self._ohne_ordner(n, w, probe) or (self._von_den_teilen(n, w, probe) if self.orte.da else '')
             if satz:
                 titel = o.NACH_ID[n].titel
-                name = {'on': titel}.get(w, o.zeigen(n, w)) if n != 'version' else 'Version '+o.zeigen(n, w)
+                name = {'on': titel}.get(w, o.zeigen(n, w)) if n != 'version' else 'HybridMac'
                 aus.append((name, satz))
         return aus
 

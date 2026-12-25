@@ -86,10 +86,12 @@ final class Installer {
     }
     var space: Double { Outside.space + (done(.tools) ? 0 : 2) }
     var hasSpace: Bool { free >= space }
+    /// Setup would say the same, but only after everything before it was loaded.
+    var newEnough: Bool { outside.macOS >= Outside.needed }
 
     /// Nothing is loaded, written or opened before this.
     func agree() {
-        guard page == .question, hasSpace else { return }
+        guard page == .question, hasSpace, newEnough else { return }
         let all = downloads
         change { $0.yes = true; $0.downloads = Dictionary(all.map { ($0.id, $0.mb) }) { $1 } }
         page = .steps
@@ -116,7 +118,7 @@ final class Installer {
         loop = Task {
             await see()
             if tools != .missing, done(.files), await starter.isSetUp() { for step in Step.allCases where step != .app { states[step] = .done } }
-            page = agreed?.yes == true || done(.setup) ? .steps : .question
+            page = newEnough && agreed?.yes == true || done(.setup) ? .steps : .question      // someone may have agreed in an earlier version, on an older macOS
             while !Task.isCancelled {
                 next()
                 try? await Task.sleep(for: outside.pause)
@@ -205,7 +207,7 @@ final class Installer {
     /// The button of a step that waits for the user.
     func press(_ step: Step) {
         switch step {
-        case .tools: Task { _ = tools == .old ? await outside.run(.open, [Outside.updatePage]) : await outside.run(.xcodeSelect, ["--install"]) }
+        case .tools: if tools == .old { openSoftwareUpdate() } else { Task { _ = await outside.run(.xcodeSelect, ["--install"]) } }
         case .rosetta: begin(.rosetta) { try await self.installRosetta() }
         case .homebrew: begin(.homebrew, then: .yours) { try await self.openHomebrew() }
         case .toolkit:
@@ -217,6 +219,8 @@ final class Installer {
         default: break
         }
     }
+
+    func openSoftwareUpdate() { Task { _ = await outside.run(.open, [Outside.updatePage]) } }
 
     func again(_ step: Step) {
         guard states[step]?.isFailed == true else { return }

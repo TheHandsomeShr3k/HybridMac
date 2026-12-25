@@ -27,6 +27,7 @@ struct Outside: Sendable {
     static let team = "927JGANW46"                          // whose signature Homebrew's package has to carry
     // The same as in tools/einrichten/einrichten.py, compared by pruefen/test_erststart.py
     static let sdk = 26
+    static let needed = 27                                  // macOS, for the Hybrid (geraet.py)
     static let space = 20.0                                 // GB
     static let toolkitPage = "https://developer.apple.com/games/game-porting-toolkit/"
     static let licencePage = "https://www.apple.com/legal/sla/"

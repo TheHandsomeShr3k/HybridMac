@@ -46,11 +46,9 @@ def json_zeile(wert):
 
 
 def auswahl_lesen(lage):
-    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt. Was eine neuere Fassung dazugeschrieben hat, zaehlt nicht:
-    Sonst waere nach einem Weg zurueck die ganze Einstellung weg."""
+    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt."""
     try:
-        z = json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))
-        return o.fertig({k: v for k, v in z.items() if k in o.NACH_ID})
+        return o.fertig(o.gemerkt(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))))
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.anwenden(profile.empfehlung(lage.geraet)[0], o.STANDARD)
 
@@ -155,7 +153,7 @@ def starten(args):
         auswahl_merken(lage.orte, wunsch)
         return lauf.starten(lage, wahl, saetze, melden=args.for_app)
     if args.profile or args.version == 'original' or any(getattr(args, n, None) is not None for n in o.NACH_ID if n not in benchmark.FREI):
-        raise ValueError('The benchmark always uses its own settings. Only --version hybrid or classic and --controller can be added.')
+        raise ValueError('The benchmark always uses its own settings. Only --controller can be added.')
     _, wahl, saetze = wuenschen(args, lage, grund=benchmark.wunsch(args.benchmark, auswahl_lesen(lage)))      # nichts davon wird gemerkt
     if not args.for_app:        # im Fenster steht beides vor dem Start
         if sys.stdin.isatty():

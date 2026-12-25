@@ -63,7 +63,7 @@ def vorbedingungen(lage, wahl, bench=None):
     platz(orte)
     if wahl['version'] == 'original':
         return
-    f = orte.fassung(wahl['version'])
+    f = orte.hybrid
     zaun.pfade_ok(lage, wahl)
     kopie.profil_ok(f.prefix)
     quelle = None if bench else Staende(orte).quelle()[0]
@@ -118,14 +118,14 @@ def allein(orte, spiel=True):
                 raise RuntimeError(BELEGT) from ex
         if spiel:
             muss(all(map(frei, orte.speicher.glob('*/werkstatt/sperre'))), BELEGT)
-        namen = {orte.exe_name, orte.hybrid.exe and orte.hybrid.exe.name, orte.classic.exe and orte.classic.exe.name}
+        namen = {orte.exe_name, orte.hybrid.exe and orte.hybrid.exe.name}
         muss(not laeuft_schon(sorted(n for n in namen if n)), 'The game is already running. It will not be closed.')
         yield
 
 
 def bereiten(run, lage, wahl, bench=None):
     """Die Kopien, auf denen gespielt wird. Ein Benchmark hat seinen eigenen Spielstand."""
-    orte, f = lage.orte, lage.orte.fassung(wahl['version'])
+    orte, f = lage.orte, lage.orte.hybrid
     if wahl['fsr4'] == 'on':
         orte.fsr4_anpassen()
     w = run/'Spielkopie'
@@ -140,7 +140,7 @@ def bereiten(run, lage, wahl, bench=None):
         aus['spielstand'] = kopie.spielstand_dazu(quelle, w/'prefix', staende.ziel, run)
     if aus['vorgewaermt']:
         kopie.ordner_kopieren(f.warmcache, w/'cache', run)
-        aus['gelernt'] = kopie.gelerntes_dazu(w/'cache', kopie.gelernt_ordner(orte, f.name, umgebung.familie(lage)))
+        aus['gelernt'] = kopie.gelerntes_dazu(w/'cache', kopie.gelernt_ordner(orte, umgebung.familie(lage)))
     else:
         (w/'cache').mkdir(mode=0o700)
         if f.warmcache and (f.warmcache/'images').is_dir():     # nur Kopien der Spielprogramme, keine Shader
@@ -316,9 +316,9 @@ def lernen(run, lage, wahl, meta, end):
     if (end.get('game_exit') != 0 or not sauber_zu_ende(end) or not end.get('protokoll') or not (meta.get('kopie') or {}).get('vorgewaermt')
             or meta.get('benchmark')):
         return
-    f = lage.orte.fassung(wahl['version'])
+    f = lage.orte.hybrid
     try:
-        n, warum = kopie.lernen(run/'Spielkopie/cache', f.warmcache, kopie.gelernt_ordner(lage.orte, f.name, umgebung.familie(lage)))
+        n, warum = kopie.lernen(run/'Spielkopie/cache', f.warmcache, kopie.gelernt_ordner(lage.orte, umgebung.familie(lage)))
         if n or warum:
             wache.sagen(warum or 'New shader programs kept for the next start: %d' % n, 'note')
     except (OSError, ValueError) as err:
@@ -390,7 +390,7 @@ def nachholen(orte):
                 (run/'fertig').touch()
                 wegwerfen(orte, run/'Spielkopie')
             else:
-                aufheben(run, orte, o.fertig(meta['wahl']), meta, end)
+                aufheben(run, orte, o.fertig(o.gemerkt(meta['wahl'])), meta, end)
         except (OSError, ValueError, KeyError) as err:
             wache.sagen('An older session folder could not be tidied up: %s' % wache.klartext(err), 'note')
 
@@ -412,7 +412,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None):
         vorbedingungen(lage, wahl, bench)
         run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
         e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})
-        if bench and benchmark.feste_uhr(lage, wahl['version']):
+        if bench and benchmark.feste_uhr(lage):
             e[benchmark.UHR] = str(benchmark.gespeichert()+3600)        # im Spiel ist es immer eine Stunde nach dem Speichern
         uebersicht(lage, wahl, angaben, saetze, bench)
         run.mkdir(mode=0o700, parents=True)
@@ -427,7 +427,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None):
             if eigene:
                 meta['kopie'] = bereiten(run, lage, wahl, bench)
                 args = zaun.bauen(run, lage, wahl)
-                f = orte.fassung(wahl['version'])
+                f = orte.hybrid
                 cmd, server, w = args+umgebung.befehl(wahl, orte, angaben['konsole']), args+[str(f.server)], run/'Spielkopie'
             else:
                 quelle, ziel = original.spielstand(orte)

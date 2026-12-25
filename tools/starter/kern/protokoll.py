@@ -258,7 +258,7 @@ def fassung_text(orte, name):
     if name == 'original':
         z = original.stand(orte)
         return dict(name='Original '+str(z.get('tag', '')), commit=str(z.get('commit', ''))[:12], built='')
-    exe = orte.fassung(name).exe
+    exe = orte.hybrid.exe if name == 'hybrid' else None
     try:
         z = json.loads((exe.parent/'fassung.json').read_text(encoding='utf-8'))
     except (OSError, ValueError, AttributeError):

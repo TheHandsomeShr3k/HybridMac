@@ -16,9 +16,9 @@ from . import spiel
 ORDNER = Path.home()/'Library/Application Support/WinMac-Hybrid'
 SCHUTZ = ('WINMAC_M4_RESID_WARTEN', 'WINMAC_M4_FLUG', 'WINMAC_M4_NOTBREMSE')
 ERSATZ_STRAHLEN = 64      # Programme mit eigener Sicht auf die Strahlenstrukturen (*.compute.views)
-FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'klassisch', 'hybrid', 'fsr4', 'msc', 'ersatz', 'titel', 'paket',
+FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'hybrid', 'fsr4', 'msc', 'ersatz', 'titel', 'paket',
           'sperren', 'neustart_merker', 'speicher', 'fassung')
-IM_EINRICHTEN = {'classic': 'klassisch', 'hybrid': 'hybrid'}      # so heissen die Fassungen in pfade.json
+FRUEHER = 'klassisch'     # so hiess in pfade.json die Fassung, die bis zum 25.12.2026 ganz unter Rosetta lief. Auf manchem Mac steht nur sie da
 PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
 NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
 HOLEN = ' Setup can get them: run it again and allow the download.'
@@ -60,17 +60,16 @@ def privates(p):
 
 
 class Fassung:
-    """Die Teile einer der beiden eigenen Fassungen: Wine, unser Programm, Bruecke, Wine-Profil, vorgewaermter Speicher."""
+    """Die Teile unserer Fassung: Wine, unser Programm, Bruecke, Wine-Profil, vorgewaermter Speicher."""
+    art, prozessor = 'aarch64-unix', 'arm64'
 
-    def __init__(self, name, daten):
+    def __init__(self, daten):
         ort = lambda feld: Path(daten[feld]).expanduser().resolve() if daten.get(feld) else None
-        self.name = name
         self.wine, self.exe, self.bruecke = ort('wine'), ort('exe'), ort('bruecke')
         self.prefix, self.warmcache = ort('prefix'), ort('warmcache')
         self.eigenes_wine = daten.get('wine_aus') == 'own'            # hier aus Wines Quelltext gebaut, nicht aus CrossOver Preview
         if self.wine and self.wine.name in ('wine', 'wine-app') and self.wine.parent.name == 'bin':
             self.wine = self.wine.parent.parent
-        self.art, self.prozessor = ('aarch64-unix', 'arm64') if name == 'hybrid' else ('x86_64-unix', 'x86_64')
 
     @property
     def lader(self):
@@ -83,7 +82,7 @@ class Fassung:
     @property
     def app(self):
         # Nur aus einer echten App heraus erkennt macOS ein Spiel und schaltet den Spielmodus ein.
-        return self.wine/('bin/wine-app' if self.name == 'hybrid' else 'WinMac.app/Contents/MacOS/wine')
+        return self.wine/'bin/wine-app'
 
     @property
     def so(self):
@@ -115,11 +114,11 @@ class Fassung:
         return ''
 
     def ohne_xbox(self):
-        """Jeder Controller ausser dem DualSense laeuft ueber Wine. Dafuer braucht dessen winebus SDL (so in CrossOvers Wine und in Classic) oder
-        Apples GameController. Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
+        """Jeder Controller ausser dem DualSense laeuft ueber Wine. Dafuer braucht dessen winebus SDL (so in CrossOvers Wine) oder Apples
+        GameController. Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
         so = self.wine/'lib/wine'/self.art/'winebus.so' if self.wine else None
         return '' if not so or not so.is_file() or kennt(so, 'libSDL2', 'GCController') else (
-            'The Wine that Setup built for the Hybrid only knows a DualSense and the keyboard so far. Other controllers work in Classic.')
+            'The Wine that Setup built on this Mac only knows a DualSense and the keyboard. Please run Setup again, it builds a newer one.')
 
     def ohne_fsr4(self):
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""
@@ -157,9 +156,10 @@ class Fassung:
 class Orte:
     def __init__(self, daten=None, ordner=ORDNER):
         daten = daten or {}
-        self.unbekannt = sorted(set(daten)-set(FELDER)-{'v', 'monitor'})
+        self.unbekannt = sorted(set(daten)-set(FELDER)-{'v', 'monitor', FRUEHER})
         self.ordner = Path(ordner)
-        self.da = any(daten.get(f) for f in IM_EINRICHTEN.values())      # schon eingerichtet? Die Spielauswahl allein zaehlt nicht
+        self.da = bool(daten.get('hybrid'))                              # schon eingerichtet? Die Spielauswahl allein zaehlt nicht
+        self.nur_frueher = bool(daten.get(FRUEHER)) and not self.da
         ort = lambda feld: Path(daten[feld]).expanduser().resolve() if daten.get(feld) else None
         self.spiel, self.spielstand, self.laeufe = ort('spiel'), ort('spielstand'), ort('laeufe') or self.ordner/'Sessions.noindex'
         if not any(t.endswith('.noindex') for t in self.laeufe.parts):
@@ -171,8 +171,7 @@ class Orte:
         self.exe_name = str(daten.get('spiel_exe') or '')
         self.sperren = [Path(p).expanduser() for p in daten.get('sperren') or ()]
         self.neustart_merker = [Path(p).expanduser() for p in daten.get('neustart_merker') or ()]
-        self.classic = Fassung('classic', daten.get('klassisch') or {})
-        self.hybrid = Fassung('hybrid', daten.get('hybrid') or {})
+        self.hybrid = Fassung(daten.get('hybrid') or {})
         if self.exe_name != Path(self.exe_name).name:
             raise ValueError('pfade.json: spiel_exe must be a plain file name.')
 
@@ -189,9 +188,6 @@ class Orte:
         if not isinstance(daten, dict):
             raise ValueError('pfade.json is not readable.')
         return cls(daten, datei.parent)
-
-    def fassung(self, name):
-        return self.hybrid if name == 'hybrid' else self.classic
 
     def eigenes(self):
         """Namen der Teile, die der Mensch mitgebracht hat. Den Raytracing-Satz mit dieser Marke hat das Einrichten hier selbst gebaut."""

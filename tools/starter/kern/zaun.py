@@ -26,7 +26,7 @@ def sauber(p):
 
 def darf_lesen(lage, wahl):
     """(Ordner, einzelne Dateien), die das Spiel lesen darf."""
-    orte, f = lage.orte, lage.orte.fassung(wahl['version'])
+    orte, f = lage.orte, lage.orte.hybrid
     ordner = [f.wine, f.bruecke, orte.spiel]
     if wahl['fsr4'] == 'on':
         ordner.append(orte.fsr4)
@@ -72,7 +72,7 @@ def bauen(run, lage, wahl):
     args = ['/usr/bin/sandbox-exec', '-f', str(regeln)]
     aussen, innen = run/'zaun-offen', w/'bereit'
     muss(not aussen.exists() and not aussen.is_symlink(), 'Unexpected test file.')
-    f = lage.orte.fassung(wahl['version'])
+    f = lage.orte.hybrid
     probe = [f.so, f.exe, lage.orte.spiel_exe, lage.orte.msc]
     if wahl['fsr4'] == 'on':
         probe += sorted((lage.orte.fsr4/'build').glob('*/bindings.json'))[:1]

@@ -223,7 +223,7 @@ private struct OpenPage: View {
 }
 
 /// What the strip is about. Only one of these is shown, the first that applies, so this order is their rank.
-enum Topic: CaseIterable { case blocked, working, locked, offer, last }
+enum Topic: CaseIterable { case blocked, working, locked, last }
 
 extension Starter {
     /// Setup, an update or the shaders are at work. The game is not: the big button shows that.
@@ -240,7 +240,6 @@ extension Starter {
             case .working: works(awayFrom: page)
             // the first of the steps says it already, with the same button
             case .locked: !busy && !obstacle.isEmpty && !(page == .game && !status.game.ok && status.start.reason == status.game.reason)
-            case .offer: !busy && status.setup.hybrid && [.game, .mac].contains(page)
             case .last: !works && !messages.isEmpty
             }
         }
@@ -274,10 +273,6 @@ private struct StatusStrip: View {
         case .locked:
             Banner(.attention, starter.obstacle) {
                 if starter.needsSetup { Button("Run Setup", action: starter.runSetup) } else if !status.game.ok { Button("Choose game…", action: starter.chooseGame) }
-            }
-        case .offer:
-            Banner(.offer, "This Mac can also run the faster Hybrid version. Setup builds it here and asks once, before it downloads anything. Classic stays as it is.") {
-                Button("Add the Hybrid", action: starter.runSetup).buttonStyle(.push(.main))
             }
         case .last: Banner(kind, starter.messages.last?.text ?? "") { ShowAll() }
         case nil: EmptyView()

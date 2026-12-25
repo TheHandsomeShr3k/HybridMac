@@ -30,6 +30,7 @@ struct First {
         outside.source = d.appending(path: "source").path
         outside.package = URL(string: env["PACKAGE"]!)!
         outside.pause = .milliseconds(60)
+        outside.macOS = (try? String(contentsOf: d.appending(path: "macos"), encoding: .utf8)).flatMap { Int($0) } ?? Outside.needed
         outside.free = { (try? String(contentsOf: d.appending(path: "free"), encoding: .utf8)).flatMap { Double($0) } ?? 100 }
         outside.quit = {
             print(#"{"quit": true}"#)

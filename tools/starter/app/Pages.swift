@@ -11,7 +11,7 @@ struct GamePage: View {
         Page { status in
             Columns {
                 GameCard(status: status)
-                if let version = status.option("version") { VersionCard(option: version) }
+                if let version = status.option("version"), version.values.count > 1 { VersionCard(option: version) }      // only next to the original WinMac
             } right: {
                 ProfileCard(status: status)
                 PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed)

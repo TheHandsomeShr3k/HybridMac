@@ -171,7 +171,8 @@ class Install(unittest.TestCase):
         self.assertEqual([p.name for p in (self.d/'home/WinMac-Hybrid').iterdir()], ['mein.txt'])
 
     def test_falscher_mac(self):
-        for mehr, wort in ((dict(macos='14.7'), 'macOS 15'), (dict(chip='0'), 'Intel')):
+        for mehr, wort in ((dict(macos='14.7'), 'runs macOS 14.7. HybridMac needs macOS 27. Nothing was downloaded'), (dict(macos='26.4'), 'runs macOS 26.4. HybridMac needs macOS 27.'),
+                           (dict(chip='0'), 'Intel')):
             code, bild, log = self.lauf(**mehr)
             self.assertEqual((code, log), (1, []), bild)
             self.assertIn(wort, bild)
@@ -179,9 +180,9 @@ class Install(unittest.TestCase):
     def test_nirgends_crossover(self):
         """Niemand braucht es: Setup nennt es nur dem, der es schon hat"""
         self.fertig('brew', 'tools', 'rosetta', 'toolkit')
-        for macos in ('26.4', '27.3'):
-            _, bild, _ = self.lauf('n', macos=macos)
-            self.assertEqual(('Hybrid mode needs macOS 27' in bild, 'CrossOver' in bild), (macos == '26.4', False), bild)
+        for macos in ('27.0', '27.3', '28.0'):
+            code, bild, _ = self.lauf('y', macos=macos)
+            self.assertEqual((code, 'macOS '+macos in bild, 'CrossOver' in bild), (0, True, False), bild)
 
     def test_ohne_netz(self):
         self.fertig('toolkit')

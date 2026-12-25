@@ -110,15 +110,6 @@ def speicher(e, gb):
             e['WINMAC_METAL_RT_POSITIONS_MB'] = '256'       # so gross wie im Original (rays.sh)
 
 
-def altes_rosetta(e, macos):
-    """Vor macOS 27.2 bricht Rosetta ab, wenn ein 32 Byte breiter Speicherbefehl in einer offenen Seite anfaengt und in einer gesperrten endet (docs/macos.md,
-    Stores into protected pages). WINMAC_WATCH_SUBPAGES oeffnet einzelne 4-KiB-Seiten, so liegen offene und gesperrte ueberall nebeneinander. Ohne geht
-    immer ein ganzer Block von 64 KiB auf: mehr angehaltene Schreibzugriffe je Bild, aber weniger solche Grenzen. Ganz weg sind sie nicht: In den Pools des
-    Spiels oeffnet Wine selbst jede 4-KiB-Seite erst beim ersten Schreiben (MEM_WRITE_WATCH)."""
-    if macos and tuple(map(int, macos.split('.')[:2])) < (27, 2):
-        e['WINMAC_WATCH_SUBPAGES'] = '0'
-
-
 OHNE_ANGABEN = 'a direct call of another program waits'        # damit sagt winmac.exe im Protokoll, dass es sich ohne solche Angaben selbst hilft (pipeline/metal.rs)
 
 
@@ -138,7 +129,7 @@ def rechenschritte(geholte, exe):
 
 def orte_eintragen(e, wahl, lage, lauf, bruecke):
     """Alles, was einen Ort auf diesem Mac nennt. Fehlt ein Ort, fehlt der Schalter."""
-    orte, f = lage.orte, lage.orte.fassung(wahl['version'])
+    orte, f = lage.orte, lage.orte.hybrid
     if f.wine:
         e['WINE'] = str(f.lader)
     if f.bruecke:
@@ -160,7 +151,7 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINMAC_METAL_SERIAL_COMPUTE'] = rechenschritte(orte.geholte_notizen, f.exe)
     if orte.titel_datei('schattenliste.txt'):
         e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
-    if orte.korrekturen and lage.einmal('korrekturen '+wahl['version'], f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung
+    if orte.korrekturen and lage.einmal('korrekturen', f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung
         e['WINMAC_CODE_FIXES'] = win(orte.korrekturen)
     if lauf:
         w = lauf/'Spielkopie'
@@ -170,17 +161,17 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
             e['WINMAC_RC_PTS'] = str(lauf/'frames.pts')
 
 
-def zusaetze(orte, fassung):
+def zusaetze(orte):
     """Was diese Bruecke ueber die aus dem Repo hinaus kann: eigene Metal-Fassungen einzelner Programme (stehen nicht im
     Repo, es sind Shader) und eine eigene Datei mit Bildzeiten."""
-    f = orte.fassung(fassung)
+    f = orte.hybrid
     return kennt(f.so, 'WINMAC_NATIVE_MSL', 'WINMAC_RC_PTS') if f.bruecke else set()
 
 
-def ohne_eigene(lage, fassung):
+def ohne_eigene(lage):
     """Ein Satz dazu, warum die eigenen Metal-Fassungen in dieser Bruecke fehlen. Was tools/bauen.sh mit ihnen tun konnte, steht neben der
     Bruecke in own-parts.txt, dazu die Pruefsumme: Nach einem neuen Ordner vom ersten Mac hilft wieder das Einrichten."""
-    hier, f = lage.orte.ordner/'nur-lokal/nativ/bridge.patch.gz', lage.orte.fassung(fassung)
+    hier, f = lage.orte.ordner/'nur-lokal/nativ/bridge.patch.gz', lage.orte.hybrid
     if not hier.is_file():
         return 'Without our hand-written versions of single shaders, they are not in this repo. The picture is the same, it costs a little speed.'
     try:
@@ -218,18 +209,13 @@ def bauen(wahl, lage, lauf=None):
     else:
         e.update(OHNE_STRAHLEN)
     speicher(e, lage.geraet.get('ram_gib'))
-    bruecke = lage.einmal('zusatz '+wahl['version'], lambda: zusaetze(lage.orte, wahl['version']))
-    if wahl['version'] == 'classic':      # diese Schalter liest nur unser umgebauter Tontreiber, den hat der Hybrid nicht
-        e.update(GRUND['ton_bisherige'])
-        altes_rosetta(e, lage.geraet.get('macos'))
+    bruecke = lage.einmal('zusatz', lambda: zusaetze(lage.orte))
     e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # neben dem Controller (WINMAC_ONE_PAD)
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
     e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]
     stufe = wahl['log_level'] if wahl['log'] == 'on' else 'off'
     e.update(STUFEN[stufe])
-    if stufe in ('medium', 'high') and wahl['version'] == 'classic':
-        e['WINMAC_TON_ZAEHLER'] = '5'
     e['WINMAC_LOG'] = LOG+(LOG_DAZU if stufe in ('medium', 'high') else '')
     e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
     if familie(lage):
@@ -263,7 +249,7 @@ def pruefen(e, konsole, zwischenbilder_gewollt=False):
 
 def befehl(wahl, orte, konsole):
     """Der Aufruf selbst. Davor setzt lauf.py nur noch den Zaun von macOS (sandbox-exec)."""
-    f = orte.fassung(wahl['version'])
+    f = orte.hybrid
     return [str(f.programm(wahl['display'] == 'gamemode')), str(f.exe), 'run', '--execute', win(orte.spiel_exe), '--console', konsole]
 
 
@@ -281,7 +267,7 @@ def unterschiede(lage, angaben):
         saetze.append(('This version does not know the fixes for water and fog' if lage.orte.korrekturen else 'Without the fixes for water and fog, which are not part of this project')
                       +': coloured specks can show at the edges of water.'+('' if lage.orte.korrekturen else ' Setup can get them.'))
     if lage.orte.da and not angaben['eigene_shader']:
-        saetze.append(ohne_eigene(lage, angaben['fassung']))
+        saetze.append(ohne_eigene(lage))
     if lage.orte.da and not angaben['paket']:
         saetze.append('Without the packed shader file of our test drives, it is not in this repo. That costs a little memory.')
     return saetze

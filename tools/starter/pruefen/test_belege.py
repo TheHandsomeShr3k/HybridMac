@@ -45,7 +45,7 @@ class Belege(unittest.TestCase):
         for familie, gb in ((1009, 16), (1010, 24)):
             lage = Lage(Orte({}, Path('/nirgends')), dict(geraet=dict(familie=familie, ram_gib=gb), optionen={}))
             for wahl in (dict(o.STANDARD, log='on', log_level='high'), profile.anwenden('max', o.STANDARD),
-                         dict(o.STANDARD, console='s', version='classic', fsr4='off', raytracing='off', sharpness=50, controller='xbox')):
+                         dict(o.STANDARD, console='s', fsr4='off', raytracing='off', sharpness=50, controller='xbox')):
                 gesetzt |= set(u.bauen(wahl, lage)[0])
         # Manche Namen setzt der Quelltext zusammen (WINMAC_ + Rest)
         offen = sorted(n for n in gesetzt if not FREMD.fullmatch(n) and n not in text and n.replace('WINMAC_', '', 1) not in text)
@@ -109,7 +109,7 @@ class Belege(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'frame generation defaults: ok'), r.stderr)
 
     def test_startskript_vor_macos_27_2(self):
-        """play-main-mac.sh startet immer das x86-Wine und haelt es mit WINMAC_WATCH_SUBPAGES wie Classic im Starter. Wer den Schalter selbst setzt, behaelt ihn."""
+        """play-main-mac.sh startet immer das x86-Wine und haelt dort einzelne 4-KiB-Seiten mit WINMAC_WATCH_SUBPAGES aus, weil Rosetta vor macOS 27.2 daran abbricht. Wer den Schalter selbst setzt, behaelt ihn."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (('play-main-mac.sh', (REPO/'tools/macos/play-main-mac.sh').read_text(encoding='utf-8')),
                                ('winmac.sh', '#!/bin/sh\necho "$WINMAC_WATCH_SUBPAGES"\n'), ('sw_vers', '#!/bin/sh\necho "$MACOS"\n')):

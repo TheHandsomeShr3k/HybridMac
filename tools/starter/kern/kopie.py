@@ -92,9 +92,9 @@ def neue_dateien(ordner, ausser=()):
     return neu
 
 
-def gelernt_ordner(orte, fassung, familie):
-    """Je Fassung und Grafikkarte ein eigener Ordner. Er liegt neben pfade.json und kann jederzeit gelöscht werden."""
-    return orte.ordner/'Gelernt.noindex'/('%s-f%s' % (fassung, familie))
+def gelernt_ordner(orte, familie):
+    """Je Grafikkarte ein eigener Ordner. Er liegt neben pfade.json und kann jederzeit gelöscht werden."""
+    return orte.ordner/'Gelernt.noindex'/('hybrid-f%s' % familie)
 
 
 def liste_lesen(p):

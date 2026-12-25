@@ -48,14 +48,13 @@ main() {
   [[ $(uname -s) == Darwin ]] || stop "HybridMac only runs on a Mac."
   [[ $(sysctl -n hw.optional.arm64 2> /dev/null) == 1 ]] || stop "This Mac has an Intel chip. HybridMac needs Apple silicon, M1 or newer."
   local version=$(sw_vers -productVersion)
-  (( ${version%%.*} >= 15 )) || stop "This Mac runs macOS $version. HybridMac needs macOS 15 or newer."
+  (( ${version%%.*} >= 27 )) || stop "This Mac runs macOS $version. HybridMac needs macOS 27. Nothing was downloaded or changed."
 
   if [[ -e $folder && ! -f $folder/Start.command ]]; then
     stop "There is something else in $folder. Please rename it, then paste the line again. Nothing was changed there."
   fi
 
   print -r -- "HybridMac on this Mac: $(sysctl -n machdep.cpu.brand_string 2> /dev/null), macOS $version"
-  (( ${version%%.*} >= 27 )) || print -r -- "The faster Hybrid mode needs macOS 27. On this Mac the Classic mode works."
   print -r -- "There is no game in it. You need your own copy: the folder with its .exe and shaders.rpf."
   local need=()
   if [[ ! -x $brew ]]; then

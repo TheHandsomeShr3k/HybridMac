@@ -61,12 +61,12 @@ def werte(x):
     return [w.id for w in x.werte]+list(REGLER.get(x.id, ()))
 
 
-def kombinationen(fassungen=('hybrid', 'classic')):
+def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht."""
     haupt = [x for x in o.OPTIONEN if x.id not in REGLER]
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
-    for i, kombi in enumerate(itertools.product(*(fassungen if x.id == 'version' else werte(x) for x in haupt))):
+    for i, kombi in enumerate(itertools.product(*(('hybrid',) if x.id == 'version' else werte(x) for x in haupt))):
         wahl = dict(o.STANDARD, **{x.id: w for x, w in zip(haupt, kombi)})
         an = wahl['frame_generation'] == 'on'
         if an and any(wahl[n] != o.STANDARD[n] for n in egal) or not an and wahl['frame_generation_cleanup'] == 'off':
@@ -91,12 +91,12 @@ class Alle(unittest.TestCase):
                 self.assertTrue(privat is not False or (wahl['fsr4'], wahl['inner'] == '1472x828') == ('off', False), wahl)
                 self.assertTrue(privat is not False or wahl['frame_generation'] == 'off' or wahl['console'] == 's', wahl)
         print('allowed combinations: %s' % gesamt)
-        # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 2 Fassungen, 3 Controller, 3 Bildschirme,
+        # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 3 Controller, 3 Bildschirme,
         # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides.
         # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle.
-        # Dazu die mit Zwischenbildern, je Fassung mit und ohne Bewegungspflege; nicht, wo das Spiel selbst hochrechnet (1440p nach seiner Wahl, Series X
+        # Dazu die mit Zwischenbildern, mit und ohne Bewegungspflege; nicht, wo das Spiel selbst hochrechnet (1440p nach seiner Wahl, Series X
         # ohne den Ordner)
-        rest, mit = 2*3*3*2*3*2*3, 2*2
+        rest, mit = 3*3*2*3*2*3, 2
         self.assertEqual(gesamt, {'M5 Pro 24': (4*rest+3*mit)*2*2, 'M4 Max 48': (4*rest+3*mit)*2, 'M1 16': rest+mit, 'M5 Pro 24 alone': (3*rest+mit)*2,
                                   'M5 Pro 24 with notes from Setup': (4*rest+3*mit)*2*2})
 
@@ -129,8 +129,8 @@ class Alle(unittest.TestCase):
         """Beide gehen in jeder Wahl, auch neben einem Controller: Das Spiel sieht immer nur ein Pad. So ist ein Controller, der sich in der
         Pause abschaltet und wiederkommt, fuer das Spiel kein anderes Geraet. Ohne Maus gibt es Gas, Bremse, Zielen und Schiessen nur auf O und U.
         Die Tabelle im Leitfaden nennt genau die Tasten aus dem Programm."""
-        for fassung, wahl in itertools.product(('hybrid', 'classic'), ('dualsense', 'xbox', 'keyboard')):
-            e = u.bauen(dict(o.STANDARD, version=fassung, controller=wahl), mac())[0]
+        for wahl in ('dualsense', 'xbox', 'keyboard'):
+            e = u.bauen(dict(o.STANDARD, controller=wahl), mac())[0]
             self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
             self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
             self.assertEqual((e.get('WINMAC_ONE_PAD'), e.get('WINMAC_PAD_RESCUE')), ('leaves', '1' if wahl == 'xbox' else None), wahl)
@@ -188,14 +188,6 @@ class Regeln(unittest.TestCase):
         for name in ('M5 Pro 24', 'M5 Max 64', 'M6 Max 64'):
             self.assertEqual(o.fehler(o.STANDARD, mac(name)), [])
 
-    def test_classic_vor_macos_27_2(self):
-        """Dort bricht Rosetta an der Grenze zwischen einer offenen und einer gesperrten Seite ab: keine einzelnen 4-KiB-Seiten."""
-        for macos, version, soll in (('26.7.3', 'classic', '0'), ('15.7', 'classic', '0'), ('27.0', 'classic', '0'), ('27.1.2', 'classic', '0'),
-                                     ('27.2', 'classic', '1'), ('27.2.1', 'classic', '1'), ('28.0', 'classic', '1'), (None, 'classic', '1'), ('27.0', 'hybrid', '1')):
-            lage = mac()
-            lage.geraet['macos'] = macos
-            self.assertEqual(u.bauen(dict(o.STANDARD, version=version), lage)[0]['WINMAC_WATCH_SUBPAGES'], soll, (macos, version))
-
     def test_das_fenster_nennt_einen_grund_nur_einmal(self):
         """Neben der Option steht, was diesem Mac fehlt. Oben stehen nur noch die Namen und die Regeln, die man sonst nirgends sieht."""
         m1, m5 = mac('M1 16'), mac('M5 Max 64')
@@ -235,9 +227,8 @@ class Regeln(unittest.TestCase):
         for x in ('frame_generation', 'frame_generation_cleanup'):
             self.assertNotRegex(o.NACH_ID[x].text, r'(?i)double|twice|faster fps|more fps|boost')
         self.assertIn('the game gets no faster', o.NACH_ID['frame_generation'].text)
-        # Gefahren ist es bisher nur im Hybrid mit Series X.
-        self.assertEqual([o.stand('frame_generation', 'on', dict(an, **x))[0] for x in ({}, dict(console='s'), dict(version='classic'))],
-                         [o.TESTED, o.UNTESTED, o.UNTESTED])
+        # Gefahren ist es bisher nur mit Series X.
+        self.assertEqual([o.stand('frame_generation', 'on', dict(an, **x))[0] for x in ({}, dict(console='s'))], [o.TESTED, o.UNTESTED])
 
     def test_eigene_programme_fehlen(self):
         """Passen die eigenen Metal-Programme nicht zur Fassung, steht das im Fenster, mit dem Ausweg. Sind sie nur noch nicht eingebaut, steht das da."""
@@ -261,37 +252,37 @@ class Regeln(unittest.TestCase):
             self.assertEqual(satz(), [])                                                        # drin
 
     def test_hybrid_mit_dem_wine_von_setup(self):
-        """Das ARM64-Wine, das Setup baut, kennt vorerst nur den DualSense, und lange gefahren ist damit noch niemand. Beides steht im Fenster. Mit CrossOvers
-        Wine und in Classic bleibt alles, wie es war."""
+        """Das ARM64-Wine, das Setup baut, kannte anfangs nur den DualSense, und lange gefahren ist damit noch niemand. Beides steht im Fenster. Mit CrossOvers
+        Wine bleibt alles, wie es war."""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d).resolve()
             so = d/'w/lib/wine/aarch64-unix/winebus.so'
             so.parent.mkdir(parents=True)
 
-            def sicht(inhalt, aus, version='hybrid'):
+            def sicht(inhalt, aus, wahl=o.STANDARD):
                 so.write_bytes(inhalt)
-                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus), klassisch=dict(wine=str(d/'c'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
-                wahl = dict(o.STANDARD, version=version)
+                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus)), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
                 return (o.sperre('controller', 'xbox', wahl, lage), o.sperre('controller', 'dualsense', wahl, lage),
                         {o.stand(x, wahl[x], wahl, lage)[0] for x in ('version', 'display', 'controller')})
             grund, dualsense, stand = sicht(b'iohid_bus_init', 'own')
-            self.assertRegex(grund, 'only knows a DualSense and the keyboard so far. Other controllers work in Classic')
+            self.assertRegex(grund, 'only knows a DualSense and the keyboard. Please run Setup again')
             self.assertEqual((dualsense, stand), ('', {o.TESTED if o.EIGENES_WINE_GEFAHREN else o.UNTESTED}))
             self.assertEqual(sicht(b'x GCController x', 'own')[0], '')
             self.assertEqual(sicht(b'x libSDL2-2.0.0.dylib x', 'crossover'), ('', '', {o.TESTED}))
-            self.assertEqual(sicht(b'iohid_bus_init', 'own', 'classic'), ('', '', {o.TESTED}))
             # Sein Startprogramm nennt sich selbst ein Spiel, darum geht der Spielmodus dort in jedem Vollbild an.
-            for aus, version, gesperrt in (('own', 'hybrid', True), ('own', 'classic', False), ('crossover', 'hybrid', False)):
-                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus), klassisch=dict(wine=str(d/'c'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
-                wahl = dict(o.STANDARD, version=version, display='fullscreen')
-                self.assertEqual(o.sperre('display', 'fullscreen', wahl, lage)[:9], 'With the '*gesperrt, (aus, version))
+            for aus, gesperrt in (('own', True), ('crossover', False)):
+                lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus=aus)), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                wahl = dict(o.STANDARD, display='fullscreen')
+                self.assertEqual(o.sperre('display', 'fullscreen', wahl, lage)[:9], 'With the '*gesperrt, aus)
                 self.assertEqual(o.sperre('display', 'window', wahl, lage), '')
 
     def test_geraetepruefung_sperrt(self):
         lage = mac(pruefung={'hybrid': dict(geht='nein', grund='Needs macOS 27.'), 'series_s': dict(geht='ungeprueft', grund='x')})
         self.assertEqual(o.sperre('version', 'hybrid', o.STANDARD, lage), 'Needs macOS 27.')
-        wahl, saetze = o.angepasst(o.STANDARD, lage)
-        self.assertEqual((wahl['version'], saetze[0]), ('classic', 'Version: Classic. Hybrid: Needs macOS 27.'))
+        # Einen Ausweg gibt es dann nicht, auch nicht das unveraenderte WinMac daneben: Dorthin wechselt nur der Mensch
+        with mock.patch.object(Lage, 'sperre', lambda s, name, wert, wahl: 'Needs macOS 27.' if (name, wert) == ('version', 'hybrid') else ''):
+            self.assertEqual(o.moeglich('version', o.STANDARD, lage), ['original'])
+            self.assertEqual((o.angepasst(o.STANDARD, lage), o.fehler(o.STANDARD, lage)), ((o.STANDARD, []), ['HybridMac cannot start here. Needs macOS 27.']))
         self.assertEqual(o.sperre('console', 's', o.STANDARD, lage), '')
 
     def test_standard_ist_durchgehend_geprueft(self):
@@ -301,7 +292,7 @@ class Regeln(unittest.TestCase):
         for x in o.OPTIONEN:
             for w in werte(x):
                 wahl = o.angepasst(dict(o.STANDARD, **{x.id: w}))[0]
-                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('version', 'classic'), ('console', 's'), ('frame_generation', 'on'), ('hud', 'off'), ('log', 'on'),
+                if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('console', 's'), ('frame_generation', 'on'), ('hud', 'off'), ('log', 'on'),
                                                                                    ('log_level', 'high')):
                     stand, satz = o.stand(x.id, w, wahl)
                     self.assertNotEqual(stand, o.TESTED, (x.id, w))
@@ -309,10 +300,9 @@ class Regeln(unittest.TestCase):
 
     def test_nur_der_m5_pro_gilt_als_geprueft(self):
         for name in MACS:
-            for fassung in ('hybrid', 'classic'):
-                stand, satz = o.stand('version', fassung, o.STANDARD, mac(name))
-                self.assertEqual(stand == o.TESTED, name.startswith('M5 Pro'), name)
-                self.assertTrue(satz or stand == o.TESTED)
+            stand, satz = o.stand('version', 'hybrid', o.STANDARD, mac(name))
+            self.assertEqual(stand == o.TESTED, name.startswith('M5 Pro'), name)
+            self.assertTrue(satz or stand == o.TESTED)
 
     def test_falsche_werte(self):
         for name, wert in (('traffic', 'nan'), ('traffic', '1.6'), ('draw_distance', '0.1'), ('fsr4', 'yes'), ('sharpness', '101'), ('nothing', 1),
@@ -356,15 +346,16 @@ class Profile(unittest.TestCase):
             self.assertIn(profile.name(kennung), satz)
             self.assertEqual('new chip' in satz, name.startswith('M6'), satz)
 
-    def test_hybrid_dazu(self):
-        """Nur Classic gebaut, obwohl dieser Mac den Hybrid kann: Das Fenster bietet ihn mit einem Klick an. Sonst schweigt es"""
-        ja, nein = (dict(hybrid=dict(id='hybrid', geht=x, grund='' if x == 'ja' else 'Needs macOS 27.')) for x in ('ja', 'nein'))
+    def test_wer_noch_classic_hat(self):
+        """Classic gibt es nicht mehr. War nur das eingerichtet, fuehrt das Fenster zu Setup. Zu altes macOS hat Vorrang: Dort hilft Setup nicht"""
+        nein = dict(hybrid=dict(id='hybrid', geht='nein', grund='Needs macOS 27.'))
+        nur, beide = dict(klassisch=dict(wine='/w')), dict(klassisch=dict(wine='/w'), hybrid=dict(wine='/h'))
         with tempfile.TemporaryDirectory() as d:
-            nur, beide = dict(klassisch=dict(wine='/w')), dict(klassisch=dict(wine='/w'), hybrid=dict(wine='/h'))
-            for daten, pruefung, soll in ((nur, ja, True), (beide, ja, False), (nur, nein, False), (nur, {}, False), ({}, ja, False)):
+            for daten, pruefung, satz in ((nur, {}, 'This Mac was set up with Classic, which is no longer part of HybridMac. Run Setup once'), (nur, nein, 'HybridMac cannot start here. Needs macOS 27.'),
+                                          (beide, {}, ' is missing'), ({}, {}, 'This Mac is not set up yet.')):
                 lage = Lage(Orte(daten, Path(d)), dict(geraet=geraet('M5 16'), optionen=pruefung))
-                z = fenster.aufbauen(lage, o.STANDARD)
-                self.assertEqual((z['setup']['hybrid'], '"Add the Hybrid" builds it' in lage.sperre('version', 'hybrid', o.STANDARD)), (soll, soll), (daten, pruefung))
+                self.assertIn(satz, lage.start_fehlt(o.STANDARD), (daten, pruefung))
+                self.assertEqual((lage.orte.da, fenster.aufbauen(lage, o.STANDARD)['setup']['done']), (daten is beide,)*2)
 
     def test_was_im_eigenen_ordner_liegt(self):
         """Den Raytracing-Satz, den das Einrichten hier gebaut hat, nennt niemand einen privaten Ordner"""
@@ -433,7 +424,6 @@ class Profile(unittest.TestCase):
         gefahren = o.GEHOLTE_NOTIZEN_GEFAHREN
         for lage, stand, schild in ((mac(), o.TESTED, 'Tested'), (mac(ordner=GEHOLT.name), o.TESTED if gefahren else o.UNTESTED, 'Tested' if gefahren else 'Not tested yet with the title notes from Setup')):
             self.assertEqual((o.stand('fsr4', 'on', o.STANDARD, lage)[0], [p['label'] for p in fenster.aufbauen(lage, o.STANDARD)['profiles'] if p['id'] == 'standard']), (stand, [schild]))
-        self.assertEqual(o.stand('fsr4', 'on', dict(o.STANDARD, version='classic'), mac(ordner=GEHOLT.name))[0], o.UNTESTED)      # damit lief nur der Hybrid
 
     def test_welche_notizen_das_spiel_bekommt(self):
         """Eine eigene titel.toml geht immer vor und wirkt genau wie bisher. Mit beiden reichen die Schranken des Spiels: Jede nennt die Programme, nach denen es
@@ -498,7 +488,7 @@ class Profile(unittest.TestCase):
 
     def test_jede_aenderung_macht_custom(self):
         self.assertEqual(profile.profil_von(dict(o.STANDARD, traffic=0.55)), 'custom')
-        self.assertEqual(profile.profil_von(dict(o.STANDARD, controller='xbox', log='on', version='classic')), 'standard')
+        self.assertEqual(profile.profil_von(dict(o.STANDARD, controller='xbox', log='on')), 'standard')
 
     def test_gegen_die_geraetepruefung(self):
         """Dieselben Macs mit den Antworten der echten Geraetepruefung (tools/einrichten/geraet.py)."""
@@ -531,7 +521,7 @@ class Werkstatt(unittest.TestCase):
             for i in range(programme):
                 for art in ('dxil', 'views'):
                     (ort/('%016x.compute.%s' % (i, art))).touch()
-            lage = Lage(Orte(dict(klassisch=dict(exe='x')), Path(d).resolve()), dict(geraet=geraet(name), optionen={}))      # schon eingerichtet
+            lage = Lage(Orte(dict(hybrid=dict(exe='x')), Path(d).resolve()), dict(geraet=geraet(name), optionen={}))      # schon eingerichtet
             args = starter.parser().parse_args(['umgebung', '--json', *worte])
             with mock.patch.object(starter.Lage, 'lesen', return_value=lage):
                 self.assertEqual(args.los(args), 0)
@@ -579,7 +569,7 @@ class Werkstatt(unittest.TestCase):
                     zaehlt = w.schalter_kennung()
             ist[name] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
         self.assertEqual(ist, {'M1 16': 65509, 'M5 Pro 24': 4204})
-        # Vor macOS 27.2 bekommt Classic einen Schalter anders (umgebung.py, altes_rosetta). Auch der zaehlt weiter wie frueher.
+        # Einen Schalter bekam eine fruehere Fassung vor macOS 27.2 anders. Er zaehlt weiter wie damals.
         kennung = lambda e: w.schalter_kennung() if (w.heim/'schalter.json').write_text(json.dumps(e)) else None
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=d+'/schalter.json'):
             w = object.__new__(werkstatt.Werkstatt)
@@ -593,6 +583,9 @@ class Werkstatt(unittest.TestCase):
             lage = Lage(Orte({}, Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
             (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, draw_distance=0.6, hud='off', kommt_erst_noch='on')))
             self.assertEqual(starter.auswahl_lesen(lage), dict(o.STANDARD, draw_distance=0.6, hud='off'))
+            # und wer zuletzt mit Classic gespielt hat, behaelt alles ausser der Fassung
+            (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, version='classic', console='s', draw_distance=0.6)))
+            self.assertEqual(starter.auswahl_lesen(lage), dict(o.STANDARD, console='s', draw_distance=0.6))
             (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, hud='gibt es nicht')))
             self.assertEqual(starter.auswahl_lesen(lage)['hud'], o.STANDARD['hud'])
 
@@ -609,7 +602,7 @@ class Werkstatt(unittest.TestCase):
     def test_ihr_stand_im_fenster(self):
         """Fehlt nur ein kleiner Teil, kommt das beim Fenster an, auch solange sie die Zahl noch nicht kennt. Aeltere Fassungen sagen nichts dazu"""
         with tempfile.TemporaryDirectory() as d:
-            p, orte = Path(d)/'werkstatt.py', Orte(dict(klassisch=dict(exe='x')), Path(d))
+            p, orte = Path(d)/'werkstatt.py', Orte(dict(hybrid=dict(exe='x')), Path(d))
             for sie, soll in ((dict(bereit=False, klein=True, fertig=None, gesamt=90, text='Only a small part is missing.', rest_s=40), (True, 0, 90, False, True, False, 'Only a small part is missing. About 1 min of work left, measured on this Mac.')),
                               (dict(bereit=False, klein=True, fertig=88, gesamt=90, text='x'), (True, 88, 90, False, True, False, 'x')), (dict(bereit=True, klein=False, fertig=90, gesamt=90, text='y'), (True, 90, 90, True, False, False, 'y')),
                               (dict(bereit=True, klein=False, ungelesen=True, fertig=90, gesamt=90, text='w'), (True, 90, 90, True, False, True, 'w')),

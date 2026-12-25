@@ -248,6 +248,10 @@ class Eigenes(Basis):
         for erwartet in (fassungen[0], fassungen[1]):
             self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, erwartet))
             self.assertRegex(self.sagt[-1]['text'], 'is in use now')
+        z = self.w/'heim/fassungen'/fassungen[0]/'fassung.json'
+        for hybrid in (True, False):                                                        # die Fassung davor konnte nur Classic: Dorthin fuehrt kein Knopf
+            z.write_text(json.dumps(dict(json.loads(z.read_text()), klassisch=True, hybrid=hybrid)))
+            self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[0] if hybrid else '')
         shutil.rmtree(self.w/'heim/fassungen'/fassungen[0])
         self.assertEqual(update.stand(self.orte, self.repo)['previous'], '')
         with self.assertRaisesRegex(ValueError, 'no version before this one'):
