@@ -39,9 +39,9 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG
                        r'FENCE_SLEEP|OWN_EVENTS|METAL_LAZY_STEP_MB|VIEWED_ROLL|DRAW_LEAN|STREAM_ROOM|'      # weniger Arbeit fuer den Prozessor
                        r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND)')
 
-# Die Maus und die Zwischenbilder aendern keinen Shader. In den ersten Fassungen standen ihre Schalter fest auf 0 und zaehlten so mit. So zaehlen sie weiter,
-# gleich was der Starter heute dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
-WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0', 'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
+# Die Maus, die Zwischenbilder und die 4-KiB-Seiten aendern keinen Shader. In den ersten Fassungen standen ihre Schalter fest auf 0, 0, 0 und 1 und zaehlten so
+# mit. So zaehlen sie weiter, gleich was der Starter heute dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
+WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0', 'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0', 'WINMAC_WATCH_SUBPAGES': '1'}
 
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet

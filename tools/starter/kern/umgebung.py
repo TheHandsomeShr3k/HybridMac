@@ -110,6 +110,14 @@ def speicher(e, gb):
             e['WINMAC_METAL_RT_POSITIONS_MB'] = '256'       # so gross wie im Original (rays.sh)
 
 
+def altes_rosetta(e, macos):
+    """Bis macOS 26 bricht Rosetta ab, wenn ein 32 Byte breiter Speicherbefehl in einer offenen Seite anfaengt und in einer gesperrten endet (docs/macos.md,
+    Stores into protected pages). WINMAC_WATCH_SUBPAGES oeffnet einzelne 4-KiB-Seiten, so liegen offene und gesperrte ueberall nebeneinander. Ohne geht
+    immer ein ganzer Block von 64 KiB auf: mehr angehaltene Schreibzugriffe je Bild, aber viel weniger solche Grenzen."""
+    if macos and int(macos.split('.')[0]) < 27:
+        e['WINMAC_WATCH_SUBPAGES'] = '0'
+
+
 OHNE_ANGABEN = 'a direct call of another program waits'        # damit sagt winmac.exe im Protokoll, dass es sich ohne solche Angaben selbst hilft (pipeline/metal.rs)
 
 
@@ -212,6 +220,7 @@ def bauen(wahl, lage, lauf=None):
     bruecke = lage.einmal('zusatz '+wahl['version'], lambda: zusaetze(lage.orte, wahl['version']))
     if wahl['version'] == 'classic':      # diese Schalter liest nur unser umgebauter Tontreiber, den hat der Hybrid nicht
         e.update(GRUND['ton_bisherige'])
+        altes_rosetta(e, lage.geraet.get('macos'))
     e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # beide zaehlen nur, solange kein Controller da ist
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
