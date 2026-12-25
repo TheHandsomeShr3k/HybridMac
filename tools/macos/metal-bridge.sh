@@ -8246,6 +8246,15 @@ struct mfx_spatial_key {
 };
 static id<MTLFXTemporalScaler> mfx_temporal;
 static struct mfx_temporal_key mfx_temporal_k;
+// After the game the starter reads from this line that MetalFX scaled the picture, and from which size.
+static void say_mfx_temporal(int auto_exp, int dyn_res)
+{
+    const struct mfx_temporal_key *k = &mfx_temporal_k;
+    fprintf(stderr, "winmac_metal: MetalFX temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu auto_exp=%d dyn=%d)\n",
+            (unsigned long)k->in_w, (unsigned long)k->in_h, (unsigned long)k->out_w, (unsigned long)k->out_h,
+            (unsigned long)k->color_fmt, (unsigned long)k->depth_fmt, (unsigned long)k->motion_fmt,
+            (unsigned long)k->reactive_fmt, auto_exp, dyn_res);
+}
 static id<MTLFXSpatialScaler> mfx_spatial;
 static struct mfx_spatial_key mfx_spatial_k;
 static id<MTLTexture> mfx_out;
@@ -14657,7 +14666,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                         if (jit_mv && [md respondsToSelector:@selector(setJitteredMotionVectorsEnabled:)])
                             ((void (*)(id, SEL, BOOL))objc_msgSend)(md, @selector(setJitteredMotionVectorsEnabled:), YES);
                         mfx_temporal = [md newTemporalScalerWithDevice:device];
-                        if (mfx_temporal) { mfx_temporal_k = want; just_created = 1; }
+                        if (mfx_temporal) { mfx_temporal_k = want; just_created = 1; say_mfx_temporal(auto_exp, dyn_res); }
                     }
                     if (mfx_temporal) {
                         MTLTextureUsage req_reactive = 0;
@@ -14770,6 +14779,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                                     m4_cb_inflight_dec();
                                     if (done.status == MTLCommandBufferStatusError) {
                                         if (error_word) atomic_fetch_add(error_word, 1);
+                                        report_error(done, 0, nil);
                                     } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
                                                && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0) {
                                         atomic_fetch_add(gpu_word, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
@@ -14920,8 +14930,10 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                             m4_finish_m3_handoff(mfx_cb);
                             [mfx_cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER
                                 m4_cb_inflight_dec();
-                                if (done.status == MTLCommandBufferStatusError && error_word) atomic_fetch_add(error_word, 1);
-                                else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
+                                if (done.status == MTLCommandBufferStatusError) {
+                                    if (error_word) atomic_fetch_add(error_word, 1);
+                                    report_error(done, 0, nil);
+                                } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
                                          && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0)
                                     atomic_fetch_add(gpu_word, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
                             }];
@@ -17762,10 +17774,7 @@ static NTSTATUS submit(void *p)
                         if (mfx_temporal) {
                             mfx_temporal_k = want;
                             just_created = 1;
-                            fprintf(stderr, "winmac_metal: MetalFX temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu auto_exp=%d dyn=%d)\n",
-                                    (unsigned long)want.in_w, (unsigned long)want.in_h, (unsigned long)want.out_w, (unsigned long)want.out_h,
-                                    (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt, (unsigned long)want.motion_fmt,
-                                    (unsigned long)want.reactive_fmt, auto_exp, dyn_res);
+                            say_mfx_temporal(auto_exp, dyn_res);
                         } else {
                             fprintf(stderr, "winmac_metal: MetalFX temporal scaler unsupported for cfmt=%lu dfmt=%lu mfmt=%lu %lux%lu->%lux%lu; falling back\n",
                                     (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt, (unsigned long)want.motion_fmt,
