@@ -30,7 +30,7 @@ from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
-from kern import optionen as o, profile, spiel, umgebung     # noqa: E402
+from kern import optionen as o, profile, spiel, umgebung, umstieg     # noqa: E402
 from kern.lage import Lage                                    # noqa: E402
 from kern.orte import Orte                                    # noqa: E402
 
@@ -45,28 +45,36 @@ def json_zeile(wert):
     sagen(json.dumps(wert, ensure_ascii=False, separators=(',', ':')))
 
 
-def auswahl_lesen(lage):
-    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt."""
+def auswahl_lesen(lage, klar=()):
+    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt. `klar`: was jemand gerade selbst verlangt."""
     try:
-        return o.fertig(o.gemerkt(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))))
+        wunsch = o.fertig(o.gemerkt(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))))
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.anwenden(profile.empfehlung(lage.geraet)[0], o.STANDARD)
+    return wunsch if 'controller' in klar else umstieg.gelesen(lage, wunsch)
 
 
-def auswahl_merken(orte, wunsch):
-    orte.ordner.mkdir(parents=True, exist_ok=True)
-    tmp = orte.ordner/('auswahl.json.%d' % os.getpid())
-    tmp.write_text(json.dumps(wunsch, ensure_ascii=False, indent=1), encoding='utf-8')
-    os.replace(tmp, orte.ordner/'auswahl.json')
+def auswahl_merken(lage, wunsch):
+    """Gibt zurück, was jetzt gespeichert ist: Lässt sich der Umstieg von "Xbox" (umstieg.py) nicht festhalten, ist es weiter das."""
+    ordner = lage.orte.ordner
+    ordner.mkdir(parents=True, exist_ok=True)
+    tmp = ordner/('auswahl.json.%d' % os.getpid())
+    schreiben = lambda w: tmp.write_text(json.dumps(w, ensure_ascii=False, indent=1), encoding='utf-8')
+    schreiben(wunsch)           # zuerst: Ist die Platte voll, bricht es hier ab, und der Merker bleibt weg
+    if not umstieg.festhalten(lage):
+        wunsch = dict(wunsch, controller='xbox')
+        schreiben(wunsch)
+    os.replace(tmp, ordner/'auswahl.json')
+    return wunsch
 
 
 def wuenschen(args, lage, grund=None):
     """(Wunsch, Wahl, Sätze). Der Wunsch wird gemerkt, die Wahl ist der Wunsch ohne das, was hier gerade nicht geht.
     Was jemand ausdrücklich verlangt und was nicht geht, ist ein Fehler und wird nicht still geändert."""
-    wunsch = dict(grund or auswahl_lesen(lage))
+    klar = {n: getattr(args, n) for n in o.NACH_ID if getattr(args, n, None) is not None}
+    wunsch = dict(grund or auswahl_lesen(lage, klar))
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
-    klar = {n: getattr(args, n) for n in o.NACH_ID if getattr(args, n, None) is not None}
     vorher = dict(wunsch)
     for name, wert in klar.items():
         wunsch[name] = o.wert_lesen(name, wert)
@@ -76,7 +84,7 @@ def wuenschen(args, lage, grund=None):
               for n in klar if wahl[n] != wunsch[n]]
     if streit:
         raise ValueError(' '.join(dict.fromkeys(streit)))
-    return wunsch, wahl, saetze
+    return wunsch, wahl, umstieg.saetze(lage, wunsch)+saetze
 
 
 def kopf(lage, wunsch, wahl):
@@ -151,12 +159,14 @@ def pruefen(args):
 
 
 def starten(args):
-    from kern import benchmark, lauf
+    from kern import benchmark, lauf, wache
     lage = Lage.lesen(args.pfade, frisch=True)
     if not args.benchmark:
-        wunsch, wahl, saetze = wuenschen(args, lage)
-        auswahl_merken(lage.orte, wunsch)
-        return lauf.starten(lage, wahl, saetze, melden=args.for_app)
+        wunsch = auswahl_merken(lage, wuenschen(args, lage)[0])
+        wache.FUER_APP = args.for_app
+        for satz in umstieg.saetze(lage, wunsch):       # gleich hier: Gespeichert ist der Umstieg schon, aber der Start kann noch scheitern
+            wache.sagen(satz, 'note')
+        return lauf.starten(lage, *o.angepasst(wunsch, lage), melden=args.for_app)
     if args.profile or args.version == 'original' or any(getattr(args, n, None) is not None for n in o.NACH_ID if n not in benchmark.FREI):
         raise ValueError('The benchmark always uses its own settings. Only --controller can be added.')
     _, wahl, saetze = wuenschen(args, lage, grund=benchmark.wunsch(args.benchmark, auswahl_lesen(lage)))      # nichts davon wird gemerkt
@@ -193,12 +203,12 @@ def lage_zeigen(args):
     import update
     lage = Lage.lesen(args.pfade)
     klar = json.loads(args.choice or '{}')
-    vorher = auswahl_lesen(lage)
+    vorher = auswahl_lesen(lage, klar)
     wunsch = o.mitziehen(o.fertig(klar, vorher), klar, lage, vorher)
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
     if args.save and (args.choice or args.profile):
-        auswahl_merken(lage.orte, wunsch)
+        wunsch = auswahl_merken(lage, wunsch)
         if klar.get('controller') == 'keyboard':        # im Fenster ausgewaehlt: Es zeigt die Tasten in diesem Augenblick. Ein Profilwechsel zeigt nichts
             tasten.gezeigt(lage.orte).touch()
     json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte)))

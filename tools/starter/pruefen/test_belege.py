@@ -101,6 +101,17 @@ class Belege(unittest.TestCase):
             p.write_text(re.search(r'"(winmac_metal: MetalFX temporal scaler created .*?) \(cfmt', text)[1].replace('%lu', '1280')+'\n')
             self.assertEqual(nachher.belege(p, o.STANDARD)[1]['skalierer'], 'MetalFX')
 
+    def test_controller_steht_im_protokoll(self):
+        """Das Programm sagt, welchen Weg der Controller nimmt, mit den Worten, die der Starter nach dem Spiel sucht. Nimmt der direkte Weg jeden, nennt es keinen DualSense"""
+        zeilen = re.findall(r'Choice::(\w+)( if pads == MetalPads::Any)? => tracing::info!\("(controller: [^"]*)"\)', (REPO/o.PADWAHL).read_text(encoding='utf-8'))
+        self.assertEqual([(wahl, bool(jeder)) for wahl, jeder, _ in zeilen], [('DualSense', True), ('DualSense', False), ('Xbox', False), ('Auto', False)])
+        self.assertEqual(['DualSense' in text for _, _, text in zeilen[:2]], [False, True])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'Spiel.log'
+            for wahl, _, text in zeilen:
+                p.write_text(text+'\n')
+                self.assertEqual([nachher.belege(p, dict(o.STANDARD, controller=c))[0]['controller'] for c in ('dualsense', 'xbox')], [wahl == 'DualSense', wahl == 'Xbox'], text)
+
     def test_groesse_und_bildrate_im_protokoll(self):
         """Nach dem Spiel steht da, ob es wirklich in der gewaehlten Groesse lief und ob die Grenze der Bildrate gestiegen ist. Mit 30 fragt niemand danach"""
         gross = dict(o.STANDARD, output='4k', inner='1920x1080', frame_rate='60')

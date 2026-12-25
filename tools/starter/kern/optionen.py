@@ -63,8 +63,7 @@ OPTIONEN = (
             Beleg('WINMAC_HUD_1080P', 'crates/winmac-loader/src/resolution.rs', 'pub fn hud_1080p_wanted'),
             Beleg('WINMAC_PRESENT_COMPOSITE', 'crates/winmac-gpu/src/queue.rs', 'WINMAC_PRESENT_COMPOSITE=1'))),
     Option('controller', 'Controller', 'game',
-           (Wert('dualsense', 'Controller', 'DualSense, DualShock 4, Xbox and every other controller that macOS knows. Only a DualSense is tested so far. '
-                 'Keyboard and mouse work beside it.'),
+           (Wert('dualsense', 'Controller', 'DualSense, DualShock 4, Xbox and all others macOS knows. Only a DualSense is tested. Keyboard and mouse work too.'),
             Wert('xbox', 'Controller through Wine', 'Only if yours does not work with the first choice. Keyboard and mouse work beside it.'),
             Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. In a car press G, '
                  'then W is gas and S brakes. The guide lists all keys.')),
@@ -319,7 +318,8 @@ def angepasst(wahl, lage=None):
         if frei:
             alt, wahl[name] = wahl[name], ersatz(name, frei, wahl)
             if name != 'inner':      # ergibt sich aus der Ausgabe, das muss niemand gesagt bekommen
-                saetze.append('%s: %s. %s%s' % (NACH_ID[name].titel, zeigen(name, wahl[name]), zeigen(name, alt)+': ' if name == 'version' else '', grund))
+                titel, neu = NACH_ID[name].titel, zeigen(name, wahl[name])      # beim Controller heissen beide gleich, dann sagt der Satz, was nicht geht
+                saetze.append('%s: %s. %s%s' % (titel, neu if neu != titel else 'not "%s"' % zeigen(name, alt), zeigen(name, alt)+': ' if name == 'version' else '', grund))
     return wahl, saetze
 
 

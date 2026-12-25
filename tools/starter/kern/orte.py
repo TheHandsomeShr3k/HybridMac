@@ -119,7 +119,7 @@ class Fassung:
         Dieselbe Regel wie in tools/einrichten/wine_bau.py, andere_controller."""
         so = self.wine/'lib/wine'/self.art/'winebus.so' if self.wine else None
         return '' if not so or not so.is_file() or kennt(so, 'libSDL2', 'GCController') else (
-            'The Wine that Setup built on this Mac knows no controllers itself. Please run Setup again, it builds a newer one.')
+            'This Wine knows no controllers itself. The choice "Controller" does not need that. Run Setup again only if you want to go through Wine all the same.')
 
     def ohne_fsr4(self):
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""

@@ -3,7 +3,7 @@
 """Alles, was das Fenster zeigt, als ein JSON-Objekt. Die App rechnet nichts selbst, darum sagen App und Terminal dasselbe."""
 import time
 
-from . import benchmark, lauf, optionen as o, original, profile, protokoll, spiel, tasten, umgebung, wache
+from . import benchmark, lauf, optionen as o, original, profile, protokoll, spiel, tasten, umgebung, umstieg, wache
 from .lage import REPO
 from .staende import Staende, datum
 
@@ -16,11 +16,14 @@ def zur_wahl(x, wahl, lage):
 def option(x, wahl, lage):
     wert = wahl[x.id]
     satz = o.stand(x.id, wert, wahl, lage)[1]
+    statt = {wert: s for s in umstieg.saetze(lage, wahl) if x.id == 'controller'}
+    if x.id == 'controller' and wahl['version'] != 'original' and umstieg.aelter(lage):
+        statt = dict(dualsense=umstieg.NUR_DUALSENSE)
     r = x.regler
     # `rule`: gesperrt nur wegen der uebrigen Einstellung (z. B. 1440p mit Series S), nicht wegen dieses Macs
     return dict(id=x.id, title=x.titel, card=x.karte, text=x.text, value=wert, shown=o.zeigen(x.id, wert), badge=o.marke(x.id, wert, wahl, lage), remark=satz,
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
-                values=[dict(id=w.id, name=o.wertname(x.id, w, wahl), text=w.text, blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
+                values=[dict(id=w.id, name=o.wertname(x.id, w, wahl), text=statt.get(w.id, w.text), blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
                         for w in zur_wahl(x, wahl, lage)],
                 range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [])
 

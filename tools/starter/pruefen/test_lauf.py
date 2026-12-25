@@ -20,7 +20,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
-from kern import benchmark, bericht, fenster, haengt, kopie, lauf, optionen as o, wache, zaun              # noqa: E402
+from kern import benchmark, bericht, fenster, haengt, kopie, lauf, optionen as o, umstieg, wache, zaun     # noqa: E402
 from kern.lage import Lage, laufzeit                                                    # noqa: E402
 from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
 
@@ -742,6 +742,28 @@ class Hybrid(Basis):
         self.assertNotIn('WINMAC_TON_TAKT', json.loads((run/'env.json').read_text()))
         self.eingezaeunt(run)
         self.assertEqual(self.starten()[0], 0)
+
+    def test_umstieg_von_xbox(self):
+        """Mit einem "Xbox" von frueher startet das Spiel auf dem direkten Weg. Den Satz dazu gibt es auch, wenn der Start gleich danach scheitert, denn gespeichert ist
+        der Umstieg da schon. Wer danach selbst den Weg ueber Wine waehlt, behaelt ihn. Ein aelteres Programm naehme auf dem direkten Weg nur einen DualSense:
+        Damit bleibt alles, wie es war, bis das neue benutzt wird."""
+        auswahl, merker, drehbuch = self.w/'zustand/auswahl.json', self.w/'zustand/controller-umgestellt', self.w/'spiel/probe_titel.exe'
+
+        def start(*worte):
+            _, zeilen, run = self.starten(*worte, art='absturz')
+            e = json.loads((run/'env.json').read_text()) if run else {}
+            return ([z['text'] for z in zeilen].count(umstieg.SATZ), e.get('WINMAC_CONTROLLER'), e.get('WINMAC_NATIVE_PADS'), json.loads(auswahl.read_text())['controller'], merker.exists())
+        auswahl.write_text(json.dumps(dict(self.wahl, controller='xbox')))
+        self.assertEqual(start(), (0, 'xbox', None, 'xbox', False))
+        (self.w/'hybrid'/'probe.exe').write_text('exe WINMAC_NATIVE_PADS')
+        self.assertEqual(start(), (1, 'dualsense', 'any', 'dualsense', True))
+        self.assertEqual(start(), (0, 'dualsense', 'any', 'dualsense', True))
+        self.assertEqual([start(*w) for w in (('--controller', 'xbox'), ())], [(0, 'xbox', None, 'xbox', True)]*2)
+        merker.unlink()
+        for run in self.runs():
+            shutil.rmtree(run)
+        drehbuch.rename(drehbuch.with_suffix('.weg'))
+        self.assertEqual(start(), (1, None, None, 'dualsense', True))
 
     def test_falsche_bruecke(self):
         bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', 'x86_64')

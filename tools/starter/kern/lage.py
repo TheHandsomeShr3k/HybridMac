@@ -89,6 +89,7 @@ class Lage:
         self.orte, self.geraet, self.pruefung = orte, geraet['geraet'], geraet['optionen']
         self.chip = str(self.geraet.get('chip') or 'unknown chip')
         self.familie = self.geraet.get('familie')
+        self.umgestellt = False         # war die gespeicherte Auswahl noch "Xbox" und gilt jetzt als "Controller"? (umstieg.py)
         self.merker = {}
 
     @classmethod

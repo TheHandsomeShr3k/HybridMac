@@ -20,7 +20,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
-from kern import fenster, optionen as o, profile, umgebung as u, werkstatt, zaun      # noqa: E402
+from kern import fenster, lauf, optionen as o, profile, umgebung as u, umstieg, werkstatt, zaun      # noqa: E402
 from kern.lage import M3, M5, Lage                          # noqa: E402
 from kern.orte import Orte                                  # noqa: E402
 
@@ -414,7 +414,11 @@ class Regeln(unittest.TestCase):
                 return (o.sperre('controller', 'xbox', wahl, lage), o.sperre('controller', 'dualsense', wahl, lage),
                         {o.stand(x, wahl[x], wahl, lage)[0] for x in ('version', 'display', 'controller')})
             grund, dualsense, stand = sicht(b'iohid_bus_init', 'own')
-            self.assertRegex(grund, 'knows no controllers itself. Please run Setup again')
+            # Niemand soll dafuer Wine neu bauen: Die erste Wahl geht an Wine vorbei. Setup hilft nur dem, der unbedingt ueber Wine will
+            self.assertRegex(grund, r'^This Wine knows no controllers itself\. The choice "Controller" does not need that\. Run Setup again only if you want to go through Wine')
+            lage = Lage(Orte(dict(hybrid=dict(wine=str(d/'w'), wine_aus='own')), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            wahl, saetze = o.angepasst(dict(o.STANDARD, controller='xbox'), lage)
+            self.assertEqual((wahl['controller'], [s for s in saetze if s.startswith('Controller')]), ('dualsense', ['Controller: not "Controller through Wine". '+grund]))
             self.assertEqual((dualsense, stand), ('', {o.TESTED if o.EIGENES_WINE_GEFAHREN else o.UNTESTED}))
             self.assertEqual(sicht(b'x GCController x', 'own')[0], '')
             self.assertEqual(sicht(b'x libSDL2-2.0.0.dylib x', 'crossover'), ('', '', {o.TESTED}))
@@ -750,6 +754,10 @@ class Werkstatt(unittest.TestCase):
             (Path(d)/'auswahl.json').write_text('[1]')
             self.assertEqual(starter.auswahl_lesen(lage), profile.anwenden('standard', o.STANDARD))
 
+    def test_text_unter_der_ersten_wahl(self):
+        """Er steht immer im Fenster, und zwei Zeilen genuegen. In Bildern des Fensters, so breit wie es aufgeht, waren 113 Zeichen zwei Zeilen und 120 schon drei"""
+        self.assertLessEqual(len(o.NACH_ID['controller'].werte[0].text), 113)
+
     def test_nur_was_der_mac_kann(self):
         for name, programme, worte, strahlen in (('M5 Pro 24', 64, (), True), ('M4 Max 48', 64, (), True), ('M1 16', 64, (), False),
                                                  ('M5 Pro 24', 40, (), False), ('M5 Pro 24', 0, (), False),
@@ -773,6 +781,127 @@ class Werkstatt(unittest.TestCase):
                     s = werkstatt.stand(orte)
                 self.assertEqual(tuple(s[n] for n in ('ok', 'ready', 'total', 'done', 'small', 'unread', 'text')), soll)
             self.assertFalse(werkstatt.stand(Orte({}, Path(d)))['small'])
+
+
+class Umstieg(unittest.TestCase):
+    """Wer frueher "Xbox" gewaehlt hat, kommt einmal auf "Controller" und liest dazu einen Satz (kern/umstieg.py)"""
+    def setUp(self):
+        ort = tempfile.TemporaryDirectory()
+        self.addCleanup(ort.cleanup)
+        self.d = Path(ort.name)
+        self.auswahl, self.merker, self.angaben = self.d/'auswahl.json', self.d/'controller-umgestellt', {}
+        self.gespeichert('xbox')
+
+    def gespeichert(self, controller):
+        self.auswahl.write_text(json.dumps(dict(o.STANDARD, controller=controller, hud='off')))
+
+    def rufen(self, *worte):
+        """Ein Aufruf des Starters, jeder mit frischem Blick auf den Mac. Das Spiel startet nie, `gestartet` ist die Wahl, mit der es losginge"""
+        lage, self.gestartet = Lage(Orte(self.angaben, self.d), dict(geraet=geraet('M5 Pro 24'), optionen={})), None
+
+        def start(lage, wahl, saetze=(), melden=False, bench=None):
+            self.gestartet = wahl
+            print(*saetze, sep='\n')
+            return 0
+        with mock.patch.object(starter.Lage, 'lesen', return_value=lage), mock.patch.object(lauf, 'starten', start), mock.patch.object(lauf, 'vorbedingungen'), \
+                contextlib.redirect_stdout(io.StringIO()) as aus:
+            starter.main(list(worte))
+        return aus.getvalue()
+
+    def fenster(self, *worte):
+        """(gewaehlter Controller, steht der Satz im Fenster?). Er steht genau einmal da, unter der Option"""
+        text = self.rufen('state', '--json', *worte)
+        x = next(x for x in json.loads(text)['options'] if x['id'] == 'controller')
+        da = next(w['text'] for w in x['values'] if w['id'] == x['value']) == umstieg.SATZ
+        self.assertEqual(text.count(json.dumps(umstieg.SATZ)), da, worte)
+        return x['value'], da
+
+    def stand(self):
+        return json.loads(self.auswahl.read_text())['controller'], self.merker.exists()
+
+    def test_einmal(self):
+        # Wer nur nachsieht, bekommt den Satz jedes Mal, und nichts wird geschrieben. Auch die App sieht manchmal nur nach, ohne etwas zu zeigen (isSetUp)
+        for _ in range(2):
+            self.assertEqual(self.fenster(), ('dualsense', True))
+            for tun in ('show', 'check'):
+                self.assertEqual(self.rufen(tun).count(umstieg.SATZ), 1, tun)
+        self.assertEqual((self.stand(), sorted(p.name for p in self.d.iterdir())), (('xbox', False), ['auswahl.json']))
+        # Mit der ersten Einstellung wird er fest, und die Antwort sagt es noch einmal. Danach nie wieder
+        self.assertEqual((self.fenster('--choice', '{"hud": "apple"}', '--save'), self.stand()), (('dualsense', True), ('dualsense', True)))
+        self.assertEqual(self.fenster(), ('dualsense', False))
+        self.assertNotIn(umstieg.SATZ, self.rufen('show'))
+        # Wer jetzt selbst den Weg ueber Wine waehlt, behaelt ihn, im Fenster und beim Start
+        self.assertEqual((self.fenster('--choice', '{"controller": "xbox"}', '--save'), self.fenster(), self.stand()), (('xbox', False), ('xbox', False), ('xbox', True)))
+        self.assertNotIn(umstieg.SATZ, self.rufen('start'))
+        self.assertEqual((self.gestartet['controller'], self.stand()), ('xbox', ('xbox', True)))
+
+    def test_mit_dem_start(self):
+        self.assertEqual(self.rufen('start').count(umstieg.SATZ), 1)
+        self.assertEqual((self.gestartet['controller'], self.gestartet['hud'], self.stand()), ('dualsense', 'off', ('dualsense', True)))
+        self.assertNotIn(umstieg.SATZ, self.rufen('start'))
+
+    def test_der_benchmark_merkt_sich_nichts(self):
+        for _ in range(2):
+            self.assertEqual(self.rufen('start', '--benchmark', 'x', '--for-app').count(umstieg.SATZ), 1)
+            self.assertEqual((self.gestartet['controller'], self.stand()), ('dualsense', ('xbox', False)))
+
+    def test_wer_es_selbst_sagt(self):
+        """Was jemand mit dieser Fassung waehlt, gilt sofort, auch bevor der Satz einmal da war"""
+        self.assertEqual((self.fenster('--choice', '{"controller": "xbox"}', '--save'), self.fenster(), self.stand()), (('xbox', False), ('xbox', False), ('xbox', True)))
+        for wert in ('xbox', 'keyboard', 'dualsense'):
+            self.merker.unlink()
+            self.gespeichert('xbox')
+            self.assertNotIn(umstieg.SATZ, self.rufen('start', '--controller', wert))
+            self.assertEqual((self.gestartet['controller'], self.stand()), (wert, (wert, True)))
+
+    def test_alle_anderen_merken_nichts(self):
+        for controller in ('dualsense', 'keyboard', None):       # None: noch nie etwas eingestellt
+            self.merker.unlink(missing_ok=True)
+            self.gespeichert(controller) if controller else self.auswahl.unlink()
+            self.assertEqual(self.fenster(), (controller or 'dualsense', False))
+            self.assertNotIn(umstieg.SATZ, self.rufen('show')+self.rufen('start'))
+            self.assertEqual(self.gestartet['controller'], controller or 'dualsense')
+            # Waehlen sie irgendwann den Weg ueber Wine, ist das kein "Xbox" von frueher
+            self.assertEqual((self.fenster('--choice', '{"controller": "xbox"}', '--save'), self.fenster(), self.stand()), (('xbox', False), ('xbox', False), ('xbox', True)))
+
+    def test_mit_dem_aelteren_programm_wartet_er(self):
+        """Der neue Starter, aber noch das Programm von vorher ("Later" nach dem Update, oder zurueckgegangen): Das nimmt mit "Controller" nur einen DualSense. Wer
+        "Xbox" hatte, bleibt dabei, bis das neue benutzt wird, und wer "Controller" waehlt, liest darunter, was hier gilt"""
+        exe, unter = self.d/'winmac.exe', lambda *w: next(v['text'] for x in json.loads(self.rufen('state', '--json', *w))['options'] if x['id'] == 'controller'
+                                                         for v in x['values'] if v['id'] == 'dualsense')
+        self.angaben = dict(hybrid=dict(exe=str(exe)))
+        exe.write_bytes(b'MZ WINMAC_CONTROLLER')
+        for _ in range(2):
+            self.assertEqual((self.fenster(), self.rufen('start').count(umstieg.SATZ), self.gestartet['controller'], self.stand()), (('xbox', False), 0, 'xbox', ('xbox', False)))
+        self.assertEqual((self.fenster('--choice', '{"hud": "apple"}', '--save'), self.stand()), (('xbox', False), ('xbox', False)))
+        self.assertEqual((unter(), len(umstieg.NUR_DUALSENSE) <= 113), (umstieg.NUR_DUALSENSE, True))
+        exe.write_bytes(b'MZ WINMAC_CONTROLLER WINMAC_NATIVE_PADS')          # umgeschaltet: jetzt kommt er, und zwar einmal
+        self.assertEqual((self.fenster(), self.rufen('start').count(umstieg.SATZ), self.gestartet['controller'], self.stand()), (('dualsense', True), 1, 'dualsense', ('dualsense', True)))
+        self.assertNotIn(umstieg.NUR_DUALSENSE, unter())
+        exe.write_bytes(b'MZ WINMAC_CONTROLLER')                             # und wieder zurueck: Gewaehlt bleibt "Controller", der Satz darunter stimmt
+        self.assertEqual((self.fenster(), unter()), (('dualsense', False), umstieg.NUR_DUALSENSE))
+
+    def test_wenn_der_merker_nicht_geht(self):
+        """Dann bleibt alles, wie es war. Sonst kaeme der Umstieg bei jedem Start wieder, auch zu dem, der laengst selbst gewaehlt hat"""
+        with mock.patch.object(Path, 'touch', side_effect=PermissionError(13, 'Permission denied')):
+            for _ in range(2):
+                self.assertNotIn(umstieg.SATZ, self.rufen('start'))
+                self.assertEqual((self.gestartet['controller'], self.stand()), ('xbox', ('xbox', False)))
+            self.assertEqual((self.fenster('--choice', '{"hud": "apple"}', '--save'), self.stand()), (('xbox', False), ('xbox', False)))
+            self.rufen('start', '--controller', 'dualsense')            # auch dann gilt, was jemand selbst sagt
+            self.assertEqual((self.gestartet['controller'], self.stand()), ('dualsense', ('dualsense', False)))
+        self.gespeichert('xbox')
+        self.addCleanup(self.d.chmod, 0o700)
+        for rechte, soll in ((0o500, ('xbox', False)), (0o700, ('dualsense', True))):       # sobald es wieder geht, kommt er
+            self.d.chmod(rechte)
+            self.assertEqual((self.fenster(), umstieg.SATZ in self.rufen('show')), (soll, soll[1]))
+
+    def test_wenn_die_auswahl_nicht_geht(self):
+        """Bricht das Speichern ab, etwa weil die Platte voll ist, hat niemand den Satz gesehen. Also ist auch der Merker nicht verbraucht"""
+        with mock.patch.object(Path, 'write_text', side_effect=OSError(28, 'No space left on device')), self.assertRaises(OSError):
+            self.rufen('start')
+        self.assertEqual((self.gestartet, self.stand()), (None, ('xbox', False)))
+        self.assertEqual(self.fenster(), ('dualsense', True))
 
 
 @unittest.skipUnless(os.environ.get('WINMAC_HYBRID_PFADE'), 'nur mit WINMAC_HYBRID_PFADE=.../pfade.json')

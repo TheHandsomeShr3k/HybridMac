@@ -208,6 +208,15 @@ class Paket(MitLauf):
         ja, mehr = nachher.belege(p, an)
         self.assertEqual((ja['frame_generation'], mehr['keine_zwischenbilder']), (True, ''))
 
+    def test_belege_fuer_den_controller(self):
+        """Der direkte Weg nimmt inzwischen jeden Controller und heisst darum im Protokoll nicht mehr "the native DualSense". Aeltere Protokolle gelten weiter"""
+        p, direkt = self.w/'x.log', ', XInput is never called (WINMAC_CONTROLLER=dualsense)'
+        for zeile, soll in (('the native way alone'+direkt, (True, False, False)), ('the native DualSense alone'+direkt, (True, False, False)),
+                            ('XInput alone, the native DualSense way does not start (WINMAC_CONTROLLER=xbox)', (False, True, True)),
+                            ('the native way takes every controller macOS has, a DualSense first (WINMAC_NATIVE_PADS=any)', (False, False, False))):
+            p.write_text('2026-12-26T10:00:00.000Z  INFO winmac_hle::modules::gameinput_controller: controller: %s\n' % zeile)
+            self.assertEqual(tuple(nachher.belege(p, dict(o.STANDARD, controller=c))[0]['controller'] for c in ('dualsense', 'xbox', 'keyboard')), soll, zeile)
+
     def test_notiz_bleibt_sauber(self):
         a = protokoll.packen(self.lauf(bilder=400), self.orte)
         self.assertIn('did not run long enough', a['summary'])

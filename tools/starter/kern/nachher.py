@@ -122,8 +122,9 @@ def belege(protokoll, wahl):
                     ja[name] = bool(dichte) and abs(float(dichte[nr])-wahl[name]) < 1e-4
                 except ValueError:      # "1, its hooks not placed"
                     ja[name] = False
-            ja['controller'] = da(b'controller: the native DualSense alone' if wahl['controller'] == 'dualsense' else
-                                  b'controller: XInput alone')
+            # Die zweite Zeile steht in aelteren Protokollen, auch wenn es kein DualSense war, und im Programm noch ohne WINMAC_NATIVE_PADS=any
+            ja['controller'] = any(map(da, (b'controller: the native way alone', b'controller: the native DualSense alone') if wahl['controller'] == 'dualsense' else
+                                       (b'controller: XInput alone',)))
             frueh = re.search(rb'title pipelines to start early [^\n]{0,60}?(\d+)\s*\n', FARBE.sub(b'', m[:16*2**20]))
             mehr['frueh_gestartet'] = int(frueh[1]) if frueh else 0
             if wahl['prewarmed'] == 'on':

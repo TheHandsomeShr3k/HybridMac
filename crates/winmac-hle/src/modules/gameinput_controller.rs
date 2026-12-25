@@ -75,8 +75,11 @@ pub(super) fn choice() -> Choice {
             tracing::warn!(?value, "WINMAC_CONTROLLER wants dualsense, xbox or auto; left as if not set");
             return Choice::Unset;
         };
+        let pads = pads_from(choice, std::env::var("WINMAC_NATIVE_PADS").ok().as_deref());
         match choice {
             Choice::Unset => {}
+            // The launcher looks for this line and the next two after the game (`tools/starter/kern/nachher.py`).
+            Choice::DualSense if pads == MetalPads::Any => tracing::info!("controller: the native way alone, XInput is never called (WINMAC_CONTROLLER=dualsense)"),
             Choice::DualSense => tracing::info!("controller: the native DualSense alone, XInput is never called (WINMAC_CONTROLLER=dualsense)"),
             Choice::Xbox => tracing::info!("controller: XInput alone, the native DualSense way does not start (WINMAC_CONTROLLER=xbox)"),
             Choice::Auto => tracing::info!("controller: one way awake at a time, by the pads there are (WINMAC_CONTROLLER=auto)"),

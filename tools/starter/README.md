@@ -111,8 +111,9 @@ save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of 
 ## Where things are
 
 `~/Library/Application Support/WinMac-Hybrid/`: `pfade.json` (written by Setup), `auswahl.json` (your settings), `tasten-gezeigt` (an empty file: the window
-has shown the keys on its own once), `Saves/`, `Session Logs/`, `Sessions.noindex/` (the folder of a running game, removed afterwards), `fassungen/`
-(built versions), `original/` (the original WinMac, if installed).
+has shown the keys on its own once), `controller-umgestellt` (an empty file: a choice **Xbox** of an earlier version has become **Controller**, or there was
+none), `Saves/`, `Session Logs/`, `Sessions.noindex/` (the folder of a running game, removed afterwards), `fassungen/` (built versions), `original/` (the
+original WinMac, if installed).
 
 | File | What it does |
 |---|---|
@@ -120,6 +121,7 @@ has shown the keys on its own once), `Saves/`, `Session Logs/`, `Sessions.noinde
 | `kern/umgebung.py`, `kern/grundschalter.json` | from your choice to the switches of the program |
 | `kern/lage.py`, `kern/profile.py` | what this Mac can do, and which profile suits it |
 | `kern/tasten.py` | the keys the window shows beside **Keyboard and mouse**. They have to agree with [GUIDE.md](../../GUIDE.md), `test_tasten.py` compares them |
+| `kern/umstieg.py` | once per Mac: from the choice **Xbox** of an earlier version to **Controller**, and the sentence about it |
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
 | `kern/kopie.py`, `kern/staende.py`, `kern/einfuhr.py`, `kern/zaun.py` | copies, saves, saves from somewhere else, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
