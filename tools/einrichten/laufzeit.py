@@ -113,10 +113,17 @@ def gewichte(o, plan):
     return next((q for q in (fest, Path(o)/'build'/fest.parent.name/fest.name) if q.is_file() and soll in (None, summe(q))), None)
 
 
+def gebaut(p, plan):
+    """Ob neben der Beschreibung `p` jedes gebaute Programm liegt, das sie nennt. Sonst merkte es erst das Spiel, und es naehme still MetalFX."""
+    schritte = plan.get('kernels')
+    namen = [x.get('library') for x in schritte.values() if isinstance(x, dict)] if isinstance(schritte, dict) else []
+    return all((p.parent/n).is_file() for n in namen if isinstance(n, str))
+
+
 def ganz(o):
-    """Ob sich jeder Rechenschritt lesen laesst und seine Zahlen findet"""
+    """Ob sich jeder Rechenschritt lesen laesst, gebaut ist und seine Zahlen findet"""
     try:
-        return fertig(o) and all(gewichte(o, plan) for _, plan in plaene(o))
+        return fertig(o) and all(gewichte(o, plan) and gebaut(p, plan) for p, plan in plaene(o))
     except Fehler:
         return False
 
@@ -141,7 +148,8 @@ def kopieren(o, ziel, klon):
     for _, plan in plaene(ziel):
         da = gewichte(o, plan)
         if not da:
-            raise Fehler('This FSR 4 runtime is incomplete: %s is missing or was changed.' % Path(str(plan.get('initializer'))).name)
+            name = plan.get('initializer')
+            raise Fehler('This FSR 4 runtime is incomplete: %s is missing or was changed.' % (Path(name).name if isinstance(name, str) else 'the place of its weights'))
         if not (ziel/'build'/MODELL/da.name).exists():
             eigenes.kopieren(da.parent, ziel/'build'/MODELL, [Path(da.name)], klon)
     einstellen(ziel, ziel)

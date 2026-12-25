@@ -13,12 +13,13 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
 from kern import fenster, haengt, kopie, lauf, optionen as o, wache, zaun              # noqa: E402
-from kern.lage import Lage                                                              # noqa: E402
+from kern.lage import Lage, laufzeit                                                    # noqa: E402
 from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
 
 
@@ -196,6 +197,41 @@ class Lauf(Basis):
         self.neu_lesen()
         self.assertIn('built without FSR 4', self.lage.sperre('fsr4', 'on', self.wahl))
         self.assertEqual(self.lage.sperre('fsr4', 'off', self.wahl), '')
+
+    def test_die_knoepfe_unter_fsr4(self):
+        """Fehlt etwas an der Laufzeit selbst, hilft nur eine andere. Fehlt es an der Bruecke, baut Setup sie ein"""
+        plan = self.w/'fsr4/build/fsr412_1080/bindings.json'
+
+        def lage():
+            self.neu_lesen()
+            return self.lage.sperre('fsr4', 'on', self.wahl), [w['title'] for w in self.lage.fsr4_wege(self.wahl)]
+        with mock.patch.object(laufzeit, 'hier', lambda: []):
+            self.assertEqual(lage(), ('', []))
+            plan.write_text(json.dumps(dict(json.loads(plan.read_text()), kernels=dict(ae=dict(library='ae.metallib')))))
+            self.assertEqual(lage(), ('FSR 4 is not fully built.', ['Choose FSR 4 folder…']))
+            plan.with_name('ae.metallib').write_text('x')
+            self.assertEqual(lage(), ('', []))
+            bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so', namen=SCHUTZ)
+            self.assertEqual(lage()[1], ['Build FSR 4 in'])
+            (self.w/'fsr4/src/fsr411_runtime.h').write_text('eine Fassung, die build.sh nicht nennt')
+            self.assertEqual((lage()[0][:42], lage()[1]), ('HybridMac does not know this version of th', ['Choose FSR 4 folder…']))
+            bruecke_bauen(self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so')
+            self.assertEqual(lage(), ('', []))                        # eingebaut ist eingebaut
+
+    def test_eine_andere_laufzeit_in_der_bruecke(self):
+        """Kam eine andere Fassung von FSR 4, und der Bau danach brach ab, passen Bruecke und Laufzeit nicht zusammen: Das Fenster sagt es und bietet den Bau an"""
+        kopf, zettel = self.w/'fsr4/src/fsr411_runtime.h', self.w/self.im_einrichten/'fassung.json'
+        kopf.write_text('neu')
+
+        def lage():
+            self.neu_lesen()
+            return self.lage.sperre('fsr4', 'on', self.wahl), [w['title'] for w in self.lage.fsr4_wege(self.wahl)]
+        for da in (dict(fsr4=True), dict(fsr4=True, fsr4_laufzeit=laufzeit.fassung(self.w/'fsr4')), []):
+            zettel.write_text(json.dumps(da))
+            self.assertEqual(lage(), ('', []), da)
+        zettel.write_text(json.dumps(dict(fsr4=True, fsr4_laufzeit='die von vorher')))
+        with mock.patch.object(laufzeit, 'bekannt', lambda o: True):
+            self.assertEqual(lage(), ('This graphics bridge was built with another version of FSR 4. Please run Setup again.', ['Build FSR 4 in']))
 
     def test_nur_eine_fassung_eingerichtet(self):
         """Der Hybrid fehlt hier, ist auf macOS 27 aber die Vorgabe. Mit FSR 4 aus dem privaten Ordner ging das Fenster dann nicht auf."""

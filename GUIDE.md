@@ -91,7 +91,8 @@ this Mac has it, otherwise MetalFX. [What else is different then](README.md).
 
 FSR 4 needs an M5 or newer and AMD's runtime, which may not be part of this project. If there is a WinMac on this Mac that has FSR 4, there is nothing
 to do: Setup and every update copy the runtime from there, test it on your graphics chip in a few seconds and build it in. WinMac itself is not
-changed, and you can delete it later.
+changed, and you can delete it later. Only a folder in another place that you once gave Setup with `--fsr4` stays in use without a copy: run
+`./Start.command fsr4 "/path/to/that/folder"` once before you delete that one.
 
 **With Series X the runtime alone is not enough.** There HybridMac also needs title notes: a few places in the game, which are not part of this project.
 Setup makes them on your Mac from two small files on the page of the original's author, if you allow the download. They fit one version of the game; with

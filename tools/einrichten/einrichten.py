@@ -581,9 +581,17 @@ class Mac:
         """Eine Fassung, die unser Teil nicht kennt, hielte sonst erst den Bau der Bruecken auf"""
         return bool(p) and (Path(p)/'src').is_dir() and any((Path(p)/'build').glob('*/bindings.json')) and laufzeit.kennt(Path(p))
 
-    def fsr4_dort(self):
-        """Die Laufzeit eines WinMac, die Setup von selbst nimmt, solange hier noch keine liegt"""
-        return None if self.eigenes('fsr4') or os.path.lexists(self.heim/'nur-lokal/fsr4') else next(iter(laufzeit.hier()), None)
+    def fsr4_ort(self):
+        """Der Ordner, den --fsr4 nennt oder einmal nannte, None = keiner, oder es gibt ihn nicht mehr"""
+        p = self.wahl.get('fsr4') or self.pfade.get('fsr4')
+        return Path(p).expanduser().resolve() if p and Path(p).expanduser().exists() else None
+
+    def fsr4_dort(self, nein=()):
+        """Die Laufzeit eines WinMac, von der Setup sich von selbst eine Kopie macht, solange hier noch keine liegt: die erste, an der nichts geaendert
+        ist. Ein Ordner aus --fsr4 geht vor. Liegt er selbst im WinMac, kommt die Kopie von dort: Mit WinMac waere er sonst eines Tages weg."""
+        ort = self.fsr4_ort()
+        da = [o for o in laufzeit.hier() if laufzeit.fassung(o) not in nein and (o.resolve() == ort if ort else not os.path.lexists(self.heim/'nur-lokal/fsr4'))]
+        return next((o for o in da if laufzeit.kennt(o)), next(iter(da), None))
 
     def liste(self):
         """Alle Pruefungen als [{id, name, stand: ok|missing|you|optional|blocked, text}]"""
@@ -645,9 +653,10 @@ class Mac:
              'You have none, like most people. What it is and what goes without it: tools/einrichten/README.md.')
         fsr, self.fsr4_geht = self.eigenes('fsr4'), o['fsr4']['geht'] != 'nein'
         ok = self.fsr4_geht and self.fsr4_ok(fsr)
+        dort = None if ok or not self.fsr4_geht else self.fsr4_dort()
         dazu('fsr4', 'FSR 4 (optional)', 'blocked' if not self.fsr4_geht else 'ok' if ok else 'optional', o['fsr4']['grund'] if not self.fsr4_geht else
-             'Your runtime folder is there.' if ok else 'The runtime in %s cannot be used: it is not complete, or a version HybridMac does not know.' % kurz(fsr) if fsr else
-             'Setup copies the runtime from the WinMac on this Mac (%s).' % kurz(self.fsr4_dort()) if self.fsr4_dort() else
+             'Your runtime folder is there.' if ok else 'Setup copies the runtime from the WinMac on this Mac (%s).' % kurz(dort) if dort else
+             'The runtime in %s cannot be used: it is not complete, or a version HybridMac does not know.' % kurz(fsr) if fsr else
              "Needs AMD's runtime, which may not be passed on here. Setup takes it from a WinMac on this Mac that has FSR 4, or from a folder you name: "
              './Start.command fsr4 FOLDER. Without it MetalFX or the game itself scales the picture.')
         return dict(v=1, geraet=g, optionen=d['optionen'], teile=aus)
@@ -851,23 +860,36 @@ class Setup:
 
     def fsr4_suchen(self, nochmal):
         """Von selbst, in jedem Lauf und jedem Update. Klappt es nicht, wird alles ohne FSR 4 fertig, und erst ein neuer Setup-Lauf versucht es wieder."""
-        da = self.m.eigenes('fsr4')
-        if da and self.m.fsr4_geht and not self.m.fsr4_ok(da):
+        if self.m.pfade.get('fsr4') and not self.m.fsr4_ort() and self.m.fsr4_geht and self.m.fsr4_ok(self.m.privat.get('fsr4')):
+            self.fsr4_nur_hier()                                      # den Ordner gibt es nicht mehr, eine Kopie hier schon
+        da, nein = self.m.eigenes('fsr4'), [] if nochmal else (lies_json(self.heim/'einrichten.json', {}) or {}).get('fsr4_nein') or []
+        o = self.m.fsr4_dort(nein) if self.m.fsr4_geht else None
+        if da and not o and self.m.fsr4_geht and not self.m.fsr4_ok(da):
             self.r.sag('note', 'The FSR 4 runtime in %s cannot be used, so this goes on without FSR 4: it is not complete, or a version HybridMac does not know.' % kurz(da), id='fsr4')
-        o = self.m.fsr4_dort() if self.m.fsr4_geht else None
-        nein = [] if nochmal else (lies_json(self.heim/'einrichten.json', {}) or {}).get('fsr4_nein') or []
-        if not o or laufzeit.fassung(o) in nein:
+        if not o:
             return
         try:
             if not laufzeit.kennt(o):
                 raise Abbruch('Some of its files were changed.')
-            self.fsr4_nehmen(o)
-            self.r.sag('note', 'FSR 4 was copied from the WinMac on this Mac (%s). Nothing was changed there.' % kurz(o), id='fsr4')
+            if not laufzeit.enthalten(o, self.heim/'nur-lokal/fsr4'):
+                self.fsr4_nehmen(o)
+                self.r.sag('note', 'FSR 4 was copied from the WinMac on this Mac (%s). Nothing was changed there.' % kurz(o), id='fsr4')
+            self.fsr4_nur_hier()
         except BrokenPipeError:                                       # Fenster oder update.py ist weg, niemand hoert mehr zu: Das sagt nichts ueber FSR 4
             raise
         except (Abbruch, eigenes.Fehler, OSError, ValueError) as e:
-            self.r.sag('note', 'The FSR 4 runtime of the WinMac on this Mac (%s) does not work here, so this goes on without FSR 4. %s' % (kurz(o), e), id='fsr4')
+            self.r.sag('note', ('Setup could not make its own copy of the FSR 4 runtime in the WinMac on this Mac (%s). It is used where it is, so keep that folder. %s' if self.fsr4() else
+                                'The FSR 4 runtime of the WinMac on this Mac (%s) does not work here, so this goes on without FSR 4. %s') % (kurz(o), e), id='fsr4')
             self.merke(fsr4_nein=[*nein, laufzeit.fassung(o)])
+
+    def fsr4_nur_hier(self):
+        """Ab jetzt zaehlt die Kopie hier und kein Ort mehr, den --fsr4 einmal nannte. Das kommt sofort in pfade.json: Ein Update baut in einem Lauf und
+        schaltet in einem anderen um."""
+        d = lies_json(self.heim/'pfade.json', {}) or {}
+        if d.pop('fsr4', None):
+            schreib_json(self.heim/'pfade.json', d)
+        for x in (self.wahl, self.m.pfade):
+            x.pop('fsr4', None)
 
     def fsr4_einbauen(self, ort):
         """Der Knopf neben FSR 4: die Laufzeit aus `ort` nehmen, sonst die, die schon da und ganz ist, sonst die eines WinMac. Dann gleich einbauen.

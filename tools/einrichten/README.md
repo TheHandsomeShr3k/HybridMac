@@ -145,8 +145,8 @@ other places and go before this one.
 ## FSR 4 from a WinMac on this Mac
 
 Setup never loads AMD's runtime, but a WinMac that has FSR 4 keeps one in `~/Library/Application Support`: in `WinMac` or in `fsr4-native-macos`. If
-`nur-lokal/fsr4` is empty, every run and every update looks there. You can also name a folder: the runtime, a WinMac that uses one, or the private
-folder of another Mac.
+`nur-lokal/fsr4` is empty, every run and every update looks there. It also copies a runtime there that you once named with `--fsr4`; a folder in any
+other place is used where it is. You can also name a folder: the runtime, a WinMac that uses one, or the private folder of another Mac.
 
 ```sh
 einrichten.py fsr4                     # from the WinMac on this Mac
@@ -154,7 +154,7 @@ einrichten.py fsr4 "/path/to/folder"   # from this folder; what was there before
 ```
 
 `laufzeit.py` compares the source files with the checksums in `tools/macos/fsr4/build.sh`, copies `src` and the compiled steps of FSR 4.1.2 Lite (up to
-5 MB) and lets `tools/macos/fsr4/smoke.sh` calculate six small pictures on the graphics chip, without a window. Only then the copy counts, and both
+5 MB) and lets `tools/macos/fsr4/smoke.sh` calculate six test pictures on the graphics chip, without a window. Only then the copy counts, and both
 bridges are built with it. If the test fails, everything is finished without FSR 4; updates do not try that runtime again, `run` does. `fassung.json`
 names the runtime a version was built with, so another one means that the bridges are built again.
 

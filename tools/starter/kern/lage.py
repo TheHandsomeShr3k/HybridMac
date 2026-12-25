@@ -144,7 +144,7 @@ class Lage:
         if name == 'version':
             return self.einmal('version '+wert, teile.fassung(wert).fehlt)
         if (name, wert) == ('fsr4', 'on'):
-            return self.einmal('fsr4', teile.fsr4_fehlt) or self.einmal('fsr4 '+wahl['version'], teile.fassung(wahl['version']).ohne_fsr4)
+            return self._fsr4(wahl['version'])[0]
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
         if (name, wert) == ('controller', 'xbox'):
@@ -156,14 +156,30 @@ class Lage:
             return '' if f.wine and f.app.is_file() else 'This Wine has no app in it, so macOS does not recognise a game.'
         return ''
 
+    def _fsr4(self, version):
+        """(Was dieser Fassung zu FSR 4 noch fehlt, hilft dagegen nur eine andere Laufzeit?)"""
+        def nachsehen():
+            fehlt = self.orte.fsr4_fehlt() or ('' if all(laufzeit.gebaut(p, plan) for p, plan, _ in self.orte.fsr4_plaene()) else 'FSR 4 is not fully built.')
+            if fehlt:
+                return fehlt, True
+            f, hier = self.orte.fassung(version), laufzeit.fassung(self.orte.fsr4)
+            fehlt = f.ohne_fsr4()
+            if not fehlt and hier and f.fsr4_laufzeit not in (None, hier):      # kam eine andere, und der Bau brach ab, naehme das Spiel still MetalFX
+                fehlt = 'This graphics bridge was built with another version of FSR 4. Please run Setup again.'
+            if fehlt and not laufzeit.bekannt(self.orte.fsr4):
+                return 'HybridMac does not know this version of the FSR 4 runtime. It knows 3.2, 4.7 and 4.8.', True
+            return fehlt, False
+        return self.einmal('fsr4 '+version, nachsehen)
+
     def fsr4_wege(self, wahl):
         """Die Knoepfe unter FSR 4, wenn nur die Laufzeit fehlt oder noch nicht eingebaut ist: [{title, folder: fragt nach einem Ordner}]. Leer = es
         geht schon, oder es fehlt etwas, woran sie nichts aendern."""
         if wahl['version'] == 'original' or self._vom_chip('fsr4', 'on') or self.ohne_notizen('fsr4', 'on', wahl):
             return []
-        if self.orte.fsr4 is None or self.einmal('fsr4', self.orte.fsr4_fehlt):
+        fehlt, andere = self._fsr4(wahl['version'])
+        if andere:
             return [dict(title='Use FSR 4 from WinMac', folder=False)]*bool(laufzeit.hier())+[dict(title='Choose FSR 4 folder…', folder=True)]
-        return [dict(title='Build FSR 4 in', folder=False)]*bool(self.orte.da and self._von_den_teilen('fsr4', 'on', wahl))
+        return [dict(title='Build FSR 4 in', folder=False)]*bool(self.orte.da and fehlt)
 
     def sperre(self, name, wert, wahl):
         if (name, wert) == ('version', 'original'):

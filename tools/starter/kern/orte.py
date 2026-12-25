@@ -125,6 +125,14 @@ class Fassung:
         """Eine Bruecke, die ohne FSR 4 gebaut wurde, naehme stillschweigend MetalFX. Ist diese Fassung gar nicht eingerichtet, sagt das schon fehlt()."""
         return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FSR4_ROOT') else 'This graphics bridge was built without FSR 4. Please run Setup again.'
 
+    @property
+    def fsr4_laufzeit(self):
+        """Pruefsumme der Laufzeit, mit der Setup diese Bruecke gebaut hat (fassung.json), None = steht nicht da, so in Fassungen von vor dem 25.12.2026"""
+        try:
+            return json.loads((self.exe.parent/'fassung.json').read_text(encoding='utf-8')).get('fsr4_laufzeit')
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def nimmt_korrekturen(self):
         """Liest unser Programm Korrekturen aus einer Datei? Eine fruehere Version, zu der jemand zurueckgeht, kennt den Schalter nicht."""
         return bool(self.exe) and bool(kennt(self.exe, 'WINMAC_CODE_FIXES'))
