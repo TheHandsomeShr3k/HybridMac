@@ -3321,15 +3321,22 @@ static void set_mouse_captured_main(int on)
 
 // The window lost the focus. Wine hears of no release until it is back, and its window remembers Shift, Control and
 // Command as held, whose next press would be none to it: it is told that they are up (gameinput_mac.rs does the keys).
+// So is the application's delegate, or it would give the window the old state again with the focus (windowDidBecomeKey:).
+@interface NSObject (WineKeys)
+- (void)setLastFlagsChanged:(NSEvent *)event;
+@end
 static void focus_went_main(void)
 {
     NSWindow *gw = mouse_window;
     mouse_returns |= mouse_captured;
     set_mouse_captured_main(0);
-    [gw flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
-                                 modifierFlags:NSEvent.modifierFlags & NSEventModifierFlagCapsLock
-                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:gw.windowNumber context:nil
-                                    characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:0]];
+    NSEvent *up = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+                              modifierFlags:NSEvent.modifierFlags & NSEventModifierFlagCapsLock
+                                  timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:gw.windowNumber context:nil
+                                 characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:0];
+    [gw flagsChanged:up];
+    NSObject *wine = (NSObject *)NSApp.delegate;
+    if ([wine respondsToSelector:@selector(setLastFlagsChanged:)]) [wine setLastFlagsChanged:up];
 }
 
 // Command is the key to walk slowly with, and the Edit menu in Classic's Wine takes Command with A, C, V, X and Z: no
@@ -3342,13 +3349,16 @@ static void free_command_keys_main(void)
 }
 
 // The window has the focus, for the first time or again, told by the app and by the window in either order. The mouse does
-// not come back with a button down: that may be a click on the title bar, and one into the picture takes it anyway.
+// not come back with a button down: that may be a click on the title bar, and one into the picture takes it anyway. Nor with
+// the pointer beside the picture (on the Dock, another display or another window): it would stay there, and the clicks with it.
 static void focus_came_main(void)
 {
     free_command_keys_main(); // Wine makes its menus with the first window it shows
     if (!mouse_returns || !mouse_window.isKeyWindow || !NSApp.isActive) return;
     mouse_returns = 0;
-    if (!NSEvent.pressedMouseButtons) set_mouse_captured_main(1);
+    NSView *cv = mouse_window.contentView;
+    NSPoint pt = [cv convertPoint:mouse_window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (!NSEvent.pressedMouseButtons && cv && NSPointInRect(pt, cv.bounds)) set_mouse_captured_main(1);
 }
 
 // A captured click's mouse down: a new press unless the other trigger's button is held already.
@@ -3382,10 +3392,10 @@ static uint32_t mouse_bit(NSEvent *event)
 
 // The notch of the wheel in `event`: 1 down (towards the hand), -1 up, 0 none, the same with "Natural scrolling" on or
 // off. A trackpad and a smooth wheel send many small steps instead: there a swipe is one notch, a long one another for
-// every 100 points, and what rolls on after the fingers have left is none.
+// every 100 points, and what rolls on after the fingers have left is none. A smooth wheel says no beginning: a pause is one.
 static int wheel_notch(NSEvent *event)
 {
-    static double moved, due;
+    static double moved, due, last;
     if (event.momentumPhase != NSEventPhaseNone) return 0;
     double d = event.scrollingDeltaY;
     // With Shift held, the key to run with, AppKit turns the wheel sideways.
@@ -3393,7 +3403,9 @@ static int wheel_notch(NSEvent *event)
     if (!isfinite(d)) return 0;
     if (!event.isDirectionInvertedFromDevice) d = -d;
     if (!event.hasPreciseScrollingDeltas) return (d > 0.0) - (d < 0.0);
-    if (event.phase == NSEventPhaseBegan || d * moved < 0.0 || due == 0.0) {
+    double pause = event.timestamp - last;
+    last = event.timestamp;
+    if (event.phase == NSEventPhaseBegan || d * moved < 0.0 || due == 0.0 || pause > 0.25) {
         moved = 0.0;
         due = 15.0;
     }

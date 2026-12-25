@@ -529,6 +529,8 @@ pub(crate) mod mac {
 
     /// Between the corner's panel and the drawable's edges, before scaling.
     const CORNER_INSET: u32 = 16;
+    /// How much lower the hints at the top are than the corner's panel.
+    const BELOW_NOTICE: u32 = 96;
 
     /// The scale the corner's panel is drawn at: 3/4 for a drawable 1080
     /// pixels high, as at 96 DPI, and with the drawable's height
@@ -594,7 +596,12 @@ pub(crate) mod mac {
                 let mut pixels = vec![0u8; pitch * picture.height as usize];
                 // SAFETY: the buffer is `pitch` bytes a row for the picture's rows.
                 unsafe { encode(&picture, Texel::Bgra8, pixels.as_mut_ptr(), pitch) };
-                let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+                let inset = match place {
+                    Place::Middle => 0,
+                    Place::Corner => look.px(CORNER_INSET),
+                    // Below the bridge's notice on the shaders, which stands there in a session's first seconds.
+                    Place::Top => look.px(CORNER_INSET + BELOW_NOTICE),
+                };
                 d.number = number;
                 d.sent = true;
                 out.push(Change { place: place as u64, picture: Some((picture.width, picture.height, pixels, inset)) });

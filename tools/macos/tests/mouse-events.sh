@@ -31,6 +31,7 @@ static int pointer_free = 1, cursor_hidden;
 @interface TestApp : NSObject
 @property(getter=isActive) BOOL active;
 @property NSMenu *mainMenu;
+@property id delegate;
 @end
 @implementation TestApp
 @end
@@ -91,9 +92,18 @@ static void key(CGKeyCode code, int repeat)
 @property NSEventModifierFlags flags;
 @property(getter=isKeyWindow) BOOL key;
 @property(readonly) NSInteger windowNumber;
+@property NSView *contentView;
+@property NSPoint mouseLocationOutsideOfEventStream;
 @end
 @implementation TestWindow
 - (void)flagsChanged:(NSEvent *)event { self.flags = event.modifierFlags; }
+@end
+
+// Wine's application controller: the event it gives the window again with the focus.
+@interface TestController : NSObject
+@property(copy) NSEvent *lastFlagsChanged;
+@end
+@implementation TestController
 @end
 
 static NSUInteger buttons_down;
@@ -163,11 +173,15 @@ int main(void)
 
         // The focus goes while the player runs: the pointer is free, and the window holds no key any more.
         TestWindow *window = [TestWindow new];
+        window.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+        app.delegate = [TestController new];
         mouse_window = (NSWindow *)(id)window;
         set_mouse_captured_main(1);
         window.flags = NSEventModifierFlagShift | NSEventModifierFlagCommand;
         assert(!captured_after(NSApplicationDidResignActiveNotification) && pointer_free);
         assert(!(window.flags & (NSEventModifierFlagShift | NSEventModifierFlagCommand)));
+        NSEvent *again = [app.delegate lastFlagsChanged];
+        assert(again && !(again.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagCommand)));
 
         // It comes back, to the window first and then to the app: the mouse needs no click. A menu made by then is as before.
         all.keyEquivalent = @"a";
@@ -175,6 +189,15 @@ int main(void)
         assert(!captured_after(NSWindowDidBecomeKeyNotification) && !all.keyEquivalent.length);
         app.active = YES;
         assert(captured_after(NSApplicationDidBecomeActiveNotification) && !pointer_free);
+
+        // Beside the picture, on the title bar or another display, the pointer is left alone until a click into it.
+        for (NSNumber *y in @[@370, @-20]) {
+            assert(!captured_after(NSApplicationDidResignActiveNotification));
+            window.mouseLocationOutsideOfEventStream = NSMakePoint(300, y.doubleValue);
+            assert(!captured_after(NSApplicationDidBecomeActiveNotification) && pointer_free && !cursor_hidden);
+            window.mouseLocationOutsideOfEventStream = NSMakePoint(300, 200);
+            set_mouse_captured_main(1);
+        }
 
         // With a button down the click decides, and a pointer the player had taken back stays with the player.
         assert(!captured_after(NSApplicationDidResignActiveNotification));
