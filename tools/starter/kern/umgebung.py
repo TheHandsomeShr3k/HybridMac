@@ -113,7 +113,8 @@ def speicher(e, gb):
 def altes_rosetta(e, macos):
     """Bis macOS 26 bricht Rosetta ab, wenn ein 32 Byte breiter Speicherbefehl in einer offenen Seite anfaengt und in einer gesperrten endet (docs/macos.md,
     Stores into protected pages). WINMAC_WATCH_SUBPAGES oeffnet einzelne 4-KiB-Seiten, so liegen offene und gesperrte ueberall nebeneinander. Ohne geht
-    immer ein ganzer Block von 64 KiB auf: mehr angehaltene Schreibzugriffe je Bild, aber viel weniger solche Grenzen."""
+    immer ein ganzer Block von 64 KiB auf: mehr angehaltene Schreibzugriffe je Bild, aber weniger solche Grenzen. Ganz weg sind sie nicht: In den Pools des
+    Spiels oeffnet Wine selbst jede 4-KiB-Seite erst beim ersten Schreiben (MEM_WRITE_WATCH)."""
     if macos and int(macos.split('.')[0]) < 27:
         e['WINMAC_WATCH_SUBPAGES'] = '0'
 
