@@ -231,6 +231,22 @@ fn pc_buttons(classic: bool) -> impl Iterator<Item = (u8, u32)> {
     PC_BUTTONS.into_iter().map(move |(vk, bit)| (vk, PC_CLASSIC.iter().find(|k| classic && k.0 == vk).map_or(bit, |k| k.1)))
 }
 
+/// mac: the key a US keyboard has where `k` is. The PC layout is about where the fingers rest: on a French keyboard
+/// the letters W, A, S and D are apart, on a German one Y and Z are swapped.
+fn us_key(k: &KeyState) -> u8 {
+    const ROWS: [(u32, &[u8]); 3] = [(0x10, b"QWERTYUIOP"), (0x1E, b"ASDFGHJKL"), (0x2C, b"ZXCVBNM")];
+    // Letters, digits and signs only: Wine gives the volume and media keys scan codes of letters.
+    if !matches!(k.virtual_key, b'0'..=b'Z' | 0xBA..=0xE2) {
+        return k.virtual_key;
+    }
+    match ROWS.iter().find_map(|&(first, row)| row.get(k.scan_code.checked_sub(first)? as usize)) {
+        Some(&letter) => letter,
+        // A letter where a US keyboard has a sign (the French M): not the letter meant.
+        None if (1..0x60).contains(&k.scan_code) => 0,
+        None => k.virtual_key,
+    }
+}
+
 /// Which table the host's keys go through.
 #[derive(Clone, Copy)]
 enum Keymap {
@@ -380,7 +396,8 @@ trait Source: Send {
 /// The stand-in pad from `keys`, as `map` has them.
 fn fallback_with(keys: &[KeyState], map: Keymap) -> PadState {
     let on = |vk: u8| {
-        if keys.iter().any(|k| k.virtual_key == vk) {
+        let is = |k: &KeyState| vk == if matches!(map, Keymap::Legacy) { k.virtual_key } else { us_key(k) };
+        if keys.iter().any(is) {
             1.0
         } else {
             0.0
@@ -3002,6 +3019,28 @@ mod tests {
             assert_eq!(of(vk, false), bit, "key {vk:#x}");
             assert_eq!(of(vk, true) != bit, PC_CLASSIC.iter().any(|k| k.0 == vk), "key {vk:#x}");
         }
+    }
+
+    /// The PC layout's keys are where a US keyboard has them, whatever is printed on them.
+    #[test]
+    fn pc_keymap_goes_by_where_a_key_is() {
+        let at = |scan_code: u32, virtual_key: u8| {
+            let key = KeyState { scan_code, virtual_key, ..Default::default() };
+            fallback_with(&[key], Keymap::Pc { classic: false })
+        };
+        // French: Z Q S D are at the US W A S D, A and W at Q and Z, a comma at M, and M where the US has a sign.
+        let walk = [at(0x11, b'Z'), at(0x1E, b'Q'), at(0x1F, b'S'), at(0x20, b'D')];
+        assert_eq!(walk.map(|p| (p.left_x, p.left_y)), [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)]);
+        assert_eq!((at(0x10, b'A').buttons, at(0x2C, b'W').buttons), (RIGHT_SHOULDER, RIGHT_STICK));
+        assert_eq!((at(0x32, 0xBC).buttons, at(0x27, b'M').buttons), (VIEW, 0));
+        // German: Y at the US Z, Z at the US Y (which is nothing).
+        assert_eq!((at(0x2C, b'Y').buttons, at(0x15, b'Z')), (RIGHT_STICK, PadState::default()));
+        // Keys with a name go by it, whatever their scan code: an arrow is not the numeric pad's 8, and volume down,
+        // which has C's code in Wine, is no key of ours.
+        assert_eq!((at(0x48, 0x26).buttons, at(0x2E, 0xAE)), (UP, PadState::default()));
+        // The old table goes by the letter, as before.
+        let z = KeyState { scan_code: 0x11, virtual_key: b'Z', ..Default::default() };
+        assert_eq!(fallback(&[z]).left_trigger, 1.0);
     }
 
     #[test]

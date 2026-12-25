@@ -76,6 +76,8 @@ Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboa
 
 ### PC layout (`WINMAC_KEYMAP=pc`, set by the launcher)
 
+Letters are the places of a US keyboard, by scan code: a French Z is W here, a German Y is Z.
+
 Click the window to capture the mouse for the camera; F8 or Option+Esc gives the cursor back. The left and right buttons are the right and left triggers, each a full press.
 
 | Key | Pad input |
