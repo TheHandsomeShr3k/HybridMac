@@ -6,11 +6,12 @@
 //! copies title memory whole: about 129 GB per frame once the world
 //! streams in. Knowing where the title uses these stores is the
 //! first step to patching them so tracking can come back on. The scan
-//! reads bytes, not decoded instructions, so a match inside another
-//! instruction's bytes is possible, though rare.
+//! looks for their bytes, which can also lie inside another instruction,
+//! so it reads the code from the start of the function to each match.
 
-use winmac_pe::ImageInfo;
+use iced_x86::{Decoder, DecoderOptions, Instruction};
 use winmac_pe::layout::section_flags;
+use winmac_pe::{ImageInfo, SectionInfo};
 
 /// One masked store found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +45,8 @@ pub enum MaskedKind {
 /// Bytes that break one of these rules are no such instruction (the CPU
 /// refuses them) but lie inside others, a constant for instance. A patch
 /// there destroys the code around it, and the title hangs where it runs,
-/// which can be an hour into the game.
+/// which can be an hour into the game. Bytes that keep them all can lie
+/// inside others too: `test ah, 2; jne` is f6 c4 02 75 and the distance.
 fn decode(code: &[u8], at: usize) -> Option<(MaskedKind, bool)> {
     let &[c4, b1, b2, opcode, modrm] = code.get(at..at + 5)? else {
         return None;
@@ -66,18 +68,64 @@ fn decode(code: &[u8], at: usize) -> Option<(MaskedKind, bool)> {
     Some((kind, wide))
 }
 
+/// The bytes of section `s` in the image file `bytes`.
+fn in_file<'a>(s: &SectionInfo, bytes: &'a [u8]) -> &'a [u8] {
+    let start = (s.file_offset as usize).min(bytes.len());
+    let end = start.saturating_add(s.file_size as usize).min(bytes.len());
+    &bytes[start..end]
+}
+
+/// The functions the exception table of the image file `bytes` lists: the
+/// RVAs where each begins and ends, sorted.
+fn functions(info: &ImageInfo, bytes: &[u8]) -> Vec<(u32, u32)> {
+    let table = info.sections.iter().find(|s| s.name == ".pdata");
+    let rva = |entry: &[u8]| u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+    let mut listed: Vec<_> = table
+        .map_or(&[][..], |s| in_file(s, bytes))
+        .chunks_exact(12)
+        .map(|entry| (rva(entry), rva(&entry[4..])))
+        .filter(|(begin, end)| begin < end)
+        .collect();
+    listed.sort_unstable();
+    listed
+}
+
+/// Where to begin to read the code up to `rva`: at the start of its
+/// function or, for a leaf function (those are not listed), at the end of
+/// the one before it; 0 if none is listed before it.
+fn read_from(functions: &[(u32, u32)], rva: u32) -> u32 {
+    let next = functions.partition_point(|&(begin, _)| begin <= rva);
+    match next.checked_sub(1).map(|i| functions[i]) {
+        Some((begin, end)) if rva < end => begin,
+        Some((_, end)) => end,
+        None => 0,
+    }
+}
+
+/// Whether an instruction begins at `at` of `code`, as one does at `from`.
+fn begins(code: &[u8], from: usize, at: usize) -> bool {
+    let mut decoder = Decoder::new(64, &code[from..], DecoderOptions::NONE);
+    let mut instruction = Instruction::default();
+    while from + decoder.position() < at {
+        decoder.decode_out(&mut instruction);
+    }
+    from + decoder.position() == at
+}
+
 /// Every masked store in the executable sections of `bytes` (the image
 /// file `info` was parsed from), by RVA.
 pub fn masked_stores(info: &ImageInfo, bytes: &[u8]) -> Vec<MaskedStore> {
+    let functions = functions(info, bytes);
     let mut found = Vec::new();
     for s in info
         .sections
         .iter()
         .filter(|s| s.characteristics & section_flags::MEM_EXECUTE != 0)
     {
-        let start = (s.file_offset as usize).min(bytes.len());
-        let end = start.saturating_add(s.file_size as usize).min(bytes.len());
-        let code = &bytes[start..end];
+        let code = in_file(s, bytes);
+        // The last store: where no function is listed, the reading goes on
+        // from there instead of from the start of the section each time.
+        let mut last = 0;
         for at in 0..code.len() {
             if let Some((kind, wide)) = decode(code, at) {
                 // An offset past 4 GiB has no RVA; skip the store rather
@@ -86,6 +134,15 @@ pub fn masked_stores(info: &ImageInfo, bytes: &[u8]) -> Vec<MaskedStore> {
                     .ok()
                     .and_then(|off| s.rva.checked_add(off))
                 {
+                    let from = read_from(&functions, rva).saturating_sub(s.rva) as usize;
+                    if !begins(code, from.max(last), at) {
+                        tracing::warn!(
+                            rva = format_args!("{rva:#x}"),
+                            "the bytes of a masked store inside another instruction; left as they are"
+                        );
+                        continue;
+                    }
+                    last = at;
                     found.push(MaskedStore { rva, kind, wide });
                 }
             }
@@ -266,6 +323,59 @@ mod tests {
             let found = masked_stores(&exec_info(0x1000, code.len() as u32), code);
             assert_eq!(found, [], "{code:02x?}");
         }
+    }
+
+    /// From their c4 on, these have all the bytes of a masked store. Only
+    /// the code before it tells that it is none.
+    #[test]
+    fn a_store_begins_where_an_instruction_does() {
+        let codes: [(&[u8], usize); 5] = [
+            // test ah, 2; jne +0x2e; mov rax, [rcx]; ret
+            (&[0xf6, 0xc4, 0x02, 0x75, 0x2e, 0x48, 0x8b, 0x01, 0xc3], 1),
+            // test ah, 2; jne +0x2f; mov r8, [rcx]; ret
+            (&[0xf6, 0xc4, 0x02, 0x75, 0x2f, 0x4c, 0x8b, 0x01, 0xc3], 1),
+            // test ah, 2; jne -0x72; mov r8d, [rcx]; ret
+            (&[0xf6, 0xc4, 0x02, 0x75, 0x8e, 0x44, 0x8b, 0x01, 0xc3], 1),
+            // add r12d, 2; jmp +0x8e
+            (&[0x41, 0x83, 0xc4, 0x02, 0xe9, 0x8e, 0, 0, 0], 2),
+            // add r12d, 2; jmp +0x48e
+            (&[0x41, 0x83, 0xc4, 0x02, 0xe9, 0x8e, 0x04, 0, 0], 2),
+        ];
+        for (code, at) in codes {
+            assert!(decode_store(code, at).is_some(), "{code:02x?}");
+            let found = masked_stores(&exec_info(0x1000, code.len() as u32), code);
+            assert_eq!(found, [], "{code:02x?}");
+        }
+    }
+
+    /// Data before a function, read as code, runs on into it: the function
+    /// table says where it begins. A leaf function is not listed, but
+    /// begins behind the one before it.
+    #[test]
+    fn a_function_is_read_from_its_start() {
+        let mut file = vec![
+            0xb8, // 0x1000: data (mov eax, and the next four bytes)
+            0xc4, 0xe2, 0x75, 0x8e, 0x11, 0xc3, // vpmaskmovd [rcx], ymm1, ymm2; ret
+            0xb8, // 0x1007: data at the end of that function
+            0xc4, 0xe2, 0x75, 0x2e, 0x11, 0xc3, // vmaskmovps [rcx], ymm1, ymm2; ret (a leaf)
+            0xb8, 0, 0, 0, // 0x100e: data
+            0xf6, 0xc4, 0x02, 0x75, 0x2e, 0x31, 0xc0, 0xc3, // test ah, 2; jne; xor eax, eax; ret
+        ];
+        let mut info = exec_info(0x1000, file.len() as u32);
+        info.sections.push(SectionInfo {
+            name: ".pdata".into(),
+            rva: 0x2000,
+            virtual_size: 24,
+            file_offset: file.len() as u32,
+            file_size: 36, // with zeroes behind the two entries
+            characteristics: 0,
+        });
+        for entry in [[0x1001u32, 0x1008, 0], [0x1012, 0x101a, 0], [0; 3]] {
+            file.extend(entry.iter().flat_map(|rva| rva.to_le_bytes()));
+        }
+        let found = masked_stores(&info, &file);
+        let found: Vec<_> = found.iter().map(|m| (m.rva, m.kind)).collect();
+        assert_eq!(found, [(0x1001, MaskedKind::Vpmaskmovd), (0x1008, MaskedKind::Vmaskmovps)]);
     }
 
     /// Every second and third VEX byte before the opcodes of the stores and
@@ -632,12 +742,14 @@ pub fn patch(base: u64, info: &ImageInfo, file: &[u8], wanted: &Wanted) -> usize
         .filter(|m| wanted.picks(m.rva))
         .filter_map(|m| Some((m.rva, decode_store(code_at(base, info, m.rva)?, 0)?)))
         .collect();
-    // Named RVAs the scan did not find: plain 256-bit stores.
+    // Named RVAs the scan did not take: plain 256-bit stores, and masked
+    // ones it left alone. Whoever names one has read the code around it.
     for &rva in &wanted.rvas {
         if stores.iter().any(|(r, _)| *r == rva) {
             continue;
         }
-        match code_at(base, info, rva).and_then(|code| decode_wide_move(code, 0)) {
+        let store = |code| decode_store(code, 0).or_else(|| decode_wide_move(code, 0));
+        match code_at(base, info, rva).and_then(store) {
             Some(store) => stores.push((rva, store)),
             None => tracing::warn!(
                 rva = format_args!("{rva:#x}"),
@@ -979,12 +1091,55 @@ mod patch_tests {
         }
     }
 
+    /// Memory laid out like a mapped image, with `code` at 0x1000 and room
+    /// below it for the trampolines.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    fn image_with(code: &[u8]) -> *mut u8 {
+        use windows_sys::Win32::System::Memory::*;
+        // SAFETY: new memory of ours, longer than the code.
+        unsafe {
+            let image = (1..64usize)
+                .map(|k| (k << 40) as *const _)
+                .map(|at| {
+                    VirtualAlloc(at, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
+                })
+                .find(|p| !p.is_null())
+                .unwrap() as *mut u8;
+            image.add(0x1000).copy_from_nonoverlapping(code.as_ptr(), code.len());
+            image
+        }
+    }
+
+    /// `test ah, 2; jne` has the bytes of a masked store. The code around it
+    /// runs as before, unless the place is named.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    #[test]
+    fn code_that_looks_like_a_store_still_runs() {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        // f(ecx): mov eax, ecx; test ah, 2; jne +0x2e; xor eax, eax; ret;
+        // and where the jump goes: mov eax, 1; ret.
+        let mut code = vec![0x89, 0xc8, 0xf6, 0xc4, 0x02, 0x75, 0x2e, 0x31, 0xc0, 0xc3];
+        code.resize(7 + 0x2e, 0xcc);
+        code.extend_from_slice(&[0xb8, 1, 0, 0, 0, 0xc3]);
+        let info = tests::exec_info(0x1000, code.len() as u32);
+        let image = image_with(&code);
+        let patched = |list| patch(image as u64, &info, &code, &wanted_from(Some(list)));
+        assert_eq!(patched("all"), 0);
+        // SAFETY: the code above, in executable memory of ours.
+        unsafe {
+            let f: extern "system" fn(u32) -> u32 = std::mem::transmute(image.add(0x1000));
+            assert_eq!((f(0x200), f(0xfdff)), (1, 0));
+            assert_eq!(patched("all,1003"), 1);
+            VirtualFree(image.cast(), 0, MEM_RELEASE);
+        }
+    }
+
     /// The file has the store with the operand it was built with, the mapped
     /// code with the place `relocate` moved its array to: that is written.
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
     #[test]
     fn a_store_aimed_elsewhere_is_redone_as_mapped() {
-        use windows_sys::Win32::System::Memory::*;
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
         const RVA: u32 = 0x1000;
         // f(_, _, src r8): vmovdqu ymm1, [r8];
         // vextractf128 [image + to], ymm1, 1; vzeroupper; ret.
@@ -996,19 +1151,9 @@ mod patch_tests {
         };
         let (file, mapped) = (code(0x2000), code(0x3000));
         let info = tests::exec_info(RVA, file.len() as u32);
-        // SAFETY: our own memory, laid out like a mapped image, at a place
-        // with room below it for the trampolines.
+        let image = image_with(&mapped);
+        // SAFETY: our own memory, laid out like a mapped image.
         unsafe {
-            let image = (1..64usize)
-                .map(|k| (k << 40) as *const _)
-                .map(|at| {
-                    VirtualAlloc(at, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
-                })
-                .find(|p| !p.is_null())
-                .unwrap() as *mut u8;
-            image
-                .add(RVA as usize)
-                .copy_from_nonoverlapping(mapped.as_ptr(), mapped.len());
             let wanted = wanted_from(Some("all"));
             assert_eq!(patch(image as u64, &info, &file, &wanted), 1);
             assert_eq!(*image.add(RVA as usize + 5), 0xe9);
