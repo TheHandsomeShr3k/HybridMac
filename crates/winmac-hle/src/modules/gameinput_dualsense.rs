@@ -239,12 +239,14 @@ impl Drop for NativePad {
 
 /// Per-device post-F10 menu release guard: when closing the settings menu, any
 /// device still held (e.g. R2 trigger or Confirm button) is masked back to rest
-/// until that specific device is released, without blocking other devices.
+/// until that specific device is released, without blocking other devices; of
+/// the keyboard each key for itself, so that one that hangs blocks no other.
 #[derive(Default)]
 pub(super) struct MenuRelease {
     was_taken: bool,
     hold_pad: [bool; PADS],
-    hold_keys: bool,
+    /// Virtual keys.
+    hold_keys: Vec<u8>,
     hold_mouse: bool,
 }
 
@@ -259,7 +261,6 @@ impl MenuRelease {
         if taken {
             self.was_taken = true;
             self.hold_pad = [false; PADS];
-            self.hold_keys = false;
             self.hold_mouse = false;
             return;
         }
@@ -268,7 +269,7 @@ impl MenuRelease {
             for (slot, pad) in pads.iter().enumerate() {
                 self.hold_pad[slot] = pad.is_some_and(|p| p.pressed());
             }
-            self.hold_keys = !keys.is_empty();
+            self.hold_keys = keys.iter().map(|k| k.virtual_key).collect();
             self.hold_mouse = mouse.pressed();
         }
         for (slot, pad) in pads.iter_mut().enumerate() {
@@ -280,13 +281,8 @@ impl MenuRelease {
                 }
             }
         }
-        if self.hold_keys {
-            if keys.is_empty() {
-                self.hold_keys = false;
-            } else {
-                keys.clear();
-            }
-        }
+        self.hold_keys.retain(|&vk| keys.iter().any(|k| k.virtual_key == vk));
+        keys.retain(|k| !self.hold_keys.contains(&k.virtual_key));
         if self.hold_mouse {
             if mouse.pressed() {
                 *mouse = PadState::default();
@@ -381,5 +377,21 @@ mod tests {
         pads[0] = Some(PadState { buttons: A, ..Default::default() });
         gate.filter(false, &mut pads, &mut keys, &mut mouse);
         assert_eq!(pads[0], Some(PadState { buttons: A, ..Default::default() }));
+    }
+
+    #[test]
+    fn a_key_that_hangs_when_the_menu_closes_blocks_no_other() {
+        let mut gate = MenuRelease::default();
+        let mut seen = |taken, down: &[u8]| {
+            let mut keys = down.iter().map(|&virtual_key| KeyState { virtual_key, ..Default::default() }).collect();
+            gate.filter(taken, &mut [None; PADS], &mut keys, &mut PadState::default());
+            keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>()
+        };
+        seen(true, &[b'W']);
+        assert_eq!(seen(false, b"W"), b"");
+        assert_eq!(seen(false, b"WD"), b"D");
+        // Up once, it counts again.
+        assert_eq!(seen(false, b"D"), b"D");
+        assert_eq!(seen(false, b"WD"), b"WD");
     }
 }

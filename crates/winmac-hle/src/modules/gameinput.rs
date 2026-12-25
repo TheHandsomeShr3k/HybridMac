@@ -127,8 +127,7 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
             }
         }
     }
-    let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
-    if menu::input(held, anything) {
+    if menu::input(held) {
         (pads.map(|p| p.map(|_| PadState::default())), Vec::new(), true)
     } else {
         (pads, keys, false)

@@ -1,9 +1,8 @@
 //! The settings menu over the game: toggled with F10, driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
-//! gives the buttons held at each of its polls). While it is open, and
-//! until everything is let go after it closes, the title is given no pad
-//! or keyboard input. Drawn by `winmac_gpu::overlay`.
+//! gives the buttons held at each of its polls). While it is open the
+//! title is given no pad or keyboard input. Drawn by `winmac_gpu::overlay`.
 //!
 //! mac: a pad's View and Menu buttons together toggle it too
 //! (`crate::modules::gameinput`).
@@ -58,8 +57,6 @@ pub(super) struct Menu {
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
     /// A line for the next panel (a refused change).
     note: Option<String>,
 }
@@ -111,18 +108,14 @@ fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
-/// The menu's share of a poll of the input: `held`, the actions held now,
-/// and whether anything at all is pressed. True if the title is to get no
-/// input from this poll.
-pub fn input(held: u32, anything: bool) -> bool {
-    let mut guard = state();
-    let Some(s) = guard.as_mut() else {
-        return false;
-    };
-    // mac: no backend draws the panel in this run (`super::load`).
-    if !s.drawn {
-        return false;
-    }
+/// The menu's share of a poll of the input: `held`, the actions held now.
+/// True if the title is to get no input from this poll.
+pub fn input(held: u32) -> bool {
+    // mac: not where no backend draws the panel in this run (`super::load`).
+    state().as_mut().is_some_and(|s| s.drawn && step(s, held))
+}
+
+fn step(s: &mut State, held: u32) -> bool {
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & TOGGLE != 0 {
@@ -130,16 +123,12 @@ pub fn input(held: u32, anything: bool) -> bool {
             close(s);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
             show(s);
         }
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
-            return true;
-        }
-        s.menu.swallow = false;
+        // What is still held from closing it is the caller's to keep back (`MenuRelease`), each pad and key for itself.
         return false;
     }
     let now = Instant::now();
@@ -170,7 +159,6 @@ fn close(s: &mut State) {
     s.menu.edit = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
     overlay::hide();
 }
 
@@ -389,6 +377,15 @@ mod page_tests {
             let lines = wrap(s.about, (COLUMNS - 2) as usize);
             assert!(lines.len() <= ABOUT_ROWS && lines.iter().all(|l| l.len() <= (COLUMNS - 2) as usize), "{}: {lines:?}", s.key);
         }
+    }
+
+    /// Closed, it takes nothing any more, whatever is still held.
+    #[test]
+    fn the_closed_menu_takes_no_input() {
+        let opts = super::super::SETTINGS.iter().map(|def| super::super::Opt { def, wanted: None }).collect();
+        let mut s = State { path: Default::default(), file: file::File::parse(""), opts, menu: Menu::default(), drawn: true };
+        let taken = [TOGGLE, 0, DOWN, TOGGLE, DOWN, 0].map(|held| step(&mut s, held));
+        assert_eq!(taken, [true, true, true, true, false, false]);
     }
 
     #[test]
