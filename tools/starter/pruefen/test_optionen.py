@@ -407,6 +407,21 @@ class Werkstatt(unittest.TestCase):
                 self.assertEqual(args.los(args), 0)
         return json.loads(aus.getvalue())
 
+    def test_reihenfolge_der_rechenschritte(self):
+        """Ohne eigene Angaben zum Spiel weiss niemand, nach welchen Programmen das Spiel eine Schranke vergisst. Dann bekommt jeder direkte Schritt mit
+        einem anderen Programm eine (direct), auf keinen Fall gar keiner (0): Damit wurde im Original das Bild weiss. Gegen den Stau bei Haaren hilft direct nicht,
+        das macht winmac.exe selbst (pipeline/metal.rs, ordered_after_locks)"""
+        for name, programme in (('M5 Pro 24', 64), ('M1 16', 0)):
+            self.assertEqual(self.schalter(name, programme)['WINMAC_METAL_SERIAL_COMPUTE'], 'direct')
+        self.assertEqual(u.bauen(o.STANDARD, mac())[0]['WINMAC_METAL_SERIAL_COMPUTE'], '0')
+        # Mit "Go back to previous version" gehoert ein aelteres winmac.exe zu diesem Starter. Das setzt die Schranke noch nicht, also bleibt alles nacheinander
+        with tempfile.TemporaryDirectory() as d:
+            for inhalt, soll in ((b'MZ an older one', '1'), (b'MZ ... WINMAC_METAL_BARRIER_AFTER_LOCKS ...', 'direct')):
+                exe = Path(d).resolve()/'winmac.exe'
+                exe.write_bytes(inhalt)
+                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path('/nirgends')), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                self.assertEqual(u.bauen(dict(o.STANDARD, fsr4='off', inner='1280x720'), lage)[0]['WINMAC_METAL_SERIAL_COMPUTE'], soll)
+
     def test_fertige_shader_gelten_nach_dem_update_weiter(self):
         """Die Shader-Werkstatt merkt sich, mit welchen Schaltern des Starters sie uebersetzt hat (kern.py, schalter_kennung). Kommt einer dazu oder aendert sich
         einer, muss nach dem Update jeder Mac alle Shader noch einmal vorbereiten: 23 Minuten auf einem M5 Pro, auf einem M1 weit mehr. Wird dieser Test rot und

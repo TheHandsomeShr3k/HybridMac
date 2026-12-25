@@ -379,6 +379,18 @@ fn ordered_after(cs: u64) -> bool {
     named
 }
 
+/// The same full barrier after every call of a compute program whose 64-bit atomics run under locks (`locks`: on Metal only those bind the marks,
+/// `HostShader::view_marks`). Two calls of it on the same data hold up each other's locks, 0.1 to 0.5 s in a crowd's hair, and the title asks for no
+/// barrier between them. `WINMAC_METAL_BARRIER_AFTER_LOCKS=0`: only the lists above count.
+fn ordered_after_locks(cs: u64, locks: bool) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !locks || !*ON.get_or_init(|| std::env::var("WINMAC_METAL_BARRIER_AFTER_LOCKS").map_or(true, |v| v != "0")) {
+        return false;
+    }
+    tracing::info!("WINMAC_METAL_BARRIER_AFTER_LOCKS: a full barrier after every call of {cs:016x}");
+    true
+}
+
 #[test]
 fn ordered_programs_are_named_by_whole_hashes() {
     // Invented hashes.
@@ -594,7 +606,7 @@ impl MetalPipeline {
                     let no_auto_barrier = stages.first().is_some_and(|(s, _)| s.early_compute_no_auto);
                     let mid_no_auto_tier = stages.first().map_or(0, |(s, _)| s.mid_compute_no_auto);
                     let walks_rt = crate::shader_replace::walks(&shaders[0].hash);
-                    let ordered_cs = ordered_after(cs_hash);
+                    let ordered_cs = ordered_after(cs_hash) || ordered_after_locks(cs_hash, host[0].0.view_marks);
                     Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,

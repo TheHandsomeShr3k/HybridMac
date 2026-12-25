@@ -123,8 +123,11 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
     # Private Angaben zum Spiel, die nicht im Repo stehen (Adressen und Kennungen aus der eigenen Spielkopie)
     if orte.titel_datei('titel.toml'):
         e['WINMAC_TITLE_PROFILE'] = win(orte.titel_datei('titel.toml'))
-    else:                   # Dort stehen auch die Programme, nach denen das Spiel eine Schranke vergisst. Ohne sie rechnet lieber alles nacheinander.
-        e['WINMAC_METAL_SERIAL_COMPUTE'] = '1'
+    else:                   # Dort stehen auch die Programme, nach denen das Spiel eine Schranke vergisst. Ohne sie bekommt ein direkter Schritt mit einem anderen Programm eine,
+        # wie im Original bis v0.1.13, und winmac.exe setzt eine nach jedem Programm mit Sperren (Haare). Alles streng nacheinander ('1') kostete am Meer ein Drittel der
+        # Bilder. Ein aelteres winmac.exe ("Go back to previous version") kennt die Schranke nach Sperren noch nicht: Damit bleibt es bei '1'.
+        alt = f.exe and f.exe.is_file() and not kennt(f.exe, 'WINMAC_METAL_BARRIER_AFTER_LOCKS')
+        e['WINMAC_METAL_SERIAL_COMPUTE'] = '1' if alt else 'direct'
     if orte.titel_datei('schattenliste.txt'):
         e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
     if lauf:

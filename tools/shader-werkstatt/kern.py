@@ -38,6 +38,8 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG
 # Die Maus aendert keinen Shader. In den ersten Fassungen stand ihr Schalter fest auf 0 und zaehlte so mit. So zaehlt er weiter, gleich was der Starter heute
 # dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
 WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0'}
+# Dasselbe fuer die Reihenfolge der Rechenschritte: Ohne eigene Angaben zum Spiel stand sie auf 1, heute auf direct.
+FRUEHER_HIESS = {('WINMAC_METAL_SERIAL_COMPUTE', 'direct'): '1'}
 
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet
@@ -212,6 +214,7 @@ class Werkstatt:
         for n, v in {**self.schalter(), **WIE_FRUEHER, **anders}.items():
             if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB'):
                 continue
+            v = FRUEHER_HIESS.get((n, v), v)
             p = Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
             if p.is_absolute() and p.exists():
                 h = hashlib.sha256()
