@@ -36,7 +36,15 @@ pub enum MaskedKind {
 /// The masked store whose encoding starts at `at`, if one does: a
 /// three-byte VEX prefix (`c4`) in the 0F38 map with the 66 prefix, then
 /// opcode 8e (`vpmaskmov`, W picks d or q), 2e (`vmaskmovps`) or 2f
-/// (`vmaskmovpd`), and a memory operand.
+/// (`vmaskmovpd`, both W 0), and a memory operand; vvvv is the mask
+/// register. Or, in the 0F3A map with W 0, one of the unmasked stores: 1d
+/// (`vcvtps2ph`), 19 (`vextractf128`) or 39 (`vextracti128`, both 256-bit
+/// only). Those have two operands, so their vvvv must be 1111.
+///
+/// Bytes that break one of these rules are no such instruction (the CPU
+/// refuses them) but lie inside others, a constant for instance. A patch
+/// there destroys the code around it, and the title hangs where it runs,
+/// which can be an hour into the game.
 fn decode(code: &[u8], at: usize) -> Option<(MaskedKind, bool)> {
     let &[c4, b1, b2, opcode, modrm] = code.get(at..at + 5)? else {
         return None;
@@ -44,18 +52,18 @@ fn decode(code: &[u8], at: usize) -> Option<(MaskedKind, bool)> {
     if c4 != 0xc4 || b2 & 3 != 1 || modrm >> 6 == 3 {
         return None;
     }
-    let w = b2 & 0x80 != 0;
+    let (w, wide, no_vvvv) = (b2 & 0x80 != 0, b2 & 4 != 0, b2 & 0x78 == 0x78);
     let kind = match (b1 & 0x1f, opcode) {
         (2, 0x8e) if w => MaskedKind::Vpmaskmovq,
         (2, 0x8e) => MaskedKind::Vpmaskmovd,
-        (2, 0x2e) => MaskedKind::Vmaskmovps,
-        (2, 0x2f) => MaskedKind::Vmaskmovpd,
-        (3, 0x1d) if !w => MaskedKind::Vcvtps2ph,
-        (3, 0x19) if !w && b2 & 4 != 0 => MaskedKind::Vextractf128,
-        (3, 0x39) if !w && b2 & 4 != 0 => MaskedKind::Vextracti128,
+        (2, 0x2e) if !w => MaskedKind::Vmaskmovps,
+        (2, 0x2f) if !w => MaskedKind::Vmaskmovpd,
+        (3, 0x1d) if !w && no_vvvv => MaskedKind::Vcvtps2ph,
+        (3, 0x19) if !w && no_vvvv && wide => MaskedKind::Vextractf128,
+        (3, 0x39) if !w && no_vvvv && wide => MaskedKind::Vextracti128,
         _ => return None,
     };
-    Some((kind, b2 & 4 != 0))
+    Some((kind, wide))
 }
 
 /// Every masked store in the executable sections of `bytes` (the image
@@ -119,7 +127,7 @@ mod tests {
 
     /// An `ImageInfo` whose one executable section covers `len` bytes of
     /// file offset 0 at `rva`.
-    fn exec_info(rva: u32, len: u32) -> ImageInfo {
+    pub(super) fn exec_info(rva: u32, len: u32) -> ImageInfo {
         ImageInfo {
             machine: winmac_pe::MACHINE_AMD64,
             characteristics: 0,
@@ -197,8 +205,112 @@ mod tests {
         // The 0F map, or no 66 prefix.
         assert_eq!(decode(&[0xc4, 0xe1, 0x45, 0x8e, 0x30], 0), None);
         assert_eq!(decode(&[0xc4, 0xe2, 0x44, 0x8e, 0x30], 0), None);
+        // `vmaskmovps` and `vmaskmovpd` with W 1: no instruction.
+        assert_eq!(decode(&[0xc4, 0xe2, 0xc5, 0x2e, 0x08], 0), None);
+        assert_eq!(decode(&[0xc4, 0xe2, 0xc5, 0x2f, 0x08], 0), None);
         // Too short.
         assert_eq!(decode(&[0xc4, 0xe2, 0x45, 0x8e], 0), None);
+    }
+
+    #[test]
+    fn an_unmasked_store_has_no_second_source() {
+        use MaskedKind::*;
+        // Each stores ymm1 (or xmm1) to [rax].
+        let stores = [
+            ([0xc4, 0xe3, 0x7d, 0x19, 0x08, 0x01], Vextractf128, true),
+            ([0xc4, 0xe3, 0x7d, 0x39, 0x08, 0x01], Vextracti128, true),
+            ([0xc4, 0xe3, 0x7d, 0x1d, 0x08, 0x00], Vcvtps2ph, true),
+            ([0xc4, 0xe3, 0x79, 0x1d, 0x08, 0x00], Vcvtps2ph, false),
+        ];
+        for (store, kind, wide) in stores {
+            assert_eq!(decode(&store, 0), Some((kind, wide)), "{store:02x?}");
+            // Every other vvvv (b2 45 and 75 among them) is no instruction.
+            for vvvv in 0..15u8 {
+                let mut not = store;
+                not[2] = store[2] & 0x87 | vvvv << 3;
+                assert_eq!(decode(&not, 0), None, "{not:02x?}");
+            }
+        }
+        // A masked store names its mask register there: any of the 16.
+        for vvvv in 0..16u8 {
+            let b2 = 0x05 | vvvv << 3;
+            for (b2, opcode, kind) in [
+                (b2, 0x8e, Vpmaskmovd),
+                (b2 | 0x80, 0x8e, Vpmaskmovq),
+                (b2, 0x2e, Vmaskmovps),
+                (b2, 0x2f, Vmaskmovpd),
+            ] {
+                let store = [0xc4, 0xe2, b2, opcode, 0x08];
+                assert_eq!(decode(&store, 0), Some((kind, true)), "{store:02x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_inside_other_instructions_are_left_alone() {
+        // From a c4 inside them on, each reads as an unmasked store but for
+        // its vvvv; the title would jump away in the middle of its code.
+        let codes: [&[u8]; 4] = [
+            // mov eax, 0x1975e3c4; mov ecx, 0x11223344; ret
+            &[
+                0xb8, 0xc4, 0xe3, 0x75, 0x19, 0xb9, 0x44, 0x33, 0x22, 0x11, 0xc3,
+            ],
+            // pinsrw xmm4, ebx, 5; cmp [rax], ecx; ret
+            &[0x66, 0x0f, 0xc4, 0xe3, 0x05, 0x39, 0x08, 0xc3],
+            // pinsrw xmm4, ebx, 5; sbb [rax], ecx; ret
+            &[0x66, 0x0f, 0xc4, 0xe3, 0x05, 0x19, 0x08, 0xc3],
+            // pinsrw xmm4, ebx, 1; sbb eax, 8; ret
+            &[0x66, 0x0f, 0xc4, 0xe3, 0x01, 0x1d, 0x08, 0, 0, 0, 0xc3],
+        ];
+        for code in codes {
+            let found = masked_stores(&exec_info(0x1000, code.len() as u32), code);
+            assert_eq!(found, [], "{code:02x?}");
+        }
+    }
+
+    /// Every second and third VEX byte before the opcodes of the stores and
+    /// of the loads beside them, against a decoder of all of x86-64: both
+    /// take the same bytes for a store, and give it the same length.
+    #[test]
+    fn the_scan_takes_what_a_full_decoder_takes() {
+        use iced_x86::{Code, Decoder, DecoderOptions, OpKind};
+        let full = |bytes: &[u8]| {
+            let i = Decoder::new(64, bytes, DecoderOptions::NONE).decode();
+            let store = match i.code() {
+                Code::VEX_Vpmaskmovd_m128_xmm_xmm => (MaskedKind::Vpmaskmovd, false),
+                Code::VEX_Vpmaskmovd_m256_ymm_ymm => (MaskedKind::Vpmaskmovd, true),
+                Code::VEX_Vpmaskmovq_m128_xmm_xmm => (MaskedKind::Vpmaskmovq, false),
+                Code::VEX_Vpmaskmovq_m256_ymm_ymm => (MaskedKind::Vpmaskmovq, true),
+                Code::VEX_Vmaskmovps_m128_xmm_xmm => (MaskedKind::Vmaskmovps, false),
+                Code::VEX_Vmaskmovps_m256_ymm_ymm => (MaskedKind::Vmaskmovps, true),
+                Code::VEX_Vmaskmovpd_m128_xmm_xmm => (MaskedKind::Vmaskmovpd, false),
+                Code::VEX_Vmaskmovpd_m256_ymm_ymm => (MaskedKind::Vmaskmovpd, true),
+                Code::VEX_Vcvtps2ph_xmmm64_xmm_imm8 => (MaskedKind::Vcvtps2ph, false),
+                Code::VEX_Vcvtps2ph_xmmm128_ymm_imm8 => (MaskedKind::Vcvtps2ph, true),
+                Code::VEX_Vextractf128_xmmm128_ymm_imm8 => (MaskedKind::Vextractf128, true),
+                Code::VEX_Vextracti128_xmmm128_ymm_imm8 => (MaskedKind::Vextracti128, true),
+                _ => return None,
+            };
+            (i.op0_kind() == OpKind::Memory).then_some((store, i.len()))
+        };
+        let mut taken = 0;
+        for b1 in 0..=255u8 {
+            for b2 in 0..=255u8 {
+                for opcode in [0x19, 0x1d, 0x2c, 0x2d, 0x2e, 0x2f, 0x39, 0x8c, 0x8e] {
+                    // [rax], [rip+disp32], [rsp+disp8], xmm1.
+                    for modrm in [0x08, 0x0d, 0x4c, 0xc1] {
+                        let bytes = [0xc4, b1, b2, opcode, modrm, 0x24, 1, 2, 3, 4];
+                        let ours = decode(&bytes, 0)
+                            .map(|store| (store, decode_store(&bytes, 0).map_or(0, |s| s.len)));
+                        assert_eq!(ours, full(&bytes), "{bytes:02x?}");
+                        taken += u32::from(ours.is_some());
+                    }
+                }
+            }
+        }
+        // Three operands, eight values of R, X and B; and for each the masked
+        // stores (four W and opcode, 16 vvvv, two L) and the four others.
+        assert_eq!(taken, 3 * 8 * (4 * 16 * 2 + 4));
     }
 
     #[test]
@@ -725,6 +837,44 @@ mod patch_tests {
             vec![0xe9, 0xfb, 0x0f, 0, 0, 0x90, 0x90]
         );
         assert!(jump(0, 5, 1 << 40).is_none());
+    }
+
+    /// Wine maps the title high or, with `WINMAC_TITLE_LOW`, below 4 GiB.
+    /// The scan names stores by RVA, and at every base the jump reaches the
+    /// trampoline, which writes where the store did and returns behind it.
+    #[test]
+    fn stores_are_redone_wherever_the_image_lies() {
+        use iced_x86::{Code, Decoder, DecoderOptions, Instruction};
+        // nop; vmaskmovps [rip+0x1234], ymm0, ymm1;
+        // vextracti128 [rip-0x40], ymm1, 1; ret
+        let code = [
+            0x90, 0xc4, 0xe2, 0x7d, 0x2e, 0x0d, 0x34, 0x12, 0, 0, 0xc4, 0xe3, 0x7d, 0x39, 0x0d,
+            0xc0, 0xff, 0xff, 0xff, 1, 0xc3,
+        ];
+        let found = masked_stores(&tests::exec_info(0x1000, code.len() as u32), &code);
+        let rvas: Vec<u32> = found.iter().map(|m| m.rva).collect();
+        assert_eq!(rvas, [0x1001, 0x100a]);
+        let read = |bytes: &[u8], ip: u64| -> Vec<Instruction> {
+            Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE)
+                .into_iter()
+                .collect()
+        };
+        for base in [0x2000_0000u64, 0x1_4000_0000, 0x6fff_ed55_0000] {
+            for rva in &rvas {
+                let bytes = &code[(rva - 0x1000) as usize..];
+                let site = base + u64::from(*rva);
+                let store = read(bytes, site)[0];
+                let s = decode_store(bytes, 0).unwrap();
+                assert_eq!(s.len, store.len());
+                let at = base - (1 << 20);
+                let t = read(&trampoline(&s, site, at).unwrap(), at);
+                let lea = t.iter().find(|i| i.code() == Code::Lea_r64_m).unwrap();
+                assert_eq!(lea.ip_rel_memory_address(), store.ip_rel_memory_address());
+                assert_eq!(t.last().unwrap().near_branch_target(), store.next_ip());
+                let j = read(&jump(site, s.len, at).unwrap(), site)[0];
+                assert_eq!(j.near_branch_target(), at);
+            }
+        }
     }
 
     #[test]
