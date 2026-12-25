@@ -60,12 +60,15 @@ OPTIONEN = (
             Beleg('WINMAC_HUD_1080P', 'crates/winmac-loader/src/resolution.rs', 'pub fn hud_1080p_wanted'),
             Beleg('WINMAC_PRESENT_COMPOSITE', 'crates/winmac-gpu/src/queue.rs', 'WINMAC_PRESENT_COMPOSITE=1'))),
     Option('controller', 'Controller', 'game',
-           (Wert('dualsense', 'DualSense'), Wert('xbox', 'Xbox'), Wert('keyboard', 'Keyboard')),
-           'DualSense talks to macOS directly. Xbox uses XInput and is right for every other controller. '
-           'The keyboard always works; "Keyboard" ignores controllers.',
+           (Wert('dualsense', 'DualSense', 'Talks to macOS directly. While none is connected, keyboard and mouse work.'),
+            Wert('xbox', 'Xbox', 'Right for every other controller. While none is connected, keyboard and mouse work.'),
+            Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. Gas is the left mouse button or O, '
+                 'brake the right one or U. The guide lists all keys.')),
+           'What you play with. "Keyboard and mouse" ignores connected controllers.',
            (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
             Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),
-            Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'))),
+            Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'),
+            Beleg('WINMAC_MOUSE_PAD', PAD, 'WINMAC_MOUSE_PAD'))),
     Option('display', 'Screen', 'game',
            (Wert('gamemode', 'Full screen, Game Mode'), Wert('fullscreen', 'Full screen'), Wert('window', 'Window')),
            'macOS turns Game Mode on by itself when the game starts from an app, fills the screen and is in front. '
@@ -296,6 +299,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Every run started with a prepared cache.'
     if name == 'controller' and wert == 'xbox' and hybrid and neues_wine:
         return UNTESTED, "It goes through Apple's GameController here. That was tried with an artificial controller only, not with a real one yet."
+    if name == 'controller' and wert == 'keyboard':
+        return UNTESTED, 'Used in short test runs with the Hybrid so far, not with Classic yet.'
     if name == 'controller' and wert != 'dualsense':
         return UNTESTED, 'Only DualSense was used so far.'
     if name == 'display' and wert == 'fullscreen':

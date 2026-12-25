@@ -154,7 +154,7 @@ The run checks that each place holds those instructions and compares every byte 
 | Variable | Default | Effect |
 |---|---|---|
 | `WINMAC_KEYMAP` | `pc` | `legacy` brings back the older keyboard table |
-| `WINMAC_MOUSE_PAD` | on | `0` turns mouse look off |
+| `WINMAC_MOUSE_PAD` | on | `0` turns mouse look and the mouse buttons off (gas and brake are then only on O and U) |
 | `WINMAC_MOUSE_SENS`, `WINMAC_MOUSE_DEADZONE` | | Mouse look speed and dead zone |
 | `WINMAC_STEER_RAMP` | on | A / D steering ramps to full lock in about 110 ms; `0` is instant |
 | `WINMAC_STICK_DEADZONE` | `0.15` | A pad's stick dead zone |

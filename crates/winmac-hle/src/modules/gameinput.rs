@@ -191,7 +191,8 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
 /// (sprint / confirm), Space = X (jump / handbrake), F = Y (enter vehicle), R / Backspace = B (reload / cancel), Tab =
 /// LB (weapon wheel), Q / E = RB (cover / interact), Left Ctrl / C = L3 (crouch / horn), Z / middle button = R3 (look
 /// behind), V = View (camera), Esc / P = Menu (pause), arrows = D-pad, left button = RT, right button = LT; I/J/K/L
-/// still swing the camera. Scripted keys (`WINMAC_KEYS`) keep the table above, so run scripts mean what they did.
+/// still swing the camera, and beside them O = RT and U = LT, so that gas, brake, shooting and aiming need no mouse.
+/// Scripted keys (`WINMAC_KEYS`) keep the table above, so run scripts mean what they did.
 const PC_BUTTONS: [(u8, u32); 20] = [
     (0x1B, MENU),           // Esc -> Pause
     (b'P', MENU),           // P -> Pause
@@ -370,8 +371,8 @@ fn fallback_with(keys: &[KeyState], pc: bool) -> PadState {
                 .iter()
                 .filter(|(vk, _)| on(*vk) != 0.0)
                 .fold(0, |all, (_, bit)| all | bit),
-            left_trigger: 0.0,
-            right_trigger: 0.0,
+            left_trigger: on(b'U'),
+            right_trigger: on(b'O'),
             left_x: (on(b'D') - on(b'A')) * walk_scale,
             left_y: (on(b'W') - on(b'S')) * walk_scale,
             right_x: on(b'L') - on(b'J'),
@@ -2927,6 +2928,16 @@ mod tests {
         );
         assert_eq!(pc.buttons, A | X | Y | B | LEFT_SHOULDER | RIGHT_SHOULDER | LEFT_STICK | MENU);
         assert!((pc.left_y - 0.42).abs() < 1e-5, "LAlt scales movement to walk speed");
+
+        // Gas, brake, shooting and aiming without a mouse: O and U. Nothing else pulls a trigger.
+        assert_eq!((pc.left_trigger, pc.right_trigger), (0.0, 0.0));
+        let without_mouse = fallback_with(&[key(b'O'), key(b'A')], true);
+        assert_eq!((without_mouse.right_trigger, without_mouse.left_trigger, without_mouse.left_x), (1.0, 0.0, -1.0));
+        assert_eq!(fallback_with(&[key(b'U')], true), PadState { left_trigger: 1.0, ..Default::default() });
+        for (vk, _) in PC_BUTTONS {
+            let one = fallback_with(&[key(vk)], true);
+            assert_eq!((one.left_trigger, one.right_trigger), (0.0, 0.0), "key {vk:#x}");
+        }
 
         // Mouse velocity deadzone compensation: tiny movement immediately clears default deadzone.
         let (rx, ry) = mouse_velocity_stick(50.0, 0.0, 1.0, DEFAULT_MOUSE_DEADZONE);

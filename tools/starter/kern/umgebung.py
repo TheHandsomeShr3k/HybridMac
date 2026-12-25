@@ -186,7 +186,7 @@ def bauen(wahl, lage, lauf=None):
     bruecke = lage.einmal('zusatz '+wahl['version'], lambda: zusaetze(lage.orte, wahl['version']))
     if wahl['version'] == 'classic':      # diese Schalter liest nur unser umgebauter Tontreiber, den hat der Hybrid nicht
         e.update(GRUND['ton_bisherige'])
-    e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1')
+    e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # beide zaehlen nur, solange kein Controller da ist
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
     e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]

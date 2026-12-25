@@ -135,10 +135,42 @@ The profile that suits this Mac is already chosen. The game opens full screen in
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
 - Connect the controller before the start, and choose **DualSense** for a DualSense or **Xbox** for any other one. In the Hybrid an Xbox or other
   controller goes through Apple's GameController. That was tried with an artificial controller only, not with a real one yet.
+- Without a controller you play with keyboard and mouse, see "Keyboard and mouse" below.
 - To compare the versions, choose **Hybrid** or **Classic** in the window. The prepared shaders are used by both.
 - In the Hybrid macOS shows the running game as **MetalSharp Wine**, for example in the menu bar and in the Dock. That is the start program of the Wine
   that Setup builds.
 - Full screen, Game Mode, sound and the controller are not tested with that Wine yet. If one of them does not work, choose **Classic**.
+
+## Keyboard and mouse
+
+They work as soon as no controller is connected. If one is connected and you want to leave it alone, choose **Keyboard and mouse** under
+**Controller**. **Click into the game once.** From then on the mouse moves the camera and its buttons work. **F8** (fn+F8 on a MacBook) gives the
+pointer back. Option+Esc does so too, and it opens the pause menu. A trackpad works like a mouse. With a controller a click into the game hides the
+pointer as well, and F8 brings it back.
+
+| Key | Button of a controller | What it does |
+|---|---|---|
+| **W A S D** | Left stick | Walk and steer. With the left Command key held you walk slowly |
+| **Mouse**, or **I J K L** | Right stick | Camera |
+| **Left mouse button**, or **O** | RT | Gas in a car, shoot on foot |
+| **Right mouse button**, or **U** | LT | Brake and reverse in a car, aim on foot |
+| **Shift** or **Return** | A | Sprint, confirm |
+| **R** or **Delete** | B | Reload, back |
+| **Space** | X | Jump |
+| **F** | Y | Get in and out of a car |
+| **Tab**, or the mouse wheel down | LB | Weapon wheel |
+| **Q** or **E**, or the mouse wheel up | RB | Cover, interact |
+| **Left Control** or **C** | Left stick, pressed | Crouch, horn |
+| **Z**, or the middle mouse button | Right stick, pressed | Look behind |
+| **V** | View | Change the camera |
+| **Esc** or **P** | Menu | Pause |
+| **Arrow keys** | D-pad | Phone, menus |
+
+W does not drive a car: gas is the left mouse button or **O**. **F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. There you can
+change how fast the mouse turns the camera.
+
+The mouse wheel is meant with **Natural scrolling** on, as every Mac has it at first. If you turned that off, up and down are the other way round. And
+while you hold Command, macOS keeps its own shortcuts: with Space it opens Spotlight, with Tab it switches to another app.
 
 ## What the settings do
 
@@ -148,7 +180,7 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 |---|---|
 | **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author. It appears here once `tools/update/update.py original install` has set it up in Terminal. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
-| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. The keyboard always works. |
+| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. Keyboard and mouse work with both while no controller is connected. **Keyboard and mouse** ignores controllers. |
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. |
 | **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
 | **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above). Without it MetalFX or the game itself scales the picture. |

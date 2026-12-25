@@ -106,6 +106,32 @@ class Alle(unittest.TestCase):
         self.assertEqual(e.get('WINMAC_METAL_BUDGET_GB'), {24: '12', 16: '7.2', 48: None}[lage.geraet['ram_gib']])
         self.assertEqual('WINMAC_SPILL_SHADERS' in e, lage.geraet['ram_gib'] < 20)
 
+    def test_tastatur_und_maus(self):
+        """Beide gehen in jeder Wahl, denn sie zaehlen nur ohne Controller. Ohne Maus gibt es Gas, Bremse, Zielen und Schiessen nur auf O und U.
+        Die Tabelle im Leitfaden nennt genau die Tasten aus dem Programm."""
+        for fassung, wahl in itertools.product(('hybrid', 'classic'), ('dualsense', 'xbox', 'keyboard')):
+            e = u.bauen(dict(o.STANDARD, version=fassung, controller=wahl), mac())[0]
+            self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
+            self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
+        repo = HIER.parents[2]
+        quelle = (repo/'crates/winmac-hle/src/modules/gameinput.rs').read_text(encoding='utf-8')
+        tabelle = re.search(r'const PC_BUTTONS: .*?= \[(.*?)\n\];', quelle, re.S)[1]
+        knopf = dict(A='A', B='B', X='X', Y='Y', LEFT_SHOULDER='LB', RIGHT_SHOULDER='RB', LEFT_STICK='Left stick, pressed',
+                     RIGHT_STICK='Right stick, pressed', VIEW='View', MENU='Menu', UP='D-pad', DOWN='D-pad', LEFT='D-pad', RIGHT='D-pad')
+        name = {'0x1B': 'Esc', '0xA0': 'Shift', '0xA1': 'Shift', '0x0D': 'Return', '0x08': 'Delete', '0x20': 'Space', '0x09': 'Tab', '0xA2': 'Left Control',
+                '0x26': 'Arrow keys', '0x28': 'Arrow keys', '0x25': 'Arrow keys', '0x27': 'Arrow keys'}
+        soll = {}
+        for taste, ziel in re.findall(r"^    \((0x[0-9A-F]{2}|b'.'), +(\w+)\),", tabelle, re.M):
+            soll.setdefault(knopf[ziel], set()).add(name.get(taste) or taste[2])
+        self.assertEqual(sum(map(len, soll.values())), 16)
+        for ziel, taste in (('RT', "right_trigger: on(b'O')"), ('LT', "left_trigger: on(b'U')")):
+            self.assertIn(taste, quelle)
+            soll[ziel] = {taste[-3]}
+        ist = {z.split('|')[2].strip(): set(re.findall(r'\*\*(.+?)\*\*', z.split('|')[1])) for z in
+               re.search(r'\n## Keyboard and mouse\n(.*?)\n## ', (repo/'GUIDE.md').read_text(encoding='utf-8'), re.S)[1].splitlines() if z.startswith('| **')}
+        for ziel, tasten in soll.items():
+            self.assertEqual(tasten, ist[ziel]-{'Left mouse button', 'Right mouse button'}, ziel)
+
     def test_was_gesperrt_ist_wird_still_nie_gebaut(self):
         """Auch wer die Regeln umgeht, bekommt nie ein zu kleines Bild, Zwischenbilder oder einen Start ohne Schutz."""
         gut = u.bauen(o.STANDARD, mac())[0]

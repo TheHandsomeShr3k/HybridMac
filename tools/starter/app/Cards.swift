@@ -22,7 +22,7 @@ struct GameCard: View {
             Divider()
             ForEach(status.options(on: "game")) { option in
                 OptionRow(option: option)
-                if option.id == "version", let text = option.values.first(where: { $0.id == starter.value(option).name })?.text { Caption(text) }
+                if ["version", "controller"].contains(option.id), let text = option.values.first(where: { $0.id == starter.value(option).name })?.text { Caption(text) }
             }
         }
     }

@@ -94,6 +94,7 @@ Click the window to capture the mouse for the camera; F8 or Option+Esc gives the
 | Esc, P | Menu |
 | Arrow keys | D-pad |
 | Left button / right button | Right trigger / left trigger |
+| O / U | Right trigger / left trigger, without a mouse |
 
 ### Legacy layout (`WINMAC_KEYMAP=legacy`, or no `WINMAC_KEYMAP`)
 
