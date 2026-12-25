@@ -63,8 +63,9 @@ the release, checks each checksum and the signature, and uses them unchanged.
 Controllers do not need it: the game gets them from macOS directly, and only a DualSense was tested so far. For the choice **Controller through Wine**
 this Wine knows controllers too, through Apple's GameController; that was tried with an artificial one only, not with a real device yet.
 
-If you have CrossOver Preview (tested with 20261211), Setup keeps taking the Wine from there: all longer test drives were made with it. `--wine own` and
-`--wine crossover` choose; the choice is remembered, for updates too. Afterwards CrossOver Preview may be deleted.
+Setup takes nothing out of CrossOver by itself, also when it is on your Mac. Until 25 December 2026 it did, and a Wine made that way stays in use as long
+as it fits, with or without CrossOver. `--wine own` replaces it. Whoever wants the Wine of a CrossOver Preview (tested with 20261211) says
+`--wine crossover`. The choice is remembered, for updates too.
 
 ## What it makes
 
@@ -76,7 +77,7 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
     nur-lokal/                 your private folder, see below; the loaded files of the original, the ray tracing programs built
                                from them, the fixes for water and fog and the title notes for Series X are kept here too
     fassungen/<commit>/        one folder per built version: winmac.exe, bruecke-arm/ (the graphics bridge), fassung.json
-    wine-arm/<id>/             ARM64 Wine, built here from Wine's source, or taken from your CrossOver Preview, with Apple's translator
+    wine-arm/<id>/             ARM64 Wine, built here from Wine's source, with Apple's translator
     prefix/                    an empty Wine profile for each Wine; every start plays on a fresh copy
     apple/gptk/lib/            the libraries of your own toolkit
     speicher/<graphics chip>/  the shader workshop (tools/shader-werkstatt)

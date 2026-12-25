@@ -354,7 +354,7 @@ def stand(name, wert, wahl, lage=None):
     neues_wine = lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN
     if (name, wert) == ('version', 'hybrid') and neues_wine:
         return UNTESTED, ('With the Wine that Setup builds the game ran in more than 40 test drives on 25 Dec 2026, up to five minutes each, but full screen '
-                          'with Game Mode, sound and a real controller for only a few minutes. All longer test drives used the Wine out of CrossOver Preview.')
+                          'with Game Mode, sound and a real controller for only a few minutes.')
     s = wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'

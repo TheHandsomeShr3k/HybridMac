@@ -34,7 +34,7 @@ patches for Wine, which are under Wine's licence.
   part comes from. They may not be used to advertise another program or to
   suggest that it comes from us.
 
-What this fork changed (December 2026; this version: 2026-12-25)
+What this fork changed (December 2026; this version: 2026-12-26)
 ----------------------------------------------------------------
 The first commit of this repository is WinMac v0.1.1 (commit d08a11c) as it
 was published, without its folder shaders/replace/, without the three files

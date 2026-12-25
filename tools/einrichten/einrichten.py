@@ -515,21 +515,32 @@ class Mac:
                 grund = '%s %s has no ARM64 Wine in it.' % (o.name, v)
         return None, grund
 
-    def crossover_stand(self):
-        """(Version, Bau) des CrossOver, aus dem das Wine kommt. Ist die App weg, gilt das Wine, das hier schon daraus gemacht wurde."""
-        app, v = self.crossover()
-        if app:
-            return v, lies_plist(app/'Contents/Info.plist').get('CFBundleVersion', '')
-        for p in sorted((self.heim/'wine-arm').glob('*/fertig.json')):
+    def aus_crossover(self):
+        """(Version, Bau) des CrossOver, aus dem das Wine entstand, das hier schon liegt und noch passt, sonst None. Von mehreren zaehlt das letzte"""
+        for p in sorted((self.heim/'wine-arm').glob('*/fertig.json'), key=lambda p: p.stat().st_mtime, reverse=True):
             x = (lies_json(p, {}) or {}).get('crossover')
             if isinstance(x, list) and p.parent.name == self.kennung_crossover(x):
                 return tuple(x)
         return None
 
+    def crossover_stand(self):
+        """(Version, Bau) des CrossOver, aus dem das Wine kommt. Wer es ausdruecklich will, bekommt das der App. Allen anderen bleibt nur, was hier frueher schon
+        daraus gemacht wurde: zuerst das zur App von heute, sonst das letzte, auch wenn die App inzwischen neuer oder weg ist."""
+        app, v = self.crossover()
+        stand = (v, lies_plist(app/'Contents/Info.plist').get('CFBundleVersion', '')) if app else None
+        if stand and (self.wine_wahl() == 'crossover' or self.wine_da('hybrid', self.kennung_crossover(stand))):
+            return stand
+        return self.aus_crossover()
+
+    def wine_wahl(self):
+        """Was der Mensch gewaehlt hat, jetzt oder frueher: 'own', 'crossover' oder None"""
+        return self.wahl.get('wine') or ('crossover' if self.wahl.get('crossover') else self.gemerkt.get('wine'))
+
     def wine_aus(self):
-        """Woher HybridMac sein Wine bekommt: 'own' (hier aus Wines Quelltext gebaut) oder 'crossover' (aus der eigenen CrossOver Preview).
-        Der Schalter --wine gilt, und zwar auch beim naechsten Mal und beim Update. Ohne ihn behaelt CrossOvers Wine, wer CrossOver Preview hat."""
-        wahl = self.wahl.get('wine') or ('crossover' if self.wahl.get('crossover') else self.gemerkt.get('wine'))
+        """Woher HybridMac sein Wine bekommt: 'own' (hier aus Wines Quelltext gebaut) oder 'crossover' (aus der eigenen CrossOver Preview). CrossOver braucht
+        niemand, und Setup greift nie von sich aus danach, auch wenn es auf dem Mac liegt: nur mit --wine crossover, das gilt dann auch beim naechsten Mal und beim
+        Update. Wessen Wine frueher daraus entstand, behaelt es, solange es passt."""
+        wahl = self.wine_wahl()
         if wahl == 'own' or self.wahl.get('wine') or self.wahl.get('crossover'):
             return wahl
         return 'crossover' if self.crossover_stand() else 'own'      # ein CrossOver, das nicht mehr da ist, haelt niemanden auf
@@ -729,12 +740,12 @@ class Mac:
         return dict(v=1, geraet=g, optionen=d['optionen'], teile=aus)
 
     def wine_satz(self, aus):
-        """Woher das Wine kommt, und was die andere Wahl waere (nur, wenn es sie auf diesem Mac gibt)"""
-        app, v = self.crossover()
+        """Woher das Wine kommt. Wer noch das aus CrossOver hat, erfaehrt auch, wie er davon loskommt"""
         if aus == 'own':
-            return "Setup builds it from Wine's own source code (%s).%s" % (wine_bau.QUELLTEXT['version'], ' You also have CrossOver Preview: --wine crossover takes the one in there.' if app else '')
-        neu = '' if not app or v == CROSSOVER_GEPRUEFT else ', which we have not tested (we used %s)' % CROSSOVER_GEPRUEFT
-        return "Taken from your CrossOver Preview%s%s. With --wine own Setup builds it from Wine's own source code instead." % (' '+v if app else '', neu)
+            return "Setup builds it from Wine's own source code (%s)." % wine_bau.QUELLTEXT['version']
+        v = (self.crossover_stand() or ('',))[0]                      # die Fassung, aus der es kommt, nicht die der App von heute
+        neu = '' if v in ('', CROSSOVER_GEPRUEFT) else ', which we have not tested (we used %s)' % CROSSOVER_GEPRUEFT
+        return "Taken from your CrossOver Preview%s%s. With --wine own Setup builds it from Wine's own source code instead." % (' '+v if v else '', neu)
 
 
 def brew_mb(pakete):

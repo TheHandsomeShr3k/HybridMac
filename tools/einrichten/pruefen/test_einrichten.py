@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import stat
 import subprocess as sp
 import sys
@@ -375,7 +376,7 @@ class Einrichten(unittest.TestCase):
 
 class Ausgedacht(unittest.TestCase):
     """Setup auf einem ausgedachten Mac"""
-    original_da = strahlen_da = klein_da = True
+    original_da = strahlen_da = klein_da = quellen_da = True
 
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -408,6 +409,8 @@ class Ausgedacht(unittest.TestCase):
                 st.enter_context(mock.patch.object(e.Setup, 'strahlen_lage', lambda s, nochmal: None))
             if self.klein_da:
                 st.enter_context(mock.patch.object(e.Setup, 'klein_lage', lambda s, nochmal: {}))
+            if self.quellen_da:                                       # was der Bau des eigenen Wine braucht, liegt schon im Vorrat
+                st.enter_context(mock.patch.multiple(e.Setup, quelltext_da=lambda s: Path('/wine.tar.xz'), starter_da=lambda s: Path('/wine.app')))
             st.enter_context(mock.patch.object(sys, 'argv', ['einrichten.py', tun, *worte, '--json']))
             st.enter_context(mock.patch.object(sys, 'stdin', io.StringIO(antwort)))
             with redirect_stdout(aus):
@@ -545,7 +548,7 @@ class Fehlendes(Ausgedacht):
         self.assertEqual(list(alles), ['packages', 'rust', 'crates', 'original', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes'])
         self.assertNotIn('Classic', aus.getvalue())
         self.assertTrue(all(x['kurz'] and x['woher'] and x['mb'] > 0 for x in alles.values()))
-        self.strahlen_da = self.klein_da = False
+        self.strahlen_da = self.klein_da = self.quellen_da = False
         stellen = dict(quelltext_da=lambda s: None, starter_da=lambda s: None, kisten_da=lambda s: False, original_offen=lambda s: [(x, None) for x in e.lies_json(e.ORIGINAL)])
         self.original_da = False
         with mock.patch.multiple(e.Setup, **stellen):
@@ -673,7 +676,7 @@ class Fehlendes(Ausgedacht):
 class EineFrage(Ausgedacht):
     """Vom leeren Mac bis zum Update: Die eine Frage nennt genau das, was danach geladen wird. Die Liste, die schon die erste Seite der App zeigt, deckt
     sie, damit niemand zweimal gefragt wird. Und jede Zeile mit Haken, die drankommt, ist angekuendigt."""
-    original_da = strahlen_da = klein_da = False
+    original_da = strahlen_da = klein_da = quellen_da = False
     ALLES = ['packages', 'rust', 'crates', 'original', 'wine-source-arm', 'wine-loader', 'raytracing', 'fixes', 'notes']
     MACS = {'Apple M5 Pro,24,27.2.1': [], 'Apple M1,16,27.2.1': ['raytracing']}      # und was es dort nicht gibt
 
@@ -813,6 +816,7 @@ class EineFrage(Ausgedacht):
 class EigenesWine(Ausgedacht):
     """Hybrid ohne CrossOver: Wines Quelltext und ein kleines unterschriebenes Startprogramm, beides erst nach einer Frage"""
     OHNE = dict(crossover=lambda s: (None, 'It is not on this Mac.'))
+    quellen_da = False
 
     def setUp(self):
         super().setUp()
@@ -857,6 +861,13 @@ class EigenesWine(Ausgedacht):
         x = next(x for x in self.setup(tun='check', **self.OHNE)[1][0]['teile'] if x['id'] == 'wine-hybrid')
         self.assertEqual((x['stand'], x['aus'], 'CrossOver' in x['text']), ('missing', 'own', False))
 
+    def test_crossover_bleibt_liegen(self):
+        """Ist CrossOver auf dem Mac, geschieht genau dasselbe wie ohne: dieselbe Frage, dasselbe Wine, und kein Wort davon"""
+        code, z, gebaut = self.setup(antwort='yes\n')
+        self.assertEqual((code, gebaut, self.fragen(z), 'CrossOver' in json.dumps(z)), (0, ['hybrid'], ['wine-source-arm', 'wine-loader'], False), z)
+        x = next(x for x in self.setup(tun='check')[1][0]['teile'] if x['id'] == 'wine-hybrid')
+        self.assertEqual((x['stand'], x['aus'], 'CrossOver' in x['text']), ('missing', 'own', False))
+
     def test_nein_heisst_nein(self):
         for antwort in ('no\n', ''):
             code, z, gebaut = self.setup(antwort=antwort, **self.OHNE)
@@ -866,16 +877,16 @@ class EigenesWine(Ausgedacht):
     def test_freetype_nur_dafuer(self):
         fehlt = dict(brew_fehlt=lambda s, eigen=False: ['freetype']*eigen)
         self.assertEqual(self.fragen(self.setup(antwort='no\n', **fehlt, **self.OHNE)[1]), ['packages', 'wine-source-arm', 'wine-loader'])
-        self.assertEqual(self.fragen(self.setup(**fehlt)[1]), [])
+        self.assertEqual(self.fragen(self.setup('--wine', 'crossover', **fehlt)[1]), [])
 
-    def test_wer_crossover_hat_behaelt_es(self):
-        """Die Wahl gilt bis zur naechsten, auch fuer das Update"""
+    def test_wer_crossover_waehlt_bekommt_es(self):
+        """Die Wahl gilt bis zur naechsten, auch fuer das Update. Ohne eine Wahl nimmt Setup nichts von dort"""
         aus = lambda **k: next(x for x in self.setup(tun='check', **k)[1][0]['teile'] if x['id'] == 'wine-hybrid')['aus']
         self.leg_vorrat()
         code, z, gebaut = self.setup()
-        self.assertEqual((code, gebaut, self.fragen(z), aus()), (0, ['hybrid'], [], 'crossover'))
-        self.assertEqual((self.setup('--wine', 'own')[0], aus(), aus(**self.OHNE)), (0, 'own', 'own'))
+        self.assertEqual((code, gebaut, self.fragen(z), aus()), (0, ['hybrid'], [], 'own'))
         self.assertEqual((self.setup('--wine', 'crossover')[0], aus(), aus(**self.OHNE)), (0, 'crossover', 'own'))
+        self.assertEqual((self.setup('--wine', 'own')[0], aus(), aus(**self.OHNE)), (0, 'own', 'own'))
         code, z, gebaut = self.setup('--wine', 'crossover', **self.OHNE)
         self.assertEqual((code, gebaut), (1, []))
         self.assertIn('Leave the option out', z[-1]['text'])
@@ -936,19 +947,47 @@ case $2 in --version) echo "winmac 0.1.1";; gpu-check) %s;; esac
         self.assertEqual((code, [x['art'] for x in z]), (0, ['done']), z)
 
     def test_crossover_darf_danach_weg(self):
-        """Das daraus gemachte Wine bleibt, solange es passt: Es weiss, aus welcher Fassung es kommt"""
+        """Das frueher daraus gemachte Wine bleibt, solange es passt, auch wenn CrossOver weg oder neuer ist: Es weiss, aus welcher Fassung es kommt. Niemand muss
+        es mit einem Update neu bauen"""
         mit = dict(crossover=lambda s: (Path('/gibt/es/nicht.app'), '20261211'), toolkit=lambda s, o=None: (Path('/toolkit'), '4'))
+        neuer = dict(crossover=lambda s: (Path('/gibt/es/nicht.app'), '20270101'))
         with mock.patch.multiple(e.Mac, **mit):
-            m = e.Mac()
-            o = m.wine_ordner('hybrid')
+            self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('own', None))      # noch keines da
+            o = e.Mac(dict(wine='crossover')).wine_ordner('hybrid')
             (o/'bin').mkdir(parents=True)
             (o/'bin/wine').write_text('')
             (o/'fertig.json').write_text('{"art": "hybrid"}')                                     # so sah sie bisher aus
+            self.assertEqual(e.Mac().wine_aus(), 'crossover')
             self.assertEqual(e.Setup(e.Reden(True)).wine(), o)                                    # traegt die Fassung nach
+        for heute in (self.OHNE, neuer):
+            with mock.patch.multiple(e.Mac, **dict(mit, **heute)):
+                self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('crossover', o))
+                self.assertEqual(e.Mac(dict(wine='own')).wine_aus(), 'own')
+        with mock.patch.multiple(e.Mac, **dict(mit, toolkit=lambda s, o=None: (Path('/toolkit'), '5'))):      # passt nicht mehr: dann das eigene, nicht noch einmal CrossOvers
+            self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('own', None))
         with mock.patch.multiple(e.Mac, **dict(mit, **self.OHNE)):
-            self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('crossover', o))
             (o/'fertig.json').write_text('{"art": "hybrid"}')
             self.assertEqual((e.Mac().wine_aus(), e.Mac().wine_da('hybrid')), ('own', None))
+
+    def test_zwei_wine_aus_crossover(self):
+        """CrossOver wurde zwischen zwei Laeufen von Setup neuer, und beide Wine liegen noch da: Es zaehlt das zur App von heute, ohne sie das letzte. Der Satz nennt
+        die Fassung, aus der es kommt, nicht die der App"""
+        app = lambda v: dict(crossover=lambda s: (Path('/gibt/es/nicht.app'), v) if v else (None, ''), toolkit=lambda s, o=None: (Path('/toolkit'), '4'))
+        for i in range(6):                                            # die Ordner heissen nach Pruefsummen: Mal steht der aeltere vorn, mal der neuere
+            alt, neu, ordner = '2026110%d' % i, '2026120%d' % i, {}
+            for n, v in enumerate((alt, neu)):
+                with mock.patch.multiple(e.Mac, **app(v)):
+                    o = ordner[v] = e.Mac(dict(wine='crossover')).wine_ordner('hybrid')
+                (o/'bin').mkdir(parents=True)
+                (o/'bin/wine').write_text('')
+                (o/'fertig.json').write_text(json.dumps(dict(art='hybrid', crossover=[v, ''])))
+                os.utime(o/'fertig.json', (1e9+n, 1e9+n))
+            for heute, soll in ((alt, alt), (neu, neu), ('20270101', neu), ('', neu)):
+                with mock.patch.multiple(e.Mac, **app(heute)):
+                    m = e.Mac()
+                    self.assertEqual((m.wine_aus(), m.wine_da('hybrid')), ('crossover', ordner[soll]), (heute, soll))
+                    self.assertTrue(m.wine_satz('crossover').startswith('Taken from your CrossOver Preview %s, which we have not tested (we used 20261211).' % soll), m.wine_satz('crossover'))
+            shutil.rmtree(self.heim/'wine-arm')
 
     def test_update_mit_nur_classic(self):
         """Wer vor dem 24.12.2026 abends ohne CrossOver eingerichtet hat, hat nur Classic. Das Update baut jetzt den Hybrid und fragt vorher einmal, bevor es etwas
