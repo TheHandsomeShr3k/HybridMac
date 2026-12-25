@@ -30,11 +30,16 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 use super::screen;
+use super::targets::Formats;
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
-    pub(crate) graphics: Option<Box<GraphicsState>>,
+    pub(crate) graphics: Option<Arc<GraphicsState>>,
+    /// mac: the colour formats it is made for in place of its state's, and the pipelines made of this one for
+    /// others ([`fitting`]).
+    formats: Option<Formats>,
+    others: Mutex<Vec<(Formats, Arc<Pending>)>>,
     queued: AtomicBool,
     /// Whether it went into the queue of pipelines a draw waits for, and
     /// whether a worker took it (it may be in both queues).
@@ -66,7 +71,7 @@ unsafe impl Sync for Pending {}
 impl Pending {
     pub(crate) fn new(
         shaders: Vec<Arc<Shader>>,
-        graphics: Option<Box<GraphicsState>>,
+        graphics: Option<Arc<GraphicsState>>,
         skip_hashes: &[String],
     ) -> Pending {
         let key = key(&shaders, graphics.as_deref());
@@ -86,6 +91,8 @@ impl Pending {
             key,
             shaders,
             graphics,
+            formats: None,
+            others: Mutex::new(Vec::new()),
             queued: AtomicBool::new(false),
             now: AtomicBool::new(false),
             taken: AtomicBool::new(false),
@@ -111,7 +118,7 @@ impl Pending {
             let (started, cpu) = (Instant::now(), super::thread_cpu());
             if crate::metal::on() {
                 let made = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    super::metal::MetalPipeline::new(&self.shaders, self.graphics.as_deref())
+                    super::metal::MetalPipeline::new(&self.shaders, self.graphics.as_deref(), self.formats)
                 })) {
                     Ok(m) => m,
                     Err(e) => {
@@ -339,6 +346,23 @@ pub(crate) fn ready_metal(p: &Arc<Pending>) -> Option<&super::metal::MetalPipeli
     p.metal.get()?.as_ref()
 }
 
+/// mac: the handle of `p` made for the colour `formats` of a pass it does not fit ([`super::targets`]): made once,
+/// by the workers, and gone with `p`. A draw waits for it as for `p` itself. `None` while it is not there or if
+/// Metal does not take it: then the draw goes with `p`, in wrong colours, but it is not lost.
+#[cold]
+pub(crate) fn fitting(p: &Pending, formats: Formats) -> Option<crate::metal::Handle> {
+    let mut others = p.others.lock().unwrap_or_else(|e| e.into_inner());
+    let known = others.iter().find(|(f, _)| *f == formats).map(|(_, other)| other.clone());
+    let other = known.unwrap_or_else(|| {
+        let other = Pending::new(p.shaders.clone(), p.graphics.clone(), &[]);
+        let other = Arc::new(Pending { formats: Some(formats), ..other });
+        others.push((formats, other.clone()));
+        other
+    });
+    drop(others);
+    ready_metal(&other).map(|p| p.handle)
+}
+
 /// Starts making `p` now, without waiting for it.
 pub(crate) fn begin(p: &Arc<Pending>) {
     if !p.shaders.is_empty() {
@@ -402,7 +426,13 @@ fn wait(p: &Pending, frame: u64) {
     };
     let graphics = p.graphics.is_some();
     let override_ms = if graphics { graphics_budget_override() } else { compute_budget_override() };
-    let budget = live_budget(live_budget_on(), graphics, frame, first_frame, WAITING.load(Ordering::Relaxed), override_ms);
+    let budget = if p.formats.is_some() {
+        // mac: these are few, and without one the draw is not skipped but stored in wrong colours, for good if the
+        // title makes it only once.
+        BUDGET
+    } else {
+        live_budget(live_budget_on(), graphics, frame, first_frame, WAITING.load(Ordering::Relaxed), override_ms)
+    };
     let left = budget.saturating_sub(Duration::from_micros(WAITED_US.load(Ordering::Relaxed)));
     if left.is_zero() {
         return;
@@ -649,6 +679,25 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(p.made.get(), Some(None)));
+    }
+
+    /// A pipeline is made again once for each set of colour formats, and those go when it goes.
+    #[test]
+    fn a_pipeline_is_made_again_once_for_each_set_of_targets() {
+        let p = Pending::for_test(crate::pipeline::metal::MetalPipeline::for_test(false, Vec::new(), Vec::new()));
+        for formats in [92, 92, 115, 92, 115] {
+            assert_eq!(fitting(&p, formats), None, "no shaders, no pipeline: the draw goes with its own");
+        }
+        let of = |(formats, other): &(Formats, Arc<Pending>)| (*formats, other.formats, Arc::downgrade(other));
+        let others: Vec<_> = p.others.lock().unwrap().iter().map(of).collect();
+        assert_eq!(others.iter().map(|o| (o.0, o.1)).collect::<Vec<_>>(), [(92, Some(92)), (115, Some(115))]);
+        drop(p);
+        let started = Instant::now();
+        // A worker holds the last one a moment longer.
+        while others.iter().any(|o| o.2.strong_count() > 0) && started.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+        assert!(others.iter().all(|o| o.2.strong_count() == 0));
     }
 
     /// A vertex shader with no vertex input and no depth is a pass over the

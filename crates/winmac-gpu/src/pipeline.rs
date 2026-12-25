@@ -1742,12 +1742,23 @@ const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geomet
 /// A title pipeline whose Metal pipeline is `metal`, for tests of what lists record; never freed.
 #[cfg(all(test, windows))]
 pub(crate) fn for_test(metal: metal::MetalPipeline) -> This {
+    of_test(make::Pending::for_test(metal))
+}
+
+/// One made of `shaders` and `state` as the title's are, for tests that draw; never freed.
+#[cfg(all(test, windows))]
+pub(crate) fn drawn_for_test(shaders: Vec<Arc<Shader>>, state: host::GraphicsState) -> This {
+    of_test(make::Pending::new(shaders, Some(Arc::new(state)), &[]))
+}
+
+#[cfg(all(test, windows))]
+fn of_test(host: make::Pending) -> This {
     Box::into_raw(Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         shaders: Vec::new(),
         bound: true.into(),
-        host: Arc::new(make::Pending::for_test(metal)),
+        host: Arc::new(host),
         builder: false,
         threads: None,
         ambient: 0,
@@ -1808,6 +1819,16 @@ pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline>
         return None;
     }
     make::ready_metal(&pipeline(this).host)
+}
+
+/// mac: the handle to draw into a pass's `targets` with, `p` being the Metal pipeline of the title pipeline
+/// `this`: its own, or that of the one made again for their formats if it does not fit ([`targets`]).
+#[cfg(windows)]
+pub(crate) fn metal_handle(this: This, p: &metal::MetalPipeline, targets: targets::Bound) -> crate::metal::Handle {
+    if p.targets.fits(targets) {
+        return p.handle;
+    }
+    make::fitting(&pipeline(this).host, targets.formats).unwrap_or(p.handle)
 }
 
 /// How a dispatch counted in threads (`DispatchX` with flag 0x20) runs
@@ -2128,7 +2149,7 @@ fn code_of(code: &Bytecode) -> Option<*const [u8]> {
 /// acceleration-structure builder is known, [`builder`]).
 fn hand_out(
     shaders: Vec<Arc<Shader>>,
-    #[cfg(windows)] graphics: Option<Box<host::GraphicsState>>,
+    #[cfg(windows)] graphics: Option<Arc<host::GraphicsState>>,
     code: &[*const u8],
     iid: *const Iid,
     out: *mut This,
@@ -2314,7 +2335,7 @@ pub(crate) extern "system" fn create_stream(
     hand_out(
         shaders,
         #[cfg(windows)]
-        Some(Box::new(graphics)),
+        Some(Arc::new(graphics)),
         &[],
         iid,
         out,
@@ -2421,6 +2442,9 @@ pub(crate) mod no_depth_write;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod screen;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod targets;
 #[cfg(all(test, windows, feature = "diagnostics"))]
 mod placed_uav_tests;
 
@@ -2507,7 +2531,7 @@ impl Prebuild {
             return Err("native Metal unavailable".to_owned());
         }
         let device = crate::metal::metal().ok_or_else(|| "no device".to_owned())?;
-        let mut state = metal::MetalPipeline::new(&self.shaders, self.graphics.as_deref())
+        let mut state = metal::MetalPipeline::new(&self.shaders, self.graphics.as_deref(), None)
             .ok_or_else(|| "Metal state refused".to_owned())?;
         let valid = state.handle != 0;
         // The regular drop implementation retires handles after later game

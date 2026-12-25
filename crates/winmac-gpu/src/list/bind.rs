@@ -767,4 +767,5 @@ mod tests {
     }
 
     include!("bank.rs");
+    include!("targets.rs");
 }

@@ -520,6 +520,8 @@ pub(crate) struct Recording {
     last_pass_stores: Vec<PassStoreRecord>,
     /// The open pass holds draws whose programs keep locks others go without (`crate::hair_atomic`).
     locks_alone: bool,
+    /// The open pass's colour targets, for the pipelines that draw into it (`crate::pipeline::targets`).
+    pass_targets: crate::pipeline::targets::Bound,
     /// Render state already emitted in the open pass (reset when a pass opens/ends).
     pass_rpipe: Option<(Handle, Handle)>,
     pass_raster: Option<(u64, u64, u64, [u32; 3], u64)>,
@@ -2702,6 +2704,8 @@ impl Recording {
         for res in back_colors {
             self.note_texback(res);
         }
+        let formats = color_meta.iter().map(|m| m.as_ref().map_or(0, |m| m.4));
+        self.pass_targets = crate::pipeline::targets::Bound::new(formats);
         let depth = self.depth.and_then(|r| {
             let (_, words) = r.key();
             let (a, t, dims, slice_count, view_format) = attachment(&r, true)?;
@@ -3045,7 +3049,7 @@ impl Recording {
         }
         let s = &mut self.current.stream;
         if self.pass_rpipe != Some((p.handle, p.depth)) {
-            s.render_pipeline(p.handle, p.depth);
+            s.render_pipeline(crate::pipeline::metal_handle(self.pipeline as This, p, self.pass_targets), p.depth);
             self.pass_rpipe = Some((p.handle, p.depth));
         }
         let r = p.raster;

@@ -29,6 +29,7 @@ use super::host::{GraphicsState, QUADS, RECTANGLES, host_blend};
 use super::layout::{Layout, layout};
 pub(crate) use super::order::called;
 use super::order::{by_change, changed, named_in};
+use super::targets::{Formats, Made, listed, packed, version};
 use crate::metal::format::{self, mtl};
 use crate::metal::stream::GeometrySizes;
 use crate::metal::{DepthArgs, Handle, Program, RenderTargets, VertexInput, blend_word};
@@ -58,6 +59,8 @@ pub(crate) struct MetalPipeline {
     pub(crate) threads: [u64; 3],
     /// The depth-stencil state (0: none, for compute).
     pub(crate) depth: Handle,
+    /// The colour targets `handle` draws right into (`super::targets`).
+    pub(crate) targets: Made,
     pub(crate) raster: Raster,
     /// Where each stage's bindings are (the stages in `stages`' order).
     pub(crate) layout: Layout,
@@ -417,6 +420,7 @@ impl MetalPipeline {
             handle: 0,
             threads: [1; 3],
             depth: 0,
+            targets: Made::default(),
             raster: Raster::default(),
             layout,
             stages,
@@ -506,7 +510,12 @@ impl MetalPipeline {
     /// A Metal pipeline for one compute shader, or vertex (or mesh) and
     /// pixel shaders with the graphics state `g`; `None` (said once per
     /// reason, counted in [`refused`]) when it cannot be made.
-    pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<MetalPipeline> {
+    /// `formats`: made for these colour targets in place of the state's.
+    pub(crate) fn new(
+        shaders: &[Arc<Shader>],
+        g: Option<&GraphicsState>,
+        formats: Option<Formats>,
+    ) -> Option<MetalPipeline> {
         let m = crate::metal::metal()?;
         let find = |stage| shaders.iter().find(|s| s.stage == stage);
         let compute = match shaders {
@@ -616,6 +625,7 @@ impl MetalPipeline {
                     handle: p.handle,
                     threads: p.threads,
                     depth: 0,
+                    targets: Made::default(),
                     raster: Raster::default(),
                     layout,
                     stages,
@@ -677,10 +687,22 @@ impl MetalPipeline {
         } else {
             None
         };
-        let (targets, depth_args, depth_used, raster) = match graphics(g) {
+        let (mut targets, depth_args, depth_used, raster) = match graphics(g) {
             Ok(t) => t,
             Err(why) => return refuse(2, why, shaders),
         };
+        let own = listed(packed(targets.colors));
+        if let Some(formats) = formats {
+            let Some((colors, blend)) = version(&targets.colors, &targets.blend, formats) else {
+                tracing::warn!(
+                    pipeline = ?own,
+                    targets = ?listed(formats),
+                    "metal: no pipeline for the colour formats (MTLPixelFormat) of the targets it draws into: the colours stay wrong"
+                );
+                return None;
+            };
+            (targets.colors, targets.blend) = (colors, blend);
+        }
         let containers: Option<Vec<Vec<u8>>> = stages.iter().map(|(s, v)| {
             with_root_signature(s.translated()?.dxil(), &layout.root.for_stage(*v).serialize()).ok()
         }).collect();
@@ -698,6 +720,7 @@ impl MetalPipeline {
             .last()
             .and_then(|s| u64::from_str_radix(&s.hash, 16).ok())
             .unwrap_or(0);
+        let started = std::time::Instant::now();
         let pipeline = match m.render_pipeline_tagged(first, fragment, &targets, &inputs, r_hash) {
             Ok(p) => p,
             Err(e) => {
@@ -705,6 +728,14 @@ impl MetalPipeline {
                 return refuse(2, "render pipeline", shaders);
             }
         };
+        if let Some(formats) = formats {
+            tracing::info!(
+                pipeline = ?own,
+                targets = ?listed(formats),
+                build_ms = started.elapsed().as_millis() as u64,
+                "metal: a pipeline made again for the colour formats (MTLPixelFormat) of the targets it draws into"
+            );
+        }
         // With the bridge's GPU times or frame pipelines: which programs a render pipeline it names holds.
         if names_handles() {
             tracing::info!(handle = format_args!("{:#x}", pipeline.handle), ?shaders, "metal: render pipeline made");
@@ -728,6 +759,12 @@ impl MetalPipeline {
             handle: pipeline.handle,
             threads: pipeline.threads,
             depth,
+            // Without a pixel program nothing is written, whatever the formats.
+            targets: if fragment.is_some() && target_formats() {
+                Made::new(&targets.colors, &targets.blend)
+            } else {
+                Made::default()
+            },
             raster,
             layout,
             locks_alone: stages.iter().any(|(s, _)| crate::hair_atomic::keeps_locks(&s.full_hash)),
@@ -746,6 +783,13 @@ impl MetalPipeline {
             plans: Default::default(),
         }))
     }
+}
+
+/// `WINMAC_METAL_TARGET_FORMATS=0`: a draw into targets of other colour formats than its pipeline's goes with the
+/// pipeline as it is.
+fn target_formats() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_METAL_TARGET_FORMATS").map_or(true, |v| v != "0"))
 }
 
 /// Whether pipelines are logged with the handle the bridge names them by: with

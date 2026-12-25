@@ -159,6 +159,10 @@ impl Bank {
                 let stages = vec![(typical("mesh", 6, 6), Visibility::Mesh), (typical("pixel", 3, 6), Visibility::Pixel)];
                 let mut p = MetalPipeline::for_test(false, stages, vec![0x55_0000_0100 + k, 0x66_0000_0200 + k]);
                 (p.mesh, p.handle, p.depth, p.threads) = (true, 0x7000 + k * 16, 0x9000 + k % 4 * 16, [32, 1, 1]);
+                // Made for the four targets the bank draws into.
+                let four = std::array::from_fn(|i| if i < 4 { crate::metal::format::pixel(28) } else { 0 });
+                let blend = crate::metal::blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+                p.targets = crate::pipeline::targets::Made::new(&four, &[blend; 8]);
                 crate::pipeline::for_test(p)
             })
             .collect();
