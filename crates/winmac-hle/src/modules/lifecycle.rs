@@ -481,6 +481,7 @@ fn make_stand_in(
     icon: usize,
 ) -> HWND {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::Ime::ImmAssociateContext;
     const CLASS: PCWSTR = w!("WinMac.title");
     // SAFETY: registers our class (again is harmless) and creates a window
     // of it; `text` is NUL-terminated.
@@ -509,6 +510,9 @@ fn make_stand_in(
             instance,
             std::ptr::null(),
         );
+        // mac: the title reads keys, never text. With a Chinese or Japanese input method chosen each letter to walk
+        // with would open the method's window over the picture: this window has none.
+        ImmAssociateContext(window, std::ptr::null_mut());
         if !window.is_null() && icon != 0 {
             for kind in [wm::ICON_BIG, wm::ICON_SMALL] {
                 wm::SendMessageW(window, wm::WM_SETICON, kind as usize, icon as isize);
@@ -1069,6 +1073,33 @@ mod tests {
             let n = wm::GetWindowTextW(hwnd, text.as_mut_ptr(), 16);
             assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "after");
             assert!(!wm::GetPropW(hwnd, TITLE_PROC).is_null());
+            wm::DestroyWindow(hwnd);
+        }
+    }
+
+    /// mac: a window has an input method, but not the one the player sees.
+    #[test]
+    fn the_stand_in_has_no_input_method() {
+        use windows_sys::Win32::UI::Input::Ime::ImmGetContext;
+        let null = std::ptr::null_mut();
+        let hwnd = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            w!("keys"),
+            0,
+            0,
+            0,
+            10,
+            10,
+            null,
+            null,
+            null,
+            std::ptr::null(),
+        );
+        // SAFETY: our windows.
+        unsafe {
+            assert!(!ImmGetContext(hwnd).is_null());
+            assert!(ImmGetContext(stand_in_of(hwnd)).is_null());
             wm::DestroyWindow(hwnd);
         }
     }
