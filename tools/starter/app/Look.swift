@@ -65,7 +65,7 @@ extension ShapeStyle where Self == Paint {
     static var on: Paint { Paint(0x0C8F8F, 0x2FBDB7, strong: (0x066E6E, 0x5FE3D9)) }
     static var onMark: Paint { Paint(0xFFFFFF, 0x0B2C38) }
     static var off: Paint { Paint(0xCDB7D3, 0x5A4480, strong: (0x7E6491, 0x8069AB)) }
-    static var knob: Paint { Paint(0xFFFFFF, 0xFFFFFF) }
+    static var knob: Paint { Paint(0xFFFFFF, 0xFFFFFF, strong: (0xFFFFFF, 0x180C2E)) }
     static var track: Paint { Paint(0xEBD9E2, 0x3E2A62, strong: (0xD6BFCE, 0x55407C)) }
     static var ring: Paint { Paint(0xCDB2E0, 0x7D62A8, strong: (0x6E5486, 0xA993CF)) }
     static var field: Paint { Paint(0x8A6F9F, 0x9A84C2, strong: (0x6E5486, 0xB7A4DA)) }       // and what is written on something not available
@@ -169,6 +169,7 @@ extension Lettering {
     static let floor = Lettering(13.5, .heavy)                          // on the house of the first setup
     static let marker = Lettering(13, .black)
     static let sticker = Lettering(14, .black)                          // and the number of a step
+    static let key = Lettering(13, .semibold)                           // what a key does
     static let code = Lettering(12, .medium, line: 16, design: .monospaced)
     static let codeInText = Lettering(13, .semibold, design: .monospaced)       // the name of a file or a key in a sentence
 
@@ -298,6 +299,17 @@ enum Look {
         static let above: CGFloat = 22, inside: CGFloat = 28, widest: CGFloat = 720            // a longer line is hard to read
         static let block: CGFloat = 12, row: CGFloat = 6, cell: CGFloat = 7, number: CGFloat = 18, first: CGFloat = 176, firstLong: CGFloat = 250
         static let radius: CGFloat = 14, copy: CGFloat = 28, missing: CGFloat = 156
+    }
+
+    /// The popover with the keys, a drawn key, and the question mark that opens the popover
+    enum Keys {
+        static let width: CGFloat = 440, inside = EdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 20)
+        static let below: CGFloat = 5, line: CGFloat = 11, foot: CGFloat = 13, note: CGFloat = 150
+        static let between: CGFloat = 14, left: CGFloat = 201, leftKeys: CGFloat = 97, right: CGFloat = 185, rightKeys: CGFloat = 76
+        static let title: CGFloat = 18, groups: CGFloat = 10, rows: CGFloat = 3, text: CGFloat = 9
+        static let height: CGFloat = 23, letter: CGFloat = 22, side: CGFloat = 7.5, radius: CGFloat = 6, depth: CGFloat = 2, next: CGFloat = 3
+        static let letters: CGFloat = 13, arrow: CGFloat = 11
+        static let mark: CGFloat = 22, click: CGFloat = 28, pressed: CGFloat = 0.92, room: CGFloat = 6
     }
 
     /// A plain quarter circle, and half a circle at each end. Without `style` SwiftUI draws a longer, softer curve.

@@ -58,6 +58,15 @@ struct Status: Decodable, Sendable {
     struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }
     struct Built: Decodable, Sendable, Identifiable { let id, commit, built: String }
     struct Original: Decodable, Sendable { let tag, commit: String; let ready: Bool }
+    /// The most important keys. `shown`: the window has shown them on its own already. `spoken`: a row as VoiceOver says it.
+    struct Keys: Decodable, Sendable {
+        struct Row: Decodable, Sendable, Identifiable { let keys: [String]; let hold: Bool; let text, spoken: String; var id: String { spoken } }
+        struct Group: Decodable, Sendable, Identifiable { let title: String; let rows: [Row]; var id: String { title } }
+        let shown: Bool
+        let hints: [String]
+        let groups: [Group]
+        let note: String
+    }
     struct Updates: Decodable, Sendable {
         let commit, date, base, version, previous: String
         let versions: [Built]
@@ -82,6 +91,7 @@ struct Status: Decodable, Sendable {
     let blocked: String
     let running: Bool
     let logs: Logs
+    let keys: Keys?
     let updates: Updates?
 
     /// What this Mac can do, in a few words

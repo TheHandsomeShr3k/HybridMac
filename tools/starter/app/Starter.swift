@@ -27,6 +27,7 @@ final class Starter {
     var importing: SaveImport?                      // the sheet "Import a save" is open
     var switchTo: Message?                          // a built version that waits for a yes
     var question: Message?                          // waits for a yes, mostly about a download
+    var showingKeys = false                         // the popover beside the controller is open
 
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
     private var saving: Task<Void, Never>?
@@ -66,11 +67,18 @@ final class Starter {
 
     // MARK: Settings
 
+    /// The choice of the option "Controller" that needs an explanation
+    static let keyboard = "keyboard"
+
     func value(_ option: Status.Option) -> Setting { pending[option.id] ?? option.value }
 
     func set(_ option: String, to value: Setting) {
         guard pending[option] ?? status?.option(option)?.value != value else { return }
         pending[option] = value
+        if value == .name(Self.keyboard), status?.keys?.shown == false {
+            // Once the menu is gone: the click that closes it would close a popover too.
+            RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { self.showingKeys = true } }
+        }
         saving?.cancel()
         saving = Task {
             try? await Task.sleep(for: .milliseconds(200))      // a slider sends many values

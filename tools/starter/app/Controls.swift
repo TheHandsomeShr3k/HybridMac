@@ -20,13 +20,34 @@ extension View {
 
 /// The ring around what the keyboard is on. It has the colour of the text, so it is seen on every ground.
 struct FocusRing: ViewModifier {
-    @Environment(\.isFocused) private var focused
+    @Environment(\.hasKeyboard) private var focused
     let radius: CGFloat
 
     func body(content: Content) -> some View {
         let away = 2 * Look.focusLine
         content.overlay { if focused { Look.corner(radius + away).strokeBorder(.text, lineWidth: Look.focusLine).padding(-away) } }
     }
+}
+
+/// Belongs around a control: it tells the ring in the style that the keyboard is on it. SwiftUI does not, `isFocused` stays false in there.
+struct KeyboardStop: ViewModifier {
+    @FocusState private var focused: Bool
+    func body(content: Content) -> some View { content.focused($focused).environment(\.hasKeyboard, focused) }
+}
+
+private struct HasKeyboard: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var hasKeyboard: Bool {
+        get { self[HasKeyboard.self] }
+        set { self[HasKeyboard.self] = newValue }
+    }
+}
+
+/// Makes a button style out of `style` for a single button, which is a stop for the Tab key. `.push` and `.textLink` are such ones.
+struct Single<Style: ButtonStyle>: PrimitiveButtonStyle {
+    let style: Style
+    func makeBody(configuration: Configuration) -> some View { Button(configuration).buttonStyle(style).modifier(KeyboardStop()) }
 }
 
 // MARK: Buttons
@@ -79,9 +100,9 @@ struct Push: ButtonStyle {
     }
 }
 
-extension ButtonStyle where Self == Push {
-    static var push: Push { Push() }
-    static func push(_ kind: Push.Kind) -> Push { Push(kind: kind) }
+extension PrimitiveButtonStyle where Self == Single<Push> {
+    static var push: Self { push(.normal) }
+    static func push(_ kind: Push.Kind) -> Self { Single(style: Push(kind: kind)) }
 }
 
 /// Words that can be clicked, without a face around them.
@@ -106,8 +127,9 @@ struct TextLink: ButtonStyle {
     }
 }
 
-extension ButtonStyle where Self == TextLink {
-    static var textLink: TextLink { TextLink() }
+extension PrimitiveButtonStyle where Self == Single<TextLink> {
+    static var textLink: Self { textLink() }
+    static func textLink(underlined: Bool = true) -> Self { Single(style: TextLink(underlined: underlined)) }
 }
 
 /// A menu looks like a button with a small arrow. One with commands points down, one with values up and down.
@@ -117,6 +139,7 @@ struct Unfolding: MenuStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         Menu(configuration).menuStyle(.button).menuIndicator(.hidden).buttonStyle(Push(kind: kind, arrow: arrow)).fixedSize()
+            .modifier(KeyboardStop())
     }
 }
 
@@ -131,7 +154,7 @@ struct Fold: DisclosureGroupStyle {
                 }
                 .frame(minHeight: 28)
             }
-            .buttonStyle(TextLink(underlined: false))
+            .buttonStyle(.textLink(underlined: false))
             .accessibilityValue(configuration.isExpanded ? "Open" : "Closed")
             if configuration.isExpanded { configuration.content }
         }
@@ -180,7 +203,7 @@ struct Switch: ToggleStyle {
 struct Check: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: { configuration.label }
-            .buttonStyle(Box(on: configuration.isOn))
+            .buttonStyle(Single(style: Box(on: configuration.isOn)))
             .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox) }
     }
 
@@ -220,7 +243,8 @@ extension Status.Value {
 /// The part all choices share whose values are all in sight. Like radio buttons they are one stop for the Tab key, and the arrow keys go
 /// from value to value. A value that is not possible says why when the pointer rests on it, and to VoiceOver.
 struct Choices<Style: ButtonStyle, Face: View>: View {
-    @FocusState private var focused: String?
+    @Environment(\.isEnabled) private var enabled
+    @FocusState private var focused: Bool
     let title: String
     let values: [Status.Value]
     let selected: String
@@ -229,25 +253,24 @@ struct Choices<Style: ButtonStyle, Face: View>: View {
     let style: (Status.Value) -> Style
     @ViewBuilder let face: (Status.Value) -> Face
 
-    private var possible: [String] { values.filter(\.blocked.isEmpty).map(\.id) }
-
     var body: some View {
-        let stop = possible.contains(selected) ? selected : possible.first
+        let here = values.firstIndex { $0.id == selected } ?? values.firstIndex(where: \.blocked.isEmpty)
         layout {
             ForEach(values) { value in
                 Button { choose(value.id) } label: { face(value) }
                     .buttonStyle(style(value))
-                    .focusable(value.id == stop).focused($focused, equals: value.id)
+                    .focusable(false).environment(\.hasKeyboard, focused && value.id == here.map { values[$0].id })
                     .disabled(!value.blocked.isEmpty)
                     .help(value.blocked.isEmpty ? value.text : value.blocked)
                     .accessibilityHint(value.blocked)
                     .accessibilityAddTraits(value.id == selected ? .isSelected : [])
             }
         }
+        .focusable(enabled && values.contains(where: \.blocked.isEmpty), interactions: .activate).focused($focused)
         .onMoveCommand { direction in
-            guard let at = possible.firstIndex(of: focused ?? selected) else { return }
-            let next = at + ([.left, .up].contains(direction) ? -1 : 1)
-            if possible.indices.contains(next) { choose(possible[next]) }
+            guard let here else { return }
+            let way = [.left, .up].contains(direction) ? values[..<here].reversed() : Array(values[(here + 1)...])
+            if let next = way.first(where: \.blocked.isEmpty) { choose(next.id) }
         }
         .onKeyPress(.space) {
             if let here, values[here].id != selected, values[here].blocked.isEmpty { choose(values[here].id) }
@@ -406,7 +429,7 @@ struct Slide: View {
             Circle().fill(held || over ? .button : .card).overlay { Circle().strokeBorder(.text, lineWidth: Look.chosenLine) }
                 .background { Circle().fill(.edge).offset(y: 2) }
                 .frame(width: knob, height: knob)
-                .overlay { if focused { Circle().strokeBorder(.text, lineWidth: Look.focusLine).padding(-2 * Look.focusLine) } }
+                .modifier(FocusRing(radius: knob / 2)).environment(\.hasKeyboard, focused)
                 .offset(x: x - (knob - m.knob) / 2)
         }
         .frame(width: m.width, height: m.knob)
@@ -461,12 +484,12 @@ struct Field: ViewModifier {
     var above = Look.Field.above            // and as much below the text
 
     func body(content: Content) -> some View {
-        let shape = Look.corner(Look.Field.radius), away = 2 * Look.focusLine
+        let shape = Look.corner(Look.Field.radius)
         content.textFieldStyle(.plain).focused($focused)
             .padding(.horizontal, Look.Field.side).padding(.vertical, above).frame(minHeight: Look.Field.height)
             .background(.card, in: shape)
             .overlay { shape.strokeBorder(.field, lineWidth: Look.line) }
-            .overlay { if focused { Look.corner(Look.Field.radius + away).strokeBorder(.text, lineWidth: Look.focusLine).padding(-away) } }
+            .modifier(FocusRing(radius: Look.Field.radius)).environment(\.hasKeyboard, focused)
     }
 }
 
@@ -549,7 +572,7 @@ struct OptionControl: View {
                 .toggleStyle(Switch())
                 .disabled(!reason.isEmpty).accessibilityHint(reason)
         } else if option.values.map(\.name.count).reduce(0, +) > 28 {
-            PopUp(title: option.title, values: option.values, selected: value.name) { starter.set(option.id, to: .name($0)) }
+            PopUp(title: option.title, values: option.values, selected: value.name) { starter.set(option.id, to: .name($0)) }.keysHelp(option)
         } else {
             Segments(title: option.title, values: option.values, selected: value.name) { starter.set(option.id, to: .name($0)) }
         }

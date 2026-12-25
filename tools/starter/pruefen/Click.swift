@@ -174,6 +174,31 @@ struct Click {
         starter.set("log", to: .name("on"))
         await wait("the log is on") { starter.status?.choice["log"] == .name("on") }
 
+        // The keys show themselves once: when the keyboard is chosen here. Not before the menu is gone, and without waiting for the core
+        func turn(_ mode: RunLoop.Mode) { RunLoop.main.run(mode: mode, before: .now + 0.05) }
+        check("no other setting and no profile shows the keys", !starter.showingKeys && starter.status?.keys?.shown == false)
+        starter.set("controller", to: .name("keyboard"))
+        turn(.eventTracking)
+        check("nor does the keyboard while the menu is open", !starter.showingKeys)
+        await wait("then they are there at once") { starter.showingKeys && starter.status?.keys?.shown == false }
+        starter.showingKeys = false
+        await wait("the core remembers it") { starter.status?.keys?.shown == true }
+        for controller in ["xbox", "keyboard"] {
+            starter.set("controller", to: .name(controller))
+            turn(.default)
+            check("\(controller): from now on only the question mark shows them", !starter.showingKeys)
+            await wait("and it is chosen") { starter.status?.choice["controller"] == .name(controller) }
+        }
+        // Return and Esc close them. The window they stand in for this is never shown
+        let panel = NSWindow(contentRect: CGRect(x: 0, y: 0, width: Look.Keys.width, height: 535), styleMask: .borderless, backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: KeysPanel(title: "", keys: starter.status!.keys!).environment(starter))
+        for (name, key, code) in [("Return", "\r", 36), ("Esc", "\u{1b}", 53)] as [(String, String, UInt16)] {
+            let press = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: key,
+                                         charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+            starter.showingKeys = true
+            await wait("\(name) closes them") { panel.performKeyEquivalent(with: press) && !starter.showingKeys }
+        }
+
         // The game
         try script("gut")
         starter.play()

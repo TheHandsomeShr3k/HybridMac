@@ -4,7 +4,7 @@
 //   Picture STATUS.json SHADERS.json OUT.png [SCENE] [TAB] [dark] [small|wide]
 //   TAB: game, picture, shaders, performance or mac. A scene without one is on the tab where it happens.
 //   SCENE of the window: idle, loading, starting, playing, preparing (the shaders), paused, setup, updating, update (one was found), result
-//   SCENE for a sheet or another window: benchmark, log, share, inside, messages, guide=REPO, import=FOUND.json, install=NAME
+//   SCENE for a sheet or another window: benchmark, log, share, inside, messages, keys, guide=REPO, import=FOUND.json, install=NAME
 //   NAME, the pages of the first start: question, full, begin, build, wait, failed, stopped, log=FILE. For these the two JSON files may be missing.
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.
 // The scene import=FOUND.json draws the sheet "Import a save" with what `starter.py saves list --json` has said.
@@ -71,6 +71,7 @@ struct Picture {
         let root: AnyView = switch scene {
         case _ where scene.hasPrefix("import="):
             AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))
+        case "keys": AnyView(KeysPanel(title: "Keyboard and mouse", keys: status!.keys!))
         case "log": AnyView(LogSheet(log: status!.logs.list[0]))
         case "result": AnyView(LogSheet(log: status!.logs.list.first { !$0.benchmark.result.isEmpty } ?? status!.logs.list[0]))      // of a benchmark
         case "inside": AnyView(Contents(log: status!.logs.list[0]).padding())
