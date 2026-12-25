@@ -3318,6 +3318,18 @@ static void set_mouse_captured_main(int on)
     }
 }
 
+// The window lost the focus. Wine hears of no release until it is back, and its window remembers Shift, Control and
+// Command as held, whose next press would be none to it: it is told that they are up (gameinput_mac.rs does the keys).
+static void focus_went_main(void)
+{
+    NSWindow *gw = mouse_window;
+    set_mouse_captured_main(0);
+    [gw flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+                                 modifierFlags:NSEvent.modifierFlags & NSEventModifierFlagCapsLock
+                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:gw.windowNumber context:nil
+                                    characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:0]];
+}
+
 // A captured click's mouse down: a new press unless the other trigger's button is held already.
 static void press_down(NSEvent *event, uint32_t bit, int pressure)
 {
@@ -3384,7 +3396,7 @@ static void install_mouse_monitor_main(void)
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(__unused NSNotification *note) { WM_X86_ORDER
-                    set_mouse_captured_main(0);
+                    focus_went_main();
                 }];
     if (win) {
         archive_install_window_close_observer(win);
@@ -3392,7 +3404,7 @@ static void install_mouse_monitor_main(void)
                         object:win
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification *note) { WM_X86_ORDER
-                        set_mouse_captured_main(0);
+                        focus_went_main();
                     }];
     }
     NSEventMask mask = NSEventMaskMouseMoved

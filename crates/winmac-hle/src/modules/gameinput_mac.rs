@@ -18,12 +18,14 @@
 //! centre, more on a worn pad, and every wobble of it was a new reading. The
 //! title has a dead zone of its own; this one comes before it.
 //!
-//! `WINMAC_INPUT_REFOCUS=1`: keys already down when the title's window gets
-//! the focus back are left out until they are seen up. Wine's macOS driver
+//! `WINMAC_INPUT_REFOCUS=1`: Wine's macOS driver
 //! posts a key's release only while our app is active (`cocoa_app.m`,
 //! `NSEventTypeKeyUp` goes through only for keys it saw go down, and only to
 //! our windows), so a key let go in another app, Cmd among them after
-//! Cmd-Tab, stays down in `GetAsyncKeyState` until it is pressed again.
+//! Cmd-Tab, stays down in `GetAsyncKeyState` until it is pressed again and let
+//! go. So the keys down when the focus goes are let go in Wine there and then,
+//! and the first press after it counts; and keys still down when the title's
+//! window gets the focus back are left out until they are seen up.
 //!
 //! `WINMAC_INPUT_WATCH=1`: once a second, while a host pad is off rest or a
 //! key is down, one log line (`input watch`) with what the host reports: each
@@ -174,6 +176,8 @@ pub(super) struct Refocus {
     /// `None` until the environment was read.
     on: Option<bool>,
     focused: bool,
+    /// Down at the last poll, if it had the focus.
+    down: Vec<u8>,
     /// Down when the focus came back, and not seen up since.
     ignored: Vec<u8>,
 }
@@ -182,7 +186,8 @@ pub(super) struct Refocus {
 impl Refocus {
     /// Takes out of `held` (virtual keys the host reports down while
     /// `focused`, none without it) the keys held across a focus change.
-    pub(super) fn filter(&mut self, focused: bool, held: &mut Vec<u8>) {
+    /// Returns those to let go of in Wine: down when the focus went.
+    pub(super) fn filter(&mut self, focused: bool, held: &mut Vec<u8>) -> Vec<u8> {
         let on = *self.on.get_or_insert_with(|| {
             let on = std::env::var("WINMAC_INPUT_REFOCUS")
                 .is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"));
@@ -194,7 +199,13 @@ impl Refocus {
             on
         });
         if !on {
-            return;
+            return Vec::new();
+        }
+        let mut left = std::mem::replace(&mut self.down, held.clone());
+        if focused {
+            left.clear();
+        } else if !left.is_empty() {
+            tracing::info!(keys = ?left, "input refocus: the focus went, keys let go");
         }
         if focused && !self.focused && !held.is_empty() {
             tracing::info!(keys = ?held, "input refocus: keys left out until released");
@@ -203,6 +214,7 @@ impl Refocus {
         self.focused = focused;
         self.ignored.retain(|k| held.contains(k));
         held.retain(|k| !self.ignored.contains(k));
+        left
     }
 }
 
@@ -1391,6 +1403,33 @@ mod tests {
         let mut held = vec![b'W'];
         off.filter(true, &mut held);
         assert_eq!(held, [b'W']);
+    }
+
+    /// The player walks, changes to another app, lets W go there and presses it again when back: Wine never hears of
+    /// the release, and the press is one all the same.
+    #[test]
+    fn the_first_press_after_coming_back_counts() {
+        let mut refocus = Refocus {
+            on: Some(true),
+            ..Refocus::default()
+        };
+        // The keys Wine takes for down.
+        let mut wine: Vec<u8> = Vec::new();
+        let mut poll = |focused: bool, wine: &mut Vec<u8>| {
+            let mut held = if focused { wine.clone() } else { Vec::new() };
+            let left = refocus.filter(focused, &mut held);
+            wine.retain(|k| !left.contains(k));
+            held
+        };
+        assert_eq!(poll(true, &mut wine), [0u8; 0]);
+        wine.extend([b'W', 0xA4]);
+        assert_eq!(poll(true, &mut wine), [b'W', 0xA4]);
+        assert_eq!(poll(false, &mut wine), [0u8; 0]);
+        assert_eq!(poll(true, &mut wine), [0u8; 0]);
+        if !wine.contains(&b'W') {
+            wine.push(b'W');
+        }
+        assert_eq!(poll(true, &mut wine), [b'W']);
     }
 
     #[test]

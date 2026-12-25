@@ -1789,7 +1789,8 @@ mod host {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+        GetAsyncKeyState, GetLastInputInfo, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC_EX,
+        MapVirtualKeyW, keybd_event,
     };
     use windows_sys::Win32::UI::Input::XboxController::{
         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
@@ -2111,6 +2112,14 @@ mod host {
         }
     }
 
+    /// macOS port: tells Wine that `vk` was let go.
+    fn let_go(vk: u8) {
+        // Wine goes by this flag, not by the key, for the right Shift, Ctrl and Alt.
+        let right = if matches!(vk, 0xA1 | 0xA3 | 0xA5) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        // SAFETY: a key event of our own, while no window of ours has the focus.
+        unsafe { keybd_event(vk, 0, KEYEVENTF_KEYUP | right, 0) };
+    }
+
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             if !host_pads() {
@@ -2194,7 +2203,7 @@ mod host {
                     .collect();
                 self.key_gate.found(!held.is_empty());
             }
-            self.refocus.filter(focused, &mut held);
+            self.refocus.filter(focused, &mut held).into_iter().for_each(let_go);
             down.extend(held);
             self.watch.keys(&down, now());
             down.into_iter().map(key_state).collect()

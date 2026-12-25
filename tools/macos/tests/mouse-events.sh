@@ -78,6 +78,15 @@ static void key(CGKeyCode code, int repeat)
     give(e);
 }
 
+// Wine's window: what it was last told of the keys Shift, Control and Command.
+@interface TestWindow : NSObject
+@property NSEventModifierFlags flags;
+@property(readonly) NSInteger windowNumber;
+@end
+@implementation TestWindow
+- (void)flagsChanged:(NSEvent *)event { self.flags = event.modifierFlags; }
+@end
+
 int main(void)
 {
     @autoreleasepool {
@@ -118,6 +127,15 @@ int main(void)
         assert(polled().captured);
         key(100, 0);
         assert(!polled().captured && pointer_free && !cursor_hidden);
+
+        // The focus goes while the player runs: the pointer is free, and the window holds no key any more.
+        TestWindow *window = [TestWindow new];
+        mouse_window = (NSWindow *)(id)window;
+        set_mouse_captured_main(1);
+        window.flags = NSEventModifierFlagShift | NSEventModifierFlagCommand;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:nil];
+        assert(!polled().captured && pointer_free);
+        assert(!(window.flags & (NSEventModifierFlagShift | NSEventModifierFlagCommand)));
     }
 }
 OBJC
