@@ -1,21 +1,28 @@
-// Clean, zero-slop native DualSense backend for WinMac Metal bridge (ABI 29, Call::DualSense = 24).
+// Native DualSense backend for the WinMac Metal bridge (ABI 29, Call::DualSense = 24).
 //
-// Design guarantees:
-// 1. Zero wakeups when unplugged: GCControllerDidConnect/DisconnectNotification drives a dedicated
-//    serial dispatch queue; the 120 Hz poll/haptics timer stays dispatch_suspend()ed while no
-//    DualSense is attached (0% CPU, 0 main-queue wakeups unplugged).
-// 2. Zero main-queue contention: tick, CoreHaptics parameter updates, and adaptive trigger writes
-//    run on ds_queue (QOS_CLASS_USER_INITIATED); app focus is tracked via NSApplication active
-//    notifications into an _Atomic int (never calling NSApp.isActive from background threads).
-// 3. Strictly typed 4-opcode ABI (88-byte wm_dualsense_args):
+// 1. One serial queue (ds_queue) owns the input: which controller is read, and its 120 Hz reading. Nothing on it waits
+//    for the system. Rumble, triggers and light are requests to the system's controller service, and one about a
+//    controller that has just gone may never be answered. So each connection has a queue of its own for them
+//    (WinMacDSOutputs), and the list of controllers is read on another (ds_list_queue): a request that never returns
+//    costs that connection its rumble, and no input, neither now nor after the next connect.
+// 2. Which controller: ds_pads holds every one the system has named, by its connect notification or in
+//    [GCController controllers], until it leaves. Notifications act at once. The list is looked at every 100 ms for
+//    three seconds after each of them, and once a second otherwise. So a notification that is missing, comes in another
+//    order or names another object, the same object coming back, and a DualSense that gets its profile only later all
+//    end with the right controller read. Where two are there, the one that is used is read.
+//    (tools/macos/tests/dualsense.sh tries all of it with stand-ins.)
+// 3. A controller that is back within 400 ms (a cable plugged in: Bluetooth goes, USB comes) never leaves for the title;
+//    it is at rest in between.
+// 4. The title gets the controller at rest while its app is not active. AppKit's notifications say so, and it is asked
+//    again on the main queue at every connect, and twice a second while the answer is no: a notification that never
+//    came must not silence the controller for good.
+// 5. Strictly typed 4-opcode ABI (88-byte wm_dualsense_args):
 //      op 0 = poll latest snapshot
 //      op 1 = set 4-motor rumble (low, high, left trigger, right trigger in 0..1)
-//      op 2 = shutdown (stops haptics/triggers, suspends/cancels timer cleanly)
+//      op 2 = shutdown (stops haptics/triggers and the timer, in bounded time; final)
 //      op 3 = lightbar RGB (flags bit 0) / baseline adaptive-trigger resistance (flags bit 1)
 //    Zero UB pointer type-punning; unknown opcodes cleanly return ok = 0.
-// 4. Atomic ds_stopped + ds_life_lock guard: late calls after shutdown never race init or touch
-//    torn-down state.
-// 5. No detours in the title, no CoreAudio volume daemon, no raw IOHID USB-audio hacks.
+// 6. No detours in the title, no CoreAudio volume daemon, no raw IOHID USB-audio hacks.
 
 #import <AppKit/AppKit.h>
 #import <CoreHaptics/CoreHaptics.h>
@@ -27,6 +34,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
@@ -86,17 +94,86 @@ enum {
     DS_BTN_RIGHT_STICK    = 1u << 13,
 };
 
+// Times in milliseconds.
+enum {
+    DS_LOOK_MS     = 1000,  // from one look at the list to the next
+    DS_LOOK_FAST   = 100,   // the same while things settle
+    DS_SETTLE_MS   = 3000,  // how long that is after a connect or disconnect
+    DS_GRACE_MS    = 400,   // back within this: it never left for the title
+    DS_MISSING_MS  = 80,    // not in the list for this long: it is gone
+    DS_LEFT_MS     = 1000,  // still in the list this long after its disconnect: it is there again
+    DS_SWITCH_MS   = 250,   // the one that is read has not been used for this long and another is: read that one
+    DS_FOCUS_MS    = 500,   // from one question whether the app is active again to the next
+    DS_REMAKE_MS   = 1000,  // from one try to get rumble out of the system to the next
+    DS_HUNG_MS     = 2000,  // no answer about rumble or light for this long: say so once
+    DS_SHUTDOWN_MS = 500,   // the longest wait at shutdown
+};
+
+// One reading of a controller.
+typedef struct {
+    uint64_t buttons;
+    float    lt, rt, lx, ly, rx, ry;
+} wm_ds_reading;
+
+// What the title wants of the controller.
+typedef struct {
+    float low, high, lt, rt;        // rumble
+    float resist_lt, resist_rt;
+    float r, g, b;
+} wm_ds_wishes;
+
 @interface WinMacDSHapticChannel : NSObject
 @property (nonatomic, strong) CHHapticEngine *engine;
 @property (nonatomic, strong) id<CHHapticAdvancedPatternPlayer> player;
-@property (nonatomic, assign) float sharpness;
 @property (nonatomic, assign) float lastLevel;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL playing;
-@property (nonatomic, assign) BOOL needsRestart;
+@property (nonatomic, assign) BOOL lost;        // the system's haptic server began anew: this player never plays again
 @end
 
 @implementation WinMacDSHapticChannel
+@end
+
+// A controller the system has named and that has not left. ds_queue's.
+@interface WinMacDSPad : NSObject {
+@public
+    GCController *controller;
+    BOOL          listed;       // the list has named it (it need not: some versions of macOS had an empty one)
+    uint64_t      missing_ms;   // since when the list no longer names it; 0: it does
+    uint64_t      came_ms;      // when its connect came while it was being read; 0: none did
+    uint64_t      left_ms;      // when its disconnect came; 0: it is there
+    uint64_t      used_ms;      // when it was last pressed or moved
+    wm_ds_reading last;
+    BOOL          stale;        // `last` is from before it was let go: one that is gone says the same for good
+}
+@end
+
+@implementation WinMacDSPad
+@end
+
+// Rumble, triggers and light of one connection. Its queue is the only place that asks the system for them, and a request
+// that never returns holds up that queue alone.
+@interface WinMacDSOutputs : NSObject {
+@public
+    dispatch_queue_t       queue;
+    GCController          *controller;
+    WinMacDSHapticChannel *left;
+    WinMacDSHapticChannel *right;
+    BOOL                   ready;       // there are engines, and they have not refused
+    BOOL                   split;
+    uint64_t               made_ms;     // when they were last asked for
+    int                    lt_mode;     // -1=unknown, 0=off, 1=vib, 2=resist
+    int                    rt_mode;
+    float                  lt_val;
+    float                  rt_val;
+    // Guarded by ds_lock.
+    uint64_t               busy_ms;     // since when it passes a wish on; 0: it does not
+    BOOL                   closed;
+    BOOL                   told;
+}
+@end
+
+@implementation WinMacDSOutputs
 @end
 
 static os_unfair_lock ds_lock = OS_UNFAIR_LOCK_INIT;
@@ -104,43 +181,32 @@ static os_unfair_lock ds_life_lock = OS_UNFAIR_LOCK_INIT;
 static _Atomic int    ds_inited_fast = 0;
 static _Atomic int    ds_stopped = 0;
 static _Atomic int    ds_app_active = 1;
+static _Atomic int    ds_focus_asked = 0;
 static BOOL           ds_initialized = NO;
 
-// Shared state guarded by ds_lock (read/written by Wine threads and ds_queue).
-static uint64_t ds_connected = 0;
-static uint64_t ds_buttons = 0;
-static float    ds_lt = 0.0f, ds_rt = 0.0f;
-static float    ds_lx = 0.0f, ds_ly = 0.0f, ds_rx = 0.0f, ds_ry = 0.0f;
-static uint32_t ds_seq = 0;
-
-static float ds_want_low = 0.0f, ds_want_high = 0.0f;
-static float ds_want_lt = 0.0f, ds_want_rt = 0.0f;
-static float ds_base_resist_lt = 0.0f, ds_base_resist_rt = 0.0f;
-static int   ds_motors_dirty = 0;
-
-static float ds_light_r = 0.0f, ds_light_g = 0.0f, ds_light_b = 0.0f;
-static int   ds_light_set = 0;
-static int   ds_light_dirty = 0;
+// Shared state guarded by ds_lock (Wine threads, ds_queue and the queue of the connection).
+static uint64_t      ds_connected = 0;
+static wm_ds_reading ds_latest;
+static uint32_t      ds_seq = 0;
+static wm_ds_wishes  ds_wishes;
+static BOOL          ds_motors_dirty = NO;
+static BOOL          ds_light_set = NO;
+static BOOL          ds_light_dirty = NO;
 
 // State owned exclusively by ds_queue.
-static dispatch_queue_t        ds_queue = nil;
-static dispatch_source_t       ds_timer = nil;
-static BOOL                    ds_timer_running = NO;
-static BOOL                    ds_timer_cancelled = NO;
-static GCController           *ds_controller = nil;
-static BOOL                    ds_split_haptics = NO;
-static WinMacDSHapticChannel  *ds_ch_left = nil;
-static WinMacDSHapticChannel  *ds_ch_right = nil;
-static int                     ds_last_lt_mode = -1; // -1=unknown, 0=off, 1=vib, 2=resist
-static int                     ds_last_rt_mode = -1;
-static float                   ds_last_lt_val = -1.0f;
-static float                   ds_last_rt_val = -1.0f;
-
-static id ds_obs_connect = nil;
-static id ds_obs_disconnect = nil;
-static id ds_obs_active = nil;
-static id ds_obs_resign = nil;
-static id ds_obs_sleep = nil;
+static dispatch_queue_t               ds_queue = nil;
+static dispatch_queue_t               ds_list_queue = nil;
+static dispatch_source_t              ds_timer = nil;
+static uint64_t                       ds_timer_step = 0;    // nanoseconds between two ticks
+static NSMutableArray<WinMacDSPad *> *ds_pads = nil;        // the newest last
+static WinMacDSPad                   *ds_current = nil;     // the one that is read
+static WinMacDSOutputs               *ds_outputs = nil;     // and its rumble, triggers and light
+static BOOL                           ds_list_asked = NO;
+static BOOL                           ds_rests = NO;        // the title gets it at rest (for the log)
+static uint64_t                       ds_settle_ms = 0;     // look often until then
+static uint64_t                       ds_look_ms = 0;       // the next look at the list
+static uint64_t                       ds_focus_ms = 0;      // the next question about the focus
+static uint64_t                       ds_gone_ms = 0;       // when the last one that was read left
 
 static inline float ds_clamp01(float v)
 {
@@ -154,28 +220,28 @@ static inline float ds_clamp_axis(float v)
     return v > 1.0f ? 1.0f : v;
 }
 
-static void ds_timer_set_running(BOOL want)
+// Milliseconds the Mac has been awake; never 0.
+static inline uint64_t ds_clock_ms(void)
 {
-    if (!ds_timer || ds_timer_cancelled) return;
-    if (want && !ds_timer_running) {
-        ds_timer_running = YES;
-        dispatch_resume(ds_timer);
-    } else if (!want && ds_timer_running) {
-        ds_timer_running = NO;
-        dispatch_suspend(ds_timer);
-    }
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_MSEC + 1;
 }
+
+static inline BOOL ds_is_stopped(void)
+{
+    return atomic_load_explicit(&ds_stopped, memory_order_acquire) != 0;
+}
+
+// ---- Rumble, triggers, light: on the queue of the connection ---------------------------------------------------------
 
 static void ds_haptic_teardown(WinMacDSHapticChannel *ch)
 {
-    if (!ch) return;
     CHHapticEngine *closing_engine = ch.engine;
     id<CHHapticAdvancedPatternPlayer> closing_player = ch.player;
     ch.engine = nil;
     ch.player = nil;
     ch.started = NO;
     ch.playing = NO;
-    ch.needsRestart = NO;
+    ch.lost = NO;
     ch.lastLevel = 0.0f;
 
     if (closing_player) {
@@ -194,45 +260,26 @@ static void ds_haptic_teardown(WinMacDSHapticChannel *ch)
     }
 }
 
-static BOOL ds_haptic_setup(WinMacDSHapticChannel *ch, GCController *c,
+static BOOL ds_haptic_setup(WinMacDSHapticChannel *ch, GCController *c, dispatch_queue_t queue,
                             GCHapticsLocality locality, float sharpness)
 {
     ds_haptic_teardown(ch);
-    ch.sharpness = sharpness;
-    if (!c.haptics) return NO;
     CHHapticEngine *engine = [c.haptics createEngineWithLocality:locality];
     if (!engine) return NO;
     engine.playsHapticsOnly = YES;
     engine.autoShutdownEnabled = NO;
 
     __weak WinMacDSHapticChannel *weak_ch = ch;
-    engine.resetHandler = ^{
-        dispatch_queue_t q = ds_queue;
-        if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-            dispatch_async(q, ^{
-                if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-                WinMacDSHapticChannel *strong_ch = weak_ch;
-                if (!strong_ch) return;
-                strong_ch.started = NO;
-                strong_ch.playing = NO;
-                strong_ch.needsRestart = YES;
-            });
-        }
+    void (^stopped)(BOOL) = ^(BOOL lost) {
+        dispatch_async(queue, ^{
+            WinMacDSHapticChannel *strong_ch = weak_ch;
+            strong_ch.started = NO;
+            strong_ch.playing = NO;
+            if (lost) strong_ch.lost = YES;
+        });
     };
-    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
-        (void)reason;
-        dispatch_queue_t q = ds_queue;
-        if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-            dispatch_async(q, ^{
-                if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-                WinMacDSHapticChannel *strong_ch = weak_ch;
-                if (!strong_ch) return;
-                strong_ch.started = NO;
-                strong_ch.playing = NO;
-                strong_ch.needsRestart = YES;
-            });
-        }
-    };
+    engine.resetHandler = ^{ stopped(YES); };
+    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; stopped(NO); };
 
     CHHapticEventParameter *intensity = [[CHHapticEventParameter alloc]
         initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
@@ -252,36 +299,33 @@ static BOOL ds_haptic_setup(WinMacDSHapticChannel *ch, GCController *c,
 
     ch.engine = engine;
     ch.player = player;
-    ch.lastLevel = 0.0f;
     return YES;
 }
 
-static void ds_haptic_apply(WinMacDSHapticChannel *ch, float level)
+// NO when the engine or its player refuses.
+static BOOL ds_haptic_apply(WinMacDSHapticChannel *ch, float level)
 {
-    if (!ch || !ch.engine || !ch.player) return;
+    if (!ch.engine) return YES;
+    if (ch.lost) return NO;
+    NSError *err = nil;
     if (level <= 0.005f) {
         if (ch.playing) {
-            NSError *err = nil;
             [ch.player stopAtTime:CHHapticTimeImmediate error:&err];
             ch.playing = NO;
             ch.lastLevel = 0.0f;
         }
-        return;
+        return YES;
     }
 
-    NSError *err = nil;
-    if (!ch.started || ch.needsRestart) {
-        if (![ch.engine startAndReturnError:&err]) {
-            return;
-        }
+    if (!ch.started) {
+        if (![ch.engine startAndReturnError:&err]) return NO;
         ch.started = YES;
-        ch.needsRestart = NO;
         ch.playing = NO;
     }
     if (!ch.playing) {
         if (![ch.player startAtTime:CHHapticTimeImmediate error:&err]) {
             ch.started = NO;
-            return;
+            return NO;
         }
         ch.playing = YES;
         ch.lastLevel = -1.0f;
@@ -295,6 +339,7 @@ static void ds_haptic_apply(WinMacDSHapticChannel *ch, float level)
             ch.lastLevel = level;
         }
     }
+    return YES;
 }
 
 static void ds_trigger_apply(GCDualSenseAdaptiveTrigger *trig, float vib, float resist,
@@ -320,200 +365,460 @@ static void ds_trigger_apply(GCDualSenseAdaptiveTrigger *trig, float vib, float 
     }
 }
 
-static void ds_clear_outputs_on_queue(void)
+static GCDualSenseGamepad *ds_own_profile(GCController *c)
 {
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-    ds_haptic_apply(ds_ch_left, 0.0f);
-    ds_haptic_apply(ds_ch_right, 0.0f);
-    if (ds_controller && [ds_controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
-        GCDualSenseGamepad *gp = (GCDualSenseGamepad *)ds_controller.extendedGamepad;
-        ds_trigger_apply(gp.leftTrigger, 0.0f, 0.0f, &ds_last_lt_mode, &ds_last_lt_val);
-        ds_trigger_apply(gp.rightTrigger, 0.0f, 0.0f, &ds_last_rt_mode, &ds_last_rt_val);
+    GCExtendedGamepad *gp = c.extendedGamepad;
+    return [gp isKindOfClass:[GCDualSenseGamepad class]] ? (GCDualSenseGamepad *)gp : nil;
+}
+
+// Gets the engines, and new ones after a refusal.
+static void ds_haptics_make(WinMacDSOutputs *o)
+{
+    GCController *c = o->controller;
+    uint64_t now = ds_clock_ms();
+    if (o->ready || !c.haptics || (o->made_ms && now < o->made_ms + DS_REMAKE_MS)) return;
+    NSSet<GCHapticsLocality> *locs = c.haptics.supportedLocalities;
+    o->split = NO;
+    if ([locs containsObject:GCHapticsLocalityLeftHandle] && [locs containsObject:GCHapticsLocalityRightHandle]) {
+        BOOL ok_l = ds_haptic_setup(o->left, c, o->queue, GCHapticsLocalityLeftHandle, 0.15f);
+        BOOL ok_r = ds_haptic_setup(o->right, c, o->queue, GCHapticsLocalityRightHandle, 0.85f);
+        o->split = ok_l && ok_r;
+        if (!o->split) {
+            ds_haptic_teardown(o->left);
+            ds_haptic_teardown(o->right);
+        }
+    }
+    o->ready = o->split;
+    if (!o->split) {
+        GCHapticsLocality loc = [locs containsObject:GCHapticsLocalityHandles] ? GCHapticsLocalityHandles
+                                                                               : GCHapticsLocalityDefault;
+        o->ready = ds_haptic_setup(o->left, c, o->queue, loc, 0.45f);
+    }
+    if (!o->made_ms) {
+        fprintf(stderr, "winmac_metal: native DualSense rumble %s after %llu ms (split_haptics=%d)\n",
+                o->ready ? "ready" : "refused by the system", ds_clock_ms() - now, (int)o->split);
+    }
+    o->made_ms = now;
+}
+
+static void ds_haptics_apply(WinMacDSOutputs *o, const wm_ds_wishes *w)
+{
+    ds_haptics_make(o);
+    BOOL left = ds_haptic_apply(o->left, o->split ? w->low : fmaxf(w->low, w->high));
+    BOOL right = ds_haptic_apply(o->right, o->split ? w->high : 0.0f);
+    if (!left || !right) o->ready = NO;
+}
+
+static void ds_triggers_apply(WinMacDSOutputs *o, const wm_ds_wishes *w)
+{
+    GCDualSenseGamepad *gp = ds_own_profile(o->controller);
+    ds_trigger_apply(gp.leftTrigger, w->lt, w->resist_lt, &o->lt_mode, &o->lt_val);
+    ds_trigger_apply(gp.rightTrigger, w->rt, w->resist_rt, &o->rt_mode, &o->rt_val);
+}
+
+// An exception out of the frameworks costs the request, not the process.
+static void ds_try(dispatch_block_t request)
+{
+    @try {
+        request();
+    } @catch (NSException *e) {
+        static _Atomic int told = 0;
+        if (atomic_fetch_add(&told, 1) < 3) {
+            fprintf(stderr, "winmac_metal: native DualSense: rumble or light refused: %s\n", e.reason.UTF8String ?: "?");
+        }
     }
 }
 
-static void ds_detach_on_queue(void)
+// Passes the newest wishes on until there is none left.
+static void ds_outputs_run(WinMacDSOutputs *o)
 {
-    if (ds_controller && [ds_controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
-        GCDualSenseGamepad *gp = (GCDualSenseGamepad *)ds_controller.extendedGamepad;
-        [gp.leftTrigger setModeOff];
-        [gp.rightTrigger setModeOff];
+    for (;;) {
+        os_unfair_lock_lock(&ds_lock);
+        // Read under the lock: ds_set_active asks for the motors under it, after it has changed this.
+        BOOL active = atomic_load_explicit(&ds_app_active, memory_order_acquire) != 0;
+        wm_ds_wishes w = ds_wishes;
+        BOOL motors = ds_motors_dirty && !o->closed, light = ds_light_dirty && !o->closed;
+        if (motors) ds_motors_dirty = NO;
+        if (light) ds_light_dirty = NO;
+        o->busy_ms = motors || light ? ds_clock_ms() : 0;
+        os_unfair_lock_unlock(&ds_lock);
+        if (!motors && !light) return;
+        if (!active) w.low = w.high = w.lt = w.rt = w.resist_lt = w.resist_rt = 0.0f;
+        @autoreleasepool {
+            // The rumble last: of the three it is the one that has been seen to fail.
+            if (light) ds_try(^{
+                o->controller.light.color = [[GCColor alloc] initWithRed:w.r green:w.g blue:w.b];
+            });
+            if (motors) ds_try(^{ ds_triggers_apply(o, &w); });
+            if (motors) ds_try(^{ ds_haptics_apply(o, &w); });
+        }
     }
-    ds_haptic_teardown(ds_ch_left);
-    ds_haptic_teardown(ds_ch_right);
-    ds_controller = nil;
-    ds_split_haptics = NO;
-    ds_last_lt_mode = -1;
-    ds_last_rt_mode = -1;
-    ds_last_lt_val = -1.0f;
-    ds_last_rt_val = -1.0f;
+}
 
+static WinMacDSOutputs *ds_outputs_open(GCController *c)
+{
+    WinMacDSOutputs *o = [WinMacDSOutputs new];
+    o->queue = dispatch_queue_create("winmac.dualsense.outputs", dispatch_queue_attr_make_with_qos_class(
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    o->controller = c;
+    o->left = [WinMacDSHapticChannel new];
+    o->right = [WinMacDSHapticChannel new];
+    o->lt_mode = o->rt_mode = -1;
+    o->lt_val = o->rt_val = -1.0f;
+    return o;
+}
+
+// Has the connection's queue pass on what is wanted, unless it is at it.
+static void ds_outputs_ask(WinMacDSOutputs *o, uint64_t now)
+{
     os_unfair_lock_lock(&ds_lock);
-    ds_connected = 0;
-    ds_buttons = 0;
-    ds_lt = ds_rt = ds_lx = ds_ly = ds_rx = ds_ry = 0.0f;
-    ds_want_low = ds_want_high = ds_want_lt = ds_want_rt = 0.0f;
-    ds_motors_dirty = 0;
-    ds_seq++;
+    BOOL start = (ds_motors_dirty || ds_light_dirty) && !o->busy_ms;
+    BOOL hung = o->busy_ms && now > o->busy_ms + DS_HUNG_MS && !o->told;
+    if (start) o->busy_ms = now;
+    if (hung) o->told = YES;
     os_unfair_lock_unlock(&ds_lock);
-
-    // Zero wakeups when no DualSense is attached.
-    ds_timer_set_running(NO);
+    if (start) dispatch_async(o->queue, ^{ ds_outputs_run(o); });
+    if (hung) {
+        fprintf(stderr, "winmac_metal: native DualSense: the system has not answered about rumble or light for 2 seconds; "
+                        "the input goes on without them\n");
+    }
 }
 
-static void ds_attach_on_queue(GCController *c)
+// The end of a connection; `there`: its controller still is, so its triggers have to be let go. The time in the log is
+// how long the system took: without the line it never answered.
+static void ds_outputs_close(WinMacDSOutputs *o, BOOL there, dispatch_block_t done)
 {
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-    if (!c || ![c.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) return;
-    if (ds_controller == c) return;
-    ds_detach_on_queue();
-
-    if (!ds_ch_left)  ds_ch_left  = [WinMacDSHapticChannel new];
-    if (!ds_ch_right) ds_ch_right = [WinMacDSHapticChannel new];
-
-    ds_controller = c;
-    c.handlerQueue = ds_queue;
-
-    NSSet<GCHapticsLocality> *locs = c.haptics ? c.haptics.supportedLocalities : nil;
-    if (locs && [locs containsObject:GCHapticsLocalityLeftHandle] &&
-        [locs containsObject:GCHapticsLocalityRightHandle]) {
-        BOOL ok_l = ds_haptic_setup(ds_ch_left, c, GCHapticsLocalityLeftHandle, 0.15f);
-        BOOL ok_r = ds_haptic_setup(ds_ch_right, c, GCHapticsLocalityRightHandle, 0.85f);
-        ds_split_haptics = (ok_l && ok_r);
-        if (!ds_split_haptics) {
-            ds_haptic_teardown(ds_ch_left);
-            ds_haptic_teardown(ds_ch_right);
-        }
-    }
-    if (!ds_split_haptics && c.haptics) {
-        GCHapticsLocality loc = (locs && [locs containsObject:GCHapticsLocalityHandles])
-            ? GCHapticsLocalityHandles
-            : GCHapticsLocalityDefault;
-        ds_haptic_setup(ds_ch_left, c, loc, 0.45f);
-    }
-
+    uint64_t from = ds_clock_ms();
     os_unfair_lock_lock(&ds_lock);
-    ds_connected = 1;
-    if (ds_light_set) ds_light_dirty = 1;
-    ds_motors_dirty = 1;
-    ds_seq++;
+    o->closed = YES;
     os_unfair_lock_unlock(&ds_lock);
-
-    fprintf(stderr, "winmac_metal: native DualSense connected (%s, split_haptics=%d)\n",
-            c.vendorName ? c.vendorName.UTF8String : "DualSense", (int)ds_split_haptics);
-    ds_timer_set_running(YES);
+    dispatch_async(o->queue, ^{
+        @autoreleasepool {
+            if (there) ds_try(^{ ds_triggers_apply(o, &(wm_ds_wishes){0}); });
+            ds_try(^{ ds_haptic_teardown(o->left); });
+            ds_try(^{ ds_haptic_teardown(o->right); });
+            o->controller = nil;
+        }
+        fprintf(stderr, "winmac_metal: native DualSense rumble ended after %llu ms\n", ds_clock_ms() - from);
+        if (done) done();
+    });
 }
 
-static void ds_scan_on_queue(void)
+// ---- Focus -----------------------------------------------------------------------------------------------------------
+
+static void ds_set_active(BOOL active)
 {
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-    if (ds_controller) {
-        BOOL still_present = NO;
-        for (GCController *c in [GCController controllers]) {
-            if (c == ds_controller) { still_present = YES; break; }
-        }
-        if (!still_present) ds_detach_on_queue();
-    }
-    if (!ds_controller) {
-        for (GCController *c in [GCController controllers]) {
-            if ([c.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
-                ds_attach_on_queue(c);
-                break;
-            }
-        }
-    }
+    if (atomic_exchange_explicit(&ds_app_active, active, memory_order_acq_rel) == active) return;
+    // The rumble stops, or goes on, with the next tick.
+    os_unfair_lock_lock(&ds_lock);
+    ds_motors_dirty = YES;
+    os_unfair_lock_unlock(&ds_lock);
 }
 
-static void ds_tick_on_queue(void)
+// Asks AppKit on the main queue; never waits for it, and never has two questions there.
+static void ds_ask_focus(void)
 {
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire) || !ds_controller) {
-        ds_timer_set_running(NO);
-        return;
-    }
-    if (![ds_controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
-        ds_detach_on_queue();
-        return;
-    }
+    if (atomic_exchange_explicit(&ds_focus_asked, 1, memory_order_acq_rel)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store_explicit(&ds_focus_asked, 0, memory_order_release);
+        ds_set_active(!NSApp || NSApp.isActive);
+    });
+}
 
-    BOOL active = atomic_load_explicit(&ds_app_active, memory_order_relaxed) != 0;
-    GCDualSenseGamepad *gp = (GCDualSenseGamepad *)ds_controller.extendedGamepad;
+// ---- Which controller: on ds_queue -----------------------------------------------------------------------------------
 
+// The profile to read; nil while there is none. A controller the system calls a DualSense is read through its general
+// profile as long as it has no DualSense one.
+static GCExtendedGamepad *ds_profile(GCController *c)
+{
+    GCExtendedGamepad *gp = c.extendedGamepad;
+    if (!gp || [gp isKindOfClass:[GCDualSenseGamepad class]]) return gp;
+    return [c.productCategory hasPrefix:GCProductCategoryDualSense] ? gp : nil;
+}
+
+static wm_ds_reading ds_read(GCExtendedGamepad *gp)
+{
+    GCDualSenseGamepad *own = [gp isKindOfClass:[GCDualSenseGamepad class]] ? (GCDualSenseGamepad *)gp : nil;
     uint64_t btns = 0;
-    float lt = 0.0f, rt = 0.0f, lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
-    if (active) {
-        if (gp.buttonMenu.pressed)                                  btns |= DS_BTN_MENU;
-        if (gp.buttonOptions.pressed || gp.touchpadButton.pressed)  btns |= DS_BTN_VIEW;
-        if (gp.buttonA.pressed)                                     btns |= DS_BTN_A;
-        if (gp.buttonB.pressed)                                     btns |= DS_BTN_B;
-        if (gp.buttonX.pressed)                                     btns |= DS_BTN_X;
-        if (gp.buttonY.pressed)                                     btns |= DS_BTN_Y;
-        if (gp.dpad.up.pressed)                                     btns |= DS_BTN_UP;
-        if (gp.dpad.down.pressed)                                   btns |= DS_BTN_DOWN;
-        if (gp.dpad.left.pressed)                                   btns |= DS_BTN_LEFT;
-        if (gp.dpad.right.pressed)                                  btns |= DS_BTN_RIGHT;
-        if (gp.leftShoulder.pressed)                                btns |= DS_BTN_LEFT_SHOULDER;
-        if (gp.rightShoulder.pressed)                               btns |= DS_BTN_RIGHT_SHOULDER;
-        if (gp.leftThumbstickButton.pressed)                        btns |= DS_BTN_LEFT_STICK;
-        if (gp.rightThumbstickButton.pressed)                       btns |= DS_BTN_RIGHT_STICK;
+    if (gp.buttonMenu.pressed)                                  btns |= DS_BTN_MENU;
+    if (gp.buttonOptions.pressed || own.touchpadButton.pressed) btns |= DS_BTN_VIEW;
+    if (gp.buttonA.pressed)                                     btns |= DS_BTN_A;
+    if (gp.buttonB.pressed)                                     btns |= DS_BTN_B;
+    if (gp.buttonX.pressed)                                     btns |= DS_BTN_X;
+    if (gp.buttonY.pressed)                                     btns |= DS_BTN_Y;
+    if (gp.dpad.up.pressed)                                     btns |= DS_BTN_UP;
+    if (gp.dpad.down.pressed)                                   btns |= DS_BTN_DOWN;
+    if (gp.dpad.left.pressed)                                   btns |= DS_BTN_LEFT;
+    if (gp.dpad.right.pressed)                                  btns |= DS_BTN_RIGHT;
+    if (gp.leftShoulder.pressed)                                btns |= DS_BTN_LEFT_SHOULDER;
+    if (gp.rightShoulder.pressed)                               btns |= DS_BTN_RIGHT_SHOULDER;
+    if (gp.leftThumbstickButton.pressed)                        btns |= DS_BTN_LEFT_STICK;
+    if (gp.rightThumbstickButton.pressed)                       btns |= DS_BTN_RIGHT_STICK;
+    return (wm_ds_reading){
+        .buttons = btns,
+        .lt = ds_clamp01(gp.leftTrigger.value),
+        .rt = ds_clamp01(gp.rightTrigger.value),
+        .lx = ds_clamp_axis(gp.leftThumbstick.xAxis.value),
+        .ly = ds_clamp_axis(gp.leftThumbstick.yAxis.value),
+        .rx = ds_clamp_axis(gp.rightThumbstick.xAxis.value),
+        .ry = ds_clamp_axis(gp.rightThumbstick.yAxis.value),
+    };
+}
 
-        lt = ds_clamp01(gp.leftTrigger.value);
-        rt = ds_clamp01(gp.rightTrigger.value);
-        lx = ds_clamp_axis(gp.leftThumbstick.xAxis.value);
-        ly = ds_clamp_axis(gp.leftThumbstick.yAxis.value);
-        rx = ds_clamp_axis(gp.rightThumbstick.xAxis.value);
-        ry = ds_clamp_axis(gp.rightThumbstick.yAxis.value);
+// Used is what changes and is well off rest: the noise of a stick at rest is not, nor is the last reading of a
+// controller that went with a button down.
+static void ds_note(WinMacDSPad *p, const wm_ds_reading *r, uint64_t now)
+{
+    if (memcmp(&p->last, r, sizeof *r) == 0) return;
+    p->last = *r;
+    p->stale = NO;
+    if (r->buttons || r->lt > 0.2f || r->rt > 0.2f || fabsf(r->lx) > 0.4f || fabsf(r->ly) > 0.4f ||
+        fabsf(r->rx) > 0.4f || fabsf(r->ry) > 0.4f) {
+        p->used_ms = now;
     }
+}
 
-    float low = 0.0f, high = 0.0f, mlt = 0.0f, mrt = 0.0f;
-    float rlt = 0.0f, rrt = 0.0f;
-    float lr = 0.0f, lg = 0.0f, lb = 0.0f;
-    int apply_motors = 0, apply_light = 0;
+static WinMacDSPad *ds_find(GCController *c)
+{
+    for (WinMacDSPad *p in ds_pads) {
+        if (p->controller == c) return p;
+    }
+    return nil;
+}
+
+static WinMacDSPad *ds_add(GCController *c)
+{
+    WinMacDSPad *p = [WinMacDSPad new];
+    p->controller = c;
+    [ds_pads addObject:p];
+    if (!ds_profile(c)) {
+        fprintf(stderr, "winmac_metal: native DualSense: the system names a controller that is none, or not yet (%s)\n",
+                c.productCategory.UTF8String ?: "?");
+    }
+    return p;
+}
+
+// The timer reads the controller 120 times a second; without one it only looks whether there is one.
+static void ds_set_timer(uint64_t now)
+{
+    uint64_t step = ds_current         ? NSEC_PER_SEC / 120
+                  : now < ds_settle_ms ? DS_LOOK_FAST * NSEC_PER_MSEC
+                                       : DS_LOOK_MS * NSEC_PER_MSEC;
+    if (step == ds_timer_step) return;
+    ds_timer_step = step;
+    dispatch_source_set_timer(ds_timer, dispatch_time(DISPATCH_TIME_NOW, ds_current ? 0 : (int64_t)step), step,
+                              ds_current ? NSEC_PER_MSEC : step / 5);
+}
+
+// The title first, the system after: at rest at once, and gone when none is back within DS_GRACE_MS (ds_tick).
+static void ds_detach(const char *why, BOOL there)
+{
+    WinMacDSOutputs *o = ds_outputs;
+    ds_current->stale = YES;
+    ds_current = nil;
+    ds_outputs = nil;
+    ds_gone_ms = ds_clock_ms();
+    os_unfair_lock_lock(&ds_lock);
+    memset(&ds_latest, 0, sizeof ds_latest);
+    ds_seq++;
+    os_unfair_lock_unlock(&ds_lock);
+    fprintf(stderr, "winmac_metal: native DualSense no longer read (%s)\n", why);
+    ds_outputs_close(o, there, nil);
+}
+
+static void ds_attach(WinMacDSPad *p)
+{
+    GCController *c = p->controller;
+    ds_current = p;
+    ds_outputs = ds_outputs_open(c);
+    ds_rests = NO;
+    c.handlerQueue = ds_queue;
+    // The framework keeps input from an app it takes for one in the background; whether the title gets it is decided
+    // here alone (ds_app_active).
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ GCController.shouldMonitorBackgroundEvents = YES; });
 
     os_unfair_lock_lock(&ds_lock);
     ds_connected = 1;
-    ds_buttons = btns;
-    ds_lt = lt; ds_rt = rt;
-    ds_lx = lx; ds_ly = ly; ds_rx = rx; ds_ry = ry;
+    ds_light_dirty = ds_light_set;
+    ds_motors_dirty = YES;
     ds_seq++;
-    if (ds_motors_dirty || !active) {
-        low = active ? ds_want_low : 0.0f;
-        high = active ? ds_want_high : 0.0f;
-        mlt = active ? ds_want_lt : 0.0f;
-        mrt = active ? ds_want_rt : 0.0f;
-        rlt = active ? ds_base_resist_lt : 0.0f;
-        rrt = active ? ds_base_resist_rt : 0.0f;
-        ds_motors_dirty = 0;
-        apply_motors = 1;
-    }
-    if (ds_light_dirty && ds_light_set) {
-        lr = ds_light_r; lg = ds_light_g; lb = ds_light_b;
-        ds_light_dirty = 0;
-        apply_light = 1;
-    }
     os_unfair_lock_unlock(&ds_lock);
 
-    if (apply_motors) {
-        if (ds_split_haptics) {
-            ds_haptic_apply(ds_ch_left, low);
-            ds_haptic_apply(ds_ch_right, high);
-        } else {
-            ds_haptic_apply(ds_ch_left, fmaxf(low, high));
+    fprintf(stderr, "winmac_metal: native DualSense connected (%s%s)\n", c.vendorName.UTF8String ?: "DualSense",
+            ds_own_profile(c) ? "" : ", through its general profile");
+    ds_ask_focus();
+}
+
+// Takes the newest one that can be read when none is.
+static void ds_choose(uint64_t now)
+{
+    for (WinMacDSPad *p in ds_pads.reverseObjectEnumerator) {
+        if (ds_current) break;
+        if (!p->left_ms && ds_profile(p->controller)) ds_attach(p);
+    }
+    ds_set_timer(now);
+}
+
+static void ds_look_often(uint64_t now)
+{
+    ds_settle_ms = now + DS_SETTLE_MS;
+    if (ds_look_ms > now + DS_LOOK_FAST) ds_look_ms = now + DS_LOOK_FAST;
+}
+
+static void ds_listed(NSArray<GCController *> *list)
+{
+    uint64_t now = ds_clock_ms();
+    for (GCController *c in list) {
+        WinMacDSPad *p = ds_find(c) ?: ds_add(c);
+        p->listed = YES;
+        p->missing_ms = 0;
+        if (p->left_ms && now >= p->left_ms + DS_LEFT_MS) p->left_ms = 0;
+    }
+    for (NSUInteger i = ds_pads.count; i-- > 0;) {
+        WinMacDSPad *p = ds_pads[i];
+        if ([list indexOfObjectIdenticalTo:p->controller] != NSNotFound) continue;
+        if (!p->left_ms) {
+            if (!p->listed) continue;       // the list has never named it: its notifications count alone
+            if (!p->missing_ms) {
+                p->missing_ms = now;
+                ds_look_often(now);
+            }
+            if (now < p->missing_ms + DS_MISSING_MS) continue;
         }
-        ds_trigger_apply(gp.leftTrigger, mlt, rlt, &ds_last_lt_mode, &ds_last_lt_val);
-        ds_trigger_apply(gp.rightTrigger, mrt, rrt, &ds_last_rt_mode, &ds_last_rt_val);
+        [ds_pads removeObjectAtIndex:i];
+        if (p == ds_current) ds_detach("the system no longer lists it", NO);
     }
-    if (apply_light && ds_controller.light) {
-        ds_controller.light.color = [[GCColor alloc] initWithRed:lr green:lg blue:lb];
+    ds_choose(now);
+}
+
+static void ds_ask_list(void)
+{
+    if (ds_list_asked) return;
+    ds_list_asked = YES;
+    dispatch_async(ds_list_queue, ^{
+        @autoreleasepool {
+            NSArray<GCController *> *list = [GCController controllers];
+            dispatch_async(ds_queue, ^{
+                @autoreleasepool {
+                    ds_list_asked = NO;
+                    if (!ds_is_stopped()) ds_listed(list);
+                }
+            });
+        }
+    });
+}
+
+static void ds_came(GCController *c, uint64_t now)
+{
+    WinMacDSPad *p = ds_find(c);
+    if (p && p == ds_current) {
+        p->came_ms = now;                               // its disconnect may still be on the way
+    } else {
+        if (p) [ds_pads removeObjectIdenticalTo:p];     // it has been away and starts anew
+        ds_add(c);
     }
+}
+
+static void ds_went(GCController *c, uint64_t now)
+{
+    WinMacDSPad *p = ds_find(c);
+    if (!p) return;
+    // After its own connect this one is about the time before: the controller is there, only its rumble is an old one's.
+    BOOL late = p->came_ms && now < p->came_ms + DS_SETTLE_MS;
+    p->came_ms = 0;
+    p->left_ms = late ? 0 : now;
+    if (p == ds_current) ds_detach("disconnected", NO);
+}
+
+// Another one is there as well: the one that is used is read. YES when that is another than before.
+static BOOL ds_follow(uint64_t now)
+{
+    for (WinMacDSPad *p in ds_pads) {
+        GCExtendedGamepad *gp = p == ds_current ? nil : ds_profile(p->controller);
+        if (!gp) continue;
+        wm_ds_reading r = ds_read(gp);
+        ds_note(p, &r, now);
+        if (p->used_ms == now && now >= ds_current->used_ms + DS_SWITCH_MS) {
+            p->left_ms = 0;
+            ds_detach("another one is used", YES);
+            ds_attach(p);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void ds_tick(void)
+{
+    if (ds_is_stopped()) return;
+    uint64_t now = ds_clock_ms();
+    if (!ds_current || now >= ds_look_ms) {
+        ds_look_ms = now + (now < ds_settle_ms ? DS_LOOK_FAST : DS_LOOK_MS);
+        ds_ask_list();
+    }
+    if (!ds_current) {
+        os_unfair_lock_lock(&ds_lock);
+        if (ds_connected && now >= ds_gone_ms + DS_GRACE_MS) {
+            ds_connected = 0;
+            ds_wishes.low = ds_wishes.high = ds_wishes.lt = ds_wishes.rt = 0.0f;
+            ds_motors_dirty = NO;
+            ds_seq++;
+        }
+        os_unfair_lock_unlock(&ds_lock);
+        ds_choose(now);     // one that can be read only now
+        return;
+    }
+
+    // Without a profile for a moment it is at rest; whether it is gone is for the list to say.
+    GCExtendedGamepad *gp = ds_profile(ds_current->controller);
+    wm_ds_reading r = {0};
+    if (gp) {
+        r = ds_read(gp);
+        ds_note(ds_current, &r, now);
+    }
+    if (ds_pads.count > 1 && ds_follow(now)) return;
+
+    BOOL active = atomic_load_explicit(&ds_app_active, memory_order_acquire) != 0;
+    if (!active || ds_current->stale) memset(&r, 0, sizeof r);
+    if (!active && now >= ds_focus_ms) {
+        ds_focus_ms = now + DS_FOCUS_MS;
+        ds_ask_focus();
+    }
+    if (ds_rests == active) {
+        ds_rests = !active;
+        fprintf(stderr, "winmac_metal: native DualSense %s\n",
+                active ? "read again: the title is in front" : "at rest: the title is not in front");
+    }
+
+    os_unfair_lock_lock(&ds_lock);
+    ds_latest = r;
+    ds_seq++;
+    os_unfair_lock_unlock(&ds_lock);
+    ds_outputs_ask(ds_outputs, now);
+}
+
+// ---- Start and end ---------------------------------------------------------------------------------------------------
+
+static void ds_notified(NSNotification *note, void (*what)(GCController *, uint64_t))
+{
+    GCController *c = [note.object isKindOfClass:[GCController class]] ? note.object : nil;
+    dispatch_async(ds_queue, ^{
+        @autoreleasepool {
+            if (ds_is_stopped()) return;
+            uint64_t now = ds_clock_ms();
+            if (c) what(c, now);
+            ds_look_often(now);
+            ds_choose(now);
+            ds_ask_list();
+        }
+    });
 }
 
 static BOOL ds_ensure_init(void)
 {
-    if (atomic_load_explicit(&ds_inited_fast, memory_order_acquire)) {
-        return !atomic_load_explicit(&ds_stopped, memory_order_acquire);
-    }
+    if (atomic_load_explicit(&ds_inited_fast, memory_order_acquire)) return !ds_is_stopped();
     os_unfair_lock_lock(&ds_life_lock);
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
+    if (ds_is_stopped()) {
         os_unfair_lock_unlock(&ds_life_lock);
         return NO;
     }
@@ -521,105 +826,71 @@ static BOOL ds_ensure_init(void)
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
         ds_queue = dispatch_queue_create("winmac.dualsense", attr);
-
-        // Start timer SUSPENDED — zero wakeups until a DualSense connects.
+        ds_list_queue = dispatch_queue_create("winmac.dualsense.list", attr);
+        ds_pads = [NSMutableArray array];
         ds_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, ds_queue);
-        dispatch_source_set_timer(ds_timer, DISPATCH_TIME_NOW,
-                                  NSEC_PER_SEC / 120, NSEC_PER_MSEC);
         dispatch_source_set_event_handler(ds_timer, ^{
-            @autoreleasepool { ds_tick_on_queue(); }
+            @autoreleasepool { ds_tick(); }
         });
 
+        // The observers stay after a shutdown; what they say then goes nowhere (ds_is_stopped).
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-        ds_obs_connect = [nc addObserverForName:GCControllerDidConnectNotification
-                                         object:nil
-                                          queue:nil
-                                     usingBlock:^(NSNotification *note) {
-            GCController *c = [note.object isKindOfClass:[GCController class]] ? note.object : nil;
-            dispatch_queue_t q = ds_queue;
-            if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-                dispatch_async(q, ^{
-                    @autoreleasepool {
-                        if (c && [c.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]] && !ds_controller) {
-                            ds_attach_on_queue(c);
-                        } else {
-                            ds_scan_on_queue();
-                        }
-                    }
-                });
-            }
-        }];
-        ds_obs_disconnect = [nc addObserverForName:GCControllerDidDisconnectNotification
-                                            object:nil
-                                             queue:nil
-                                        usingBlock:^(NSNotification *note) {
-            GCController *c = [note.object isKindOfClass:[GCController class]] ? note.object : nil;
-            dispatch_queue_t q = ds_queue;
-            if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-                dispatch_async(q, ^{
-                    @autoreleasepool {
-                        if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) return;
-                        if (!c || c == ds_controller) {
-                            ds_detach_on_queue();
-                            ds_scan_on_queue();
-                        }
-                    }
-                });
-            }
-        }];
-        ds_obs_active = [nc addObserverForName:NSApplicationDidBecomeActiveNotification
-                                        object:nil
-                                         queue:nil
-                                    usingBlock:^(NSNotification *note) {
+        [nc addObserverForName:GCControllerDidConnectNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { ds_notified(note, ds_came); }];
+        [nc addObserverForName:GCControllerDidDisconnectNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { ds_notified(note, ds_went); }];
+        [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { (void)note; ds_set_active(YES); }];
+        [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) { (void)note; ds_set_active(NO); }];
+        // The Mac goes to sleep: no rumble is left on. The title's next one is played again.
+        [[[NSWorkspace sharedWorkspace] notificationCenter]
+            addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *note) {
             (void)note;
-            atomic_store_explicit(&ds_app_active, 1, memory_order_relaxed);
             os_unfair_lock_lock(&ds_lock);
-            ds_motors_dirty = 1;
+            ds_wishes.low = ds_wishes.high = ds_wishes.lt = ds_wishes.rt = 0.0f;
+            ds_motors_dirty = YES;
             os_unfair_lock_unlock(&ds_lock);
-        }];
-        ds_obs_resign = [nc addObserverForName:NSApplicationDidResignActiveNotification
-                                        object:nil
-                                         queue:nil
-                                    usingBlock:^(NSNotification *note) {
-            (void)note;
-            atomic_store_explicit(&ds_app_active, 0, memory_order_relaxed);
-            dispatch_queue_t q = ds_queue;
-            if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-                dispatch_async(q, ^{
-                    @autoreleasepool { ds_clear_outputs_on_queue(); }
-                });
-            }
-        }];
-        NSNotificationCenter *wc = [[NSWorkspace sharedWorkspace] notificationCenter];
-        ds_obs_sleep = [wc addObserverForName:NSWorkspaceWillSleepNotification
-                                       object:nil
-                                        queue:nil
-                                   usingBlock:^(NSNotification *note) {
-            (void)note;
-            dispatch_queue_t q = ds_queue;
-            if (q && !atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-                dispatch_async(q, ^{
-                    @autoreleasepool { ds_clear_outputs_on_queue(); }
-                });
-            }
         }];
 
         ds_initialized = YES;
         atomic_store_explicit(&ds_inited_fast, 1, memory_order_release);
-
-        // One-shot non-blocking main-queue read of initial focus state + initial controller scan.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-                atomic_store_explicit(&ds_app_active, (NSApp && !NSApp.isActive) ? 0 : 1,
-                                      memory_order_relaxed);
+        ds_ask_focus();
+        dispatch_async(ds_queue, ^{
+            @autoreleasepool {
+                uint64_t now = ds_clock_ms();
+                ds_look_often(now);
+                ds_set_timer(now);
+                ds_ask_list();
             }
         });
-        dispatch_async(ds_queue, ^{
-            @autoreleasepool { ds_scan_on_queue(); }
-        });
+        dispatch_resume(ds_timer);
     }
     os_unfair_lock_unlock(&ds_life_lock);
     return YES;
+}
+
+static void ds_shutdown(void)
+{
+    os_unfair_lock_lock(&ds_life_lock);
+    int already = atomic_exchange_explicit(&ds_stopped, 1, memory_order_acq_rel);
+    BOOL was_inited = ds_initialized;
+    os_unfair_lock_unlock(&ds_life_lock);
+    if (already || !was_inited) return;
+
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(ds_queue, ^{
+        dispatch_source_cancel(ds_timer);
+        WinMacDSOutputs *o = ds_outputs;
+        ds_current = nil;
+        ds_outputs = nil;
+        [ds_pads removeAllObjects];
+        if (o) ds_outputs_close(o, YES, ^{ dispatch_semaphore_signal(done); });
+        else dispatch_semaphore_signal(done);
+    });
+    // The rumble gets the time to stop; a system that does not answer does not hold the end up.
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, DS_SHUTDOWN_MS * NSEC_PER_MSEC));
 }
 
 NTSTATUS wm_dualsense_call(void *p)
@@ -627,55 +898,14 @@ NTSTATUS wm_dualsense_call(void *p)
     wm_dualsense_args *a = (wm_dualsense_args *)p;
     if (!a) return 0;
 
-    // Fix #4: atomic stopped guard at entry prevents late calls after shutdown
-    // from re-initializing or touching torn-down state.
-    if (atomic_load_explicit(&ds_stopped, memory_order_acquire)) {
-        a->connected = 0;
-        a->ok = 0;
-        return 0;
-    }
-
-    if (a->op == DS_OP_SHUTDOWN) {
-        os_unfair_lock_lock(&ds_life_lock);
-        int already = atomic_exchange_explicit(&ds_stopped, 1, memory_order_acq_rel);
-        dispatch_queue_t q = ds_queue;
-        BOOL was_inited = ds_initialized;
-        ds_initialized = NO;
-        os_unfair_lock_unlock(&ds_life_lock);
-
-        if (already == 0 && was_inited && q) {
-            dispatch_sync(q, ^{
-                @autoreleasepool {
-                    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-                    if (ds_obs_connect)    { [nc removeObserver:ds_obs_connect];    ds_obs_connect = nil; }
-                    if (ds_obs_disconnect) { [nc removeObserver:ds_obs_disconnect]; ds_obs_disconnect = nil; }
-                    if (ds_obs_active)     { [nc removeObserver:ds_obs_active];     ds_obs_active = nil; }
-                    if (ds_obs_resign)     { [nc removeObserver:ds_obs_resign];     ds_obs_resign = nil; }
-                    if (ds_obs_sleep) {
-                        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:ds_obs_sleep];
-                        ds_obs_sleep = nil;
-                    }
-                    ds_detach_on_queue();
-                    if (ds_timer && !ds_timer_cancelled) {
-                        // macOS requires resuming a suspended dispatch source before cancelling.
-                        if (!ds_timer_running) {
-                            ds_timer_running = YES;
-                            dispatch_resume(ds_timer);
-                        }
-                        ds_timer_cancelled = YES;
-                        dispatch_source_cancel(ds_timer);
-                        ds_timer = nil;
-                    }
-                    ds_ch_left = nil;
-                    ds_ch_right = nil;
-                }
-            });
-        }
+    if (a->op == DS_OP_SHUTDOWN && !ds_is_stopped()) {
+        ds_shutdown();
         a->connected = 0;
         a->ok = 1;
         return 0;
     }
 
+    // After a shutdown nothing starts again and nothing torn down is touched.
     if (!ds_ensure_init()) {
         a->connected = 0;
         a->ok = 0;
@@ -686,13 +916,13 @@ NTSTATUS wm_dualsense_call(void *p)
     case DS_OP_POLL:
         os_unfair_lock_lock(&ds_lock);
         a->connected     = ds_connected;
-        a->buttons       = ds_buttons;
-        a->left_trigger  = ds_lt;
-        a->right_trigger = ds_rt;
-        a->left_x        = ds_lx;
-        a->left_y        = ds_ly;
-        a->right_x       = ds_rx;
-        a->right_y       = ds_ry;
+        a->buttons       = ds_latest.buttons;
+        a->left_trigger  = ds_latest.lt;
+        a->right_trigger = ds_latest.rt;
+        a->left_x        = ds_latest.lx;
+        a->left_y        = ds_latest.ly;
+        a->right_x       = ds_latest.rx;
+        a->right_y       = ds_latest.ry;
         a->seq           = ds_seq;
         os_unfair_lock_unlock(&ds_lock);
         a->ok = 1;
@@ -700,11 +930,11 @@ NTSTATUS wm_dualsense_call(void *p)
 
     case DS_OP_RUMBLE:
         os_unfair_lock_lock(&ds_lock);
-        ds_want_low  = ds_clamp01(a->motor_low);
-        ds_want_high = ds_clamp01(a->motor_high);
-        ds_want_lt   = ds_clamp01(a->motor_lt);
-        ds_want_rt   = ds_clamp01(a->motor_rt);
-        ds_motors_dirty = 1;
+        ds_wishes.low  = ds_clamp01(a->motor_low);
+        ds_wishes.high = ds_clamp01(a->motor_high);
+        ds_wishes.lt   = ds_clamp01(a->motor_lt);
+        ds_wishes.rt   = ds_clamp01(a->motor_rt);
+        ds_motors_dirty = YES;
         a->connected = ds_connected;
         os_unfair_lock_unlock(&ds_lock);
         a->ok = 1;
@@ -713,16 +943,16 @@ NTSTATUS wm_dualsense_call(void *p)
     case DS_OP_CONFIG:
         os_unfair_lock_lock(&ds_lock);
         if (a->flags & DS_CFG_LIGHT) {
-            ds_light_r = ds_clamp01(a->light_r);
-            ds_light_g = ds_clamp01(a->light_g);
-            ds_light_b = ds_clamp01(a->light_b);
-            ds_light_set = 1;
-            ds_light_dirty = 1;
+            ds_wishes.r = ds_clamp01(a->light_r);
+            ds_wishes.g = ds_clamp01(a->light_g);
+            ds_wishes.b = ds_clamp01(a->light_b);
+            ds_light_set = YES;
+            ds_light_dirty = YES;
         }
         if (a->flags & DS_CFG_RESIST) {
-            ds_base_resist_lt = ds_clamp01(a->motor_lt);
-            ds_base_resist_rt = ds_clamp01(a->motor_rt);
-            ds_motors_dirty = 1;
+            ds_wishes.resist_lt = ds_clamp01(a->motor_lt);
+            ds_wishes.resist_rt = ds_clamp01(a->motor_rt);
+            ds_motors_dirty = YES;
         }
         a->connected = ds_connected;
         os_unfair_lock_unlock(&ds_lock);
