@@ -206,6 +206,34 @@ class Lauf(Basis):
         self.assertIn('built without FSR 4', self.lage.sperre('fsr4', 'on', self.wahl))
         self.assertEqual(self.lage.sperre('fsr4', 'off', self.wahl), '')
 
+    def test_zwischenbilder_nur_mit_der_neuen_bruecke(self):
+        """"Go back to previous version" nimmt die fruehere Bruecke, dort laufen sie noch an der Notbremse vorbei. Dann sind sie grau, und der Start laesst sie weg"""
+        grund = lambda: (self.neu_lesen(), self.lage.sperre('frame_generation', 'on', dict(self.wahl, version=self.fassung)))[1]
+        so = self.w/self.im_einrichten/'bruecke/x86_64-unix/winmac_metal.so'
+        self.assertNotIn('does not have it yet', grund())
+        bruecke_bauen(so, namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT'))
+        self.assertEqual(grund(), 'The version in use does not have it yet.')
+
+    def test_protokolle_loeschen_nimmt_nichts_weg(self):
+        """Waehrend gespielt wird, geht es nicht. Und was ein abgerissener Lauf noch hat, wird vorher gerettet"""
+        with lauf.allein(self.lage.orte):
+            code, text = self.rufen('logs', 'delete', '--yes')
+        self.assertEqual((code, 'running already' in text), (1, True), text)
+        code, zeilen, run = self.starten()
+        self.assertEqual(code, 0, zeilen)
+        gespielt = (self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt')
+        self.drehbuch('laeuft')         # und jetzt ist mitten im Spiel der Strom weg
+        p = sp.Popen(self.befehl('start', '--profile', 'standard', '--version', self.fassung, '--for-app'), stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+                     start_new_session=True)
+        time.sleep(4)
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        time.sleep(1.5)
+        self.assertEqual(len(self.runs()), 1)
+        code, text = self.rufen('logs', 'delete', '--yes')
+        self.assertEqual((code, self.runs()), (0, []), text)
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text().count('gespielt'), gespielt+1)
+
     def test_die_knoepfe_unter_fsr4(self):
         """Fehlt etwas an der Laufzeit selbst, hilft nur eine andere. Fehlt es an der Bruecke, baut Setup sie ein"""
         plan = self.w/'fsr4/build/fsr412_1080/bindings.json'

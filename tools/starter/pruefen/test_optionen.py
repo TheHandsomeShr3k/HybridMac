@@ -579,6 +579,22 @@ class Werkstatt(unittest.TestCase):
                     zaehlt = w.schalter_kennung()
             ist[name] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
         self.assertEqual(ist, {'M1 16': 65509, 'M5 Pro 24': 4204})
+        # Vor macOS 27.2 bekommt Classic einen Schalter anders (umgebung.py, altes_rosetta). Auch der zaehlt weiter wie frueher.
+        kennung = lambda e: w.schalter_kennung() if (w.heim/'schalter.json').write_text(json.dumps(e)) else None
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=d+'/schalter.json'):
+            w = object.__new__(werkstatt.Werkstatt)
+            w.heim = Path(d)
+            self.assertEqual(*(kennung(dict(WINMAC_GPU='metal', WINMAC_WATCH_SUBPAGES=x, WINMAC_X='1')) for x in '10'))
+            self.assertNotEqual(*(kennung(dict(WINMAC_GPU='metal', WINMAC_WATCH_SUBPAGES='1', WINMAC_X=x)) for x in '10'))
+
+    def test_was_eine_neuere_fassung_schrieb(self):
+        """Geht jemand zu einem aelteren Stand zurueck, kennt der eine neue Option nicht. Alle anderen Einstellungen bleiben."""
+        with tempfile.TemporaryDirectory() as d:
+            lage = Lage(Orte({}, Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, draw_distance=0.6, hud='off', kommt_erst_noch='on')))
+            self.assertEqual(starter.auswahl_lesen(lage), dict(o.STANDARD, draw_distance=0.6, hud='off'))
+            (Path(d)/'auswahl.json').write_text(json.dumps(dict(o.STANDARD, hud='gibt es nicht')))
+            self.assertEqual(starter.auswahl_lesen(lage)['hud'], o.STANDARD['hud'])
 
     def test_nur_was_der_mac_kann(self):
         for name, programme, worte, strahlen in (('M5 Pro 24', 64, (), True), ('M4 Max 48', 64, (), True), ('M1 16', 64, (), False),

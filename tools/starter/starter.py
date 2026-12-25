@@ -46,9 +46,11 @@ def json_zeile(wert):
 
 
 def auswahl_lesen(lage):
-    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt."""
+    """Die zuletzt gewünschte Einstellung. Beim ersten Mal das Profil, das zu diesem Mac passt. Was eine neuere Fassung dazugeschrieben hat, zaehlt nicht:
+    Sonst waere nach einem Weg zurueck die ganze Einstellung weg."""
     try:
-        return o.fertig(json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8')))
+        z = json.loads((lage.orte.ordner/'auswahl.json').read_text(encoding='utf-8'))
+        return o.fertig({k: v for k, v in z.items() if k in o.NACH_ID})
     except (OSError, ValueError, TypeError, AttributeError):
         return profile.anwenden(profile.empfehlung(lage.geraet)[0], o.STANDARD)
 
@@ -287,7 +289,10 @@ def logs(args):
     if args.what == 'delete':
         if not args.yes and (not sys.stdin.isatty() or input('Delete %d logs for good? [y/N] ' % len(alle)).strip().lower() not in ('y', 'yes')):
             raise ValueError('Nothing was deleted. Say --yes to delete all logs for good.')
-        n = protokoll.loeschen(orte)
+        from kern import lauf
+        with lauf.allein(orte):         # nie unter einem laufenden Spiel weg, und was ein abgerissener Lauf noch hat, wird zuerst gerettet
+            lauf.nachholen(orte)
+            n = protokoll.loeschen(orte)
         json_zeile(dict(ok=True, bytes=n)) if args.json else sagen('%.1f MB deleted.' % (n/1e6))
         return 0
     if args.what == 'pack':
