@@ -67,7 +67,7 @@
  },
  "shader_lines": {
   "tools/macos/metal-bridge.sh": {
-   "sum": "4492d3784e50",
+   "sum": "eac3890bfb5c",
    "why": "helper programs of the layer itself: the small notice, the overlay, clears, clamps, the present step, indices and positions for ray tracing"
   },
   "tools/macos/fsr4/build.sh": {

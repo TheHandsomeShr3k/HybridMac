@@ -3631,6 +3631,27 @@ struct fps_hud_uniform {
     float bar_frac, bar_w;
     uint8_t chars[128];
 };
+// The interface's plane is larger than the picture shown (3840x2160): one texel of it a pixel would leave out parts of
+// thin lines and small letters. So the four around the pixel's middle, each counting by its alpha; at half the size that
+// is their mean. Where all four are empty, most of the picture, one sample says so. The sum is colour times alpha, and
+// alpha. The pass and the compute step that lay the plane over the picture both use it.
+#define OVERLAY_SUM \
+    "float4 overlay_sum(texture2d<float> plane, float2 uv) {\n" \
+    "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n" \
+    "    if (plane.sample(s, uv).a == 0.0) return float4(0.0);\n" \
+    "    int2 last = int2(plane.get_width(), plane.get_height()) - 1;\n" \
+    "    float2 at = uv * float2(last + 1) - 0.5;\n" \
+    "    int2 first = int2(floor(at));\n" \
+    "    float2 part = at - float2(first);\n" \
+    "    float4 sum = 0.0;\n" \
+    "    for (int i = 0; i < 4; i++) {\n" \
+    "        int2 step = int2(i & 1, i >> 1);\n" \
+    "        float4 texel = plane.read(uint2(clamp(first + step, int2(0), last)));\n" \
+    "        float2 share = select(1.0 - part, part, step == 1);\n" \
+    "        sum += float4(texel.rgb * texel.a, texel.a) * share.x * share.y;\n" \
+    "    }\n" \
+    "    return sum;\n" \
+    "}\n"
 static NSString *const PRESENT_SOURCE = @
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
@@ -3648,10 +3669,10 @@ static NSString *const PRESENT_SOURCE = @
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
     "    return float4(plane.sample(s, v.uv).rgb, 1);\n"
     "}\n"
+    OVERLAY_SUM
     "fragment float4 overlay_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
-    "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
-    "    uint2 at = min(uint2(v.uv * float2(size)), size - 1);\n"
-    "    return plane.read(at);\n"
+    "    float4 sum = overlay_sum(plane, v.uv);\n"
+    "    return float4(sum.rgb / max(sum.a, 1e-5), sum.a);\n"
     "}\n"
     "struct FpsHud {\n"
     "    float4 rect;\n"
@@ -5537,18 +5558,16 @@ static id<MTLComputePipelineState> overlay_sparse_rw_pipeline(void)
     static id<MTLComputePipelineState> p;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
-            "kernel void overlay_sparse_rw(texture2d<half, access::sample> ov [[texture(0)]],\n"
+        NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n" OVERLAY_SUM
+            "kernel void overlay_sparse_rw(texture2d<float> ov [[texture(0)]],\n"
             "                              texture2d<half, access::read_write> dst [[texture(1)]],\n"
             "                              uint2 gid [[thread_position_in_grid]]) {\n"
             "    uint2 dsz = uint2(dst.get_width(), dst.get_height());\n"
             "    if (gid.x >= dsz.x || gid.y >= dsz.y) return;\n"
-            "    constexpr sampler s(filter::linear, address::clamp_to_edge, coord::normalized);\n"
-            "    float2 uv = (float2(gid) + 0.5f) / float2(dsz);\n"
-            "    half4 o = ov.sample(s, uv);\n"
+            "    half4 o = half4(overlay_sum(ov, (float2(gid) + 0.5f) / float2(dsz)));\n"
             "    if (o.a == 0.0h) return;\n"
             "    half4 b = dst.read(gid);\n"
-            "    dst.write(half4(mix(b.rgb, o.rgb, o.a), b.a), gid);\n"
+            "    dst.write(half4(b.rgb * (1.0h - o.a) + o.rgb, b.a), gid);\n"
             "}\n";
         NSError *e = nil;
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&e];

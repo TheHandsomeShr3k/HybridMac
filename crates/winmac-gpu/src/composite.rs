@@ -2,9 +2,10 @@
 //!
 //! The title can present a scene and a UI plane at different resolutions.
 //! WinMac blends the other plane over the selected picture when
-//! `WINMAC_PRESENT_COMPOSITE=1`. The overlay uses straight alpha and
-//! nearest-texel sampling in picture coordinates. `WINMAC_PRESENT_MAX`
-//! fits the final picture into the requested size, with or without an overlay.
+//! `WINMAC_PRESENT_COMPOSITE=1`. The overlay uses straight alpha. One larger
+//! than the picture counts with the four texels around the picture's pixel,
+//! else with the nearest one. `WINMAC_PRESENT_MAX` fits the final picture into
+//! the requested size, with or without an overlay.
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -116,8 +117,24 @@ void main(uint3 id : SV_DispatchThreadID) {
         result[id.xy] = p;
         return;
     }
-    float4 o = overlay.Load(int3(pixel.x * overWidth / width, pixel.y * overHeight / height, 0));
-    result[id.xy] = float4(lerp(p.rgb, o.rgb, o.a), 1.0);
+    if (overWidth <= width) {
+        float4 o = overlay.Load(int3(pixel.x * overWidth / width, pixel.y * overHeight / height, 0));
+        result[id.xy] = float4(lerp(p.rgb, o.rgb, o.a), 1.0);
+        return;
+    }
+    // One texel a pixel of a larger overlay would leave out parts of thin lines and small letters. So the four around
+    // the pixel's middle, each counting by its alpha; at half the size that is their mean.
+    int2 last = int2(overWidth, overHeight) - 1;
+    float2 at = (float2(pixel) + 0.5) * float2(last + 1) / float2(width, height) - 0.5;
+    int2 first = int2(floor(at));
+    float4 sum = 0.0;
+    for (int i = 0; i < 4; i++) {
+        int2 texel = first + int2(i & 1, i >> 1);
+        float2 share = 1.0 - abs(at - float2(texel));
+        float4 o = overlay.Load(int3(clamp(texel, int2(0, 0), last), 0));
+        sum += float4(o.rgb * o.a, o.a) * share.x * share.y;
+    }
+    result[id.xy] = float4(p.rgb * (1.0 - sum.a) + sum.rgb, 1.0);
 }
 "#;
 
@@ -478,14 +495,19 @@ mod tests {
                         let sy = (2 * (y - top) + 1) * 1080 / (2 * image_h);
                         expected = picture_pixel(sx, sy);
                         if blend {
-                            let overlay = overlay_pixel(sx * 2, sy * 2);
-                            if overlay[3] == 255 { expected = overlay; }
+                            // The four overlay texels of the picture's pixel, each counting by its alpha (255 or 0).
+                            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| overlay_pixel(sx * 2 + i, sy * 2 + j));
+                            for c in 0..3 {
+                                let sum: u32 = four.iter().map(|o| u32::from(if o[3] == 255 { o[c] } else { expected[c] })).sum();
+                                expected[c] = ((sum + 2) / 4) as u8;
+                            }
                             expected[3] = 255;
                         }
                     }
                     // SAFETY: x and y are inside the mapped output footprint.
                     let actual = unsafe { *data.cast::<[u8; 4]>().add((y * stride / 4 + x) as usize) };
-                    assert_eq!(actual, expected, "pixel {x},{y}, overlay {blend}");
+                    let near = (0..4).all(|c| actual[c].abs_diff(expected[c]) <= u8::from(blend));
+                    assert!(near, "pixel {x},{y}, overlay {blend}: {actual:?}, not {expected:?}");
                 }
             }
             // SAFETY: this test owns the finished readback.
