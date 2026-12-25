@@ -121,6 +121,21 @@ class Belege(unittest.TestCase):
                            env=dict(eigene, PATH=d+':/usr/bin:/bin:/usr/sbin', MACOS=macos, WINMAC_GPU='metal', RAYS='0'))
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, soll), (macos, eigene, r.stderr))
 
+    def test_kleine_pruefungen_der_bruecke(self):
+        """Mausrad, Fokus und Tasten nach dem Zurueckkommen und der Abstand der Zwischenbilder, ohne Fenster, Zeiger und Karte"""
+        for name in ('mouse-events', 'fg-spacing'):
+            r = sp.run(['/bin/sh', REPO/('tools/macos/tests/%s.sh' % name)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, name+': '+r.stdout+r.stderr)
+
+    def test_ersetzte_texturen_bleiben_bis_zum_letzten_auftrag(self):
+        """Metal 4 erreicht nur Speicher, der in den Listen steht. Aeltere Auftraege koennen die alte Textur noch benutzen."""
+        text = (REPO/'tools/macos/metal-bridge.sh').read_text(encoding='utf-8')
+        for name in ('mfx_ensure_private_tex', 'ensure_mfx_out'):
+            teil = text[text.index('static id<MTLTexture> '+name+'('):]
+            teil = teil[:teil.index('\n}\n')]
+            self.assertIn('unresident_later(', teil)
+            self.assertNotRegex(teil, r'\bunresident\(|removeAllocation:')
+
 
 class Texte(unittest.TestCase):
     """Die Anleitungen und die Saetze der Programme passen zum Fenster"""
