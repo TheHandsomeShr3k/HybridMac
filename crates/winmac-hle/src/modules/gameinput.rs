@@ -1,8 +1,9 @@
 //! `gameinput.dll`: input devices from the host. Gamepads come from XInput
 //! (host slots 0-3); while none is connected, the keyboard drives one
-//! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
-//! too. A poll thread turns host state into readings (a new one per change)
-//! and runs device callbacks on connect and disconnect.
+//! stand-in gamepad (`FALLBACK_BUTTONS`); with `WINMAC_ONE_PAD` that one takes
+//! them all in. The keyboard is a device of its own too. A poll thread turns
+//! host state into readings (a new one per change) and runs device callbacks
+//! on connect and disconnect.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
@@ -25,6 +26,9 @@ use crate::{HleExport, HleModule};
 // macOS port: input switches of our own (`WINMAC_INPUT_*`), off by default.
 #[path = "gameinput_mac.rs"]
 mod mac;
+// macOS port: when the one pad of `WINMAC_ONE_PAD` is there.
+#[path = "gameinput_onepad.rs"]
+mod onepad;
 // macOS port: the keyboard, mouse and trackpad controls now (the settings menu's Controls page over the launcher's).
 #[path = "gameinput_controls.rs"]
 pub(crate) mod controls;
@@ -868,6 +872,10 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Microseconds, the clock of every timestamp we hand out.
 fn now() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = tests::NOW.get() {
+        return now;
+    }
     START.elapsed().as_micros() as u64
 }
 
@@ -1019,6 +1027,7 @@ impl State {
         let now = now();
         self.notice.step(now);
         let mut events = std::mem::take(&mut self.pending);
+        let there = pads.map(|pad| pad.is_some());
         // A wireless receiver answers for a switched-off pad with an all-zero
         // report; ignore a slot until its current connection reports input.
         let mut pads: [Option<PadState>; PADS] = std::array::from_fn(|slot| {
@@ -1036,7 +1045,7 @@ impl State {
         // The mouse counts where the keys do, not beside a pad that keeps them out.
         let mouse = if one_pad || pads.iter().all(Option::is_none) { self.mouse_on_pad(mouse, now, pc_keymap_enabled()) } else { mouse };
         if one_pad {
-            return self.poll_one_pad(devices, pads, keys, script_keys, mouse, scripted, now, events);
+            return self.poll_one_pad(devices, there, pads, keys, script_keys, mouse, scripted, now, events);
         }
         #[cfg(any(test, feature = "diagnostics"))]
         merge_scripted(&mut pads, scripted);
@@ -1068,12 +1077,14 @@ impl State {
     }
 
     /// macOS port: [`State::poll`] with `WINMAC_ONE_PAD` (gameinput_mac.rs):
-    /// the host slots stay empty and the keyboard's stand-in, always there,
-    /// takes the keys, scripted keys and every host pad.
+    /// the host slots stay empty and the keyboard's stand-in takes the keys,
+    /// scripted keys and every host pad. `there`: the slots with a pad, also
+    /// one that has not said anything yet.
     fn poll_one_pad(
         &mut self,
         devices: &[Device; DEVICES],
-        pads: [Option<PadState>; PADS],
+        there: [bool; PADS],
+        mut pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         script_keys: &[u8],
         mouse: PadState,
@@ -1085,7 +1096,8 @@ impl State {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);
         }
-        let base = merge_pad(self.keyboard_pad(&keys, script_keys, now), mouse);
+        let typed = self.keyboard_pad(&keys, script_keys, now);
+        let base = merge_pad(typed, mouse);
         #[cfg(any(test, feature = "diagnostics"))]
         let base = if scripted.is_empty() {
             base
@@ -1094,9 +1106,14 @@ impl State {
         };
         #[cfg(not(any(test, feature = "diagnostics")))]
         let _ = scripted;
-        let pad = self
-            .mac
-            .latch(FALLBACK, Some(mac::one_pad(base, &pads)), now);
+        // A mouse that only moves is nobody playing.
+        let pressed = PadState { right_x: typed.right_x, right_y: typed.right_y, ..base };
+        let shown = self.mac.one_pad.step(pressed, there, &mut pads, now);
+        if self.mac.one_pad.anew(now) {
+            let _ = self.mac.latch(FALLBACK, None, now);
+        }
+        let pad = (shown != onepad::Shown::Gone).then(|| mac::one_pad(base, &pads));
+        let pad = self.mac.latch(FALLBACK, pad, now).map(|pad| if shown == onepad::Shown::Rest { PadState::default() } else { pad });
         self.update(devices, FALLBACK, pad.map(Value::Pad), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -2415,6 +2432,17 @@ mod tests {
     use winmac_loader::Provenance;
     use winmac_pe::ImportSymbol;
 
+    thread_local! {
+        /// This thread's `now`, once `pass` was called.
+        pub(super) static NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Lets this long (µs) go by. From the first call on the time only passes this way, so a test gets through minutes
+    /// at once.
+    fn pass(us: u64) {
+        NOW.set(Some(now() + us));
+    }
+
     #[derive(Default)]
     struct FakeHost {
         pads: [Option<PadState>; PADS],
@@ -2615,6 +2643,156 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 1);
         set_rumble(device, &[1.0, 0.0, 0.0, 0.0]);
         assert_eq!(host.lock().unwrap().rumble.len(), 1);
+    }
+
+    /// Controllers as in `WINMAC_PAD_SCRIPT`, keys as in `WINMAC_KEYS`, and the mouse in the same words: `C` is a
+    /// click, `L` moves it (`fallback`'s table).
+    struct Scene {
+        start: u64,
+        pads: script::PadScript,
+        keys: Vec<script::Timed>,
+        mouse: Vec<script::Timed>,
+    }
+
+    impl Scene {
+        fn at(&self) -> Duration {
+            Duration::from_micros(now() - self.start)
+        }
+        fn held(&self, entries: &[script::Timed]) -> Vec<KeyState> {
+            script::down(entries, self.at()).map(key).collect()
+        }
+    }
+
+    impl Source for Scene {
+        fn pad(&mut self, slot: usize) -> Option<PadState> {
+            self.pads.at(slot, self.at())
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            self.held(&self.keys)
+        }
+        fn mouse_pad(&mut self) -> PadState {
+            fallback(&self.held(&self.mouse))
+        }
+        fn rumble(&mut self, _: usize, _: u16, _: u16) {}
+    }
+
+    /// What a title sees that keeps to the first pad it was given and looks at it once in `polls` polls: each state
+    /// that is not the one before, `gone` for a pad that is not there. `one_pad`: `WINMAC_ONE_PAD`.
+    fn sees(one_pad: &str, polls: u64, [pads, keys, mouse]: [&str; 3]) -> String {
+        let timed = |list: &str| list.split(',').filter_map(script::timed).collect();
+        let end = [pads, keys, mouse].into_iter().flat_map(|list| list.split(',')).filter_map(|e| e.split(':').next()?.trim().parse::<f64>().ok());
+        let end = end.fold(0.0, f64::max) + 5.0;
+        let (one, leaves) = mac::one_pad_says(Some(one_pad));
+        pass(0);
+        let end = now() + (end * 1e6) as u64;
+        let hub = Hub::new(Box::new(Scene { start: now(), pads: script::PadScript::parse(pads), keys: timed(keys), mouse: timed(mouse) }), one);
+        hub.state().mac = mac::for_tests(leaves);
+        hub.poll();
+        let log = Log::default();
+        register(hub, GAMEPAD_KIND, 2, &log);
+        let device = log.lock().unwrap()[0].0;
+        let mut states: Vec<String> = Vec::new();
+        while now() < end {
+            for _ in 0..polls {
+                pass(8_000);
+                hub.poll();
+            }
+            let state = current(hub, GAMEPAD_KIND, device).map(|reading| {
+                let p = pad(reading);
+                release(reading);
+                let held = [(p.buttons & A != 0, "A"), (p.right_trigger > 0.5, "RT"), (p.left_y > 0.5, "up")];
+                held.iter().filter(|h| h.0).map(|h| h.1).collect::<Vec<_>>().join("+")
+            });
+            let state = match state {
+                Ok(held) if held.is_empty() => "rest".into(),
+                Ok(held) => held,
+                Err(e) => {
+                    assert_eq!(e, DEVICE_DISCONNECTED);
+                    "gone".into()
+                }
+            };
+            if states.last() != Some(&state) {
+                states.push(state);
+            }
+        }
+        if one {
+            // It hears of this one pad alone, and of its coming and going in turn.
+            let changes: Vec<_> = (0..log.lock().unwrap().len()).map(|i| if i % 2 == 0 { (FALLBACK, STATUS_CONNECTED, 0) } else { (FALLBACK, 0, STATUS_CONNECTED) }).collect();
+            assert_eq!(*log.lock().unwrap(), changes);
+        }
+        states.join(" ")
+    }
+
+    /// `WINMAC_ONE_PAD=leaves`: every way in which a controller was seen, or feared, to go and come back. The title
+    /// has no pad while its controller is gone, nothing stays pressed, and the first press afterwards counts.
+    #[test]
+    fn a_controller_goes_and_comes_back() {
+        let once = "rest A rest gone rest A rest";
+        for (what, script, want) in [
+            ("off and on again", ["0:on,1:Enter,3:off,8:on,10:Enter", "", ""], once),
+            ("off with A held", ["0:on,1:Enter:9,3:off,8:on,10:Enter", "", ""], once),
+            ("back in another slot", ["0:on,1:Enter,3:off,8:on:2,10:Enter", "", ""], once),
+            ("the first it says is a press", ["0:on,1:Enter,3:off,8:on,8:Enter", "", ""], once),
+            ("ten minutes later", ["0:on,1:Enter,3:off,603:on,605:Enter", "", ""], once),
+            ("twice", ["0:on,1:Enter,3:off,8:on,10:Enter,12:off,20:on:3,22:Enter", "", ""], "rest A rest gone rest A rest gone rest A rest"),
+            ("for a moment only", ["0:on,1:Enter,3:off,4:on,5:Enter", "", ""], "rest A rest A rest"),
+            // The host never says that it went.
+            ("its slot hangs at rest", ["0:on,1:Enter,8:on:1,10:Enter", "", ""], "rest A rest A rest"),
+            ("its slot hangs with A held", ["0:on,1:Enter:600,8:on:1,10:Enter", "", ""], "rest A rest A rest"),
+            ("its slot hangs with A held, and Enter is tapped", ["0:on,1:Enter:600", "8:Enter:0.008", ""], "rest A rest A rest"),
+            ("its slot hangs with gas, keys go on", ["0:on,1:C:600", "10:Enter:1", ""], "rest RT rest A rest"),
+            // Another device meanwhile.
+            ("Enter goes on", ["0:on,1:Enter,3:off", "8:Enter", ""], once),
+            ("Enter, then the controller", ["0:on,1:Enter,3:off,12:on,14:Enter", "8:Enter", ""], "rest A rest gone rest A rest A rest"),
+            ("Enter at once", ["0:on,1:Enter,3:off,12:on,14:Enter", "3.5:Enter", ""], "rest A rest A rest A rest"),
+            ("a click goes on", ["0:on,1:Enter,3:off", "", "8:C"], "rest A rest gone rest RT rest"),
+            ("a nudged mouse does not", ["0:on,1:Enter,3:off", "", "8:L:2"], "rest A rest gone"),
+            ("the second controller goes on", ["0:on:1,0:on,1:Enter,3:off:0,8:Enter", "", ""], once),
+            ("a key that hangs", ["0:on,1:Enter,3:off,8:on,10:Enter", "0.5:W:600", ""], "rest up A+up up rest gone rest up A+up up"),
+            // Who is played with.
+            ("begun with Enter", ["5:on,7:Enter,9:off,15:on,17:Enter", "1:Enter", ""], "rest A rest A rest gone rest A rest"),
+            ("it falls asleep beside somebody who types", ["0:on,1:Enter,6:off", "3:Enter,9:Enter", ""], "rest A rest A rest A rest"),
+            ("keys alone", ["", "1:Enter,9:Enter", ""], "rest A rest A rest"),
+            ("gas held on the pad, a key beside it", ["0:on,1:C:2.5", "3:Enter", ""], "rest RT A+RT RT rest"),
+        ] {
+            // 31 and 5 looks a second.
+            for polls in [4, 25] {
+                assert_eq!(sees("leaves", polls, script), want, "{what}, a look every {polls} polls");
+            }
+        }
+    }
+
+    /// `1`: the same pad, always there. And without the switch, a title that keeps to its pad gets nothing any more
+    /// from a controller in another slot, nor from the keyboard, once its own went.
+    #[test]
+    fn what_one_pad_changes() {
+        let (slot, enter) = (["0:on,1:Enter,3:off,8:on:2,10:Enter", "", ""], ["0:on,1:Enter,3:off", "8:Enter", ""]);
+        for script in [slot, enter] {
+            assert_eq!(sees("1", 4, script), "rest A rest A rest");
+            assert_eq!(sees("0", 4, script), "rest A rest gone");
+        }
+    }
+
+    /// It is back as soon as a controller is, also with one that reports nothing but zeros at rest, and its motors run
+    /// again.
+    #[test]
+    fn the_one_pad_that_came_back_rumbles() {
+        let (hub, host) = fake_with(true);
+        hub.state().mac = mac::for_tests(true);
+        let mut show = |slot: usize, buttons: Option<u32>, us: u64| {
+            host.lock().unwrap().pads[slot] = buttons.map(|buttons| PadState { buttons, ..Default::default() });
+            pass(us);
+            hub.poll();
+            set_rumble(&hub.devices[FALLBACK], &[1.0, 0.0, 0.0, 0.0]);
+            std::mem::take(&mut host.lock().unwrap().rumble)
+        };
+        assert_eq!(show(0, Some(A), 0), [(0, u16::MAX, 0)]);
+        show(0, None, 0);
+        assert_eq!(show(0, None, 2_000_000), []);
+        assert!(!hub.state().slots[FALLBACK].connected);
+        show(1, Some(0), 0);
+        assert!(hub.state().slots[FALLBACK].connected);
+        assert_eq!(show(1, Some(A), 0), [(1, u16::MAX, 0)]);
     }
 
     /// Off (the default), the stand-in has no motors and its rumble goes

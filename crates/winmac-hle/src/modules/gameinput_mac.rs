@@ -85,6 +85,8 @@
 //! to the pad it started with: when a host pad came on (SDL) the stand-in went
 //! and the title showed "CONTROLLER DISCONNECTED" until the pad was off again
 //! (queue89, 4:21 into the run). The title's rumble goes to every host pad.
+//! `WINMAC_ONE_PAD=leaves`: the same, but the pad goes while the controller that
+//! is played with is gone, so that the title can pause (`gameinput_onepad.rs`).
 
 use super::{FALLBACK, PADS, PadState};
 
@@ -93,7 +95,7 @@ const LATCHED: usize = FALLBACK + 1;
 const _: () = assert!(FALLBACK == PADS);
 
 /// Reads of one device this close together (µs) see the same buttons.
-const LATCH_HOLD: u64 = 15_000;
+pub(super) const LATCH_HOLD: u64 = 15_000;
 /// With no reading handed out for this long (µs) the latch lets go, so that a
 /// title that stops asking for a pad never finds a button stuck down.
 const LATCH_MAX: u64 = 2_000_000;
@@ -1113,6 +1115,8 @@ pub(super) struct Mac {
     latches: [Latch; LATCHED],
     /// Share of stick travel read as centred; 0 is off.
     dead_zone: f32,
+    /// `WINMAC_ONE_PAD`: when the one pad is there.
+    pub(super) one_pad: super::onepad::OnePad,
 }
 
 /// A round dead zone of `zone` on one stick.
@@ -1130,7 +1134,8 @@ impl Mac {
     pub(super) fn from_env() -> Mac {
         let on =
             |name: &str| std::env::var(name).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"));
-        let mut mac = Mac::default();
+        let leaves = one_pad_says(std::env::var("WINMAC_ONE_PAD").ok().as_deref()).1;
+        let mut mac = Mac { one_pad: super::onepad::OnePad::new(leaves), ..Mac::default() };
         if on("WINMAC_INPUT_LATCH") {
             tracing::info!(
                 hold_ms = LATCH_HOLD / 1000,
@@ -1193,6 +1198,10 @@ impl Mac {
 
     /// A reading of device `index` went to the title at `now`.
     pub(super) fn handed(&mut self, index: usize, now: u64) {
+        // The one pad, back and at rest: what is pressed on it already waits for the next look.
+        if index == FALLBACK && self.one_pad.looked(now) {
+            return;
+        }
         if self.latch.is_some()
             && let Some(latch) = self.latches.get_mut(index)
         {
@@ -1206,11 +1215,18 @@ impl Mac {
     }
 }
 
-/// Whether the title sees one pad (`WINMAC_ONE_PAD=1`); see the module notes.
+/// What a value of `WINMAC_ONE_PAD` asks for: one pad, and one that goes with its controller.
+pub(super) fn one_pad_says(value: Option<&str>) -> (bool, bool) {
+    let value = value.map_or("", str::trim);
+    (!matches!(value, "" | "0" | "off"), value == "leaves")
+}
+
+/// Whether the title sees one pad (`WINMAC_ONE_PAD`); see the module notes.
 pub(super) fn one_pad_from_env() -> bool {
-    let on = std::env::var("WINMAC_ONE_PAD").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"));
+    let (on, leaves) = one_pad_says(std::env::var("WINMAC_ONE_PAD").ok().as_deref());
     if on {
         tracing::info!(
+            leaves,
             "one pad: the title sees one pad, fed by the keyboard and every host pad (WINMAC_ONE_PAD)"
         );
     }
@@ -1235,6 +1251,15 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
 /// The one pad: `base` (the keyboard's stand-in) and every host pad.
 pub(super) fn one_pad(base: PadState, pads: &[Option<PadState>; PADS]) -> PadState {
     pads.iter().flatten().fold(base, |all, &pad| merged(all, pad))
+}
+
+/// As the launchers set it, with a pad that `leaves` or one that is always there.
+#[cfg(test)]
+pub(super) fn for_tests(leaves: bool) -> Mac {
+    Mac {
+        one_pad: super::onepad::OnePad::new(leaves),
+        ..latch_for_tests(LATCH_HOLD)
+    }
 }
 
 #[cfg(test)]
