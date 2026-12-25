@@ -1831,6 +1831,19 @@ class Strahlen(Ausgedacht):
                 e.shutil.rmtree(ziel)                                                                      # legt der Mensch den Ordner weg, gilt der naechste gleich
                 self.assertEqual((gebaut(self.setup()[1]), e.Mac({}).strahlen()), (True, 'gebaut'))
 
+    def test_volle_platte(self):
+        """Auch dann wird alles andere fertig, und nichts Halbes bleibt liegen"""
+        ziel = self.bauen_lassen()
+
+        def voll(*_, **__):
+            raise OSError(28, 'No space left on device', str(ziel/'x.dxil'))
+        with mock.patch.object(ersatz, 'bauen', voll):
+            code, z, gebaut = self.setup()
+        self.assertEqual((code, gebaut, [p.name for p in ziel.parent.iterdir()]), (0, [['klassisch', 'hybrid']], ['original']), z)
+        self.assertIn('Ray tracing stays off for now. A file could not be read or written: No space left on device (', next(x['text'] for x in z if x['art'] == 'you'))
+        self.setup()
+        self.assertEqual(len(list(ziel.glob('*.dxil'))), 4)
+
     def test_zwischenordner_liegen_im_platz_fuer_das_neue(self):
         """Faellt mitten im Bauen oder Laden der Strom aus, findet der naechste Lauf alles unter einem Namen, den er kennt"""
         ziel, orte, echt, holen = self.bauen_lassen(), [], tempfile.TemporaryDirectory, ersatz.holen

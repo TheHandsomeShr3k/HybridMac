@@ -229,7 +229,7 @@ def nachsehen(repo=REPO):
     if zurueck and eigene_aenderungen(repo):
         return dict(aus, state='local', text=satz+' But files in this copy were changed. They are not overwritten. Save them first (git stash), then try again.')
     if zurueck and voraus and not umgeschrieben:
-        return dict(aus, state='local', text=satz+' But this copy has commits of its own. Bring both together yourself (git pull --rebase), then click Setup.')
+        return dict(aus, state='local', text=satz+' But this copy has commits of its own. Bring both together yourself (git pull --rebase), then click "Run Setup".')
     return dict(aus, text=satz+(' The history on GitHub was written anew, your copy will follow it.' if umgeschrieben else ''))
 
 
@@ -341,6 +341,14 @@ def minuten(orte):
     return max(1, round(s/60)) if s else 0
 
 
+def vorige(orte):
+    """Die Fassung vor der benutzten oder ''. Setup schaltet auch selbst um (der Knopf "Build FSR 4 in", setup nach einem git pull),
+    ohne update.json zu schreiben: Dann ist die vorige die, die dort zuletzt als benutzt steht."""
+    z, hier = zustand(orte), aktuelle(orte)
+    alt = z.get('previous') if z.get('current') in (None, hier) else z['current']
+    return alt if alt != hier and any(x['id'] == alt for x in fassungen(orte)) else ''
+
+
 def umschalten(orte, kennung, ja=False, repo=REPO):
     """Diese gebaute Fassung nehmen. Sagt vorher, wenn danach die Shader neu vorbereitet werden muessen, und wartet auf ein Ja."""
     alle = {x['id']: x for x in fassungen(orte)}
@@ -401,7 +409,7 @@ def einbauen(orte, ja=False, repo=REPO):
 
 
 def zurueck(orte, repo=REPO):
-    alt = zustand(orte).get('previous')
+    alt = vorige(orte)
     muss(alt, 'There is no version before this one on this Mac.')
     with lauf.allein(orte):
         return umschalten(orte, alt, ja=True, repo=repo)
@@ -557,9 +565,8 @@ def stand(orte, repo=REPO):
     except (Kein, ValueError, OSError, sp.SubprocessError):
         commit = datum = ''
     alle, hier = fassungen(orte), aktuelle(orte)
-    alt = zustand(orte).get('previous')
     o_ = original.stand(orte)
-    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=alt if any(x['id'] == alt for x in alle) else '',
+    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorige(orte),
                 original=dict(tag=o_.get('tag', ''), commit=o_.get('commit', '')[:12], ready=bool(o_.get('fertig'))))
 
 
@@ -584,6 +591,8 @@ def main(argv=None):
     ALS_JSON = a.json
     orte = Orte.lesen(a.pfade)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:        # das Terminalfenster geht zu; mit nohup soll es dagegen weitergehen
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
     try:
         if a.tun == 'status':
             z = stand(orte)
@@ -611,7 +620,8 @@ def main(argv=None):
             return upstream_pruefen(orte, a.tag)
         return 0
     except KeyboardInterrupt:
-        melden('paused', 'Stopped. The version you had stays in use.')
+        with contextlib.suppress(OSError):        # das Terminalfenster kann schon weg sein
+            melden('paused', 'Stopped. The version you had stays in use.')
         return 3
     except Kein as err:
         melden('error', str(err), state=err.art)

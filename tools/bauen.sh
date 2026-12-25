@@ -57,7 +57,7 @@ for x in json.load(open("tools/einrichten/original.json", encoding="utf-8")):
 ') || die "tools/einrichten/original.json cannot be read."
     [ -z "$wrong" ] || die "files of the original WinMac that a build needs:
 $wrong
-They are not part of this repository. Run Start.command and choose Setup: it gets them and asks you before."
+They are not part of this repository. Run ./Start.command setup: it gets them and asks you before."
 }
 
 # The Rust toolchain rust-toolchain.toml names. Its folder is used directly: through rustup's proxy a missing part
@@ -65,8 +65,8 @@ They are not part of this repository. Run Start.command and choose Setup: it get
 rust() {
     channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
     bin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$channel-aarch64-apple-darwin/bin"
-    [ -x "$bin/cargo" ] || die "Rust $channel is missing. Run Start.command and choose Setup."
-    [ -d "$bin/../lib/rustlib/$TARGET" ] || [ "${1:-}" = host ] || die "Rust's target $TARGET is missing. Run Start.command and choose Setup."
+    [ -x "$bin/cargo" ] || die "Rust $channel is missing. Run ./Start.command setup."
+    [ -d "$bin/../lib/rustlib/$TARGET" ] || [ "${1:-}" = host ] || die "Rust's target $TARGET is missing. Run ./Start.command setup."
     PATH="$bin:$BREW/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     export PATH
     LOCK=--locked
@@ -106,7 +106,7 @@ exe() {
 # It is built in a new folder of its own, and only a complete one takes the place of an earlier one.
 bridge() {
     cc=$BREW/bin/x86_64-w64-mingw32-gcc
-    [ -x "$cc" ] || die "$cc is missing (Homebrew's mingw-w64). Run Start.command and choose Setup."
+    [ -x "$cc" ] || die "$cc is missing (Homebrew's mingw-w64). Run ./Start.command setup."
     fsr=${WINMAC_FSR4_ROOT:-}
     with=0
     if [ -n "$fsr" ]; then

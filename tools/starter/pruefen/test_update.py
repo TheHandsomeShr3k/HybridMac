@@ -10,9 +10,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess as sp
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -46,6 +48,9 @@ if art == 'frage':
 if art == 'kaputt':
     print(json.dumps(dict(v=1, art='error', text='The build failed: cargo.')))
     sys.exit(1)
+if art == 'langsam':
+    (heim/'baut').write_text(str(os.getpid()))
+    __import__('time').sleep(3)
 commit = subprocess.run(['/usr/bin/git', 'rev-parse', 'HEAD'], cwd=hier, capture_output=True, text=True).stdout.strip()[:12]
 f = heim/'fassungen'/commit
 (f/'bruecke-arm/aarch64-unix').mkdir(parents=True)
@@ -227,6 +232,49 @@ class Eigenes(Basis):
         self.assertEqual(self.fassung(), erste)
         self.assertEqual(list((self.w/'heim/updates').glob('*')), [])       # der Bauordner ist wieder weg
         self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
+
+    def test_zurueck_nach_dem_knopf(self):
+        """Der Knopf "Build FSR 4 in" laesst Setup selbst umschalten, update.json erfaehrt davon nichts. Zurueck geht es trotzdem."""
+        fassungen = []
+        for n in '12':
+            self.schreiben(self.w/'fern', {'a': n}, 'Neu '+n)
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+            fassungen.append(self.fassung())
+        self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, fassungen[0]))
+        self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[1])
+        p = self.w/'heim/pfade.json'
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), fassung=fassungen[1])))     # das macht einrichten.py nach seinem Bau
+        self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[0])
+        for erwartet in (fassungen[0], fassungen[1]):
+            self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, erwartet))
+            self.assertRegex(self.sagt[-1]['text'], 'is in use now')
+        shutil.rmtree(self.w/'heim/fassungen'/fassungen[0])
+        self.assertEqual(update.stand(self.orte, self.repo)['previous'], '')
+        with self.assertRaisesRegex(ValueError, 'no version before this one'):
+            update.zurueck(self.orte, self.repo)
+
+    def test_das_terminalfenster_geht_zu(self):
+        """Dann endet auch der Bau, und der naechste Lauf kann sofort beginnen. Mit nohup geht das Update dagegen zu Ende."""
+        self.schreiben(self.w/'fern', {'baustoff': 'langsam key1'}, 'Neu')
+        code = ('import re, sys\nfrom pathlib import Path\nsys.path[:0] = %r\nimport update\nupdate.EIGENE_ADRESSE, update.NUR = re.compile(".*"), ("-c", "protocol.file.allow=always")\n'
+                'update.einbauen.__defaults__ = (False, Path(%r))\nsys.exit(update.main(["--pfade", %r, "install"]))' %
+                ([str(Path(update.__file__).parent)], str(self.repo), str(self.w/'heim/pfade.json')))
+        marke = self.w/'heim/baut'
+        for davor, soll in (([], 3), (['/usr/bin/nohup'], 0)):
+            marke.unlink(missing_ok=True)
+            p = sp.Popen([*davor, sys.executable, '-I', '-B', '-c', code], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+            self.addCleanup(p.kill)
+            ende = time.monotonic()+30
+            while not (marke.exists() and marke.read_text()) and p.poll() is None and time.monotonic() < ende:
+                time.sleep(0.05)
+            self.assertTrue(marke.exists(), 'der Bau hat nicht angefangen: %s' % (p.stdout.read() if p.poll() is not None else 'er laeuft noch'))
+            p.send_signal(signal.SIGHUP)
+            text = p.communicate(timeout=60)[0]
+            self.assertEqual((p.returncode, bool(self.fassung())), (soll, soll == 0), text)
+            if soll:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(marke.read_text()), 0)
+                self.assertEqual(list((self.w/'heim/updates').glob('*')), [])
 
     def test_reste_eines_abgebrochenen_updates(self):
         """Der Strom fiel mitten im letzten Update aus: Sein Ordner geht beim naechsten weg, Fremdes daneben bleibt"""

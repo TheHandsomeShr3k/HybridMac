@@ -1533,8 +1533,10 @@ class Setup:
         if strahlen:
             try:
                 self.strahlen_bauen(strahlen)
-            except Abbruch as e:                                      # das Spiel laeuft auch ohne sie
-                self.r.sag('you', 'Ray tracing stays off for now. %s Run Setup again to retry.' % e, id='raytracing')
+            except BrokenPipeError:
+                raise
+            except (Abbruch, OSError) as e:                           # das Spiel laeuft auch ohne sie
+                self.r.sag('you', 'Ray tracing stays off for now. %s Run Setup again to retry.' % als_satz(e), id='raytracing')
         return k, arten
 
     def reste_weg(self):

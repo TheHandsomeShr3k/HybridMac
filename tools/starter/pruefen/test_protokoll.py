@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import random
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -17,10 +18,12 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, mac_bauen, spiel_bauen          # noqa: E402
-from kern import nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
+from kern import lauf, nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
 from kern.orte import Orte                                     # noqa: E402
 
 AUSWERTER = HIER.parents[1]/'logs/analyze.py'
+# Die Optionen der ersten Fassung
+ERSTE = 'version console controller display output inner fsr4 sharpness raytracing draw_distance pedestrians traffic prewarmed hud log log_level'.split()
 MAC = {'<USER>': ['Karla Koeder', 'Karla', 'Koeder', 'kkoeder'], '<MAC NAME>': ['Karlas MacBook Pro', 'Karlas-MacBook-Pro.local', 'Karlas-MacBook-Pro'],
        '<ID>': ['C02KOEDER123', '9A1B2C3D-0000-1111-2222-333344445555'], '<GITHUB>': ['karla-koeder'], '<DISK>': ['Karlas Platte']}
 # Erfundene Angaben. Zerschnitten sind sie, damit tools/sauber.py sie nicht fuer echte haelt.
@@ -175,6 +178,21 @@ class Paket(unittest.TestCase):
         self.assertGreater(protokoll.loeschen(self.orte), 0)
         self.assertEqual((protokoll.alle(self.orte), protokoll.unsere_laeufe(self.orte)), ([], []))
 
+    def test_ordner_der_ersten_fassung(self):
+        """Nach einem Absturz und einem Update liegt noch ein Laufordner der Fassung davor da. Der Knopf und der naechste Start packen auch ihn.
+        Was es damals nicht gab, gilt als Vorgabe."""
+        for packen in (lambda run: protokoll.packen(run, self.orte), lambda run: lauf.nachholen(self.orte)):
+            run = self.lauf(bilder=400, code=5)
+            start = json.loads((run/'Start.json').read_text())
+            (run/'Start.json').write_text(json.dumps(dict(start, wahl={n: start['wahl'][n] for n in ERSTE}, command=['wine'])))
+            packen(run)
+            (log,) = protokoll.alle(self.orte)
+            with zipfile.ZipFile(log) as z:
+                s = json.loads(z.read('summary.json'))
+            self.assertEqual((s['profile'], s['settings']), ('Standard', dict(o.STANDARD, log='on', log_level='high')))
+            log.unlink()
+            shutil.rmtree(run, ignore_errors=True)
+
     def test_fremde_ordner_bleiben(self):
         fremd = self.w/'Laeufe.noindex/20261224-100000-000001_Testmission_1'
         fremd.mkdir(parents=True)
@@ -186,6 +204,7 @@ class Paket(unittest.TestCase):
 
 class LangeSitzung(Paket):
     """Das rohe Protokoll darf waehrend des Spiels nicht ueber seine Grenze wachsen. Hier mit einer kleinen Grenze."""
+    test_ordner_der_ersten_fassung = None
     test_zahlen_stufen_und_auswerter = test_notiz_bleibt_sauber = test_bleibt_klein_und_nur_zehn = test_fremde_ordner_bleiben = None
 
     def setUp(self):

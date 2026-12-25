@@ -68,5 +68,25 @@ class Belege(unittest.TestCase):
         self.assertNotRegex(menue, r'(?i)frame[ _]gen|interpolation|\bfg\b')
 
 
+class Texte(unittest.TestCase):
+    """Die Anleitungen und die Saetze der Programme passen zum Fenster"""
+
+    def test_jeder_genannte_knopf_heisst_so(self):
+        """Was jemand anklicken soll, steht genau so im Fenster oder gehoert zu macOS. Und Start.command fragt nicht, was es tun soll"""
+        fenster = [z for z in lesen('tools/starter/app', endung='.swift').splitlines() if re.search(r'\b(?:Button|Menu|Link)\(', z)]
+        knoepfe = {n for z in fenster for n in re.findall(r'"([^"\\]+)"', z)} | set(re.findall(r"title='([^']+)'", lesen('tools/starter/kern', endung='lage.py')))
+        self.assertLessEqual({'Run Setup', 'Make native', 'Start game', 'Choose game…', 'Private folder…', 'Choose FSR 4 folder…'}, knoepfe)
+        macos = {'Done', 'Open Anyway', 'Install', 'Agree'}
+        falsch, gut = [], 0
+        for p in (p for p in (*REPO.glob('*'), *(REPO/'tools').rglob('*')) if p.suffix in ('.md', '.py', '.sh', '.swift', '.command') and not {'macos', 'pruefen'} & set(p.relative_to(REPO).parts)):
+            for m in re.finditer(r'\b[Cc]lick (?:on )?[*"“\\]*([A-Z][^*"”\\\n]*)|Start\.command and choose .*', p.read_text(encoding='utf-8')):
+                if any((m[1] or '').startswith(n) and not m[1][len(n):len(n)+1].isalnum() for n in knoepfe | macos):
+                    gut += 1
+                else:
+                    falsch.append('%s: %s' % (p.relative_to(REPO), m[0]))
+        self.assertEqual(falsch, [])
+        self.assertGreater(gut, 30)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -267,8 +267,9 @@ def stand(name, wert, wahl, lage=None):
     hybrid, s = wahl['version'] == 'hybrid', wahl['console'] == 's'
     if name == 'version' and wert == 'original':
         return UNTESTED, 'Runs as its author published it, only without generated frames. We have not tested it from this starter.'
-    if name == 'console' and wert == 's':
-        return UNTESTED, 'Two test runs on 22 Dec 2026 rendered at 1120 × 624. At 1280 × 720 Series S was never run.'
+    if name == 'console' and wert == 's' or name == 'inner' and s and wert != 'game':
+        return ((OLDER, 'Played for six minutes on 24 Dec 2026 with an older build of the Hybrid: 1280 × 720 with FSR 4 on an M5 Pro. Not yet with this build.') if hybrid else
+                (UNTESTED, 'Classic was never run with Series S at 1280 × 720. The Hybrid was, for six minutes on 24 Dec 2026, with an older build.'))
     ohne = lage is not None and not s and not lage.notizen        # dann nimmt das Spiel seinen eigenen Skalierer (lage.py, notizen)
     if name == 'output' and wert == '1440p' and wahl['inner'] == 'game':
         return UNTESTED, 'Every run with 1440p rendered at 1472 × 828, none at the size the game picks.'
@@ -277,8 +278,6 @@ def stand(name, wert, wahl, lage=None):
         return (UNTESTED if hybrid else OLDER), satz
     if name == 'inner' and wert == 'game':
         return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
-    if name == 'inner' and s:
-        return UNTESTED, 'The source says 1280 × 720. It was never run with Series S.'
     if name == 'fsr4' and wert == 'off':
         return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs title notes, which are not part of this project. '
                           'Every run used FSR 4.' if ohne else 'Every run used FSR 4. MetalFX was only the fallback so far.')
