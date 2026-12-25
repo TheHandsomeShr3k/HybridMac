@@ -321,9 +321,12 @@ WinMac protects title memory (guarded blocks in `winmac-gpu/src/watch.rs`, and `
 
 Measured with a native x86-64 test that stores against a no-access page (the whole store inside it or starting before it, from code translated ahead of time and at run time):
 
-- Plain stores of every width (`mov`, `movups`, `vmovups`, `vmovdqu`, `vmovntdq`, `movnti`, `vmovq`, `vpextrq`, `vextractf128`), adjacent pairs of them, `rep stosb`, `rep movsq` and locked atomics resume when they fault, with one exception: a plain 32-byte `vmovups`, `vmovdqu` or `vmovaps` that begins in a writable page and faults in the next one stops Rosetta (seen on macOS 26 and 27). The same store wholly inside one page resumes.
+- Plain stores of every width (`mov`, `movups`, `vmovups`, `vmovdqu`, `vmovntdq`, `movnti`, `vmovq`, `vpextrq`, `vextractf128`), adjacent pairs of them, `rep stosb`, `rep movsq` and locked atomics resume when they fault, with one exception on macOS 26: a plain 32-byte `vmovups` or `vmovdqu` that begins in a writable page and faults in the next one stops Rosetta. The same store wholly inside one page resumes, and on macOS 27.2.1 the one across two pages does too, at every offset.
 - Every AVX masked store (`vpmaskmovd`, `vpmaskmovq`, `vmaskmovps` and `vmaskmovpd`, at 128 and 256 bits) stops Rosetta when it starts before the page, and resumes when it is wholly inside it or its lanes in the page are masked off.
 - `vcvtps2ph` to memory stops Rosetta even wholly inside the page.
+- Without a patch, because 64-bit code hardly has them: an 80-bit `fstp` with only its last bytes in the page, and `fxsave64` across two pages stop Rosetta as well.
+
+Apple's CrossArchitecture, which runs x86-64 code in an ARM64 Wine, resumes plain and masked stores alike (macOS 27.2.1). `vcvtps2ph` hangs there too, wherever it faults, and so do this `fstp` and `fxsave64`.
 
 So under Rosetta, which `winmac_gpu::fault_tracking` detects as Wine on Darwin, fault tracking is off unless `WINMAC_FAULT_TRACKING=1` (set by the launcher), and the stores Rosetta cannot resume are patched at load time. `WINMAC_FAULT_TRACKING=0` turns tracking off anywhere. `winmac` prints `fault tracking on` or `off` at start-up, with the variable that turns it on when it is off under Rosetta.
 
