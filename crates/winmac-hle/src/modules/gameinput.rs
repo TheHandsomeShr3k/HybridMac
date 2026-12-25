@@ -314,6 +314,8 @@ struct Driving {
     on: bool,
     /// G was down at the last poll.
     held: bool,
+    /// Something was pressed on a controller at the last poll.
+    pad_held: bool,
 }
 
 impl Driving {
@@ -325,6 +327,13 @@ impl Driving {
         self.on != was
     }
 
+    /// Whoever takes up a controller wants W to walk when back at the keyboard. One that hangs with something pressed
+    /// ends the driving keys once and not for good.
+    fn pad(&mut self, pressed: bool) {
+        self.on &= !pressed || self.pad_held;
+        self.pad_held = pressed;
+    }
+
     fn lines(&self) -> &'static [&'static str] {
         if self.on {
             &["Driving keys: W gas, S brake, Space handbrake, left mouse button shoots", "G or getting out (F) brings the walking keys back"]
@@ -333,6 +342,8 @@ impl Driving {
         }
     }
 }
+
+const KEYS_ARE_THERE: &str = "F10 (fn+F10) shows which key is which button";
 
 /// mac: lines at the top of the picture for a few seconds.
 #[derive(Default)]
@@ -534,11 +545,12 @@ trait Source: Send {
     fn script_keys(&mut self) -> Vec<u8> {
         Vec::new()
     }
-    /// Virtual-gamepad input from the host mouse (right stick look + triggers), for a title that reads every
-    /// `frame` microseconds.
-    fn mouse_pad(&mut self, _frame: u64) -> PadState {
+    /// Virtual-gamepad input from the host mouse (right stick look + triggers).
+    fn mouse_pad(&mut self) -> PadState {
         PadState::default()
     }
+    /// mac: the title reads its pad every `_us` microseconds now; said before `mouse_pad`.
+    fn frame(&mut self, _us: u64) {}
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
     /// Four-motor GameInput rumble (`low`, `high`, `left_trigger`, `right_trigger` in `0..=1`).
@@ -933,7 +945,8 @@ impl Hub {
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let keys = source.keys();
             let script_keys = source.script_keys();
-            let mouse = source.mouse_pad(frame);
+            source.frame(frame);
+            let mouse = source.mouse_pad();
             #[cfg(any(test, feature = "diagnostics"))]
             let scripted = source.scripted_keys();
             #[cfg(not(any(test, feature = "diagnostics")))]
@@ -1015,6 +1028,9 @@ impl State {
             self.seen_input[slot].then_some(pad)
         });
         self.mac.dead_zones(&mut pads);
+        self.driving.pad(pads.iter().flatten().any(PadState::pressed));
+        // The mouse counts where the keys do, not beside a pad that keeps them out.
+        let mouse = if one_pad || pads.iter().all(Option::is_none) { self.mouse_on_pad(mouse, now, pc_keymap_enabled()) } else { mouse };
         if one_pad {
             return self.poll_one_pad(devices, pads, keys, script_keys, mouse, scripted, now, events);
         }
@@ -1023,16 +1039,12 @@ impl State {
         #[cfg(not(any(test, feature = "diagnostics")))]
         let _ = (&mut pads, scripted);
         let any_pad = pads.iter().any(Option::is_some);
-        if any_pad {
-            // Back at the keyboard, W is to walk.
-            self.driving.on = false;
-        }
         for (slot, pad) in pads.into_iter().enumerate() {
             let pad = self.mac.latch(slot, pad, now);
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         let fallback = (!any_pad).then(|| {
-            let base = self.keyboard_pad(&keys, script_keys, mouse, now);
+            let base = merge_pad(self.keyboard_pad(&keys, script_keys, now), mouse);
             #[cfg(any(test, feature = "diagnostics"))]
             if !scripted.is_empty() {
                 return merge_pad(base, fallback(scripted));
@@ -1069,7 +1081,7 @@ impl State {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);
         }
-        let base = self.keyboard_pad(&keys, script_keys, mouse, now);
+        let base = merge_pad(self.keyboard_pad(&keys, script_keys, now), mouse);
         #[cfg(any(test, feature = "diagnostics"))]
         let base = if scripted.is_empty() {
             base
@@ -1087,71 +1099,66 @@ impl State {
     }
 
     /// The keyboard's stand-in pad: the PC layout (`WINMAC_KEYMAP=pc`) for the host's keys, with its steering
-    /// ramp, and the old table for the scripted keys among them (`script_keys`), so run scripts mean what they did;
-    /// and on it the mouse's stick and buttons.
-    fn keyboard_pad(&mut self, keys: &[KeyState], script_keys: &[u8], mouse: PadState, now: u64) -> PadState {
-        self.keyboard_pad_as(keys, script_keys, mouse, now, pc_keymap_enabled().then(controls::classic_scheme))
+    /// ramp, and the old table for the scripted keys among them (`script_keys`), so run scripts mean what they did.
+    fn keyboard_pad(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64) -> PadState {
+        self.keyboard_pad_as(keys, script_keys, now, pc_keymap_enabled().then(controls::classic_scheme))
     }
 
     /// `pc`: with the PC layout, whether it is for the title's scheme "Classic".
-    fn keyboard_pad_as(
-        &mut self,
-        keys: &[KeyState],
-        script_keys: &[u8],
-        mut mouse: PadState,
-        now: u64,
-        pc: Option<bool>,
-    ) -> PadState {
+    fn keyboard_pad_as(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64, pc: Option<bool>) -> PadState {
         let (scripted, host): (Vec<KeyState>, Vec<KeyState>) =
             keys.iter().partition(|k| script_keys.contains(&k.virtual_key));
-        let mut map = Keymap::Legacy;
-        if let Some(classic) = pc {
-            let on = |key: u8| host.iter().any(|k| us_key(k) == key);
-            if self.driving.step(on(b'G'), on(b'F')) {
-                self.told[2] = true;
-                self.notice.say(self.driving.lines(), now);
-            } else if self.told[0] && !self.told[2] && self.notice.until == 0 && on(b'F') {
-                // Not with the very first key, which has its own lines below.
-                self.told[2] = true;
-                self.notice.say(&["In a car press G: W is gas, S brakes, Space is the handbrake", "Without G the left mouse button or O is gas, the right one or U brakes"], now);
-            }
-            map = Keymap::Pc { classic, driving: self.driving.on };
-            if self.driving.on {
-                if mouse.right_trigger > 0.0 {
-                    mouse.buttons |= RIGHT_SHOULDER;
-                }
-                (mouse.left_trigger, mouse.right_trigger) = (0.0, 0.0);
-            }
+        let Some(classic) = pc else {
+            let kb = fallback(&host);
+            return if scripted.is_empty() { kb } else { merge_pad(kb, fallback(&scripted)) };
+        };
+        let on = |key: u8| host.iter().any(|k| us_key(k) == key);
+        if self.driving.step(on(b'G'), on(b'F')) {
+            self.told[2] = true;
+            self.notice.say(self.driving.lines(), now);
+        } else if self.told[0] && !self.told[2] && self.notice.until == 0 && on(b'F') {
+            // Not with the very first key, which has its own lines below.
+            self.told[2] = true;
+            self.notice.say(&["In a car press G: W is gas, S brakes, Space is the handbrake", "Without G the left mouse button or O is gas, the right one or U brakes"], now);
         }
-        let mut kb = fallback_with(&host, map);
-        if pc.is_some() {
-            const KEYS: &str = "F10 (fn+F10) shows which key is which button";
-            if !self.told[1] && mouse != PadState::default() {
-                (self.told[0], self.told[1]) = (true, true);
-                self.notice.say(&["The mouse moves the camera, and F8 (fn+F8) gives the pointer back", KEYS], now);
-            } else if !self.told[0] && kb != PadState::default() {
-                self.told[0] = true;
-                self.notice.say(&["Click into the game once, then the mouse moves the camera", KEYS], now);
-            }
-            if steer_ramp_enabled() {
-                let dt_s = if self.last_steer_us != 0 {
-                    (now.saturating_sub(self.last_steer_us) as f32 * 1e-6).clamp(0.001, 0.1)
-                } else {
-                    0.008
-                };
-                self.steer_x = ramp_steer(self.steer_x, kb.left_x, dt_s);
-                kb.left_x = self.steer_x;
+        let mut kb = fallback_with(&host, Keymap::Pc { classic, driving: self.driving.on });
+        if !self.told[0] && kb != PadState::default() {
+            self.told[0] = true;
+            self.notice.say(&["Click into the game once, then the mouse moves the camera", KEYS_ARE_THERE], now);
+        }
+        if steer_ramp_enabled() {
+            let dt_s = if self.last_steer_us != 0 {
+                (now.saturating_sub(self.last_steer_us) as f32 * 1e-6).clamp(0.001, 0.1)
             } else {
-                self.steer_x = kb.left_x;
-            }
-            self.last_steer_us = now;
+                0.008
+            };
+            self.steer_x = ramp_steer(self.steer_x, kb.left_x, dt_s);
+            kb.left_x = self.steer_x;
+        } else {
+            self.steer_x = kb.left_x;
         }
-        kb = merge_pad(kb, mouse);
+        self.last_steer_us = now;
         if scripted.is_empty() {
             kb
         } else {
             merge_pad(kb, fallback(&scripted))
         }
+    }
+
+    /// mac: the mouse on the stand-in pad. With the driving keys its left button shoots as it does in a car, and the right
+    /// one does nothing. Comes before the keys: who has clicked is not told to click. `pc`: with the PC layout.
+    fn mouse_on_pad(&mut self, mut mouse: PadState, now: u64, pc: bool) -> PadState {
+        if self.driving.on {
+            if mouse.right_trigger > 0.0 {
+                mouse.buttons |= RIGHT_SHOULDER;
+            }
+            (mouse.left_trigger, mouse.right_trigger) = (0.0, 0.0);
+        }
+        if pc && !self.told[1] && mouse != PadState::default() {
+            (self.told[0], self.told[1]) = (true, true);
+            self.notice.say(&["The mouse moves the camera, and F8 (fn+F8) gives the pointer back", KEYS_ARE_THERE], now);
+        }
+        mouse
     }
 
     /// Records a device's state: a reading when it changed, callbacks when
@@ -1876,6 +1883,8 @@ mod host {
         wheel: u32,
         last_wheel: u32,
         speed: MouseSpeed,
+        /// How often the title reads its pad (µs).
+        frame: u64,
         was_captured: bool,
     }
 
@@ -1930,12 +1939,12 @@ mod host {
             })
         }
 
-        fn look(&mut self, dx: f64, dy: f64, frame: u64) -> (f32, f32) {
-            let (vx, vy) = self.speed.step(now(), dx, dy, frame);
+        fn look(&mut self, dx: f64, dy: f64) -> (f32, f32) {
+            let (vx, vy) = self.speed.step(now(), dx, dy, self.frame);
             mouse_velocity_stick(vx, vy, super::controls::mouse_speed(Self::sensitivity()), Self::deadzone())
         }
 
-        fn poll(&mut self, frame: u64) -> PadState {
+        fn poll(&mut self) -> PadState {
             if !Self::enabled() {
                 return PadState::default();
             }
@@ -1952,7 +1961,7 @@ mod host {
                     self.speed = MouseSpeed::default();
                     return PadState::default();
                 }
-                let (right_x, right_y) = self.look(m.dx, m.dy, frame);
+                let (right_x, right_y) = self.look(m.dx, m.dy);
                 let mut btns = scroll_pulse(m.scroll_y, &mut self.wheel, &mut self.last_wheel);
                 if m.buttons & 4 != 0 {
                     btns |= RIGHT_STICK; // MMB -> R3 (look behind / zoom)
@@ -2046,7 +2055,7 @@ mod host {
                 return PadState::default();
             };
 
-            let (right_x, right_y) = self.look(f64::from(dx), f64::from(dy), frame);
+            let (right_x, right_y) = self.look(f64::from(dx), f64::from(dy));
             let right_trigger = if key_down(0x01) { 1.0 } else { 0.0 }; // VK_LBUTTON -> RT
             let left_trigger = if key_down(0x02) { 1.0 } else { 0.0 }; // VK_RBUTTON -> LT
             PadState {
@@ -2242,8 +2251,12 @@ mod host {
             self.script.clone()
         }
 
-        fn mouse_pad(&mut self, frame: u64) -> PadState {
-            self.mouse.poll(frame)
+        fn mouse_pad(&mut self) -> PadState {
+            self.mouse.poll()
+        }
+
+        fn frame(&mut self, us: u64) {
+            self.mouse.frame = us;
         }
 
         fn rumble4(
@@ -2412,6 +2425,7 @@ mod tests {
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         scripted: Vec<KeyState>,
+        mouse: PadState,
         rumble: Vec<(usize, u16, u16)>,
     }
 
@@ -2426,6 +2440,9 @@ mod tests {
         }
         fn scripted_keys(&mut self) -> Vec<KeyState> {
             self.0.lock().unwrap().scripted.clone()
+        }
+        fn mouse_pad(&mut self) -> PadState {
+            self.0.lock().unwrap().mouse
         }
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
             self.0.lock().unwrap().rumble.push((slot, low, high));
@@ -3243,13 +3260,15 @@ mod tests {
 
     #[test]
     fn driving_keys_go_on_with_g_and_off_with_getting_out() {
-        let (hub, host) = fake();
+        let (hub, _host) = fake();
         let shoot = PadState { right_trigger: 1.0, right_x: 0.5, ..Default::default() };
         let mut now = 0;
         let mut pad = |held: &[u8], mouse: PadState, classic: bool| {
             now += 8_000;
             let keys: Vec<KeyState> = held.iter().map(|&vk| key(vk)).collect();
-            let p = hub.state().keyboard_pad_as(&keys, &[], mouse, now, Some(classic));
+            let mut state = hub.state();
+            let mouse = state.mouse_on_pad(mouse, now, true);
+            let p = merge_pad(state.keyboard_pad_as(&keys, &[], now, Some(classic)), mouse);
             (p.buttons, p.left_trigger, p.right_trigger, p.left_y)
         };
         let none = PadState::default();
@@ -3272,32 +3291,51 @@ mod tests {
         assert!(hub.state().notice.until > 0);
         hub.state().notice.step(u64::MAX);
         assert_eq!(hub.state().notice.until, 0);
-        // G again ends it too, and so does a pad.
+        // G again ends it too.
         for held in [b"G".as_slice(), b"", b"G"] {
             pad(held, none, false);
         }
         assert_eq!(pad(b"W", none, false), (0, 0.0, 0.0, 1.0));
-        pad(b"G", none, false);
-        assert!(hub.state().driving.on);
-        host.lock().unwrap().pads[1] = Some(PadState { buttons: A, ..none });
-        hub.poll();
-        assert!(!hub.state().driving.on);
+    }
+
+    /// The driving keys in a poll, also where the title sees one pad for keyboard and controllers: a controller that is
+    /// played with ends them, one on the table does not, and one that hangs with something pressed does so once.
+    #[test]
+    fn a_controller_ends_the_driving_keys() {
+        let gas = PadState { right_trigger: 1.0, ..Default::default() };
+        for one_pad in [false, true] {
+            let (hub, host) = fake_with(one_pad);
+            let poll = |pad: Option<PadState>| {
+                host.lock().unwrap().pads[1] = pad;
+                hub.poll();
+                hub.state().driving.on
+            };
+            hub.state().driving.on = true;
+            host.lock().unwrap().mouse = gas;
+            assert!(poll(None));
+            // In a car the left mouse button is the one to shoot with.
+            let shoots = PadState { buttons: RIGHT_SHOULDER, ..Default::default() };
+            assert!(matches!(&hub.state().slots[FALLBACK].history.back().unwrap().value, Value::Pad(p) if *p == shoots));
+            assert!(poll(Some(PadState::default())));
+            assert!(!poll(Some(gas)), "one pad: {one_pad}");
+            hub.state().driving.on = true;
+            assert!(poll(Some(gas)), "one pad: {one_pad}");
+        }
     }
 
     #[test]
     fn the_first_key_says_where_the_keys_are_once() {
         let (hub, _host) = fake();
         let mut state = hub.state();
-        let none = PadState::default();
         // Scripted keys press through the first screens with nobody at the Mac.
-        state.keyboard_pad_as(&[key(0x0D)], &[0x0D], none, 1, Some(false));
+        state.keyboard_pad_as(&[key(0x0D)], &[0x0D], 1, Some(false));
         // Nor does Command, on the way to another app.
-        state.keyboard_pad_as(&[key(0xA4)], &[], none, 1, Some(false));
+        state.keyboard_pad_as(&[key(0xA4)], &[], 1, Some(false));
         assert_eq!(state.notice.until, 0);
-        state.keyboard_pad_as(&[key(0x0D)], &[], none, 2, Some(false));
+        state.keyboard_pad_as(&[key(0x0D)], &[], 2, Some(false));
         assert!(state.notice.until > 0);
         state.notice.step(u64::MAX);
-        state.keyboard_pad_as(&[key(b'W')], &[], none, 3, Some(false));
+        state.keyboard_pad_as(&[key(b'W')], &[], 3, Some(false));
         assert_eq!(state.notice.until, 0);
     }
 
@@ -3307,16 +3345,19 @@ mod tests {
         let (hub, _host) = fake();
         let mut state = hub.state();
         let moved = PadState { right_x: 0.5, ..Default::default() };
-        state.keyboard_pad_as(&[key(b'W')], &[], PadState::default(), 1, Some(false));
+        state.keyboard_pad_as(&[key(b'W')], &[], 1, Some(false));
         assert_eq!(state.told, [true, false, false]);
         state.notice.step(u64::MAX);
-        state.keyboard_pad_as(&[], &[], moved, 2, Some(false));
+        state.mouse_on_pad(moved, 2, true);
         assert!(state.notice.until > 0 && state.told == [true, true, false]);
         state.notice.step(u64::MAX);
-        state.keyboard_pad_as(&[key(b'W')], &[], moved, 3, Some(false));
+        state.mouse_on_pad(moved, 3, true);
         assert_eq!(state.notice.until, 0);
+        // The old layout has no such lines.
         state.told = [false; 3];
-        state.keyboard_pad_as(&[], &[], moved, 4, Some(false));
+        state.mouse_on_pad(moved, 4, false);
+        assert_eq!(state.told, [false; 3]);
+        state.mouse_on_pad(moved, 5, true);
         assert_eq!(state.told, [true, true, false]);
     }
 
@@ -3339,10 +3380,10 @@ mod tests {
         let mut shown = |keys: &[KeyState], told: [bool; 3]| {
             (state.told, state.driving) = (told, Driving::default());
             state.notice.step(u64::MAX);
-            state.keyboard_pad_as(keys, &[], PadState::default(), 1, Some(false));
+            state.keyboard_pad_as(keys, &[], 1, Some(false));
             let shown = state.notice.until > 0;
             // Held on, the key takes no lines away.
-            state.keyboard_pad_as(keys, &[], PadState::default(), 2, Some(false));
+            state.keyboard_pad_as(keys, &[], 2, Some(false));
             (shown, state.told[2])
         };
         assert_eq!(shown(&[key(b'W')], [true, true, false]), (false, false));
@@ -3396,15 +3437,14 @@ mod tests {
         let mut state = hub.state();
         // Tab and C held by the host: LB and crouch (B) in the PC layout; scripted Tab is View, scripted C the
         // right trigger, as run scripts have them.
-        let (none, pc) = (PadState::default(), Some(false));
-        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], none, 1, pc);
+        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], 1, Some(false));
         assert_eq!(host_only.buttons, LEFT_SHOULDER | B);
         assert_eq!(host_only.right_trigger, 0.0);
-        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], none, 2, pc);
+        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], 2, Some(false));
         assert_eq!(scripted.buttons, VIEW);
         assert_eq!(scripted.right_trigger, 1.0);
         // Without the PC layout every key is on the old table.
-        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], none, 3, None).buttons, VIEW);
+        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], 3, None).buttons, VIEW);
     }
 
     #[test]

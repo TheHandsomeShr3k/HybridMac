@@ -65,7 +65,7 @@ OPTIONEN = (
             Wert('xbox', 'Xbox', 'Right for every other controller. While none is connected, keyboard and mouse work.'),
             Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. In a car press G, '
                  'then W is gas and S brakes. The guide lists all keys.')),
-           'What you play with. "Keyboard and mouse" ignores connected controllers.',
+           'What you play with. "Keyboard and mouse" ignores connected controllers. With the keys press G in a car: then W is gas and S brakes.',
            (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
             Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),
             Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'),
@@ -192,7 +192,7 @@ def marke(name, wert, wahl, lage=None):
     """Das kleine graue Wort neben der Option, '' = geprueft."""
     s = stand(name, wert, wahl, lage)[0]
     if name == 'log':       # gemeint ist das Spielen ohne Log, nicht das Log
-        return {TESTED: '', OLDER: 'off: only with an older build', UNTESTED: 'off is untested'}[s]
+        return {TESTED: '', OLDER: 'Playing without a log was only tested with an older build.', UNTESTED: 'Playing without a log is untested.'}[s]
     return {TESTED: '', OLDER: 'older build', UNTESTED: 'untested'}[s]
 
 

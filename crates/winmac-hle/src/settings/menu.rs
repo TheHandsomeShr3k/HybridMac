@@ -391,6 +391,24 @@ mod page_tests {
         }
     }
 
+    #[test]
+    fn every_page_has_its_tab_and_its_slots() {
+        let menu = Menu::default();
+        assert_eq!(menu.cursor.len(), PAGES.len());
+        assert_eq!(menu.top.len(), PAGES.len());
+        for page in 0..PAGES.len() {
+            let tabs = tabs(page);
+            assert_eq!(tabs.len(), PAGES.len());
+            // The bracketed tab is the page shown, by its own name.
+            let (_, text, on) = &tabs[page];
+            assert!(*on && text.contains(page_name(PAGES[page])), "page {page}: {text}");
+            assert_eq!(tabs.iter().filter(|t| t.2).count(), 1);
+            // The row fits the panel, after "Settings".
+            let (at, text, _) = tabs.last().unwrap();
+            assert!(at + text.len() as u16 <= COLUMNS && tabs[0].0 > 10);
+        }
+    }
+
     /// The keys fit into the rows the Controls page has left, and each into its column.
     #[test]
     fn the_keys_fit_the_controls_page() {
@@ -408,23 +426,5 @@ mod page_tests {
             }
         }
         assert!(key_rows(&[]).is_empty());
-    }
-
-    #[test]
-    fn every_page_has_its_tab_and_its_slots() {
-        let menu = Menu::default();
-        assert_eq!(menu.cursor.len(), PAGES.len());
-        assert_eq!(menu.top.len(), PAGES.len());
-        for page in 0..PAGES.len() {
-            let tabs = tabs(page);
-            assert_eq!(tabs.len(), PAGES.len());
-            // The bracketed tab is the page shown, by its own name.
-            let (_, text, on) = &tabs[page];
-            assert!(*on && text.contains(page_name(PAGES[page])), "page {page}: {text}");
-            assert_eq!(tabs.iter().filter(|t| t.2).count(), 1);
-            // The row fits the panel, after "Settings".
-            let (at, text, _) = tabs.last().unwrap();
-            assert!(at + text.len() as u16 <= COLUMNS && tabs[0].0 > 10);
-        }
     }
 }

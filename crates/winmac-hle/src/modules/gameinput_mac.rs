@@ -1105,14 +1105,14 @@ fn rumble_part(slot: usize, r: WatchedRumble, ago: f64) -> String {
 /// The switches and what they keep; `Default` is all off.
 #[derive(Debug, Default)]
 pub(super) struct Mac {
+    /// When the title last read the stand-in pad for a new frame, and how long that was after the frame before.
+    read: u64,
+    frame: u64,
     /// `Some(hold)` with the latch on.
     latch: Option<u64>,
     latches: [Latch; LATCHED],
     /// Share of stick travel read as centred; 0 is off.
     dead_zone: f32,
-    /// When the title last read the stand-in pad for a new frame, and how long that was after the frame before.
-    read: u64,
-    frame: u64,
 }
 
 /// A round dead zone of `zone` on one stick.
@@ -1193,15 +1193,15 @@ impl Mac {
 
     /// A reading of device `index` went to the title at `now`.
     pub(super) fn handed(&mut self, index: usize, now: u64) {
-        // Two readings close together are for one frame.
-        if index == FALLBACK && now.saturating_sub(self.read) >= 5_000 {
-            self.frame = now - self.read;
-            self.read = now;
-        }
         if self.latch.is_some()
             && let Some(latch) = self.latches.get_mut(index)
         {
             latch.hand_out(now);
+        }
+        // Two readings close together are for one frame.
+        if index == FALLBACK && now.saturating_sub(self.read) >= 5_000 {
+            self.frame = now - self.read;
+            self.read = now;
         }
     }
 }

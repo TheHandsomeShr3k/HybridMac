@@ -72,7 +72,7 @@ WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace -
 
 ## Controls
 
-Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboard drives one stand-in pad, only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). The F10 settings menu has a Controls page that sets the mouse look speed and the control scheme in play ([tuning.md](tuning.md)).
+Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboard drives one stand-in pad, only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). The F10 settings menu has a Controls page that sets the mouse look speed in play ([tuning.md](tuning.md)).
 
 ### PC layout (`WINMAC_KEYMAP=pc`, set by the launcher)
 

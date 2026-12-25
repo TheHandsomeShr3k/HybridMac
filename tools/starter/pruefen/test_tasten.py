@@ -54,8 +54,8 @@ class Leitfaden(unittest.TestCase):
     def test_hinweise(self):
         hier, dort = ' '.join(tasten.HINWEISE).replace('**', ''), re.sub(r'\*\*| \(fn\+F\d+ on a MacBook\)', '', self.saetze)
         for stueck, *satz in (('Click into the game once',), ('the mouse moves the camera',), ('F8 gives the pointer back',), ('Controls shows which key is which button',),
-                              ('Back in the game, keys and mouse work at once, or after a click', 'when you come back to the game the mouse moves the camera again '
-                               'if the pointer is over the picture. If it is not, click into the picture once.')):
+                              ('Back in the game, keys and mouse work at once, or after a click', 'back in the game the mouse moves the camera again if the pointer is over the picture. '
+                               'If it is not, click into the picture once.')):
             self.assertTrue(stueck in hier and (satz or [stueck])[0] in dort, stueck)
 
     def test_vorgelesen(self):
