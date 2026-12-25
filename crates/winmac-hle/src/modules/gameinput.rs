@@ -1352,6 +1352,11 @@ fn relative(
         return fail(out, E_INVALIDARG);
     }
     let state = hub.state();
+    // The documentation's own loop lets go of its pad on every error but
+    // READING_NOT_FOUND: that one also means a pad nobody touches.
+    if !device.is_null() && !state.slots[index].connected {
+        return fail(out, DEVICE_DISCONNECTED);
+    }
     if state.slots[index]
         .history
         .front()
@@ -2686,6 +2691,31 @@ mod tests {
         let rest = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
         assert_eq!(pad(rest), PadState::default());
         release(rest);
+    }
+
+    /// Documented: GetNextReading and GetPreviousReading with a device filter
+    /// fail for a disconnected device. The documentation's sample loop keeps
+    /// its pad as long as the error is READING_NOT_FOUND.
+    #[test]
+    fn walking_a_lost_pads_readings_says_that_it_is_gone() {
+        let (hub, host) = fake();
+        let press = |buttons: Option<u32>| {
+            host.lock().unwrap().pads[0] = buttons.map(|buttons| PadState { buttons, ..Default::default() });
+            hub.poll();
+        };
+        press(Some(A));
+        let last = current(hub, GAMEPAD_KIND, 0).unwrap();
+        assert_eq!(walk(hub, 0x28, last), Err(READING_NOT_FOUND));
+        press(None);
+        assert_eq!(walk(hub, 0x28, last), Err(DEVICE_DISCONNECTED));
+        assert_eq!(walk(hub, 0x30, last), Err(DEVICE_DISCONNECTED));
+        // Back on, the same reference leads to its first reading.
+        press(Some(B));
+        let back = walk(hub, 0x28, last).unwrap();
+        assert_eq!(pad(back).buttons, B);
+        for r in [last, back] {
+            release(r);
+        }
     }
 
     #[test]
