@@ -517,7 +517,8 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
                     return true;
                 }
                 let Some(len) = sse4a(code, &mut context.Anonymous.FltSave.XmmRegisters) else {
-                    return false;
+                    // Another thread may have rewritten it since `trapped` looked: its site is known now.
+                    return crate::rewrite::trapped(context);
                 };
                 context.Rip += len as u64;
                 if let Some(i) = crate::insertq::decode(&bytes[..n]) {
