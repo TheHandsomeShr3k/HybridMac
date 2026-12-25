@@ -22,7 +22,8 @@ MUSTER = (
     # Mit :: gekuerzt. Ohne eine Ziffer darin waere es ein Name aus dem Quelltext, wie abc::def
     (re.compile(r'(?i)(?<![0-9a-z:])(?=[a-f:]*\d)(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?:%\w+)?(?![0-9a-z:])'), '<IP>'),
     (re.compile(r'(?<![0-9A-Za-z.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9A-Za-z]|\.\d)'), '<IP>'),
-    (re.compile(r'(?i)("?(?:crashreporterkey|sleepwakeuuid|incident(?:_id)?|bug_report_uuid|serial(?:number)?)"?\s*[:=]\s*"?)[\w-]{8,}'), r'\1<ID>'),
+    (re.compile(r'(?i)("?(?:crashreporterkey|sleepwakeuuid|bootsessionuuid|deviceidentifierforvendor|incident(?:_id)?|bug_report_uuid|serial(?:number)?)"?'
+                r'\s*[:=]\s*"?)[\w-]{8,}'), r'\1<ID>'),
     (re.compile(r'(?i)((?:/|\\+)Users(?:/|\\+))(?!Shared\b|Public\b|crossover\b|<)[^/\\\s"\':;,)\]]+'), r'\1<USER>'),
     (re.compile(r'(/Volumes/)(?!<)[^/\s"\':;,)\]]+'), r'\1<DISK>'))
 PLATZHALTER = {w.lower() for _, ersatz in MUSTER for w in re.findall(r'<([A-Z]+)>', ersatz)}|{'mac', 'name', 'game', 'exe', 'github'}

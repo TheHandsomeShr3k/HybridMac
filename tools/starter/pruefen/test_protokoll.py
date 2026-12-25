@@ -34,6 +34,7 @@ KOEDER = [HAUS+'/Library', 'Z:'+HAUS.replace('/', '\\')+'\\Desktop\\x', 'Z:'+HAU
           'KARLAS-MACBOOK-PRO', 'karla.koeder'+'@beispiel.org', '192.168.178.44', 'fe80::1c2d:3e4f:aabb:ccdd%en0', '2001:db8:0:1:2:3:4:5', 'a4:83:e7:00:11:22',
           'C02KOEDER123', '9A1B2C3D-0000-1111-2222-333344445555', 'https://github.com/karla-koeder/WinMac-Hybrid', 'gh'+'p_abcdefghijklmnopqrstuvwxyz0123456789',
           'github'+'_pat_11ABCDEFG0abcdefghijkl', 'Authorization: Bearer abcdefghijklmnop123456', '"crashReporterKey" : "11112222-3333-4444-5555-666677778888"',
+          '"bootSessionUUID" : "12121212-3434-5656-7878-909090909090"', '"deviceIdentifierForVendor" : "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"',
           '/Volumes/'+'Karlas Platte/Spiel',
           # mit einem Zeichen daran, zwischen Unterstrichen, vor dem Punkt am Satzende, mit :: gekuerzt, klein geschrieben
           'Karlas iPhone', 'kkoeder1', 'Akkoeder', 'com.kkoeders.app', 'at 192.168.178.44.', '_192.168.178.44_', 'log_192.168.178.44_x.txt', '192.168.178.44:8080',
