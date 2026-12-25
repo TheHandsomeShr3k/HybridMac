@@ -1,6 +1,6 @@
 //! The layer's own options the settings file and the menu over the game
 //! offer (`crate::settings`): the native Metal backend's picture options
-//! and the mouse. Each left at default is as its environment variable
+//! and mouse and keyboard. Each left at default is as its environment variable
 //! says, which the launcher sets (`WINMAC_FIDELITYFX_METALFX`,
 //! `WINMAC_METALFX_FG`, `WINMAC_METALFX_FG_CLEAN`,
 //! `WINMAC_METAL_PRESENT_FILTER`, `WINMAC_METAL_FPS_OVERLAY`,
@@ -28,7 +28,7 @@ pub enum Target {
     /// The frame-rate counter in the window's corner (`winmac_gpu::live`):
     /// 0 off, 1 on.
     FrameCounter,
-    /// One of the mouse controls (`crate::modules::gameinput`, its
+    /// One of the mouse and keyboard controls (`crate::modules::gameinput`, its
     /// `controls`; the Controls page).
     Control(Control),
 }
@@ -38,6 +38,8 @@ pub enum Target {
 pub enum Control {
     /// The mouse look's speed (`WINMAC_MOUSE_SENS`).
     MouseSpeed,
+    /// The title's control scheme the PC keyboard layout is for: none "Default", 1 "Classic".
+    Scheme,
 }
 
 /// When a changed value takes effect.
@@ -52,7 +54,7 @@ pub enum When {
 pub enum Page {
     /// The native Metal backend's picture options.
     Picture,
-    /// The mouse.
+    /// Mouse and keyboard.
     Controls,
 }
 
@@ -138,6 +140,15 @@ pub const SETTINGS: &[Setting] = &[
         about: "How fast the camera turns with the mouse or the trackpad. Default 1x (WINMAC_MOUSE_SENS).",
         target: Target::Control(Control::MouseSpeed),
         choices: &[c("0.5x", 0.5), c("0.75x", 0.75), c("1x", 1.0), c("1.25x", 1.25), c("1.5x", 1.5), c("2x", 2.0), c("3x", 3.0)],
+        when: When::Now,
+    },
+    Setting {
+        key: "control_scheme",
+        page: Page::Controls,
+        label: "Control scheme in the game",
+        about: "Match it to the game's own: Pause, Settings, Control Scheme. If Shift does not run, it does not match.",
+        target: Target::Control(Control::Scheme),
+        choices: &[c("classic", 1.0)],
         when: When::Now,
     },
 ];

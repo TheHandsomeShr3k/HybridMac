@@ -72,7 +72,7 @@ WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace -
 
 ## Controls
 
-Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboard drives one stand-in pad, only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). The F10 settings menu has a Controls page that sets the mouse look speed in play ([tuning.md](tuning.md)).
+Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboard drives one stand-in pad, only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). The F10 settings menu has a Controls page that sets the mouse look speed and the control scheme in play ([tuning.md](tuning.md)).
 
 ### PC layout (`WINMAC_KEYMAP=pc`, set by the launcher)
 
@@ -82,19 +82,21 @@ Click the window to capture the mouse for the camera; F8 or Option+Esc gives the
 |---|---|
 | W / A / S / D | Left stick (Left Alt walks) |
 | I / J / K / L | Right stick (camera) |
-| Left Shift, Right Shift, Enter | A |
-| R, Backspace | B |
-| Space | X |
-| F | Y |
+| Space, Enter | A |
+| Left Ctrl, C, Backspace | B |
+| R | X |
+| F, E | Y |
 | Tab | Left shoulder |
-| Q, E | Right shoulder |
-| Left Ctrl, C | Left stick click |
+| Q | Right shoulder |
+| Left Shift, Right Shift | Left stick click |
 | Z, middle button | Right stick click |
-| V | View |
+| V, M | View |
 | Esc, P | Menu |
 | Arrow keys | D-pad |
 | Left button / right button | Right trigger / left trigger |
 | O / U | Right trigger / left trigger, without a mouse |
+
+The title puts its actions on other buttons in its control scheme "Classic". With `control_scheme = classic` (F10, Controls page) Shift is A, Space X, Left Ctrl and C the left stick click and R B, so each key still does the same.
 
 ### Legacy layout (`WINMAC_KEYMAP=legacy`, or no `WINMAC_KEYMAP`)
 

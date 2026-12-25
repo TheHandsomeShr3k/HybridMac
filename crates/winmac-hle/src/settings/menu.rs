@@ -289,7 +289,7 @@ fn show(s: &State) {
     rows.push(row(Band::Title, title));
     let about_page = match PAGES[page] {
         Page::Picture => "The native Metal backend's picture; changes take effect at once.",
-        Page::Controls => "The mouse; changes take effect at once.",
+        Page::Controls => "Mouse and keyboard; changes take effect at once.",
     };
     rows.push(row(
         Band::Plain,

@@ -64,6 +64,7 @@ makes no picture, the log says why once, in a line starting `winmac_metal: frame
 | Option | Values | Notes |
 |---|---|---|
 | Mouse look speed | 0.5x to 3x | Camera speed for the mouse and trackpad |
+| Control scheme in the game | classic | Set it when the title's own control scheme is "Classic", so that the keys keep their actions. `default` is for the title's "Default" |
 
 ---
 

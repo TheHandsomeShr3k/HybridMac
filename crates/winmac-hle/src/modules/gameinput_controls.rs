@@ -3,6 +3,7 @@
 //! the page is as its variable has it. Read by the input poll every 8 ms.
 //!
 //! - `WINMAC_MOUSE_SENS` (1): the mouse look's speed.
+//! - No variable: which of the title's control schemes the PC layout is for.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -10,7 +11,7 @@ use crate::settings::options::Control;
 
 /// No value from the page: the environment's.
 const UNSET: u32 = u32::MAX;
-static PAGE: [AtomicU32; 1] = [const { AtomicU32::new(UNSET) }; 1];
+static PAGE: [AtomicU32; 2] = [const { AtomicU32::new(UNSET) }; 2];
 
 fn slot(control: Control) -> &'static AtomicU32 {
     &PAGE[control as usize]
@@ -34,9 +35,14 @@ pub(crate) fn mouse_speed(env: f64) -> f64 {
     page(Control::MouseSpeed).map_or(env, |v| f64::from(v).clamp(0.1, 8.0))
 }
 
+/// Whether the PC layout goes by the title's scheme "Classic" rather than "Default".
+pub(crate) fn classic_scheme() -> bool {
+    page(Control::Scheme) == Some(1.0)
+}
+
 /// A line for the menu: how the control stands now.
 pub(crate) fn status(control: Control) -> String {
     match control {
-        Control::MouseSpeed => String::new(),
+        Control::MouseSpeed | Control::Scheme => String::new(),
     }
 }

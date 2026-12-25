@@ -142,7 +142,7 @@ class Alle(unittest.TestCase):
         soll = {}
         for taste, ziel in re.findall(r"^    \((0x[0-9A-F]{2}|b'.'), +(\w+)\),", tabelle, re.M):
             soll.setdefault(knopf[ziel], set()).add(name.get(taste) or taste[2])
-        self.assertEqual(sum(map(len, soll.values())), 16)
+        self.assertEqual(sum(map(len, soll.values())), 17)
         for ziel, taste in (('RT', "right_trigger: on(b'O')"), ('LT', "left_trigger: on(b'U')")):
             self.assertIn(taste, quelle)
             soll[ziel] = {taste[-3]}

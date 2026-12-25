@@ -186,35 +186,57 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
     (b'H', RIGHT_STICK),
 ];
 
-/// PC stand-in gamepad layout (`WINMAC_KEYMAP=pc`, on in `tools/macos/play-main-mac.sh`):
-/// WASD move / steer (Left Alt walks), Left Shift / Enter = A
-/// (sprint / confirm), Space = X (jump / handbrake), F = Y (enter vehicle), R / Backspace = B (reload / cancel), Tab =
-/// LB (weapon wheel), Q / E = RB (cover / interact), Left Ctrl / C = L3 (crouch / horn), Z / middle button = R3 (look
-/// behind), V = View (camera), Esc / P = Menu (pause), arrows = D-pad, left button = RT, right button = LT; I/J/K/L
-/// still swing the camera, and beside them O = RT and U = LT, so that gas, brake, shooting and aiming need no mouse.
+/// PC stand-in gamepad layout (`WINMAC_KEYMAP=pc`, set by the launcher). The title only knows buttons, and what a
+/// button does is up to the control scheme chosen in the title: these keys do what is said here under its scheme
+/// "Default", and `PC_CLASSIC` under "Classic".
+/// W/A/S/D move / steer (Left Alt walks), left button = RT, right button = LT, middle button = R3; I/J/K/L still swing
+/// the camera, and beside them O = RT and U = LT, so that gas, brake, shooting and aiming need no mouse.
 /// Scripted keys (`WINMAC_KEYS`) keep the table above, so run scripts mean what they did.
-const PC_BUTTONS: [(u8, u32); 20] = [
+const PC_BUTTONS: [(u8, u32); 21] = [
     (0x1B, MENU),           // Esc -> Pause
     (b'P', MENU),           // P -> Pause
-    (b'V', VIEW),           // V -> Camera view
-    (0xA0, A),              // Left Shift -> Sprint / Confirm
-    (0xA1, A),              // Right Shift -> Sprint / Confirm
+    (b'V', VIEW),           // V -> Map
+    (b'M', VIEW),           // M -> Map
+    (0xA0, LEFT_STICK),     // Left Shift -> Sprint / Horn (L3)
+    (0xA1, LEFT_STICK),     // Right Shift -> Sprint / Horn (L3)
+    (0x20, A),              // Space -> Jump / Handbrake
     (0x0D, A),              // Enter -> Confirm
-    (b'R', B),              // R -> Reload / Cancel
+    (0xA2, B),              // Left Ctrl -> Crouch / Headlights
+    (b'C', B),              // C -> Crouch / Headlights
     (0x08, B),              // Backspace -> Cancel
-    (0x20, X),              // Space -> Jump / Handbrake
+    (b'R', X),              // R -> Hit
     (b'F', Y),              // F -> Enter / Exit vehicle
-    (0x09, LEFT_SHOULDER),  // Tab -> Weapon wheel / LB
-    (b'Q', RIGHT_SHOULDER), // Q -> Cover / RB
-    (b'E', RIGHT_SHOULDER), // E -> Interact / RB
-    (0xA2, LEFT_STICK),     // Left Ctrl -> Crouch / Horn (L3)
-    (b'C', LEFT_STICK),     // C -> Crouch (L3)
+    (b'E', Y),              // E -> Interact
+    (0x09, LEFT_SHOULDER),  // Tab -> Weapon wheel
+    (b'Q', RIGHT_SHOULDER), // Q -> Cover
     (b'Z', RIGHT_STICK),    // Z -> Look behind (R3)
     (0x26, UP),             // Arrows -> D-Pad
     (0x28, DOWN),
     (0x25, LEFT),
     (0x27, RIGHT),
 ];
+
+/// mac: where the title's scheme "Classic" has the same actions on other buttons (F10, Controls page).
+const PC_CLASSIC: [(u8, u32); 6] = [
+    (0xA0, A), // Shift -> Sprint
+    (0xA1, A),
+    (0x20, X),          // Space -> Jump
+    (0xA2, LEFT_STICK), // Left Ctrl, C -> Crouch
+    (b'C', LEFT_STICK),
+    (b'R', B), // R -> Hit
+];
+
+/// The PC layout's keys and buttons for the title's control scheme.
+fn pc_buttons(classic: bool) -> impl Iterator<Item = (u8, u32)> {
+    PC_BUTTONS.into_iter().map(move |(vk, bit)| (vk, PC_CLASSIC.iter().find(|k| classic && k.0 == vk).map_or(bit, |k| k.1)))
+}
+
+/// Which table the host's keys go through.
+#[derive(Clone, Copy)]
+enum Keymap {
+    Legacy,
+    Pc { classic: bool },
+}
 
 fn pc_keymap_enabled() -> bool {
     static PC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -355,8 +377,8 @@ trait Source: Send {
     }
 }
 
-/// The stand-in pad from `keys`: the PC layout's table with `pc`, the old one without.
-fn fallback_with(keys: &[KeyState], pc: bool) -> PadState {
+/// The stand-in pad from `keys`, as `map` has them.
+fn fallback_with(keys: &[KeyState], map: Keymap) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
             1.0
@@ -364,11 +386,10 @@ fn fallback_with(keys: &[KeyState], pc: bool) -> PadState {
             0.0
         }
     };
-    if pc {
+    if let Keymap::Pc { classic } = map {
         let walk_scale = if on(0xA4) != 0.0 { 0.42 } else { 1.0 }; // Left Alt -> walk
         PadState {
-            buttons: PC_BUTTONS
-                .iter()
+            buttons: pc_buttons(classic)
                 .filter(|(vk, _)| on(*vk) != 0.0)
                 .fold(0, |all, (_, bit)| all | bit),
             left_trigger: on(b'U'),
@@ -396,7 +417,7 @@ fn fallback_with(keys: &[KeyState], pc: bool) -> PadState {
 
 /// The stand-in pad of the old table (scripted keys, the diagnostics build's merges, tests).
 fn fallback(keys: &[KeyState]) -> PadState {
-    fallback_with(keys, false)
+    fallback_with(keys, Keymap::Legacy)
 }
 
 /// Combines `extra` (from mouse look or `WINMAC_KEYS`) onto `base`.
@@ -880,14 +901,15 @@ impl State {
     /// The keyboard's stand-in pad: the PC layout (`WINMAC_KEYMAP=pc`) for the host's keys, with its steering
     /// ramp, and the old table for the scripted keys among them (`script_keys`), so run scripts mean what they did.
     fn keyboard_pad(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64) -> PadState {
-        self.keyboard_pad_as(keys, script_keys, now, pc_keymap_enabled())
+        let map = if pc_keymap_enabled() { Keymap::Pc { classic: controls::classic_scheme() } } else { Keymap::Legacy };
+        self.keyboard_pad_as(keys, script_keys, now, map)
     }
 
-    fn keyboard_pad_as(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64, pc: bool) -> PadState {
+    fn keyboard_pad_as(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64, map: Keymap) -> PadState {
         let (scripted, host): (Vec<KeyState>, Vec<KeyState>) =
             keys.iter().partition(|k| script_keys.contains(&k.virtual_key));
-        let mut kb = fallback_with(&host, pc);
-        if !pc {
+        let mut kb = fallback_with(&host, map);
+        if matches!(map, Keymap::Legacy) {
             return if scripted.is_empty() { kb } else { merge_pad(kb, fallback(&scripted)) };
         }
         if steer_ramp_enabled() {
@@ -2920,22 +2942,23 @@ mod tests {
 
     #[test]
     fn pc_keymap_mouse_deadzone_and_steer_ramp() {
-        // PC keymap: LShift=A (sprint), Space=X (jump/handbrake), F=Y (vehicle),
-        // R=B (reload), Tab=LB (wheel), Q=RB (cover), LCtrl=L3 (crouch), Esc=Menu, LAlt=walk.
+        // PC keymap: LShift=L3 (sprint), Space=A (jump/handbrake), F=Y (vehicle),
+        // R=X (hit), Tab=LB (wheel), Q=RB (cover), LCtrl=B (crouch), Esc=Menu, LAlt=walk.
+        const PC: Keymap = Keymap::Pc { classic: false };
         let pc = fallback_with(
             &[key(b'W'), key(0xA4), key(0xA0), key(0x20), key(b'F'), key(b'R'), key(0x09), key(b'Q'), key(0xA2), key(0x1B)],
-            true,
+            PC,
         );
         assert_eq!(pc.buttons, A | X | Y | B | LEFT_SHOULDER | RIGHT_SHOULDER | LEFT_STICK | MENU);
         assert!((pc.left_y - 0.42).abs() < 1e-5, "LAlt scales movement to walk speed");
 
         // Gas, brake, shooting and aiming without a mouse: O and U. Nothing else pulls a trigger.
         assert_eq!((pc.left_trigger, pc.right_trigger), (0.0, 0.0));
-        let without_mouse = fallback_with(&[key(b'O'), key(b'A')], true);
+        let without_mouse = fallback_with(&[key(b'O'), key(b'A')], PC);
         assert_eq!((without_mouse.right_trigger, without_mouse.left_trigger, without_mouse.left_x), (1.0, 0.0, -1.0));
-        assert_eq!(fallback_with(&[key(b'U')], true), PadState { left_trigger: 1.0, ..Default::default() });
+        assert_eq!(fallback_with(&[key(b'U')], PC), PadState { left_trigger: 1.0, ..Default::default() });
         for (vk, _) in PC_BUTTONS {
-            let one = fallback_with(&[key(vk)], true);
+            let one = fallback_with(&[key(vk)], PC);
             assert_eq!((one.left_trigger, one.right_trigger), (0.0, 0.0), "key {vk:#x}");
         }
 
@@ -2966,20 +2989,36 @@ mod tests {
         assert!((merged.right_x - 0.4).abs() < 1e-6);
     }
 
+    /// A key does the same under both of the title's control schemes, which have the actions on different buttons.
+    #[test]
+    fn pc_keymap_follows_the_titles_control_scheme() {
+        let of = |vk: u8, classic| fallback_with(&[key(vk)], Keymap::Pc { classic }).buttons;
+        // (key, button under "Default", under "Classic"): sprint, jump, crouch, hit.
+        for (vk, default, classic) in [(0xA0, LEFT_STICK, A), (0x20, A, X), (0xA2, B, LEFT_STICK), (b'R', X, B)] {
+            assert_eq!((of(vk, false), of(vk, true)), (default, classic), "key {vk:#x}");
+        }
+        // Only what `PC_CLASSIC` names moves; confirm, back and pause stay, so menus work under either.
+        for (vk, bit) in PC_BUTTONS {
+            assert_eq!(of(vk, false), bit, "key {vk:#x}");
+            assert_eq!(of(vk, true) != bit, PC_CLASSIC.iter().any(|k| k.0 == vk), "key {vk:#x}");
+        }
+    }
+
     #[test]
     fn pc_keymap_leaves_scripted_keys_on_the_old_table() {
         let (hub, _host) = fake();
         let mut state = hub.state();
-        // Tab and C held by the host: LB and crouch (L3) in the PC layout; scripted Tab is View, scripted C the
+        // Tab and C held by the host: LB and crouch (B) in the PC layout; scripted Tab is View, scripted C the
         // right trigger, as run scripts have them.
-        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], 1, true);
-        assert_eq!(host_only.buttons, LEFT_SHOULDER | LEFT_STICK);
+        let pc = Keymap::Pc { classic: false };
+        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], 1, pc);
+        assert_eq!(host_only.buttons, LEFT_SHOULDER | B);
         assert_eq!(host_only.right_trigger, 0.0);
-        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], 2, true);
+        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], 2, pc);
         assert_eq!(scripted.buttons, VIEW);
         assert_eq!(scripted.right_trigger, 1.0);
         // Without the PC layout every key is on the old table.
-        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], 3, false).buttons, VIEW);
+        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], 3, Keymap::Legacy).buttons, VIEW);
     }
 
     #[test]

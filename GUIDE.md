@@ -28,15 +28,15 @@ From then on open **HybridMac** in your **Applications** folder, like any other 
 
 | | How long on an M5 Pro |
 |---|---|
-| Install | about 15 minutes, plus the downloads |
+| Install | about 6 minutes, plus the downloads |
 | Make native, once per Mac | 27 minutes, more on a chip with fewer cores |
 
-These times were measured on one MacBook Pro with M5 Pro.
+Measured on one MacBook Pro with M5 Pro. The time for Install is added up from its parts.
 
 ## What you need
 
-- A Mac with Apple Silicon. The faster **Hybrid** needs macOS 27; **Classic** also runs on macOS 15 and 26. FSR 4 needs an M5 or newer, ray tracing
-  an M3 or newer.
+- A Mac with Apple Silicon and **macOS 27**. On an older macOS the window says so before it loads anything. FSR 4 needs an M5 or newer, ray tracing an
+  M3 or newer.
 - 24 GB of memory for the Series X profiles, 16 GB for Series S. 20 GB of free disk space for Setup, 2 GB more if Apple's
   developer tools are not there yet, and 15 GB for the shaders.
 - Your own copy of the game on this Mac: the folder with its `.exe` and `shaders.rpf`.
@@ -103,8 +103,8 @@ programs may use them. Your copy of the game was never changed.
 Most people have none and need none. If you already use HybridMac on another Mac of yours and have parts of your own there, send its folder
 `nur-lokal`, or the folder around it, to this Mac by AirDrop. It lands in Downloads. Setup finds it there and asks whether to use it.
 
-Later it goes like this: click **Private folder…** in the window and choose the folder, wherever it lies, or drag it onto the window. It is copied.
-What you already have is never overwritten or deleted; where something differs, you are asked. Then the window says what was found and
+Later it goes like this: click **Private folder…** on the tab **This Mac** and choose the folder, wherever it lies, or drag it onto the window. It is
+copied. What you already have is never overwritten or deleted; where something differs, you are asked. Then the window says what was found and
 whether Setup has to run once more.
 
 The folder can hold an FSR 4 runtime, notes about the game and shaders of your own. **Never upload it.** Without it the game uses FSR 4 if a WinMac on
@@ -122,7 +122,7 @@ Setup makes them on your Mac from three small files on the page of the original'
 any other one they are not used. Without them the game keeps its own upscaler, and the window shows no button for FSR 4. Series S works without them.
 The game was run with the ones from Setup on 25 Dec 2026, on an M5 Pro: FSR 4 worked with Series X.
 
-If nothing is found, the window shows **Choose FSR 4 folder…** below **FSR 4**. Choose the folder of a WinMac that has FSR 4, the runtime itself (a
+If nothing is found, the tab **Picture** shows **Choose FSR 4 folder…** below **FSR 4**. Choose the folder of a WinMac that has FSR 4, the runtime itself (a
 folder with `src` and `build` in it), or the private folder of your other Mac. HybridMac knows the runtime in the versions 3.2, 4.7 and 4.8. The
 first and the last were tried, on one M5 Pro.
 
@@ -149,8 +149,8 @@ the repository first.
 
 ## The shaders
 
-**Make native** lets your Mac translate the shaders of your copy for exactly its own graphics chip. You can click **Pause**, close the window, or
-restart the Mac, and go on later. Best plugged in, and with other programs closed.
+**Make native** on the tab **Shaders** lets your Mac translate the shaders of your copy for exactly its own graphics chip. You can click **Pause**,
+close the window, or restart the Mac, and go on later. Best plugged in, and with other programs closed.
 
 This is needed once per Mac, and after an update once more for what is new (see "Updates"). Results from another Mac do not help, because they only fit
 the graphics chip they were made on.
@@ -161,13 +161,21 @@ The profile that suits this Mac is already chosen. The game opens full screen in
 
 - The first start can stand still for several seconds while it loads, and the first minutes stutter more than later ones.
 - You already have a save, from WinMac, from another port of the game or from another Mac? Click **Import save…**, see "Importing a save" below.
-- Connect the controller before the start, and choose **DualSense** for a DualSense or **Xbox** for any other one. In the Hybrid an Xbox or other
-  controller goes through Apple's GameController. That was tried with an artificial controller only, not with a real one yet.
+- Connect the controller before the start. The choice **Controller** takes a DualSense, a DualShock 4, an Xbox controller and every other one that
+  macOS knows. **Only a DualSense was tested with the game so far**, the others with artificial controllers only. If you had chosen **Xbox** in an earlier
+  version, HybridMac changes that to **Controller** once and tells you. What was called **Xbox** is now **Controller through Wine**.
+- If yours does nothing, look whether macOS knows it: System Settings has a page **Game Controllers** once macOS has seen one. If yours is listed there
+  and the game still does not answer to it, try **Controller through Wine** under **Controller**, and tell us in an issue on GitHub. If it is not listed,
+  HybridMac cannot use it either. With a cable macOS has a driver for some Xbox controllers only ([which](docs/macos.md#game-controllers)).
 - Without a controller you play with keyboard and mouse, see "Keyboard and mouse" below.
-- To compare the versions, choose **Hybrid** or **Classic** in the window. The prepared shaders are used by both.
-- In the Hybrid macOS shows the running game as **MetalSharp Wine**, for example in the menu bar and in the Dock. That is the start program of the Wine
+- When the controller switches itself off, the game is told so a second later, as on a console. Switch it on again and press a button, press one on
+  another controller that is connected, or go on with the keyboard and the mouse. If the game does not answer to a controller, turn it off, wait two
+  seconds and turn it on again before you restart the game.
+  With a cable, macOS may first ask on a MacBook whether the accessory may connect: allow it, then click into the game.
+- macOS shows the running game as **MetalSharp Wine**, for example in the menu bar and in the Dock. That is the start program of the Wine
   that Setup builds.
-- Full screen, Game Mode, sound and the controller are not tested with that Wine yet. If one of them does not work, choose **Classic**.
+- Full screen with Game Mode, sound and a real controller, a DualSense, were in use for only a few minutes with that Wine. If one of them does not work
+  for you, an issue on GitHub helps.
 
 ## Importing a save
 
@@ -195,10 +203,12 @@ Xbox app for Windows do not work. A RAR file has to be unpacked first.
 
 ## Keyboard and mouse
 
-They work as soon as no controller is connected. If one is connected and you want to leave it alone, choose **Keyboard and mouse** under
-**Controller**. **Click into the game once.** From then on the mouse moves the camera and its buttons work. **F8** (fn+F8 on a MacBook) gives the
-pointer back. Option+Esc does so too, and it opens the pause menu. A trackpad works like a mouse. With a controller a click into the game hides the
-pointer as well, and F8 brings it back.
+They always work, beside a controller too: the game sees one controller, and all of them move it. If a controller is connected and you want to
+leave it alone, choose **Keyboard and mouse** under **Controller**. **Click into the game once.** From then on the mouse moves the camera and its
+buttons work. **F8** (fn+F8 on a MacBook) gives the pointer back. Option+Esc does so too, and it opens the pause menu. A trackpad works like a mouse.
+With a controller a click into the game hides the pointer as well, and F8 brings it back.
+
+When you choose **Keyboard and mouse** for the first time, HybridMac shows the most important keys. Later the question mark beside it shows them again.
 
 | Key | Button of a controller | What it does |
 |---|---|---|
@@ -206,20 +216,20 @@ pointer as well, and F8 brings it back.
 | **Mouse**, or **I J K L** | Right stick | Camera |
 | **Left mouse button**, or **O** | RT | Gas in a car, shoot on foot |
 | **Right mouse button**, or **U** | LT | Brake and reverse in a car, aim on foot |
-| **Shift** or **Return** | A | Sprint, confirm |
-| **R** or **Delete** | B | Reload, back |
-| **Space** | X | Jump |
-| **F** | Y | Get in and out of a car |
-| **Tab**, or the mouse wheel down | LB | Weapon wheel |
-| **Q** or **E**, or the mouse wheel up | RB | Cover, interact |
-| **Left Control** or **C** | Left stick, pressed | Crouch, horn |
-| **Z**, or the middle mouse button | Right stick, pressed | Look behind |
-| **V** | View | Change the camera |
+| **Shift** | Left stick, pressed | Run. In a car the horn |
+| **Space** or **Return** | A | Jump, confirm. In a car the handbrake |
+| **Left Control**, **C** or **Delete** | B | Crouch, back. In a car the headlights |
+| **R** | X | Hit |
+| **F** or **E** | Y | Get in and out of a car, interact |
+| **Tab**, or the mouse wheel down | LB | Hold it for the weapon wheel. A short press puts the weapon away |
+| **Q**, or the mouse wheel up | RB | Cover. In a car shoot |
+| **Z**, or the middle mouse button | Right stick, pressed | Look behind, while you hold it |
+| **V** or **M** | View | Map |
 | **Esc** or **P** | Menu | Pause |
-| **Arrow keys** | D-pad | Phone, menus |
+| **Arrow keys** | D-pad | Up is the phone, left and right are the radio and the indicators. Menus |
 
-W does not drive a car: gas is the left mouse button or **O**. **F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. There you can
-change how fast the mouse turns the camera.
+The letters stand for the places on a US keyboard. On a French keyboard you walk with Z Q S D, which are in the same places. On a German one look behind
+is the key with Y on it.
 
 The game only knows controllers, so its hints show the buttons in the middle column. The right column is for the game's own control scheme **Default**,
 which it starts with. Did you choose **Classic** in the game (Pause, Settings, Control Scheme)? Then set **Control scheme in the game** to `classic` on
@@ -250,14 +260,16 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 
 | Setting | What it does |
 |---|---|
-| **Version** | **Hybrid**: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Classic**: everything runs through Rosetta, the way WinMac always did. **Original**: the unchanged WinMac by its author. It appears here once `tools/update/update.py original install` has set it up in Terminal. |
+| **Version** | Only there once you have set up the unchanged WinMac of its author next to HybridMac, in Terminal with `tools/update/update.py original install`. **Hybrid** is HybridMac: Wine and the graphics bridge run natively, only the game and WinMac itself are translated. **Original** is the other one. |
 | **Console** | The console the game believes it runs on. Series X shows more detail. Series S needs less memory and stops at 1080p. |
-| **Controller** | DualSense talks to macOS directly. Xbox is right for every other controller. Keyboard and mouse work with both while no controller is connected. **Keyboard and mouse** ignores controllers. |
-| **Screen** | Full screen with Game Mode, full screen without it, or a window. With the Wine that Setup builds for the Hybrid, only the window goes without Game Mode. |
-| **Output**, **Rendered at** | The size of the finished picture, and the size the game renders at before upscaling. Never below 1280 × 720. |
-| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above). Without it MetalFX or the game itself scales the picture. |
+| **Controller** | **Controller** takes a DualSense, a DualShock 4, an Xbox controller and every other one that macOS knows, directly from macOS. Only a DualSense is tested so far. **Controller through Wine** is only for one that does not work that way. Keyboard and mouse work beside both. **Keyboard and mouse** ignores controllers. |
+| **Screen** | Full screen with Game Mode, full screen without it, or a window. With the Wine that Setup builds, only the window goes without Game Mode. |
+| **Output** | The size of the finished picture: 1080p, or with Series X also 1440p and 4K. 4K is new and ran in short tests only. Only a 4K screen shows all of it. |
+| **Rendered at** | The size the game renders at before upscaling, from 1280 × 720 up to the size of the output, or the game's own choice. The size of the output itself is native: nothing is scaled up, and FSR 4 or MetalFX only smooths the edges. 2560 × 1440 is the most: with native 4K the game quits while it loads. More pixels show more, and every frame takes longer. 1080p begins with 1280 × 720, 1440p and 4K with 1472 × 828. Every other size is new and ran in short tests only, if at all; the window says so, and how many frames per second an M5 Pro made with it. What does not go with the output is grey. Series S always renders at 1280 × 720. Without the title notes Series X has only 1280 × 720 for 1080p and the game's own choice for 1440p. |
+| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above), and above 1080p a runtime that has the parts for it. Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |
-| **Frame generation** | Off in every profile. On, MetalFX makes one picture between every two real ones. That is meant to look smoother, but the game gets no faster. It costs graphics time and a little input delay, and fast pans can show streaks. In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. It needs macOS 26 and an upscaler that knows depth and motion (FSR 4 or MetalFX), so with Series X the title notes. F10 switches it in the game, until the next start. |
+| **Frame rate** | The game itself asks for 30 frames per second. You can raise that limit to 40 or 60, or switch it off. The game's own clock keeps its pace, but nobody has driven a car with more than 30 yet. A higher limit makes nothing faster: how many frames you get depends on your Mac, and you never see more than your screen shows. Menus stay at 30, and so does about the first minute in the world. 40 is only even on a 120 Hz screen. |
+| **Frame generation** | Off in every profile. Only with a frame rate of 30, and not at 4K. On, MetalFX makes one picture between every two real ones. That is meant to look smoother, but the game gets no faster. It costs graphics time and a little input delay, and fast pans can show streaks. In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. It needs an upscaler that knows depth and motion (FSR 4 or MetalFX), so with Series X the title notes. F10 switches it in the game, until the next start. |
 | **FG motion clean-up** | Only with frame generation: less flicker around moving things. |
 | **Ray tracing** | Rays on the graphics chip, from M3 on. Off uses estimated light instead. |
 | **Draw distance** | How far away the world keeps its detail. 100 % is the game's own setting. |
@@ -272,27 +284,29 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 How fast is your Mac? The benchmark takes 4 minutes, with the same save and the same settings on every Mac. So the numbers can be compared, Series X
 with Series X and Series S with Series S.
 
-1. Prepare the shaders with **Make native**. Otherwise the game builds them during the benchmark, and the result is too low.
-2. Click **Benchmark…**, choose **Series X** or **Series S**, and click **Start benchmark**.
+1. Prepare the shaders with **Make native** on the tab **Shaders**. Otherwise the game builds them during the benchmark, and the result is too low.
+2. Click **Benchmark…** on the tab **Performance**, choose **Series X** or **Series S**, and click **Start benchmark**.
 3. Go on with the story in the game's start menu. Raul's mission is right next to you: go there and start it. Cutscenes can be skipped.
 4. Play on, without a break in the menu. The 4 minutes begin 1 minute after the world is loaded. Then the game closes by itself.
 5. The result opens. **Send to HybridMac…** opens a message in your browser, filled in, and shows the log file in Finder. Drag that file into the
    message and send it. You need a GitHub account for that, it is free. Everyone can read both. They hold numbers and settings, and nothing of the game.
-   Later you find the result on the card **Session log**, in the list of logs.
+   Later you find the result on the tab **Performance**, on the card **Session log**, in the list of logs.
 
 The settings are always these: 1280 × 720 shown at 1920 × 1080 with FSR 4, ray tracing on, draw distance 70 %, pedestrians and traffic 50 %. What your
 Mac cannot do is left out, and the result says so. **Version** and **Controller** stay the way you chose them. Your own settings and your own save
-are not touched. It needs macOS 26 or newer, and there is no result if a menu or another window was in front of the game for long.
+are not touched. There is no result if a menu or another window was in front of the game for long.
 
-The game itself asks for 30 frames per second and no more. So a Mac that shows 30.0 may be faster than that. `gpu_ms` in the result is a hint: the time the
-graphics chip needs for one frame, out of 33.3 ms. No more than a hint, because a chip with time to spare also runs slower.
+The game itself asks for 30 frames per second and no more, and the benchmark keeps it that way, whatever you chose under **Frame rate**. So a Mac that
+shows 30.0 may be faster than that. `gpu_ms` in the result is a hint: the time the graphics chip needs for one frame, out of 33.3 ms. No more than a hint,
+because a chip with time to spare also runs slower.
 
 In Terminal: `./Start.command start --benchmark x` (or `s`), and afterwards `./Start.command logs report`.
 
 ## Share how fast it runs
 
-A session of your own can be shared too, if it had the **Session log** on. Play one kind of scene for at least 5 minutes, without a break in the menu:
-the first 2 minutes after loading do not count. Then quit the game. In the window that comes, open **Share the frame rate** and choose the scene.
+A session of your own can be shared too, if the **Session log** on the tab **Performance** was switched on before. Play one kind of scene for at least
+5 minutes, without a break in the menu: the first 2 minutes after loading do not count. Then quit the game. In the window that comes, open
+**Share the frame rate** and choose the scene.
 
 | Button | What it does |
 |---|---|
@@ -313,32 +327,35 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 | macOS does not open HybridMac | That is step 2 at the top. If **Open Anyway** is not there, open HybridMac once more and look again: the button stays for about an hour. |
 | macOS says that HybridMac is damaged | The file did not arrive as it was sent. Delete it and download it again. Do not switch anything off in macOS for it. |
 | A step in the window says **Try again** | The reason stands next to it, most often the Mac was offline. **Show log** has the details. |
-| An option is grey | The reason stands next to it. |
+| An option is grey | The reason stands next to it. A size that only does not go with the output or the console you chose is grey without one. |
 | It waits for the toolkit, but the file is in Downloads | The download is not finished yet, or macOS does not allow a look into Downloads. In the window: click **Choose file…**. In Terminal: drag the `.dmg` into its window and press Enter. |
-| Setup says that the Hybrid did not work here | Classic is ready, you can play with it. **Run Setup** in the window tries the Hybrid again. The reason it names helps in an issue on GitHub. |
+| It says that HybridMac needs macOS 27 | Wine and the graphics bridge run natively here, and an older macOS cannot start the game that way. Update macOS in **System Settings > General > Software Update**, then go on. |
 | The app shows **Install HybridMac** although it was ready | The folder `WinMac-Hybrid` was moved or deleted, or Apple's developer tools are gone after an update of macOS. Click **Install**: it keeps what is still there and gets the rest. If you moved the folder, open `Start.command` in it instead. |
 | You loaded a new `HybridMac.dmg`, and HybridMac is as old as before | The download only sets HybridMac up. Where that is done, it opens the version that is there. Click **Check for updates**, then **Update**. |
 | macOS does not open `Start.command` | You have it from a ZIP. Use the download at the top instead. |
 | Setup stops with an error | It names the file with the whole output, in `~/Library/Application Support/WinMac-Hybrid/protokolle`. Open `Start.command` again after fixing it. |
-| Ray tracing is grey after Setup | Click **Run Setup** and allow the source of the ray tracing programs. |
-| FSR 4 is grey with Series X, and the reason names title notes | Click **Run Setup** and allow the files for them. |
-| Coloured specks at the edges of water | Click **Run Setup** and allow the file with the fixes for water and fog. Then click **Make native**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
+| Ray tracing is grey after Setup | Click **Run Setup** on the tab **This Mac** and allow the source of the ray tracing programs. |
+| FSR 4 is grey with Series X, and the reason names title notes | Click **Run Setup** on the tab **This Mac** and allow the files for them. |
+| Coloured specks at the edges of water | Click **Run Setup** on the tab **This Mac** and allow the file with the fixes for water and fog. Then click **Make native** on the tab **Shaders**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
 | The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
-| The game is slow or has faults | Switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
-| You want the version before | **Go back to previous version** in the window. |
+| The mouse does nothing in the game | Click into the picture once. **F8** (fn+F8 on a MacBook) gives the pointer back. |
+| The game is slow or has faults | On the tab **Performance** switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
+| You want the version before | **Go back to previous version** on the tab **This Mac**. |
+| You cannot find a button | The window has five tabs. The benchmark and the session log are on **Performance**, **Make native** is on **Shaders**, and **Run Setup**, **Private folder…** and the updates are on **This Mac**. |
 
 ## Updates
 
-**Check for updates** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without the game and only
-then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so, and also if it is only a small
-part of them.
+**Check for updates** on the tab **This Mac** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without
+the game and only then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so, and also if it is
+only a small part of them.
 
-A new version can know more shaders than the one before. After an update click **Make native** once, the window reminds you: it adds what is new and
-keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on the way, and that
-can stutter.
+A new version can know more shaders than the one before. After an update click **Make native** once, on the tab **Shaders**; the window reminds you. It
+adds what is new and keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on
+the way, and that can stutter.
 
-A Mac that was set up before the evening of 24 December 2026 may have only Classic. After the update the window offers **Add the Hybrid** at the top:
-one click, and one question before the downloads. Classic and the prepared shaders stay as they are.
+Up to 25 December 2026 there was a second version, **Classic**. It is no longer part of HybridMac. Whoever had it chosen plays with the Hybrid after the
+update, with all other settings as they were; saves and prepared shaders stay too. A Mac that only had Classic gets the Hybrid with the update or with
+**Run Setup**, after one question before the downloads.
 
 ## Without the window
 
