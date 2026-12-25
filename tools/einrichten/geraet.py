@@ -213,7 +213,7 @@ def optionen(g):
     dazu('hw_raytracing', 'Ray tracing',
          apple_silicon or ('Needs an M3 chip or newer.' if fam < 1009 else '') or
          ('Metal says this GPU has no ray tracing.' if g['raytracing_api'] is False else ''),
-         'Apple GPU family 9 (M3), and the 64 ray tracing programs Setup builds on each Mac',
+         'Apple GPU family 9 (M3), and the 72 ray tracing programs Setup builds on each Mac',
          [apple('Explore GPU advancements in M3 and A17 Pro', 'https://developer.apple.com/videos/play/tech-talks/111375/',
                 'ray tracing in hardware is new in Apple family 9'),
           table('Ray tracing in compute pipelines from Apple6, acceleration structure build options from Apple9'),

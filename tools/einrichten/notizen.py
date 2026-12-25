@@ -5,11 +5,14 @@
 crates/winmac-core/src/profile.rs and crates/winmac-game/src/profile.rs).
 
 With Series X the game chooses its upscaler itself. FSR 4 and MetalFX only get a picture if our program changes that choice, and for that
-it has to know places in the game. This repository contains none of them. The author of the original WinMac publishes the ones for this in
-two files of its source (GPL-3.0-or-later). Setup asks, gets the two files, checks their checksums and writes the notes from them, on this
-Mac and only here. This program knows how to read them, and nothing that is in them.
+it has to know places in the game. With every console it helps to know the program after which the game forgets a barrier: then the graphics
+chip only waits where the game asks for it, and every frame is ready a little earlier. This repository contains none of this. The author of
+the original WinMac publishes it in three files of its source (GPL-3.0-or-later). Setup asks, gets the three files, checks their checksums
+and writes the notes from them, on this Mac and only here. This program knows how to read them, and nothing that is in them. It never runs
+the third one, a shell script.
 
-  notizen.py make FIXES UPSCALER TARGET     FIXES, UPSCALER: those two files (title_fixes.rs, upscaler.rs), TARGET: the notes"""
+  notizen.py make FIXES UPSCALER START TARGET     FIXES, UPSCALER, START: those three files (title_fixes.rs, upscaler.rs,
+                                                  play-main-mac.sh), TARGET: the notes"""
 import hashlib
 import re
 import sys
@@ -23,8 +26,9 @@ ORDNER, DATEI = 'notizen', 'titel.toml'                               # im Ordne
 # Die Dateien des Originals (Pfad, Groesse, Pruefsumme), und was daraus wird. Alles ist fest: Etwas anderes wird nie benutzt.
 MARKE = 'v0.1.15'
 QUELLEN = (('apps/winmac/src/title_fixes.rs', 9451, '81638b062e7b1f2781b580d0d0c5338ba18b512e810161c0d63c54d976a91afa'),
-           ('crates/winmac-loader/src/upscaler.rs', 30177, 'eb8bdec6133018143e8b368ec1d0b221c5f6ae99ad28561113654a34ffd5d7e2'))
-ERGEBNIS = 'ec6c4bc8cf500f4e4783e43b3cd1858b2a00babc94ec1d1616ff9b33b89d1aba'
+           ('crates/winmac-loader/src/upscaler.rs', 30177, 'eb8bdec6133018143e8b368ec1d0b221c5f6ae99ad28561113654a34ffd5d7e2'),
+           ('tools/macos/play-main-mac.sh', 31964, '74006805958857b6b866003e2dc829917341315d2900d0375bad0b41066e9679'))
+ERGEBNIS = 'b84630260302a1133915b4eadc77f2364f3d6168fe2e18943fb1a86aa7eb5ef7'
 BAU = HIER.parents[1]/'apps/winmac/src/hooks.rs'                      # hier nennt unser Programm die eine Fassung des Spiels, fuer die seine Eingriffe gemacht sind
 SPRUNG = 5                                                            # so viele Byte braucht unser Programm am Anfang einer Funktion (profile.rs, ENTRY_MIN)
 
@@ -80,8 +84,18 @@ def bau():
     return da[0]
 
 
-def umwandeln(korrekturen, skalierer, blake3):
-    """Der Text der Notiz aus den beiden Quelltexten des Originals"""
+def schranken(start):
+    """Die Programme, nach denen das Spiel eine Schranke vergisst. Das Original nennt sie im Startskript, und gleich davor, dass sonst nur die Schranken
+    des Spiels gelten: Nur zusammen ist beides richtig. Das Skript wird nur gelesen."""
+    vorgabe = lambda name: re.findall(r'(?m)^[ \t]*d WINMAC_METAL_%s (\S+)[ \t]*$' % name, start)
+    nach = vorgabe('BARRIER_AFTER_PIPES')
+    if vorgabe('SERIAL_COMPUTE') != ['0'] or len(nach) != 1 or not re.fullmatch('[0-9a-f]{16}(?:,[0-9a-f]{16})*', nach[0]):
+        raise Fehler('the start script does not say once which programs need a barrier')
+    return nach[0].split(',')
+
+
+def umwandeln(korrekturen, skalierer, start, blake3):
+    """Der Text der Notiz aus den drei Dateien des Originals"""
     k, s = ohne_bemerkungen(korrekturen), ohne_bemerkungen(skalierer)
     da = {}
     for name, typ, wert in KONSTANTE.findall(k):
@@ -109,7 +123,7 @@ def umwandeln(korrekturen, skalierer, blake3):
     wahl = {name: int(z) for namen, z in re.findall(r'((?:"\w+"\s*\|\s*)*"\w+")\s*=>\s*Ok\((\d+)\)', s) for name in re.findall(r'\w+', namen)}
     if not {'own', 'fsr'} <= set(wahl) or wahl['own'] == wahl['fsr']:
         raise Fehler('the two upscalers are not named')
-    return '''# Made by Setup (tools/einrichten/notizen.py) from two files of the original WinMac %(marke)s: %(dateien)s.
+    return '''# Made by Setup (tools/einrichten/notizen.py) from three files of the original WinMac %(marke)s: %(dateien)s.
 # They are GPL-3.0-or-later and say whom their content comes from. This file names places in the game: it stays on this Mac.
 format = 1
 title = "places from the original WinMac %(marke)s"
@@ -149,7 +163,10 @@ features = "upscaler_features"
 feature = 0x%(bit)x
 from = %(von)d
 to = %(nach)d
-''' % dict(marke=MARKE, dateien=' and '.join(p for p, _, _ in QUELLEN), blake3=blake3, slot=stelle('SLOT_ENSURE'), slot_anfang=folge('SLOT_ENSURE_ENTRY', 15), zu=stelle('LOCK'), auf=stelle('UNLOCK'),
+
+[compute]
+barrier_after = [%(schranken)s]
+''' % dict(marke=MARKE, dateien=', '.join(p for p, _, _ in QUELLEN), blake3=blake3, schranken=', '.join('"%s"' % x for x in schranken(start)), slot=stelle('SLOT_ENSURE'), slot_anfang=folge('SLOT_ENSURE_ENTRY', 15), zu=stelle('LOCK'), auf=stelle('UNLOCK'),
            regen=stelle('RAIN_PREPARE'), regen_anfang=folge('RAIN_PREPARE_ENTRY', 6), rva=rva, anfang=kette(code[:laenge]), abstaende=abstaende, schloss=stelle('ALLOCATOR_LOCK_OBJECT'),
            merkmal=ort_merkmal, knoten=stelle('FREE_NODE_HEAD', 'u32'), alt=folge('FREE_NODE_OLD', 9), neu=folge('FREE_NODE_NEW', 9),
            lesungen=', '.join('{ rva = 0x%x, bytes = %s }' % (ort(str(lesungen[i]), 'RAIN_READS'), kette(zahlen(str(lesungen[i+1:i+6]), 'RAIN_READS', 5))) for i in (0, 6)),
@@ -161,11 +178,11 @@ def quellen():
     return QUELLEN
 
 
-def machen(korrekturen, skalierer, ziel):
-    """Die Notiz aus den beiden Dateien des Originals"""
-    if [summe(korrekturen), summe(skalierer)] != [s for _, _, s in QUELLEN]:
+def machen(korrekturen, skalierer, start, ziel):
+    """Die Notiz aus den drei Dateien des Originals"""
+    if [summe(p) for p in (korrekturen, skalierer, start)] != [s for _, _, s in QUELLEN]:
         raise Fehler('A file for the title notes is not the expected one (wrong checksum). It is not used.')
-    b = umwandeln(*(Path(p).read_text(encoding='utf-8') for p in (korrekturen, skalierer)), bau()).encode()
+    b = umwandeln(*(Path(p).read_text(encoding='utf-8') for p in (korrekturen, skalierer, start)), bau()).encode()
     if hashlib.sha256(b).hexdigest() != ERGEBNIS:
         raise Fehler('The title notes did not come out as expected. They are not used.')
     hinstellen(ziel, b)
@@ -173,7 +190,7 @@ def machen(korrekturen, skalierer, ziel):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 5 or sys.argv[1] != 'make':
+        if len(sys.argv) != 6 or sys.argv[1] != 'make':
             sys.exit(__doc__)
         machen(*sys.argv[2:])
     except (Fehler, OSError) as e:

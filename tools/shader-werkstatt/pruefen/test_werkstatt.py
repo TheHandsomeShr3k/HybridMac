@@ -401,6 +401,24 @@ class Ablauf(unittest.TestCase):
             self.assertEqual(kern.Werkstatt().schalter(), dict(WINMAC_GPU='metal', WINMAC_TITLE_PROFILE=kern.fensterpfad(eigen)))
         self.assertFalse(self.stand()['bereit'])
 
+    def test_reihenfolge_der_rechenschritte_zaehlt_wie_frueher(self):
+        """Ohne eigene Angaben zum Spiel stand WINMAC_METAL_SERIAL_COMPUTE in den ersten Fassungen auf 1. Der Schalter aendert keinen Shader, also zaehlt er weiter so,
+        gleich was der Starter heute sagt. Mit eigenen stand er immer auf 0"""
+        eigen, geholt = self.o/'zustand/nur-lokal/titel.toml', self.o/'zustand/nur-lokal/notizen/titel.toml'
+        geholt.parent.mkdir(parents=True)
+        eigen.write_text('eigen')
+        geholt.write_text('geholt')
+
+        def kennung(wert, notiz=None):
+            (self.o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', WINMAC_METAL_SERIAL_COMPUTE=wert, **{'WINMAC_TITLE_PROFILE': kern.fensterpfad(notiz)} if notiz else {})))
+            with unittest.mock.patch.dict(os.environ, self.env):
+                return kern.Werkstatt().schalter_kennung()
+        frueher = kennung('1')
+        self.assertEqual(frueher['WINMAC_METAL_SERIAL_COMPUTE'], '1')
+        for wert, notiz in (('direct', None), ('0', None), ('direct', geholt), ('0', geholt)):
+            self.assertEqual(kennung(wert, notiz), frueher, (wert, notiz))
+        self.assertEqual(kennung('0', eigen)['WINMAC_METAL_SERIAL_COMPUTE'], '0')
+
     def test_versteckte_dateien_zaehlen_nicht(self):
         """Oeffnet jemand den Ordner der Raytracing-Programme im Finder, legt der eine .DS_Store dazu. In der ersten Fassung zaehlte sie mit: Was damals
         vorbereitet wurde, gilt weiter, solange sie so bleibt."""
@@ -443,7 +461,7 @@ class Ablauf(unittest.TestCase):
             l = werkstatt.Lauf(True)                                   # derselbe Speicher, so wie ihn die Fassung vom 25.12.2026, 04:41 Uhr hinterlassen haette
             k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
             l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
-            kern.schreib_json(p, dict(kern.lies_json(p), kennung=k['publish']))
+            kern.schreib_json(p, dict(self.wie_frueher(kern.lies_json(p)), kennung=k['publish']))
         self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
 
     def test_was_nicht_geht_haelt_nichts_auf(self):

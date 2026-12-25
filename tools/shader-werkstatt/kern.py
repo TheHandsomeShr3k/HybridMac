@@ -40,8 +40,6 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG
 # Die Maus aendert keinen Shader. In den ersten Fassungen stand ihr Schalter fest auf 0 und zaehlte so mit. So zaehlt er weiter, gleich was der Starter heute
 # dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
 WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0'}
-# Dasselbe fuer die Reihenfolge der Rechenschritte: Ohne eigene Angaben zum Spiel stand sie auf 1, heute auf direct.
-FRUEHER_HIESS = {('WINMAC_METAL_SERIAL_COMPUTE', 'direct'): '1'}
 
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet
@@ -215,10 +213,12 @@ class Werkstatt:
         """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel, Umwandler und Korrekturen haben
         ihre eigene. Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
         aus = {}
-        for n, v in {**self.schalter(), **WIE_FRUEHER, **anders}.items():
+        alles = {**self.schalter(), **WIE_FRUEHER}
+        if 'WINMAC_METAL_SERIAL_COMPUTE' in alles and 'WINMAC_TITLE_PROFILE' not in alles:
+            alles['WINMAC_METAL_SERIAL_COMPUTE'] = '1'      # auch die Reihenfolge der Rechenschritte zaehlt wie frueher: Ohne eigene Angaben zum Spiel stand sie auf 1
+        for n, v in {**alles, **anders}.items():
             if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB', 'WINMAC_CODE_FIXES'):
                 continue
-            v = FRUEHER_HIESS.get((n, v), v)
             p = mac_pfad(v)
             if p.is_absolute() and p.exists():
                 h = hashlib.sha256()

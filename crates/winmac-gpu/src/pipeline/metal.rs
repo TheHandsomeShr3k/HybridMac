@@ -360,23 +360,56 @@ fn named_in(list: &str, cs: u64) -> bool {
     cs != 0 && list.split(',').map(str::trim).any(|s| s.len() == 16 && u64::from_str_radix(s, 16) == Ok(cs))
 }
 
+/// The two lists [`ordered_after`] reads, and whether there is none where one is needed ([`by_change`]).
+fn barrier_lists() -> &'static ([String; 2], bool) {
+    static LISTS: std::sync::OnceLock<([String; 2], bool)> = std::sync::OnceLock::new();
+    LISTS.get_or_init(|| {
+        let lists = [
+            std::env::var("WINMAC_METAL_BARRIER_AFTER_PIPES").unwrap_or_else(|_| crate::title_programs::lists().barrier_after.join(",")),
+            std::env::var("WINMAC_METAL_BARRIER_AFTER_MORE").unwrap_or_default(),
+        ];
+        let change = by_change(std::env::var("WINMAC_METAL_SERIAL_COMPUTE").ok().as_deref(), &lists);
+        if change {
+            tracing::warn!("WINMAC_METAL_SERIAL_COMPUTE=0 and no list of the programs the title forgets a barrier after: a direct call of another program waits");
+        }
+        (lists, change)
+    })
+}
+
 /// `WINMAC_METAL_BARRIER_AFTER_PIPES=<hashes>` (unset: the title profile's `[compute] barrier_after`) and
 /// `WINMAC_METAL_BARRIER_AFTER_MORE=<hashes>`: a full barrier is recorded after every call of the compute program `cs`,
 /// direct or indirect, and none is left out before or after it, for a program whose results the next one reads too
-/// early. No list: nothing changes. This never removes a barrier.
+/// early. No list: nothing changes here ([`ordered_at_change`]). This never removes a barrier.
 fn ordered_after(cs: u64) -> bool {
-    static LISTS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
-    let lists = LISTS.get_or_init(|| {
-        [
-            std::env::var("WINMAC_METAL_BARRIER_AFTER_PIPES").unwrap_or_else(|_| crate::title_programs::lists().barrier_after.join(",")),
-            std::env::var("WINMAC_METAL_BARRIER_AFTER_MORE").unwrap_or_default(),
-        ]
-    });
-    let named = lists.iter().any(|list| !list.is_empty() && named_in(list, cs));
+    let named = barrier_lists().0.iter().any(|list| !list.is_empty() && named_in(list, cs));
     if named {
         tracing::info!("WINMAC_METAL_BARRIER_AFTER_PIPES: a full barrier after every call of {cs:016x}");
     }
     named
+}
+
+/// Whether a full barrier goes before a direct call of the compute pipeline `now`, `before` being the last one this list called (0: none yet, and
+/// what the list before it called is not known here: a barrier too). Each with whether it is one of the programs that need no barrier between them
+/// (`early_compute_opt`), `before` for all calls since the last barrier ([`called`]). The order the bridge has with
+/// `WINMAC_METAL_SERIAL_COMPUTE=direct`, for where nothing names the programs that need one ([`by_change`]).
+pub(crate) fn ordered_at_change(before: (Handle, bool), now: (Handle, bool)) -> bool {
+    changed(before, now) && barrier_lists().1
+}
+
+/// The next `before` of [`ordered_at_change`], after the call `now`, with a barrier right before it or not.
+pub(crate) fn called(before: (Handle, bool), now: (Handle, bool), barrier: bool) -> (Handle, bool) {
+    (now.0, now.1 && (barrier || before.1))
+}
+
+fn changed(before: (Handle, bool), now: (Handle, bool)) -> bool {
+    before.0 != now.0 && !(before.1 && now.1)
+}
+
+/// Whether compute steps wait for the title's barriers alone (`WINMAC_METAL_SERIAL_COMPUTE=0`) and nothing says after which programs the title
+/// forgets one, for example because the title profile that says so was refused. Without any, the picture turned white. A barrier after every call
+/// would do too, but took a third of the frames.
+fn by_change(serial: Option<&str>, lists: &[String]) -> bool {
+    serial == Some("0") && lists.iter().all(|list| list.trim().is_empty())
 }
 
 /// The same full barrier after every call of a compute program whose 64-bit atomics run under locks (`locks`: on Metal only those bind the marks,
@@ -400,6 +433,20 @@ fn ordered_programs_are_named_by_whole_hashes() {
         assert!(!named_in(list, cs), "{cs:x}");
     }
     assert!(!named_in("", 1) && !named_in("0000000000000000", 0));
+}
+
+#[test]
+fn without_a_list_a_direct_call_of_another_program_waits() {
+    let (none, named) = (["", " "].map(String::from), ["", "0123456789abcdef"].map(String::from));
+    assert!(by_change(Some("0"), &none) && !by_change(Some("0"), &named));
+    for serial in [None, Some("1"), Some("direct"), Some("pipeline")] {
+        assert!(!by_change(serial, &none), "{serial:?}");
+    }
+    assert!(changed((0, false), (2, true)) && changed((1, false), (2, false)) && changed((1, true), (2, false)) && changed((1, false), (2, true)));
+    assert!(!changed((2, false), (2, false)) && !changed((1, true), (2, true)));
+    // An indirect call never waits here. So one that needs no barrier, after one that does, does not hide that one from the next direct call.
+    assert_eq!(called((1, false), (2, true), false), (2, false));
+    assert_eq!((called((1, false), (2, true), true), called((1, true), (2, true), false), called((1, true), (2, false), true)), ((2, true), (2, true), (2, false)));
 }
 
 #[cfg(test)]

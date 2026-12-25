@@ -279,8 +279,9 @@ def stand(name, wert, wahl, lage=None):
         return (UNTESTED if hybrid else OLDER), satz
     if name == 'inner' and wert == 'game':
         return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
-    if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not GEHOLTE_NOTIZEN_GEFAHREN:
-        return UNTESTED, 'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.'
+    if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not (GEHOLTE_NOTIZEN_GEFAHREN and hybrid):
+        return UNTESTED, ('With the title notes from Setup only the Hybrid was run with FSR 4, not Classic.' if GEHOLTE_NOTIZEN_GEFAHREN else
+                          'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.')
     if name == 'fsr4' and wert == 'off':
         return UNTESTED, ('The game uses its own upscaler here, not MetalFX: with Series X that needs title notes, which Setup can get. '
                           'Every run used FSR 4.' if ohne else 'Every run used FSR 4. MetalFX was only the fallback so far.')

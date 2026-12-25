@@ -91,15 +91,18 @@ without them the switches named here change nothing:
 WinMac v0.1.15 publishes the numbers for `range_fix`, `rain_fix` and
 `series_x_temporal`, in `apps/winmac/src/title_fixes.rs` and
 `crates/winmac-loader/src/upscaler.rs`. They are places in the title and bytes
-found there. So neither of the two files is in this repository, and no number
-was taken from them, not even for a test or a remark. Our own
+found there. Its `tools/macos/play-main-mac.sh` names one program for `compute`
+(`barrier_after`, the default of `WINMAC_METAL_BARRIER_AFTER_PIPES`) by the
+checksum of its code. So none of the three files is in this repository, and no
+number was taken from them, not even for a test or a remark. Our own
 `apps/winmac/src/title_fixes.rs` has the code of the two fixes without the
-numbers (NOTICE). The same question of Setup covers the files (40 KB; mark,
-sizes and SHA-256 in `tools/einrichten/notizen.py`). Setup writes a title
-profile from them, outside of the repository. What is here knows the form of the
-two files and of a few machine instructions, and its tests use made-up ones.
-`tools/sauber.py` refuses the two files and the one with the fixes for water and
-fog, and any number that could be such a place in our own `title_fixes.rs`.
+numbers (NOTICE), and our own `play-main-mac.sh` does not name that program. The
+same question of Setup covers the files (72 KB; mark, sizes and SHA-256 in
+`tools/einrichten/notizen.py`). Setup writes a title profile from them, outside
+of the repository. What is here knows the form of the three files and of a few
+machine instructions, and its tests use made-up ones. `tools/sauber.py` refuses
+the three files and the one with the fixes for water and fog, and any number that
+could be such a place in our own `title_fixes.rs`.
 
 `WINMAC_M4_SHADOW_LISTEN=<file>` is a list of the same kind for
 `WINMAC_M4_SHADOW_OVERLAP`. No profile and no such list is ever committed.

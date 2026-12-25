@@ -103,6 +103,23 @@ def speicher(e, gb):
             e['WINMAC_METAL_RT_POSITIONS_MB'] = '256'       # so gross wie im Original (rays.sh)
 
 
+OHNE_ANGABEN = 'a direct call of another program waits'        # damit sagt winmac.exe im Protokoll, dass es sich ohne solche Angaben selbst hilft (pipeline/metal.rs)
+
+
+def rechenschritte(geholte, exe):
+    """Wann ein Rechenschritt auf den davor wartet, wenn es keine eigenen Angaben zum Spiel gibt (mit eigenen: 0):
+    '0'       nur wo das Spiel es verlangt, wie im Original v0.1.15. Dafuer muss unser Programm wissen, nach welchen Programmen das Spiel eine Schranke vergisst.
+              Das steht in den Angaben, die Setup holt (notizen.py). Passen sie nicht zur Version des Spiels, lehnt winmac.exe sie ab. Dann muss es sich selbst
+              helfen (OHNE_ANGABEN), sonst wuerde das Bild weiss
+    'direct'  auch vor jedem direkten Schritt mit einem anderen Programm, wie im Original bis v0.1.13: ohne diese Angaben. 1 bis 2 ms je Bild langsamer
+    '1'       immer. Das kostete am Meer ein Drittel der Bilder und bleibt nur fuer ein aelteres winmac.exe ("Go back to previous version"): Die neuen setzen selbst
+              eine Schranke nach jedem Programm mit Sperren. Ohne sie hielten Haare das Bild bis zu 0,4 s lang an."""
+    kann = kennt(exe, 'WINMAC_METAL_BARRIER_AFTER_LOCKS', OHNE_ANGABEN) if exe and exe.is_file() else {'WINMAC_METAL_BARRIER_AFTER_LOCKS'}
+    if 'WINMAC_METAL_BARRIER_AFTER_LOCKS' not in kann:
+        return '1'
+    return '0' if OHNE_ANGABEN in kann and geholte and kennt(geholte, 'barrier_after') else 'direct'
+
+
 def orte_eintragen(e, wahl, lage, lauf, bruecke):
     """Alles, was einen Ort auf diesem Mac nennt. Fehlt ein Ort, fehlt der Schalter."""
     orte, f = lage.orte, lage.orte.fassung(wahl['version'])
@@ -123,11 +140,8 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
     # Angaben zum Spiel, die nicht im Repo stehen (Adressen und Kennungen aus der eigenen Spielkopie): die eigenen, sonst die von Setup
     if orte.notizen:
         e['WINMAC_TITLE_PROFILE'] = win(orte.notizen)
-    if not orte.titel_datei('titel.toml'):      # Nur in den eigenen stehen alle Programme, nach denen das Spiel eine Schranke vergisst. Sonst bekommt ein direkter Schritt
-        # mit einem anderen Programm eine, wie im Original bis v0.1.13, und winmac.exe setzt eine nach jedem Programm mit Sperren (Haare). Alles streng nacheinander ('1')
-        # kostete am Meer ein Drittel der Bilder. Ein aelteres winmac.exe ("Go back to previous version") kennt die Schranke nach Sperren noch nicht: Damit bleibt es bei '1'.
-        alt = f.exe and f.exe.is_file() and not kennt(f.exe, 'WINMAC_METAL_BARRIER_AFTER_LOCKS')
-        e['WINMAC_METAL_SERIAL_COMPUTE'] = '1' if alt else 'direct'
+    if not orte.titel_datei('titel.toml'):
+        e['WINMAC_METAL_SERIAL_COMPUTE'] = rechenschritte(orte.geholte_notizen, f.exe)
     if orte.titel_datei('schattenliste.txt'):
         e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.titel_datei('schattenliste.txt'))
     if orte.korrekturen and lage.einmal('korrekturen '+wahl['version'], f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung

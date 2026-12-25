@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Pruefungen fuer notizen.py an zwei erfundenen Quelltexten: Orte und Befehle darin gibt es in keinem Spiel.
+"""Pruefungen fuer notizen.py an drei erfundenen Dateien: Orte, Befehle und Programme darin gibt es in keinem Spiel.
 
   /usr/bin/python3 -I -B tools/einrichten/pruefen/test_notizen.py"""
 import hashlib
@@ -69,6 +69,16 @@ fn wanted(value: &str) -> Result<u32, String> {
     }
 }
 ''' % (RVA, liste(CODE)[1:-1])
+START = '''#!/bin/sh
+# Made up for a test: with WINMAC_METAL_SERIAL_COMPUTE=1 it was slow.
+#  d WINMAC_METAL_BARRIER_AFTER_PIPES 1111111111111111
+d() { eval "v=\\${$1:-}"; [ -n "$v" ] || export "$1=$2"; }
+if true; then
+  d WINMAC_METAL_SERIAL_COMPUTE 0
+  d WINMAC_METAL_BARRIER_AFTER_PIPES 0123456789abcdef
+  d WINMAC_METAL_BARRIER_AFTER_MORE 2222222222222222
+fi
+'''
 BLAKE3 = '5a'*32
 NOTIZ = '''format = 1
 title = "places from the original WinMac %s"
@@ -108,21 +118,37 @@ features = "upscaler_features"
 feature = 0x10
 from = 3
 to = 4
+
+[compute]
+barrier_after = ["0123456789abcdef"]
 ''' % (n.MARKE, BLAKE3)
 
 
 class Umwandeln(unittest.TestCase):
     def test_aus_den_quelltexten(self):
-        t = n.umwandeln(KORREKTUREN, SKALIERER, BLAKE3)
+        t = n.umwandeln(KORREKTUREN, SKALIERER, START, BLAKE3)
         kopf, rest = t[:t.index('format')], t[t.index('format'):]
         self.assertEqual(rest, NOTIZ)
         self.assertTrue(all(z.startswith('# ') for z in kopf.splitlines()) and 'stays on this Mac' in kopf and all(p in kopf for p, _, _ in n.QUELLEN), kopf)
 
     def test_nur_abschnitte_ohne_shader(self):
-        """Die Werkstatt laesst diese Notiz weg (shader-werkstatt/kern.py). Das gilt nur, solange nichts darin einen Shader betrifft: also nie [shaders],
-        [compute] oder [console_sync]. Und ohne die Programme aus [compute] muss der Starter weiter alles nacheinander rechnen (umgebung.py)."""
-        self.assertEqual(re.findall(r'(?m)^\[(\w+)', n.umwandeln(KORREKTUREN, SKALIERER, BLAKE3)),
-                         ['image', 'functions', 'globals', 'patches', 'range_fix', 'rain_fix', 'series_x_temporal'])
+        """Die Werkstatt laesst diese Notiz weg (shader-werkstatt/kern.py). Das gilt nur, solange nichts darin einen Shader betrifft: also nie [shaders] oder
+        [console_sync], und aus [compute] nur barrier_after. Damit setzt unser Programm beim Spielen eine Schranke mehr (pipeline/metal.rs, ordered_after)."""
+        t = n.umwandeln(KORREKTUREN, SKALIERER, START, BLAKE3)
+        self.assertEqual(re.findall(r'(?m)^\[(\w+)', t), ['image', 'functions', 'globals', 'patches', 'range_fix', 'rain_fix', 'series_x_temporal', 'compute'])
+        self.assertEqual(re.findall(r'(?m)^(\w+) = ', t.split('[compute]')[1]), ['barrier_after'])
+
+    def test_schranken_aus_dem_startskript(self):
+        """Gelesen wird nur die Vorgabe selbst, keine Bemerkung und kein anderer Schalter. Sagt das Skript etwas anderes, wird nicht geraten"""
+        zeile = '  d WINMAC_METAL_BARRIER_AFTER_PIPES 0123456789abcdef\n'
+        self.assertEqual(n.schranken(START), ['0123456789abcdef'])
+        self.assertEqual(n.schranken(START.replace('0123456789abcdef', '0123456789abcdef,fedcba9876543210')), ['0123456789abcdef', 'fedcba9876543210'])
+        for falsch in ('', START.replace(zeile, ''), START.replace(zeile, zeile*2), START.replace('0123456789abcdef', '0123456789abcde'), START.replace('0123456789abcdef', '0123456789ABCDEF'),
+                       START.replace('0123456789abcdef', '$(id)'), START.replace('0123456789abcdef', '0123456789abcdef,'), START.replace('SERIAL_COMPUTE 0', 'SERIAL_COMPUTE direct'),
+                       START.replace('  d WINMAC_METAL_SERIAL_COMPUTE 0\n', ''), START.replace('  d WINMAC_METAL_SERIAL_COMPUTE 0\n', '# d WINMAC_METAL_SERIAL_COMPUTE 0\n')):
+            self.assertNotEqual(falsch, START)
+            with self.assertRaisesRegex(n.Fehler, 'does not say once which programs need a barrier'):
+                n.umwandeln(KORREKTUREN, SKALIERER, falsch, BLAKE3)
 
     def test_was_nicht_passt_wird_nicht_geraten(self):
         """Dateien in einer anderen Form geben einen Satz und keine halbe Notiz"""
@@ -142,7 +168,7 @@ class Umwandeln(unittest.TestCase):
             with self.subTest(satz=satz):
                 self.assertNotEqual((korrekturen, skalierer), (k, s))
                 with self.assertRaisesRegex(n.Fehler, satz):
-                    n.umwandeln(korrekturen, skalierer, BLAKE3)
+                    n.umwandeln(korrekturen, skalierer, START, BLAKE3)
 
     def test_ganze_befehle(self):
         """Unser Programm legt ganze Befehle beiseite, wenigstens fuenf Byte: Eine Stelle im Spiel darin muss es dabei neu ausrechnen"""
@@ -154,14 +180,14 @@ class Umwandeln(unittest.TestCase):
         for abstand, soll in ((0, 6), (0x100, 0x106), (-6, 0)):
             self.assertEqual(n.merkmal(0x5000, b'\x8a\x05'+abstand.to_bytes(4, 'little', signed=True)+b'\x80\xe0\x80'), (0x5000+soll, 0x80))
 
-    def test_nur_die_zwei_dateien_mit_dem_einen_ergebnis(self):
+    def test_nur_die_drei_dateien_mit_dem_einen_ergebnis(self):
         with tempfile.TemporaryDirectory() as o:
-            q, z = [Path(o)/'a.rs', Path(o)/'b.rs'], Path(o)/'notizen/titel.toml'
-            q[0].write_text(KORREKTUREN)
-            q[1].write_text(SKALIERER)
-            summen, gut = [hashlib.sha256(p.read_bytes()).hexdigest() for p in q], n.umwandeln(KORREKTUREN, SKALIERER, n.bau())
+            q, z = [Path(o)/'a.rs', Path(o)/'b.rs', Path(o)/'c.sh'], Path(o)/'notizen/titel.toml'
+            for p, x in zip(q, (KORREKTUREN, SKALIERER, START)):
+                p.write_text(x)
+            summen, gut = [hashlib.sha256(p.read_bytes()).hexdigest() for p in q], n.umwandeln(KORREKTUREN, SKALIERER, START, n.bau())
             quellen = lambda *summen: unittest.mock.patch.object(n, 'QUELLEN', tuple((p, b, s) for (p, b, _), s in zip(n.QUELLEN, summen)))
-            for s in (('0', '0'), (summen[0], '0'), ('0', summen[1]), (summen[1], summen[0])):
+            for s in (('0', '0', '0'), (summen[0], summen[1], '0'), (summen[0], '0', summen[2]), ('0', summen[1], summen[2]), (summen[1], summen[0], summen[2])):
                 with quellen(*s), self.assertRaisesRegex(n.Fehler, 'wrong checksum'):
                     n.machen(*q, z)
             with quellen(*summen):
@@ -172,7 +198,7 @@ class Umwandeln(unittest.TestCase):
                     n.machen(*q, z)
                     self.assertEqual(([p.name for p in z.parent.iterdir()], z.read_text()), ([z.name], gut))
                 with self.assertRaisesRegex(n.Fehler, 'wrong checksum'):
-                    n.machen(q[0], Path(o)/'fehlt', z)
+                    n.machen(q[0], q[1], Path(o)/'fehlt', z)
 
     def test_die_fassung_des_spiels(self):
         """Sie steht in unserem eigenen Programm, und zwar einmal"""
@@ -189,7 +215,7 @@ class Umwandeln(unittest.TestCase):
             p = Path(o)/'x'
             p.write_text(KORREKTUREN)
             ruf = lambda *w: sp.run([sys.executable, '-I', '-B', str(HIER.parent/'notizen.py'), *map(str, w)], capture_output=True, text=True)
-            for r, satz in ((ruf('make', p, p, Path(o)/'y'), 'wrong checksum'), (ruf(), 'make FIXES UPSCALER TARGET'), (ruf('make', p, p), 'make FIXES UPSCALER TARGET')):
+            for r, satz in ((ruf('make', p, p, p, Path(o)/'y'), 'wrong checksum'), (ruf(), 'make FIXES UPSCALER START TARGET'), (ruf('make', p, p, Path(o)/'y'), 'make FIXES UPSCALER START TARGET')):
                 self.assertEqual((r.returncode, r.stdout, satz in r.stderr, 'Traceback' in r.stderr), (1, '', True, False), r.stderr)
             self.assertFalse((Path(o)/'y').exists())
 
@@ -202,6 +228,7 @@ class Form(unittest.TestCase):
             felder = re.findall(r'(?m)^    pub (\w+):', re.search(r'pub struct %s \{\n(.*?)\n\}' % art, rust, re.S)[1])
             hier = re.findall(r'(?m)^(\w+) = ', re.search(r'(?s)\n\[%s\]\n(.*?)(?:\n\n|$)' % abschnitt, NOTIZ)[1])
             self.assertEqual(hier, felder, abschnitt)
+        self.assertRegex(re.search(r'pub struct Compute \{\n(.*?)\n\}', rust, re.S)[1], r'(?m)^    pub barrier_after: Vec<String>,$')      # der eine Name aus diesem Abschnitt. Die anderen duerfen fehlen
         kern = (HIER.parents[2]/'crates/winmac-core/src/profile.rs').read_text(encoding='utf-8')
         self.assertIn('pub const FORMAT: u32 = 1;', kern)
         self.assertIn('const ENTRY_MIN: usize = %d;' % n.SPRUNG, kern)

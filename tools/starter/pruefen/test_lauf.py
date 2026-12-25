@@ -174,6 +174,7 @@ class Lauf(Basis):
         daten, nur = json.loads(self.pfade.read_text()), self.w/'zustand/nur-lokal'
         eigene = Path(daten.pop('titel'))/'titel.toml'
         eigene.write_text('title notes: own\n')
+        (self.w/self.im_einrichten/'probe.exe').write_text('exe WINMAC_METAL_BARRIER_AFTER_LOCKS, a direct call of another program waits')      # ein aelteres liesse mehr Rechenschritte warten (umgebung.py)
         self.pfade.write_text(json.dumps(daten))
         (nur/'notizen').mkdir(parents=True)
 
@@ -187,8 +188,8 @@ class Lauf(Basis):
                 gelesen = [z for z in paket.read('game.log').decode().splitlines() if z.startswith(('title notes', 'FSR 4'))]
             return gelesen, *(env.get('WINMAC_'+n, '').rsplit('nur-lokal', 1)[-1] for n in ('TITLE_PROFILE', 'METAL_SERIAL_COMPUTE', 'FSR4'))
         self.assertEqual(lesen(), ([], '', 'direct', '0'))
-        (nur/'notizen/titel.toml').write_text('title notes: from Setup\n')
-        self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: from Setup'], '\\notizen\\titel.toml', 'direct', '412'))
+        (nur/'notizen/titel.toml').write_text('title notes: from Setup\nbarrier_after = []\n')
+        self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: from Setup'], '\\notizen\\titel.toml', '0', '412'))
         os.rename(eigene, nur/'titel.toml')
         self.assertEqual(lesen(), (['FSR 4: Gewichte gelesen', 'title notes: own'], '\\titel.toml', '0', '412'))
 

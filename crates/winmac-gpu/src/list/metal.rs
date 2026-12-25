@@ -534,6 +534,9 @@ pub(crate) struct Recording {
     drain_scope_state: u8,
     /// `WINMAC_DRAIN_SCOPE_DIAG=1`: `(records_va, len, count_va)` of the preceding `4fb4` cut.
     last_4fb4_indirect: (u64, u64, Option<u64>),
+    /// The compute pipeline this list called last (0: none yet), and whether all calls since the last barrier need none between them
+    /// (`crate::pipeline::metal::ordered_at_change`).
+    last_compute: (Handle, bool),
     /// `WINMAC_SUBMIT_TRACE=1`: when the title closed the list (0: not traced).
     closed: u64,
 }
@@ -3984,6 +3987,13 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         r.apply_pending_twin_uses();
         let early_mode = crate::mac_switches::early_compute_opt();
         let mid_mode = crate::mac_switches::mid_compute_opt();
+        let mid = (mid_mode >= 1 && p.mid_no_auto_tier > 0 && p.mid_no_auto_tier <= mid_mode) || (crate::mac_switches::ind_compute_opt() && p.mid_no_auto_tier == 4);
+        let now = (p.handle, !p.ordered_cs && early_mode >= 1 && (p.no_auto_barrier || mid));
+        let wait = crate::pipeline::metal::ordered_at_change(r.last_compute, now);
+        if wait {
+            r.current.stream.barrier();
+        }
+        r.last_compute = crate::pipeline::metal::called(r.last_compute, now, wait);
         if p.ordered_cs {
             // Ordered work must stay outside the optionally sorted early-compute epoch.
             r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
@@ -4001,7 +4011,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
                 );
             }
             r.current.stream.dispatch_early(p.handle, p.threads, heaps, &args, groups, true, early_mode >= 2);
-        } else if early_mode >= 1 && ((mid_mode >= 1 && p.mid_no_auto_tier > 0 && p.mid_no_auto_tier <= mid_mode) || (crate::mac_switches::ind_compute_opt() && p.mid_no_auto_tier == 4)) {
+        } else if early_mode >= 1 && mid {
             static MID_TAGGED: AtomicU64 = AtomicU64::new(0);
             let n = MID_TAGGED.fetch_add(1, Ordering::Relaxed) + 1;
             if n == 1 || n == 200 || n == 5_000 {
@@ -5536,6 +5546,7 @@ impl Recording {
                 }
                 threads[2] |= crate::metal::stream::Stream::DISPATCH_NO_AUTO_BARRIER;
             }
+            self.last_compute = crate::pipeline::metal::called(self.last_compute, (p.handle, threads[2] != p.threads[2]), false);
             let what = Indirect::Dispatch { pipeline: p.handle, threads, heaps, arguments: &arguments };
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);

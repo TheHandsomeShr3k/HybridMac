@@ -77,15 +77,15 @@ Hybrid does not work on your Mac, Setup says why and finishes Classic. Who has C
 
 ## What is missing on purpose
 
-These parts are private or not ours to pass on, so they are not here. Four of them Setup gets on every Mac, after its one question, from the page of
-the original's author. The game is meant to run without the others too, but not the same, and slower than in our test drives. Nobody has played it that
-way yet:
+These parts are private or not ours to pass on, so they are not here. The first three and the last one Setup gets on your Mac, after its one question,
+from the page of the original's author. Without the others the game is not the same, and slower than in our test drives. We only drove it that way for a
+few minutes, on 25 Dec 2026, on an M5 Pro with Series X and FSR 4:
 
 | Missing | Without it |
 |---|---|
 | The original's 72 replacement shaders, which ray tracing in hardware needs | Setup builds them on your Mac from the source on the original's page, in about a minute. |
 | The original's fixes for a few programs that draw the water and the fog (one file, the work of others: [NOTICE](NOTICE)) | Coloured specks can show at the edges of water. Setup gets the file and makes a list for the translator from it, on your Mac. |
-| *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, and to mend two faults of the game itself (two files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The two faults stay. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
+| *Title notes*: the places in the game that our program has to know for FSR 4 and MetalFX with Series X, to mend two faults of the game itself, and to let the graphics chip wait only where the game asks for it (three files of the original, in part the work of others: [NOTICE](NOTICE)) | With Series X the game keeps its own upscaler, so FSR 4, MetalFX and the larger inner picture cannot be chosen there, and the profile Max stays at 1080p. The two faults stay, and every frame takes 1 to 2 ms longer. Setup gets the files and makes the notes from them, on your Mac. We ran the game with them on 25 Dec 2026, on an M5 Pro. |
 | Our own shaders: 27 written by hand, two more replacements, finer versions of 21 others | The versions your Mac makes by itself do the same work. The graphics chip needs 0.7 to 1 ms more per frame (calculated, not measured in the game). |
 | More numbers and lists that come from the game, which only title notes of our own have | With Series X the interface can have the wrong size, and some savings are off. |
 | An FSR 4 runtime with AMD's model | MetalFX does the upscaling. If a WinMac on your Mac has FSR 4, Setup takes a copy from there by itself; otherwise you can choose the folder in the window. |

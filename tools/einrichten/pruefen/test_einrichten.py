@@ -2146,7 +2146,7 @@ class Korrekturen(Ausgedacht):
 
     def test_beim_update_ohne_frage(self):
         """Wer schon eingerichtet hat, bekommt sie beim naechsten Update: Der Schritt sagt, was woher kommt, gefragt wird nicht. Das steht auch in der Hilfe"""
-        self.assertIn('An update gets these three without asking again and says so. Whoever once said no to such a download does not get them; whoever was never asked is asked once.', ' '.join(e.__doc__.split()))
+        self.assertIn('An update gets these four without asking again and says so. Whoever once said no to such a download does not get them; whoever was never asked is asked once.', ' '.join(e.__doc__.split()))
         for vorher in (dict(raytracing='yes'), dict(raytracing='no', fixes='yes')):
             self.merke(**vorher)
             z, fragen, da = self.lauf()
@@ -2338,7 +2338,7 @@ class Korrekturen(Ausgedacht):
 
 
 class Notizen(Ausgedacht):
-    """Die Angaben zum Spiel fuer Series X: zwei kleine Dateien des Originals, geholt wie die Korrekturen. Eine eigene titel.toml geht immer vor, und
+    """Die Angaben zum Spiel fuer Series X: drei kleine Dateien des Originals, geholt wie die Korrekturen. Eine eigene titel.toml geht immer vor, und
     Setup legt seine nie an deren Platz. Was GitHub hier hat, ist erfunden."""
     klein_da = False
     lauf, merke, zeile = Korrekturen.lauf, Korrekturen.merke, Korrekturen.zeile
@@ -2347,9 +2347,9 @@ class Notizen(Ausgedacht):
         super().setUp()
         self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
         self.eigene, self.datei = self.heim/'nur-lokal/titel.toml', self.heim/'nur-lokal/notizen/titel.toml'
-        self.text, self.geladen = notizen.umwandeln(test_notizen.KORREKTUREN, test_notizen.SKALIERER, notizen.bau()), 0
+        self.text, self.geladen = notizen.umwandeln(test_notizen.KORREKTUREN, test_notizen.SKALIERER, test_notizen.START, notizen.bau()), 0
         summe = lambda b: e.hashlib.sha256(b).hexdigest()
-        self.dort = {p: x.encode() for (p, _, _), x in zip(notizen.QUELLEN, (test_notizen.KORREKTUREN, test_notizen.SKALIERER))}
+        self.dort = {p: x.encode() for (p, _, _), x in zip(notizen.QUELLEN, (test_notizen.KORREKTUREN, test_notizen.SKALIERER, test_notizen.START))}
         self.netz = dict(self.dort)
 
         def rufe(s, cmd, env, was, echt=e.Setup.rufe):
@@ -2371,9 +2371,9 @@ class Notizen(Ausgedacht):
         for vorher in (dict(raytracing='yes'), dict(raytracing='no', fixes='yes'), dict(fixes='no', notes='yes')):
             self.merke(**vorher)
             z, fragen, da = self.lauf()
-            self.assertEqual((fragen, da, self.geladen, self.eigene.exists()), ([], True, 2, False), z)
+            self.assertEqual((fragen, da, self.geladen, self.eigene.exists()), ([], True, 3, False), z)
             self.assertEqual([x['text'] for x in z if x.get('schritt') == 'notes' and x['art'] == 'step'],
-                             ['Adding the title notes for Series X: 2 files of the original WinMac %s (title_fixes.rs, upscaler.rs, %s), from its author on GitHub' % (notizen.MARKE, e.groesse(sum(map(len, self.dort.values()))))])
+                             ['Adding the title notes for Series X: 3 files of the original WinMac %s (title_fixes.rs, upscaler.rs, play-main-mac.sh, %s), from its author on GitHub' % (notizen.MARKE, e.groesse(sum(map(len, self.dort.values()))))])
             self.assertEqual((self.zeile('notes'), self.lauf()[1:], self.geladen),
                              (dict(id='notes', name='Title notes for Series X', stand='ok', text='There, from the original WinMac %s.' % notizen.MARKE), ([], True), 0))
             e.shutil.rmtree(self.heim/'nur-lokal')
@@ -2388,10 +2388,10 @@ class Notizen(Ausgedacht):
         with mock.patch.multiple(e.Setup, umschalten=lambda s, k: False):
             for antwort, soll in (('no\n', 'no'), ('yes\n', 'yes')):
                 z, fragen, da = self.lauf('run', antwort)
-                self.assertEqual((fragen, da, self.geladen, e.lies_json(self.heim/'einrichten.json')['notes']), ([('notes',)], soll == 'yes', 2*(soll == 'yes'), soll), z)
+                self.assertEqual((fragen, da, self.geladen, e.lies_json(self.heim/'einrichten.json')['notes']), ([('notes',)], soll == 'yes', 3*(soll == 'yes'), soll), z)
                 self.assertEqual(next(x['text'] for x in z if x['art'] == 'question'),
-                                 'Download 2 small files (title_fixes.rs, upscaler.rs) of the original WinMac %s with its title notes for Series X? This repository does not contain them; without them '
-                                 'the game uses its own upscaler with Series X, not FSR 4 or MetalFX. Source: its author on GitHub (github.com), %s.' % (notizen.MARKE, e.groesse(sum(map(len, self.dort.values())))))
+                                 'Download 3 small files (title_fixes.rs, upscaler.rs, play-main-mac.sh) of the original WinMac %s with its title notes for Series X? This repository does not contain them; without them '
+                                 'the game uses its own upscaler with Series X, not FSR 4 or MetalFX, and every frame takes 1 to 2 ms longer. Source: its author on GitHub (github.com), %s.' % (notizen.MARKE, e.groesse(sum(map(len, self.dort.values())))))
 
     def test_eine_frage_fuer_alles(self):
         """Raytracing, Korrekturen und Notizen: eine Frage, eine Antwort fuer alle drei. In der grossen Liste ist es eine Zeile, ohne Raytracing je eine"""
@@ -2409,13 +2409,13 @@ class Notizen(Ausgedacht):
                     self.assertEqual([x for x in fragen[0] if x in ('raytracing', 'fixes', 'notes')], ['raytracing'])
                     self.assertRegex(text, r'\n- Source of the \d+ ray tracing programs of the original WinMac, of its fixes for water and fog and of its title notes for Series X, from its author on GitHub, ')
                 else:
-                    self.assertIn('and 3 small files (water.rs, title_fixes.rs, upscaler.rs, v0.1.15) with its fixes for water and fog and its title notes for Series X? This repository does not contain them; '
-                                  'without them ray tracing stays off, coloured specks can show at the edges of water and the game uses its own upscaler with Series X, not FSR 4 or MetalFX.', text)
+                    self.assertIn('and 4 small files (water.rs, title_fixes.rs, upscaler.rs, play-main-mac.sh, v0.1.15) with its fixes for water and fog and its title notes for Series X? This repository does not contain them; '
+                                  'without them ray tracing stays off, coloured specks can show at the edges of water and the game uses its own upscaler with Series X, not FSR 4 or MetalFX, and every frame takes 1 to 2 ms longer.', text)
         with mock.patch.multiple(e.Setup, strahlen_lage=lambda s, nochmal: None, umschalten=lambda s, k: False, werkzeuge=lambda s: None):
             self.merke(raytracing='yes')
             z, fragen, da = self.lauf('build', 'yes\n', rust=lambda s: 'missing')
             self.assertEqual((len(fragen), fragen[0][-1], da), (1, 'notes', True), z)
-            self.assertRegex(next(x['text'] for x in z if x['art'] == 'question'), r'\n- The title notes for Series X from the original WinMac v[\d.]+ \(title_fixes\.rs, upscaler\.rs\), from its author on GitHub, ')
+            self.assertRegex(next(x['text'] for x in z if x['art'] == 'question'), r'\n- The title notes for Series X from the original WinMac v[\d.]+ \(title_fixes\.rs, upscaler\.rs, play-main-mac\.sh\), from its author on GitHub, ')
 
     def test_aufzaehlung(self):
         """Fehlt nur der Quelltext der Raytracing-Programme, ist die Liste der kleinen Dateien leer"""
@@ -2447,7 +2447,7 @@ class Notizen(Ausgedacht):
 
     def test_ohne_netz(self):
         """Ein klarer Satz, alles andere wird fertig, und das naechste Update versucht es wieder. Was schon geladen ist, wird nicht noch einmal geholt"""
-        erste, zweite = self.dort
+        erste, *andere = self.dort
         for self.netz, geladen, satz in (({}, 1, 'GitHub could not be reached. With Series X the game uses its own upscaler, as before. The next update or Setup tries again.'),
                                          ({erste: b'etwas anderes'}, 1, 'title_fixes.rs is not the expected file (wrong checksum)'), ({erste: self.dort[erste]}, 2, 'GitHub could not be reached.')):
             z, fragen, da = self.lauf()
@@ -2455,8 +2455,8 @@ class Notizen(Ausgedacht):
             self.assertEqual([(x['id'], x['text'].startswith('The title notes for Series X are missing for now. '), satz in x['text']) for x in z if x['art'] == 'you'], [('notes', True, True)], z)
             self.assertNotIn('code 6', json.dumps(z))
             self.assertEqual(self.zeile('notes')['stand'], 'optional')
-        self.netz = {zweite: self.dort[zweite]}
-        self.assertEqual((self.lauf()[1:], self.geladen, list(self.heim.rglob('*.before-*'))), (([], True), 1, []))
+        self.netz = {p: self.dort[p] for p in andere}
+        self.assertEqual((self.lauf()[1:], self.geladen, list(self.heim.rglob('*.before-*'))), (([], True), len(andere), []))
 
     def test_andere_fassung_des_spiels(self):
         """Nennt unser Programm keine Fassung des Spiels oder kommt etwas anderes heraus, gibt es keine Notiz, sondern einen Satz"""

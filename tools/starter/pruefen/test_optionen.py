@@ -46,7 +46,10 @@ for teil in ('fsr4/src', 'fsr4/build'):
 GEHOLT = tempfile.TemporaryDirectory()          # dasselbe, aber mit den Angaben zum Spiel, die Setup holt, statt eigener
 for teil in ('fsr4/src', 'fsr4/build', 'notizen'):
     (Path(GEHOLT.name)/'nur-lokal'/teil).mkdir(parents=True)
-(Path(GEHOLT.name)/'nur-lokal/notizen/titel.toml').touch()
+GEHOLTE = 'format = 1\n\n[compute]\nbarrier_after = ["0123456789abcdef"]\n'                 # der Teil daraus, nach dem der Starter fragt. Das Programm ist erfunden
+(Path(GEHOLT.name)/'nur-lokal/notizen/titel.toml').write_text(GEHOLTE)
+VORIGES_PROGRAMM = b'MZ ... WINMAC_METAL_BARRIER_AFTER_LOCKS ...'                               # so eins setzt nach Programmen mit Sperren selbst eine Schranke
+NEUES_PROGRAMM = VORIGES_PROGRAMM+u.OHNE_ANGABEN.encode()                                      # und so eins hilft sich selbst, wenn es die Angaben zum Spiel ablehnt
 
 
 def mac(name='M5 Pro 24', pruefung=None, privat=True, ordner=None):
@@ -368,25 +371,26 @@ class Profile(unittest.TestCase):
         gefahren = o.GEHOLTE_NOTIZEN_GEFAHREN
         for lage, stand, schild in ((mac(), o.TESTED, 'Tested'), (mac(ordner=GEHOLT.name), o.TESTED if gefahren else o.UNTESTED, 'Tested' if gefahren else 'Not tested yet with the title notes from Setup')):
             self.assertEqual((o.stand('fsr4', 'on', o.STANDARD, lage)[0], [p['label'] for p in fenster.aufbauen(lage, o.STANDARD)['profiles'] if p['id'] == 'standard']), (stand, [schild]))
+        self.assertEqual(o.stand('fsr4', 'on', dict(o.STANDARD, version='classic'), mac(ordner=GEHOLT.name))[0], o.UNTESTED)      # damit lief nur der Hybrid
 
     def test_welche_notizen_das_spiel_bekommt(self):
-        """Eine eigene titel.toml geht immer vor und wirkt genau wie bisher. Nur mit ihr duerfen Rechenschritte nebeneinander laufen: Den anderen fehlen
-        Programme, nach denen das Spiel eine Schranke vergisst"""
+        """Eine eigene titel.toml geht immer vor und wirkt genau wie bisher. Mit beiden reichen die Schranken des Spiels: Jede nennt die Programme, nach denen es
+        eine vergisst"""
         with tempfile.TemporaryDirectory() as d:
             nur, woanders = Path(d).resolve()/'nur-lokal', Path(d).resolve()/'woanders'
             eigene, geholte = nur/'titel.toml', nur/'notizen/titel.toml'
             for p in (geholte, woanders/'titel.toml'):
                 p.parent.mkdir(parents=True)
-                p.touch()
+                p.write_text(GEHOLTE)
             exe = Path(d)/'winmac.exe'
-            exe.touch()
+            exe.write_bytes(NEUES_PROGRAMM)
 
             def lauf(**daten):
                 lage = Lage(Orte(dict(daten, hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
                 e, a = u.bauen(o.STANDARD, lage)
                 lesbar = [p for p in zaun.darf_lesen(lage, o.STANDARD)[1] if p and p.name == 'titel.toml']
                 return e.get('WINMAC_TITLE_PROFILE'), e['WINMAC_METAL_SERIAL_COMPUTE'], lesbar, [s for s in u.unterschiede(lage, a) if 'title notes' in s]
-            erwartet = lambda p: (u.win(p), 'direct' if p == geholte else '0', [p])
+            erwartet = lambda p: (u.win(p), '0', [p])
             for vorher, soll in ((lambda: None, geholte), (eigene.touch, eigene)):
                 vorher()
                 *ist, satz = lauf()
@@ -472,19 +476,28 @@ class Werkstatt(unittest.TestCase):
         return json.loads(aus.getvalue())
 
     def test_reihenfolge_der_rechenschritte(self):
-        """Ohne eigene Angaben zum Spiel weiss niemand, nach welchen Programmen das Spiel eine Schranke vergisst. Dann bekommt jeder direkte Schritt mit
-        einem anderen Programm eine (direct), auf keinen Fall gar keiner (0): Damit wurde im Original das Bild weiss. Gegen den Stau bei Haaren hilft direct nicht,
-        das macht winmac.exe selbst (pipeline/metal.rs, ordered_after_locks)"""
+        """Ohne Angaben zum Spiel weiss niemand, nach welchen Programmen das Spiel eine Schranke vergisst. Dann bekommt jeder direkte Schritt mit
+        einem anderen Programm eine (direct), auf keinen Fall gar keiner (0): Damit wurde im Original das Bild weiss. Die Angaben von Setup nennen das Programm, also
+        reichen damit die Schranken des Spiels. Gegen den Stau bei Haaren hilft beides nicht, das macht winmac.exe selbst (pipeline/metal.rs, ordered_after_locks)"""
         for name, programme in (('M5 Pro 24', 64), ('M1 16', 0)):
             self.assertEqual(self.schalter(name, programme)['WINMAC_METAL_SERIAL_COMPUTE'], 'direct')
         self.assertEqual(u.bauen(o.STANDARD, mac())[0]['WINMAC_METAL_SERIAL_COMPUTE'], '0')
-        # Mit "Go back to previous version" gehoert ein aelteres winmac.exe zu diesem Starter. Das setzt die Schranke noch nicht, also bleibt alles nacheinander
+        # Mit "Go back to previous version" gehoert ein aelteres winmac.exe zu diesem Starter. Das setzt die Schranke noch nicht, also bleibt alles nacheinander.
+        # Das vorige setzt sie, aber sonst keine einzige, wenn es die Angaben ablehnt (andere Version des Spiels): Es bleibt mit ihnen bei direct
         with tempfile.TemporaryDirectory() as d:
-            for inhalt, soll in ((b'MZ an older one', '1'), (b'MZ ... WINMAC_METAL_BARRIER_AFTER_LOCKS ...', 'direct')):
-                exe = Path(d).resolve()/'winmac.exe'
-                exe.write_bytes(inhalt)
-                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path('/nirgends')), dict(geraet=geraet('M5 Pro 24'), optionen={}))
-                self.assertEqual(u.bauen(dict(o.STANDARD, fsr4='off', inner='1280x720'), lage)[0]['WINMAC_METAL_SERIAL_COMPUTE'], soll)
+            exe, geholt = Path(d).resolve()/'winmac.exe', Path(d).resolve()/'nur-lokal/notizen/titel.toml'
+            geholt.parent.mkdir(parents=True)
+            for programm, notiz, soll in ((b'MZ an older one', None, '1'), (b'MZ an older one', GEHOLTE, '1'), (NEUES_PROGRAMM, None, 'direct'), (NEUES_PROGRAMM, GEHOLTE, '0'),
+                                          (VORIGES_PROGRAMM, None, 'direct'), (VORIGES_PROGRAMM, GEHOLTE, 'direct'),
+                                          (NEUES_PROGRAMM, 'format = 1\n', 'direct'), (NEUES_PROGRAMM, '', 'direct')):
+                exe.write_bytes(programm)
+                geholt.unlink(missing_ok=True)
+                if notiz is not None:
+                    geholt.write_text(notiz)
+                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                self.assertEqual(u.bauen(dict(o.STANDARD, fsr4='off', inner='1280x720'), lage)[0]['WINMAC_METAL_SERIAL_COMPUTE'], soll, (programm, notiz))
+        rust = (Path(u.__file__).resolve().parents[3]/'crates/winmac-gpu/src/pipeline/metal.rs').read_text(encoding='utf-8')
+        self.assertIn(u.OHNE_ANGABEN, rust)      # heisst der Satz dort anders, bekaeme kein Programm mehr die 0
 
     def test_fertige_shader_gelten_nach_dem_update_weiter(self):
         """Die Shader-Werkstatt merkt sich, mit welchen Schaltern des Starters sie uebersetzt hat (kern.py, schalter_kennung). Kommt einer dazu oder aendert sich

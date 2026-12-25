@@ -95,7 +95,7 @@ changed, and you can delete it later. Only a folder in another place that you on
 `./Start.command fsr4 "/path/to/that/folder"` once before you delete that one.
 
 **With Series X the runtime alone is not enough.** There HybridMac also needs title notes: a few places in the game, which are not part of this project.
-Setup makes them on your Mac from two small files on the page of the original's author, if you allow the download. They fit one version of the game; with
+Setup makes them on your Mac from three small files on the page of the original's author, if you allow the download. They fit one version of the game; with
 any other one they are not used. Without them the game keeps its own upscaler, and the window shows no button for FSR 4. Series S works without them.
 The game was run with the ones from Setup on 25 Dec 2026, on an M5 Pro: FSR 4 worked with Series X.
 

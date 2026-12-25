@@ -23,7 +23,7 @@ is no, nothing is downloaded, and one sentence says what is missing. After the y
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
 | The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
 | One file of the original WinMac v0.1.15 with its fixes for the water and fog of the game | its author's GitHub page, checked with the checksum in `korrekturen.py` | 16 KB |
-| Two files of the original WinMac v0.1.15 with the places in the game that Series X needs for FSR 4 and MetalFX | its author's GitHub page, checked with the checksums in `notizen.py` | 40 KB |
+| Three files of the original WinMac v0.1.15 with the places in the game that Series X needs for FSR 4 and MetalFX, and with the program after which the game forgets a barrier | its author's GitHub page, checked with the checksums in `notizen.py` | 72 KB |
 | For Classic: source code of CodeWeavers' Wine 26.3.0 | media.codeweavers.com | 149 MB |
 | For Classic: source code of GMP, Nettle, GnuTLS, FreeType and SDL2 | the projects' own servers, checksums in `tools/macos/build-deps.sh` | 22 MB |
 | For the Hybrid: source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |
@@ -181,14 +181,19 @@ With Series X the game chooses its upscaler itself, and by itself it takes its o
 choice. For that it has to know where in the game the choice is made. Such places come from the game, so this repository has none of them. The
 original's author publishes the ones for this in two files: `title_fixes.rs`, with two fixes for faults of the game itself, and `upscaler.rs`.
 
+A third file makes the game faster with every console. `play-main-mac.sh`, the original's start script, names the one program after which the game
+forgets a barrier. Whoever knows it can let the graphics chip wait only where the game asks for it (`WINMAC_METAL_SERIAL_COMPUTE=0`). Without it each
+direct step with another program has to wait as well (`direct`). At the sea, on an M5 Pro with Series X, that was 30.1 instead of 31.6 ms per frame.
+Setup only reads this script and never runs it.
+
 They belong to the same question as the ray tracing programs, and updates handle them like the fixes for water and fog. `notizen.py` checks the loaded
 files, reads the numbers in them, makes `nur-lokal/notizen/titel.toml` and checks that, too. If one thing is not as expected, nothing is written. A
 `titel.toml` of your own directly in `nur-lokal`, or named with `--title`, always goes first, and Setup then loads nothing.
 
 Our program compares the checksum of your copy of the game with the one in the notes. With another version of the game it refuses them as a whole, says
-so in the log, and the game uses its own upscaler. The notes hold less than the ones of our test drives. They do not name every program after which the
-game forgets a barrier, so with them each change to another program gets one (`WINMAC_METAL_SERIAL_COMPUTE=direct`), as without notes. The places are the
-same as in ours, number for number. The game was run with these notes on 25 Dec 2026, on an M5 Pro with Series X and FSR 4.
+so in the log, and the game uses its own upscaler. As nothing then names the program that needs a barrier, the order stays `direct`. The notes hold less than
+the ones of our test drives, but what they hold is the same as in ours, number for number. The game was run with these notes on 25 Dec 2026, on an M5 Pro
+with Series X and FSR 4.
 
 ## What works on which Mac
 

@@ -137,6 +137,12 @@
    "sha256": "81638b062e7b1f2781b580d0d0c5338ba18b512e810161c0d63c54d976a91afa",
    "ours": true,
    "why": "The original's file of this name has places in the program of the game. Ours has the code without them; Setup makes title notes from theirs."
+  },
+  {
+   "path": "tools/macos/play-main-mac.sh",
+   "sha256": "74006805958857b6b866003e2dc829917341315d2900d0375bad0b41066e9679",
+   "ours": true,
+   "why": "The original's file of this name names a program of the game. Ours is an older one that does not; Setup makes title notes from theirs."
   }
  ],
  "words": [
