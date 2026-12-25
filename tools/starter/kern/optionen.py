@@ -63,8 +63,8 @@ OPTIONEN = (
     Option('controller', 'Controller', 'game',
            (Wert('dualsense', 'DualSense', 'Talks to macOS directly. While none is connected, keyboard and mouse work.'),
             Wert('xbox', 'Xbox', 'Right for every other controller. While none is connected, keyboard and mouse work.'),
-            Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. Gas is the left mouse button or O, '
-                 'brake the right one or U. The guide lists all keys.')),
+            Wert('keyboard', 'Keyboard and mouse', 'Click into the game once, then the mouse moves the camera. In a car press G, '
+                 'then W is gas and S brakes. The guide lists all keys.')),
            'What you play with. "Keyboard and mouse" ignores connected controllers.',
            (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
             Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),

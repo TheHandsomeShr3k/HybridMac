@@ -1,8 +1,9 @@
 //! Panels of text the layer draws over the frame it presents: the settings
-//! menu (`winmac_hle::settings`) in the middle, and two places more (a
-//! performance panel in the top left corner and the pipelines' progress in
-//! the middle of the top; neither is on this line yet), each shown and
-//! hidden on its own. A drawn panel reaches the screen through [`mac`].
+//! menu (`winmac_hle::settings`) in the middle, the keyboard's notices
+//! (`winmac_hle::modules::gameinput`) in the middle of the top, and one
+//! place more (a performance panel in the top left corner, not on this
+//! line yet), each shown and hidden on its own. A drawn panel reaches the
+//! screen through [`mac`].
 //!
 //! A panel is opaque. It is drawn into pixels on the processor once per
 //! change of its content, at the size of the window's drawable, and every
@@ -137,27 +138,25 @@ pub fn hide() {
 
 /// Shows `panel` in the top left corner from the next present on, in place
 /// of the one shown there.
-#[allow(dead_code)] // the performance panel and pipeline progress are not on this line yet
+#[allow(dead_code)] // the performance panel is not on this line yet
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
 }
 
 /// Shows no panel in the corner from the next present on.
-#[allow(dead_code)] // the performance panel and pipeline progress are not on this line yet
+#[allow(dead_code)] // the performance panel is not on this line yet
 pub(crate) fn hide_corner() {
     take_away(Place::Corner);
 }
 
 /// Shows `panel` in the middle of the top from the next present on, in
 /// place of the one shown there.
-#[allow(dead_code)] // the performance panel and pipeline progress are not on this line yet
-pub(crate) fn show_at_top(panel: Panel) {
+pub fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
 }
 
 /// Shows no panel at the top from the next present on.
-#[allow(dead_code)] // the performance panel and pipeline progress are not on this line yet
-pub(crate) fn hide_top() {
+pub fn hide_top() {
     take_away(Place::Top);
 }
 

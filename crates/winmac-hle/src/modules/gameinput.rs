@@ -226,9 +226,17 @@ const PC_CLASSIC: [(u8, u32); 6] = [
     (b'R', B), // R -> Hit
 ];
 
-/// The PC layout's keys and buttons for the title's control scheme.
-fn pc_buttons(classic: bool) -> impl Iterator<Item = (u8, u32)> {
-    PC_BUTTONS.into_iter().map(move |(vk, bit)| (vk, PC_CLASSIC.iter().find(|k| classic && k.0 == vk).map_or(bit, |k| k.1)))
+/// The PC layout's keys and buttons for the title's control scheme, on foot or with the driving keys.
+fn pc_buttons(classic: bool, driving: bool) -> impl Iterator<Item = (u8, u32)> {
+    let moved: &[(u8, u32)] = match (classic, driving) {
+        (false, false) => &[],
+        (true, false) => &PC_CLASSIC,
+        // In a car E is the horn, as in other games, and not another way out. "Classic" has the handbrake and the horn
+        // where "Default" has them, and only the headlights and hitting the other way round.
+        (false, true) => &[(b'E', LEFT_STICK)],
+        (true, true) => &[(b'E', LEFT_STICK), (0xA2, X), (b'C', X), (b'R', B)],
+    };
+    PC_BUTTONS.into_iter().map(move |(vk, bit)| (vk, moved.iter().find(|k| k.0 == vk).map_or(bit, |k| k.1)))
 }
 
 /// mac: the key a US keyboard has where `k` is. The PC layout is about where the fingers rest: on a French keyboard
@@ -251,7 +259,60 @@ fn us_key(k: &KeyState) -> u8 {
 #[derive(Clone, Copy)]
 enum Keymap {
     Legacy,
-    Pc { classic: bool },
+    Pc { classic: bool, driving: bool },
+}
+
+/// mac: the driving keys: W and S are gas and brake (RT, LT), and the left mouse button shoots as it does in a car (RB).
+/// Nothing the title gives away says that the player sits in a car, so the player does, with G. The key for getting out
+/// ends it, or W would shoot on foot.
+#[derive(Default)]
+struct Driving {
+    on: bool,
+    /// G was down at the last poll.
+    held: bool,
+}
+
+impl Driving {
+    /// True when the keys changed.
+    fn step(&mut self, switch: bool, out: bool) -> bool {
+        let was = self.on;
+        self.on = (was ^ (switch && !self.held)) && !out;
+        self.held = switch;
+        self.on != was
+    }
+
+    fn lines(&self) -> &'static [&'static str] {
+        if self.on {
+            &["Driving keys: W gas, S brake, Space handbrake, left mouse button shoots", "G or getting out (F) brings the walking keys back"]
+        } else {
+            &["Walking keys"]
+        }
+    }
+}
+
+/// mac: lines at the top of the picture for a few seconds.
+#[derive(Default)]
+struct Notice {
+    /// When it goes; 0 with none.
+    until: u64,
+}
+
+impl Notice {
+    fn say(&mut self, lines: &[&str], now: u64) {
+        use winmac_gpu::overlay::{Band, Panel, Row, Span, Tone, show_at_top};
+        let row = |text: &&str| Row { band: Band::Plain, spans: vec![Span { column: 0, text: (*text).to_owned(), tone: Tone::Text }] };
+        let columns = lines.iter().map(|l| l.len()).max().unwrap_or(0) as u16;
+        show_at_top(Panel { columns, rows: lines.iter().map(row).collect() });
+        self.until = now + 5_000_000;
+        tracing::info!("notice: {}", lines.join(" / "));
+    }
+
+    fn step(&mut self, now: u64) {
+        if self.until != 0 && now >= self.until {
+            self.until = 0;
+            winmac_gpu::overlay::hide_top();
+        }
+    }
 }
 
 fn pc_keymap_enabled() -> bool {
@@ -446,7 +507,7 @@ trait Source: Send {
 
 /// The stand-in pad from `keys`, as `map` has them.
 fn fallback_with(keys: &[KeyState], map: Keymap) -> PadState {
-    let on = |vk: u8| {
+    let on = |vk: u8| -> f32 {
         let is = |k: &KeyState| vk == if matches!(map, Keymap::Legacy) { k.virtual_key } else { us_key(k) };
         if keys.iter().any(is) {
             1.0
@@ -454,16 +515,17 @@ fn fallback_with(keys: &[KeyState], map: Keymap) -> PadState {
             0.0
         }
     };
-    if let Keymap::Pc { classic } = map {
+    if let Keymap::Pc { classic, driving } = map {
         let walk_scale = if on(0xA4) != 0.0 { 0.42 } else { 1.0 }; // Left Alt -> walk
+        let (gas, brake) = if driving { (on(b'W'), on(b'S')) } else { (0.0, 0.0) };
         PadState {
-            buttons: pc_buttons(classic)
+            buttons: pc_buttons(classic, driving)
                 .filter(|(vk, _)| on(*vk) != 0.0)
                 .fold(0, |all, (_, bit)| all | bit),
-            left_trigger: on(b'U'),
-            right_trigger: on(b'O'),
+            left_trigger: on(b'U').max(brake),
+            right_trigger: on(b'O').max(gas),
             left_x: (on(b'D') - on(b'A')) * walk_scale,
-            left_y: (on(b'W') - on(b'S')) * walk_scale,
+            left_y: if driving { 0.0 } else { (on(b'W') - on(b'S')) * walk_scale },
             right_x: on(b'L') - on(b'J'),
             right_y: on(b'I') - on(b'K'),
         }
@@ -714,6 +776,8 @@ struct State {
     /// Smoothed keyboard steering axis (`left_x`) and previous poll timestamp (`WINMAC_STEER_RAMP`).
     steer_x: f32,
     last_steer_us: u64,
+    driving: Driving,
+    notice: Notice,
     /// Per-device post-F10 menu release guard.
     menu_release: dualsense::MenuRelease,
 }
@@ -771,6 +835,8 @@ impl Hub {
                 mac: mac::Mac::default(),
                 steer_x: 0.0,
                 last_steer_us: 0,
+                driving: Driving::default(),
+                notice: Notice::default(),
                 menu_release: dualsense::MenuRelease::default(),
             }),
             returned: Condvar::new(),
@@ -886,6 +952,7 @@ impl State {
         scripted: &[KeyState],
     ) -> Vec<Event> {
         let now = now();
+        self.notice.step(now);
         let mut events = std::mem::take(&mut self.pending);
         // A wireless receiver answers for a switched-off pad with an all-zero
         // report; ignore a slot until its current connection reports input.
@@ -908,12 +975,16 @@ impl State {
         #[cfg(not(any(test, feature = "diagnostics")))]
         let _ = (&mut pads, scripted);
         let any_pad = pads.iter().any(Option::is_some);
+        if any_pad {
+            // Back at the keyboard, W is to walk.
+            self.driving.on = false;
+        }
         for (slot, pad) in pads.into_iter().enumerate() {
             let pad = self.mac.latch(slot, pad, now);
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         let fallback = (!any_pad).then(|| {
-            let base = merge_pad(self.keyboard_pad(&keys, script_keys, now), mouse);
+            let base = self.keyboard_pad(&keys, script_keys, mouse, now);
             #[cfg(any(test, feature = "diagnostics"))]
             if !scripted.is_empty() {
                 return merge_pad(base, fallback(scripted));
@@ -950,7 +1021,7 @@ impl State {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);
         }
-        let base = merge_pad(self.keyboard_pad(&keys, script_keys, now), mouse);
+        let base = self.keyboard_pad(&keys, script_keys, mouse, now);
         #[cfg(any(test, feature = "diagnostics"))]
         let base = if scripted.is_empty() {
             base
@@ -968,31 +1039,53 @@ impl State {
     }
 
     /// The keyboard's stand-in pad: the PC layout (`WINMAC_KEYMAP=pc`) for the host's keys, with its steering
-    /// ramp, and the old table for the scripted keys among them (`script_keys`), so run scripts mean what they did.
-    fn keyboard_pad(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64) -> PadState {
-        let map = if pc_keymap_enabled() { Keymap::Pc { classic: controls::classic_scheme() } } else { Keymap::Legacy };
-        self.keyboard_pad_as(keys, script_keys, now, map)
+    /// ramp, and the old table for the scripted keys among them (`script_keys`), so run scripts mean what they did;
+    /// and on it the mouse's stick and buttons.
+    fn keyboard_pad(&mut self, keys: &[KeyState], script_keys: &[u8], mouse: PadState, now: u64) -> PadState {
+        self.keyboard_pad_as(keys, script_keys, mouse, now, pc_keymap_enabled().then(controls::classic_scheme))
     }
 
-    fn keyboard_pad_as(&mut self, keys: &[KeyState], script_keys: &[u8], now: u64, map: Keymap) -> PadState {
+    /// `pc`: with the PC layout, whether it is for the title's scheme "Classic".
+    fn keyboard_pad_as(
+        &mut self,
+        keys: &[KeyState],
+        script_keys: &[u8],
+        mut mouse: PadState,
+        now: u64,
+        pc: Option<bool>,
+    ) -> PadState {
         let (scripted, host): (Vec<KeyState>, Vec<KeyState>) =
             keys.iter().partition(|k| script_keys.contains(&k.virtual_key));
+        let mut map = Keymap::Legacy;
+        if let Some(classic) = pc {
+            let on = |key: u8| host.iter().any(|k| us_key(k) == key);
+            if self.driving.step(on(b'G'), on(b'F')) {
+                self.notice.say(self.driving.lines(), now);
+            }
+            map = Keymap::Pc { classic, driving: self.driving.on };
+            if self.driving.on {
+                if mouse.right_trigger > 0.0 {
+                    mouse.buttons |= RIGHT_SHOULDER;
+                }
+                (mouse.left_trigger, mouse.right_trigger) = (0.0, 0.0);
+            }
+        }
         let mut kb = fallback_with(&host, map);
-        if matches!(map, Keymap::Legacy) {
-            return if scripted.is_empty() { kb } else { merge_pad(kb, fallback(&scripted)) };
-        }
-        if steer_ramp_enabled() {
-            let dt_s = if self.last_steer_us != 0 {
-                (now.saturating_sub(self.last_steer_us) as f32 * 1e-6).clamp(0.001, 0.1)
+        if pc.is_some() {
+            if steer_ramp_enabled() {
+                let dt_s = if self.last_steer_us != 0 {
+                    (now.saturating_sub(self.last_steer_us) as f32 * 1e-6).clamp(0.001, 0.1)
+                } else {
+                    0.008
+                };
+                self.steer_x = ramp_steer(self.steer_x, kb.left_x, dt_s);
+                kb.left_x = self.steer_x;
             } else {
-                0.008
-            };
-            self.steer_x = ramp_steer(self.steer_x, kb.left_x, dt_s);
-            kb.left_x = self.steer_x;
-        } else {
-            self.steer_x = kb.left_x;
+                self.steer_x = kb.left_x;
+            }
+            self.last_steer_us = now;
         }
-        self.last_steer_us = now;
+        kb = merge_pad(kb, mouse);
         if scripted.is_empty() {
             kb
         } else {
@@ -2988,7 +3081,7 @@ mod tests {
     fn pc_keymap_mouse_deadzone_and_steer_ramp() {
         // PC keymap: LShift=L3 (sprint), Space=A (jump/handbrake), F=Y (vehicle),
         // R=X (hit), Tab=LB (wheel), Q=RB (cover), LCtrl=B (crouch), Esc=Menu, LAlt=walk.
-        const PC: Keymap = Keymap::Pc { classic: false };
+        const PC: Keymap = Keymap::Pc { classic: false, driving: false };
         let pc = fallback_with(
             &[key(b'W'), key(0xA4), key(0xA0), key(0x20), key(b'F'), key(b'R'), key(0x09), key(b'Q'), key(0xA2), key(0x1B)],
             PC,
@@ -3066,7 +3159,7 @@ mod tests {
     /// A key does the same under both of the title's control schemes, which have the actions on different buttons.
     #[test]
     fn pc_keymap_follows_the_titles_control_scheme() {
-        let of = |vk: u8, classic| fallback_with(&[key(vk)], Keymap::Pc { classic }).buttons;
+        let of = |vk: u8, classic| fallback_with(&[key(vk)], Keymap::Pc { classic, driving: false }).buttons;
         // (key, button under "Default", under "Classic"): sprint, jump, crouch, hit.
         for (vk, default, classic) in [(0xA0, LEFT_STICK, A), (0x20, A, X), (0xA2, B, LEFT_STICK), (b'R', X, B)] {
             assert_eq!((of(vk, false), of(vk, true)), (default, classic), "key {vk:#x}");
@@ -3078,12 +3171,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn driving_keys_go_on_with_g_and_off_with_getting_out() {
+        let (hub, host) = fake();
+        let shoot = PadState { right_trigger: 1.0, right_x: 0.5, ..Default::default() };
+        let mut now = 0;
+        let mut pad = |held: &[u8], mouse: PadState, classic: bool| {
+            now += 8_000;
+            let keys: Vec<KeyState> = held.iter().map(|&vk| key(vk)).collect();
+            let p = hub.state().keyboard_pad_as(&keys, &[], mouse, now, Some(classic));
+            (p.buttons, p.left_trigger, p.right_trigger, p.left_y)
+        };
+        let none = PadState::default();
+        // On foot W walks and the left mouse button is RT.
+        assert_eq!(pad(b"W", shoot, false), (0, 0.0, 1.0, 1.0));
+        // G, held for longer than a poll, switches once: W is gas, S brake, the left mouse button RB, the right one nothing.
+        for _ in 0..3 {
+            assert_eq!(pad(b"GW", none, false), (0, 0.0, 1.0, 0.0));
+        }
+        assert_eq!(pad(b"S", shoot, false), (RIGHT_SHOULDER, 1.0, 0.0, 0.0));
+        assert_eq!(pad(&[], PadState { left_trigger: 1.0, ..none }, false), (0, 0.0, 0.0, 0.0));
+        // Handbrake, horn and headlights, under "Default" and "Classic".
+        for (vk, default, classic) in [(0x20, A, A), (b'E', LEFT_STICK, LEFT_STICK), (0xA2, B, X)] {
+            assert_eq!((pad(&[vk], none, false).0, pad(&[vk], none, true).0), (default, classic), "key {vk:#x}");
+        }
+        // Getting out while W is held: from that poll on W walks and shoots nobody.
+        assert_eq!(pad(b"FW", none, false), (Y, 0.0, 0.0, 1.0));
+        assert_eq!(pad(b"W", shoot, false), (0, 0.0, 1.0, 1.0));
+        // The line at the top says so, and goes by itself.
+        assert!(hub.state().notice.until > 0);
+        hub.state().notice.step(u64::MAX);
+        assert_eq!(hub.state().notice.until, 0);
+        // G again ends it too, and so does a pad.
+        for held in [b"G".as_slice(), b"", b"G"] {
+            pad(held, none, false);
+        }
+        assert_eq!(pad(b"W", none, false), (0, 0.0, 0.0, 1.0));
+        pad(b"G", none, false);
+        assert!(hub.state().driving.on);
+        host.lock().unwrap().pads[1] = Some(PadState { buttons: A, ..none });
+        hub.poll();
+        assert!(!hub.state().driving.on);
+    }
+
     /// The PC layout's keys are where a US keyboard has them, whatever is printed on them.
     #[test]
     fn pc_keymap_goes_by_where_a_key_is() {
         let at = |scan_code: u32, virtual_key: u8| {
             let key = KeyState { scan_code, virtual_key, ..Default::default() };
-            fallback_with(&[key], Keymap::Pc { classic: false })
+            fallback_with(&[key], Keymap::Pc { classic: false, driving: false })
         };
         // French: Z Q S D are at the US W A S D, A and W at Q and Z, a comma at M, and M where the US has a sign.
         let walk = [at(0x11, b'Z'), at(0x1E, b'Q'), at(0x1F, b'S'), at(0x20, b'D')];
@@ -3106,15 +3242,15 @@ mod tests {
         let mut state = hub.state();
         // Tab and C held by the host: LB and crouch (B) in the PC layout; scripted Tab is View, scripted C the
         // right trigger, as run scripts have them.
-        let pc = Keymap::Pc { classic: false };
-        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], 1, pc);
+        let (none, pc) = (PadState::default(), Some(false));
+        let host_only = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[], none, 1, pc);
         assert_eq!(host_only.buttons, LEFT_SHOULDER | B);
         assert_eq!(host_only.right_trigger, 0.0);
-        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], 2, pc);
+        let scripted = state.keyboard_pad_as(&[key(0x09), key(b'C')], &[0x09, b'C'], none, 2, pc);
         assert_eq!(scripted.buttons, VIEW);
         assert_eq!(scripted.right_trigger, 1.0);
         // Without the PC layout every key is on the old table.
-        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], 3, Keymap::Legacy).buttons, VIEW);
+        assert_eq!(state.keyboard_pad_as(&[key(0x09)], &[], none, 3, None).buttons, VIEW);
     }
 
     #[test]
