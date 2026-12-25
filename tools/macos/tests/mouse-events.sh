@@ -30,6 +30,7 @@ static int pointer_free = 1, cursor_hidden;
 #define NSCursor TestCursor
 @interface TestApp : NSObject
 @property(getter=isActive) BOOL active;
+@property NSMenu *mainMenu;
 @end
 @implementation TestApp
 @end
@@ -114,8 +115,17 @@ int main(void)
         method_setImplementation(class_getClassMethod(NSEvent.class, @selector(addLocalMonitorForEventsMatchingMask:handler:)), (IMP)take);
         method_setImplementation(class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)), (IMP)pressed);
         app = [TestApp new];
+        app.mainMenu = [NSMenu new];
+        NSMenu *edit = [NSMenu new];
+        [app.mainMenu addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+        NSMenuItem *all = [edit addItemWithTitle:@"Select All" action:nil keyEquivalent:@"a"];
+        NSMenuItem *quit = [edit addItemWithTitle:@"Quit" action:nil keyEquivalent:@"q"];
+        quit.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
         install_mouse_monitor_main();
         assert(monitor);
+
+        // Command+A walks to the left; Command+Option+Q still quits.
+        assert(!all.keyEquivalent.length && quit.keyEquivalent.length);
         set_mouse_captured_main(1);
         assert(!pointer_free && cursor_hidden);
 
@@ -159,9 +169,10 @@ int main(void)
         assert(!captured_after(NSApplicationDidResignActiveNotification) && pointer_free);
         assert(!(window.flags & (NSEventModifierFlagShift | NSEventModifierFlagCommand)));
 
-        // It comes back, to the window first and then to the app: the mouse needs no click.
+        // It comes back, to the window first and then to the app: the mouse needs no click. A menu made by then is as before.
+        all.keyEquivalent = @"a";
         window.key = YES;
-        assert(!captured_after(NSWindowDidBecomeKeyNotification));
+        assert(!captured_after(NSWindowDidBecomeKeyNotification) && !all.keyEquivalent.length);
         app.active = YES;
         assert(captured_after(NSApplicationDidBecomeActiveNotification) && !pointer_free);
 

@@ -3332,10 +3332,20 @@ static void focus_went_main(void)
                                     characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:0]];
 }
 
-// The focus is back, in the order AppKit likes. Not with a button down: that may be a click on the window's title bar,
-// and one into the picture takes the mouse anyway.
+// Command is the key to walk slowly with, and the Edit menu in Classic's Wine takes Command with A, C, V, X and Z: no
+// menu takes Command with one letter (Quit has Option as well).
+static void free_command_keys_main(void)
+{
+    for (NSMenuItem *menu in NSApp.mainMenu.itemArray)
+        for (NSMenuItem *item in menu.submenu.itemArray)
+            if (item.keyEquivalentModifierMask == NSEventModifierFlagCommand) item.keyEquivalent = @"";
+}
+
+// The window has the focus, for the first time or again, told by the app and by the window in either order. The mouse does
+// not come back with a button down: that may be a click on the title bar, and one into the picture takes it anyway.
 static void focus_came_main(void)
 {
+    free_command_keys_main(); // Wine makes its menus with the first window it shows
     if (!mouse_returns || !mouse_window.isKeyWindow || !NSApp.isActive) return;
     mouse_returns = 0;
     if (!NSEvent.pressedMouseButtons) set_mouse_captured_main(1);
@@ -3397,6 +3407,7 @@ static void install_mouse_monitor_main(void)
 {
     if (mouse_monitor_installed || !mouse_pad_enabled()) return;
     mouse_monitor_installed = 1;
+    focus_came_main();
     NSView *view = (__bridge NSView *)metal_view;
     NSWindow *win = [view isKindOfClass:[NSView class]] ? view.window : nil;
     mouse_window = win;
