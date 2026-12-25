@@ -120,10 +120,10 @@ pub(super) struct NativePad {
     pub(super) sample: fn() -> Option<Sample>,
 }
 
-/// The bridge's latest snapshot of the DualSense; `None` without the Metal bridge.
+/// The bridge's latest snapshot of the DualSense, or of `any` controller; `None` without the Metal bridge.
 #[cfg(windows)]
-fn bridge_sample() -> Option<Sample> {
-    winmac_gpu::metal_dualsense_poll().map(|s| Sample {
+fn bridge_sample(any: bool) -> Option<Sample> {
+    winmac_gpu::metal_dualsense_poll(any).map(|s| Sample {
         connected: s.connected,
         pad: PadState {
             buttons: s.buttons,
@@ -151,8 +151,16 @@ impl NativePad {
             latest: PadState::default(),
             configured: false,
             #[cfg(windows)]
-            sample: bridge_sample,
+            sample: || bridge_sample(false),
         }
+    }
+
+    /// For any controller macOS has (`WINMAC_PAD_RESCUE`).
+    #[cfg(windows)]
+    pub(super) fn any() -> Self {
+        let mut pad = Self::new(true);
+        pad.sample = || bridge_sample(true);
+        pad
     }
 
     /// Updates state from a freshly polled bridge sample (`slot == 0`) and returns

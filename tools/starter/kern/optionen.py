@@ -69,6 +69,7 @@ OPTIONEN = (
            (Beleg('WINMAC_CONTROLLER', PADWAHL, 'fn choice_from'),
             Beleg('WINMAC_HOST_PADS', PAD, 'fn host_pads'),
             Beleg('WINMAC_ONE_PAD', 'crates/winmac-hle/src/modules/gameinput_mac.rs', 'fn one_pad_from_env'),
+            Beleg('WINMAC_PAD_RESCUE', PADWAHL, 'fn rescue_on'),
             Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'),
             Beleg('WINMAC_MOUSE_PAD', PAD, 'WINMAC_MOUSE_PAD'))),
     Option('display', 'Screen', 'game',

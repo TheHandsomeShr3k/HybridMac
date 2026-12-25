@@ -53,6 +53,7 @@ static _Atomic int hangs_at, hangs_only_when_gone = 1, throws_at, takes_ms;
 static _Atomic int calls[PLACES], calls_on_input;       // all of them, and those on the queue that reads the input
 static _Atomic int shakes, server, engines_running, background, frame_in_front = 1, frame_asks_front, lit;
 static _Atomic int app_active = 1;
+static _Atomic int profiles;                            // how often a controller was asked for its profile
 
 static void system_call(int place, BOOL gone)
 {
@@ -176,7 +177,7 @@ static Pad *pad_of(id o) { return *(Pad **)object_getIndexedIvars(o); }
 @interface Methods : NSObject
 @end
 @implementation Methods
-- (id)extendedGamepad { Pad *p = pad_of(self); return p->profile[p->kind]; }
+- (id)extendedGamepad { Pad *p = pad_of(self); profiles++; return p->profile[p->kind]; }
 - (id)haptics { return pad_of(self)->haptics; }
 - (id)light { return pad_of(self)->light; }
 - (id)vendorName { return @"stand-in"; }
@@ -294,14 +295,15 @@ static void focus(BOOL on, BOOL said)
 
 static _Atomic int connected, buttons, lost, still_us;     // `lost`: how often connected went away
 static _Atomic float left_x;
-static _Atomic int rumbles, polling = 1, polls;
+static _Atomic int rumbles, polling = 1, polls, any, away; // `any`: not only a DualSense will do; `away`: nobody asks
 
 static void *poll_thread(void *u)
 {
     uint32_t seq = 0;
     double moved = ms(), t = 0;
     while (polling) {
-        Args a = {0};
+        while (away) rest(8);
+        Args a = { .flags = (uint32_t)any };
         wm_dualsense_call(&a);
         polls++;
         if (connected && !a.connected) lost++;
@@ -686,6 +688,37 @@ static BOOL another_kind_too(void)
     comes(a);
     return comes_back(a, 300);
 }
+static BOOL another_kind_will_do(void)
+{
+    // Asked for any controller, it reads the other kind too, and one that is there already as well.
+    Pad *a = new_pad(GENERAL), *b = new_pad(OWN);
+    a->category = @"Xbox One";
+    comes(a);
+    rest(300);
+    NEED(!connected, "a pad that is no DualSense is read unasked");
+    any = 1;
+    NEED(comes_back(a, 1500), why);
+    comes(b);
+    rest(300);
+    NEED(comes_back(b, 600), why);
+    goes(b);
+    rest(100);
+    return comes_back(a, 300);
+}
+static BOOL nobody_asks(void)
+{
+    // Any will do, and then nobody asks any more: it is let go, and read again when somebody does.
+    any = 1;
+    Pad *a = playing();
+    away = 1;
+    rest(3000);
+    int before = profiles;
+    rest(500);
+    NEED(profiles - before < 5, "it is read all the same");
+    NEED(within(500, ^BOOL { return engines_running == 0; }), "its rumble goes on");
+    away = 0;
+    return comes_back(a, 1500);
+}
 static BOOL released_again(void)
 {
     // Ten times away and back: what belonged to the old ones is given back, and rumble and light work with the last.
@@ -894,6 +927,8 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; } C
     CASE(slow_haptics, "every haptic request takes 60 ms")
     CASE(two_controllers, "two DualSense, used in turn")
     CASE(another_kind_too, "a pad of another kind beside it")
+    CASE(another_kind_will_do, "a pad of another kind, and any will do")
+    CASE(nobody_asks, "any will do, and nobody asks for 3 s")
     CASE(released_again, "ten times away and back")
     CASE(cable_plugged_in, "Bluetooth goes, USB comes 150 ms later")
     CASE(notifications_late, "both notifications come 3 s late")

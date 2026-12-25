@@ -10,7 +10,8 @@
 //!
 //! - `dualsense`: the native way alone. XInput is never called, so no read thread starts and `WINMAC_PAD_REARM`, the
 //!   watchdog of XInput's reads, has nothing to watch. No DualSense: the keyboard's stand-in pad, as with no pad.
-//! - `xbox`: XInput alone. The native way never starts: no GameController observer, no timer, no haptics.
+//! - `xbox`: XInput alone. The native way never starts: no GameController observer, no timer, no haptics. Only with
+//!   `WINMAC_PAD_RESCUE=1` it does, when XInput has had no pad for `RESCUE_AFTER` (`Rescue`).
 //! - `auto`: one of the two awake, by what is there. The native way while it has a DualSense (as before, it takes
 //!   the first slot and the others stay empty); XInput while Wine lists another pad, or lists a DualSense that the
 //!   native way still has not after `GRACE`; neither with no pad. Wine's list (`Pads`) is read when Wine says a
@@ -263,6 +264,56 @@ impl Auto {
         }
         // The watchdog's second module may show newer input than ours: that is live.
         if shown == Some(pad) { Some(PadState::default()) } else { shown }
+    }
+}
+
+/// How long (µs) XInput has no pad before the native way is asked for one, and how long that one has it before it stands
+/// in. A pad switched on was in Wine's XInput after 0.5 to 0.6 s, and we ask an empty slot once a second.
+const RESCUE_AFTER: u64 = 3_000_000;
+
+/// `WINMAC_PAD_RESCUE=1` with `xbox`: a pad that macOS has and Wine's XInput does not. Wine can lose one until the title
+/// is started again: its connection flickered as it came, a cable was plugged into a wireless one, or Wine's device
+/// service ended. The native way then stands in with it, in the first slot, until XInput has a pad.
+#[derive(Debug, Default)]
+pub(super) struct Rescue {
+    /// Since when (µs) XInput has no pad in any slot.
+    none: Option<u64>,
+    /// Since when the native way has one meanwhile.
+    found: Option<u64>,
+    stands_in: bool,
+}
+
+/// Whether `WINMAC_PAD_RESCUE` (`value`) counts: with `xbox` alone, the others have the native way as it is.
+pub(super) fn rescue_on(choice: Choice, value: Option<&str>) -> bool {
+    choice == Choice::Xbox && value.is_some_and(|v| !matches!(v.trim(), "" | "0" | "off"))
+}
+
+impl Rescue {
+    /// Whether the title has the native way's pad now.
+    pub(super) fn stands_in(&self) -> bool {
+        self.stands_in
+    }
+
+    /// One poll. `xinput`: XInput has a pad; `native` asks the native way for its own. What the title gets of that one.
+    pub(super) fn step(&mut self, xinput: bool, native: impl FnOnce() -> Option<PadState>, now: u64) -> Option<PadState> {
+        if xinput {
+            if self.stands_in {
+                tracing::info!("controller: XInput has a pad again, the native way stands back");
+            }
+            *self = Rescue::default();
+            return None;
+        }
+        if now.saturating_sub(*self.none.get_or_insert(now)) < RESCUE_AFTER {
+            return None;
+        }
+        let pad = native();
+        self.found = pad.and(self.found.or(Some(now)));
+        let stands_in = self.found.is_some_and(|at| now.saturating_sub(at) >= RESCUE_AFTER);
+        if stands_in && !self.stands_in {
+            tracing::warn!("controller: macOS has a controller that XInput has not had for {} s; the native way stands in (WINMAC_PAD_RESCUE)", RESCUE_AFTER / 1_000_000);
+        }
+        self.stands_in = stands_in;
+        pad.filter(|_| stands_in)
     }
 }
 
@@ -779,6 +830,45 @@ mod tests {
         auto.step(false, XBOX, 4, 4 * S);
         assert_eq!(auto.awake(0, None, None), None);
         assert_eq!(auto.awake(0, Some((held, 1)), Some(held)), Some(held));
+    }
+
+    /// Stretches of (seconds, whether XInput has a pad, whether macOS has one): whether macOS was asked, and from which
+    /// second of it to its end the title has the native way's pad.
+    #[test]
+    fn the_native_way_stands_in_for_a_pad_that_wine_lost() {
+        let held = PadState { buttons: 4, ..Default::default() };
+        let mut rescue = Rescue::default();
+        let mut from = 0;
+        for (what, seconds, xinput, macos, want) in [
+            ("played with", 60, true, true, (false, None)),
+            ("a cable is plugged in, and Wine loses it", 60, false, true, (true, Some(6))),
+            ("Wine has it again", 60, true, true, (false, None)),
+            ("switched off", 60, false, false, (true, None)),
+            ("switched on, Wine is a second later", 1, false, true, (true, None)),
+            ("so XInput has it", 60, true, true, (false, None)),
+            ("switched off again", 60, false, false, (true, None)),
+            ("switched on, and Wine never has it", 60, false, true, (true, Some(3))),
+            ("switched off once more", 1, false, false, (true, None)),
+            ("a flicker", 1, false, true, (true, None)),
+            ("and off", 1, false, false, (true, None)),
+            ("on for good", 60, false, true, (true, Some(3))),
+        ] {
+            let mut asked = false;
+            let polls = (from * S..(from + seconds) * S).step_by(8_000);
+            let got: Vec<bool> = polls.map(|t| rescue.step(xinput, || { asked = true; macos.then_some(held) }, t) == Some(held)).collect();
+            let since = got.iter().position(|&g| g).map(|i| (i as u64 * 8_000).div_ceil(S));
+            assert_eq!((asked, since), want, "{what}");
+            assert!(got.iter().skip_while(|&&g| !g).all(|&g| g), "{what}: it comes and goes");
+            assert_eq!(rescue.stands_in(), since.is_some(), "{what}");
+            from += seconds;
+        }
+    }
+
+    #[test]
+    fn only_xbox_is_rescued() {
+        assert!(rescue_on(Choice::Xbox, Some("1")));
+        assert!(![None, Some(""), Some("0"), Some("off")].into_iter().any(|v| rescue_on(Choice::Xbox, v)));
+        assert!(![Choice::Unset, Choice::DualSense, Choice::Auto].into_iter().any(|c| rescue_on(c, Some("1"))));
     }
 
     #[test]

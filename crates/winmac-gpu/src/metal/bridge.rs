@@ -112,7 +112,8 @@ pub(crate) fn flush_archive_at_exit() {
 }
 
 /// `wm_dualsense_call`'s strictly typed 4-opcode payload (ABI 29, index 24).
-/// `op`: `0` = poll, `1` = 4-motor rumble, `2` = shutdown, `3` = lightbar/resistance config.
+/// `op`: `0` = poll (`flags` bit 0: any controller will do, not only a DualSense), `1` = 4-motor rumble,
+/// `2` = shutdown, `3` = lightbar/resistance config.
 /// Must match `tools/macos/dualsense.m::wm_dualsense_args` byte-for-byte (88 bytes).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]

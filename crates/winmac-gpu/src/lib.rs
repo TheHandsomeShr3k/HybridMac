@@ -421,10 +421,11 @@ pub struct MetalDualSense {
     pub seq: u32,
 }
 
+/// `any`: not only a DualSense will do, from then on.
 #[cfg(windows)]
-pub fn metal_dualsense_poll() -> Option<MetalDualSense> {
+pub fn metal_dualsense_poll(any: bool) -> Option<MetalDualSense> {
     let m = metal::made()?;
-    let mut a = metal::bridge::DualSenseArgs { op: 0, ..Default::default() };
+    let mut a = metal::bridge::DualSenseArgs { op: 0, flags: u32::from(any), ..Default::default() };
     if !m.dualsense(&mut a) {
         return None;
     }

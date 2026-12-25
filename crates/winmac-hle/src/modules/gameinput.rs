@@ -541,6 +541,8 @@ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28
 trait Source: Send {
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
+    /// macOS port: after all slots, a pad the host lost into the first one (`WINMAC_PAD_RESCUE`).
+    fn rescue(&mut self, _pads: &mut [Option<PadState>; PADS]) {}
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
     /// Scripted diagnostic keys (`WINMAC_KEYS`), independent of focus.
@@ -953,7 +955,8 @@ impl Hub {
         let frame = self.state().mac.frame();
         let (pads, keys, script_keys, mouse, scripted) = {
             let mut source = lock(&self.source);
-            let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            source.rescue(&mut pads);
             let keys = source.keys();
             let script_keys = source.script_keys();
             source.frame(frame);
@@ -2115,6 +2118,9 @@ mod host {
         pads: super::controller::Pads,
         /// macOS port: `WINMAC_CONTROLLER`: which polls read the keyboard.
         key_gate: super::controller::KeyGate,
+        /// macOS port: `WINMAC_PAD_RESCUE`: the decisions, and the native way once it was needed.
+        rescue: super::controller::Rescue,
+        rescuer: Option<super::dualsense::NativePad>,
     }
 
     /// macOS port: `WINMAC_HOST_PADS=0` leaves every XInput slot empty, so
@@ -2234,6 +2240,24 @@ mod host {
             self.auto.awake(slot, Some((pad, packet)), shown)
         }
 
+        fn rescue(&mut self, pads: &mut [Option<PadState>; PADS]) {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let on = *ON.get_or_init(|| super::controller::rescue_on(choice(), std::env::var("WINMAC_PAD_RESCUE").ok().as_deref()));
+            if !on || !self.xinput() {
+                return;
+            }
+            let ask = || match self.rescuer.get_or_insert_with(super::dualsense::NativePad::any).poll_slot(0) {
+                Route::Native(pad) => Some(pad),
+                _ => None,
+            };
+            let (xinput, stood_in) = (pads.iter().any(Option::is_some), self.rescue.stands_in());
+            pads[0] = pads[0].or(self.rescue.step(xinput, ask, now()));
+            if stood_in && !self.rescue.stands_in() && let Some(native) = &mut self.rescuer {
+                // The title's next speeds go to XInput: these would run on.
+                native.rumble4(0, 0.0, 0.0, 0.0, 0.0);
+            }
+        }
+
         fn keys(&mut self) -> Vec<KeyState> {
             // macOS port: scripted keys also in the normal build, so a test
             // run needs nobody at the keyboard (empty unless WINMAC_KEYS is set).
@@ -2305,7 +2329,8 @@ mod host {
                 self.watch.rumble(slot, speed(low), speed(high), now());
                 return;
             }
-            if self.native.rumble4(slot, low, high, left_trigger, right_trigger) {
+            let native = if self.rescue.stands_in() { self.rescuer.as_mut() } else { Some(&mut self.native) };
+            if native.is_some_and(|n| n.rumble4(slot, low, high, left_trigger, right_trigger)) {
                 self.watch.rumble(slot, speed(low), speed(high), now());
                 return;
             }

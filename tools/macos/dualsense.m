@@ -17,7 +17,8 @@
 //    again on the main queue at every connect, and twice a second while the answer is no: a notification that never
 //    came must not silence the controller for good.
 // 5. Strictly typed 4-opcode ABI (88-byte wm_dualsense_args):
-//      op 0 = poll latest snapshot
+//      op 0 = poll latest snapshot; flags bit 0: any controller with a gamepad's profile will do, from then on, and
+//             none is read once nobody has asked for DS_IDLE_MS
 //      op 1 = set 4-motor rumble (low, high, left trigger, right trigger in 0..1)
 //      op 2 = shutdown (stops haptics/triggers and the timer, in bounded time; final)
 //      op 3 = lightbar RGB (flags bit 0) / baseline adaptive-trigger resistance (flags bit 1)
@@ -72,7 +73,8 @@ enum {
 };
 
 enum {
-    DS_CFG_LIGHT  = 1u << 0,
+    DS_POLL_ANY   = 1u << 0,    // of op 0
+    DS_CFG_LIGHT  = 1u << 0,    // of op 3
     DS_CFG_RESIST = 1u << 1,
 };
 
@@ -103,6 +105,7 @@ enum {
     DS_MISSING_MS  = 80,    // not in the list for this long: it is gone
     DS_LEFT_MS     = 1000,  // still in the list this long after its disconnect: it is there again
     DS_SWITCH_MS   = 250,   // the one that is read has not been used for this long and another is: read that one
+    DS_IDLE_MS     = 2000,  // any controller will do, and nobody has asked for it this long: it is not read
     DS_FOCUS_MS    = 500,   // from one question whether the app is active again to the next
     DS_REMAKE_MS   = 1000,  // from one try to get rumble out of the system to the next
     DS_HUNG_MS     = 2000,  // no answer about rumble or light for this long: say so once
@@ -182,6 +185,7 @@ static _Atomic int    ds_inited_fast = 0;
 static _Atomic int    ds_stopped = 0;
 static _Atomic int    ds_app_active = 1;
 static _Atomic int    ds_focus_asked = 0;
+static _Atomic u64    ds_any_ms = 0;            // when any controller was last asked for (DS_POLL_ANY); 0: a DualSense alone
 static BOOL           ds_initialized = NO;
 
 // Shared state guarded by ds_lock (Wine threads, ds_queue and the queue of the connection).
@@ -532,7 +536,7 @@ static void ds_ask_focus(void)
 static GCExtendedGamepad *ds_profile(GCController *c)
 {
     GCExtendedGamepad *gp = c.extendedGamepad;
-    if (!gp || [gp isKindOfClass:[GCDualSenseGamepad class]]) return gp;
+    if (!gp || [gp isKindOfClass:[GCDualSenseGamepad class]] || atomic_load_explicit(&ds_any_ms, memory_order_relaxed)) return gp;
     return [c.productCategory hasPrefix:GCProductCategoryDualSense] ? gp : nil;
 }
 
@@ -649,11 +653,18 @@ static void ds_attach(WinMacDSPad *p)
     ds_ask_focus();
 }
 
+// Any controller will do only for somebody whose own way has none for a while (gameinput_controller.rs, Rescue).
+static BOOL ds_idle(uint64_t now)
+{
+    uint64_t asked = atomic_load_explicit(&ds_any_ms, memory_order_relaxed);
+    return asked && now > asked + DS_IDLE_MS;
+}
+
 // Takes the newest one that can be read when none is.
 static void ds_choose(uint64_t now)
 {
     for (WinMacDSPad *p in ds_pads.reverseObjectEnumerator) {
-        if (ds_current) break;
+        if (ds_current || ds_idle(now)) break;
         if (!p->left_ms && ds_profile(p->controller)) ds_attach(p);
     }
     ds_set_timer(now);
@@ -752,6 +763,7 @@ static void ds_tick(void)
 {
     if (ds_is_stopped()) return;
     uint64_t now = ds_clock_ms();
+    if (ds_current && ds_idle(now)) ds_detach("nobody asks for it", YES);
     if (!ds_current || now >= ds_look_ms) {
         ds_look_ms = now + (now < ds_settle_ms ? DS_LOOK_FAST : DS_LOOK_MS);
         ds_ask_list();
@@ -914,6 +926,7 @@ NTSTATUS wm_dualsense_call(void *p)
 
     switch (a->op) {
     case DS_OP_POLL:
+        if (a->flags & DS_POLL_ANY) atomic_store_explicit(&ds_any_ms, ds_clock_ms(), memory_order_relaxed);
         os_unfair_lock_lock(&ds_lock);
         a->connected     = ds_connected;
         a->buttons       = ds_latest.buttons;

@@ -133,7 +133,7 @@ class Alle(unittest.TestCase):
             e = u.bauen(dict(o.STANDARD, version=fassung, controller=wahl), mac())[0]
             self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
             self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
-            self.assertEqual(e.get('WINMAC_ONE_PAD'), 'leaves', wahl)
+            self.assertEqual((e.get('WINMAC_ONE_PAD'), e.get('WINMAC_PAD_RESCUE')), ('leaves', '1' if wahl == 'xbox' else None), wahl)
         repo = HIER.parents[2]
         quelle = (repo/'crates/winmac-hle/src/modules/gameinput.rs').read_text(encoding='utf-8')
         tabelle = re.search(r'const PC_BUTTONS: .*?= \[(.*?)\n\];', quelle, re.S)[1]
