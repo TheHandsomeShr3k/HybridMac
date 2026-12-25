@@ -56,7 +56,9 @@ class Install(unittest.TestCase):
         if 'rosetta' in was:
             (self.d/'rosetta').touch()
         if 'toolkit' in was:
-            (self.d/'home/Library/Application Support/WinMac-Hybrid/apple/gptk/lib').mkdir(parents=True)
+            (self.d/'home/Library/Application Support/WinMac-Hybrid/apple/gptk/lib/external/CrossArchitecture.framework').mkdir(parents=True)
+        if 'altes toolkit' in was:                                         # Setup nahm es frueher, obwohl etwas fehlt
+            (self.d/'home/Library/Application Support/WinMac-Hybrid/apple/gptk/lib/external/D3DMetal.framework').mkdir(parents=True)
 
     def lauf(self, *antworten, macos='27.2.1', chip='1', text=None, frist=20, **mehr):
         """(Rueckgabe, Bildschirm, Aufrufe der Attrappen). Jede Frage bekommt die naechste Antwort."""
@@ -126,13 +128,14 @@ class Install(unittest.TestCase):
         auch, dass Setup es an denselben Stellen findet; sonst wartete der Mensch dort vor einer Seite, die nie aufging"""
         self.fertig('brew', 'tools', 'rosetta')
         orte = [self.d/'home'/n for n in ('Downloads', 'Desktop')]
-        apple, privat = 'apple/gptk/lib/external/D3DMetal.framework/x', 'nur-lokal/titel.toml'
+        def neben(o, alt=False):                                            # ein privater Ordner, daneben das Toolkit. Einem alten fehlt etwas: Dann geht Apples Seite auf
+            return [o+'nur-lokal/titel.toml', *('%sapple/gptk/lib/external/%s.framework/x' % (o, n) for n in ('D3DMetal', 'CrossArchitecture')[:1 if alt else 2])]
         for da, wo in (((), ''), (('Downloads/Game_Porting_Toolkit_4.0_beta_4.dmg',), '~/Downloads/Game_Porting_Toolkit_4.0_beta_4.dmg'),
                        (('Desktop/Evaluation environment for Windows games 4.0.dmg',), '~/Desktop/Evaluation environment for Windows games 4.0.dmg'),
-                       (('Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+apple, 'Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'+privat), '~/Downloads/WinMac-Hybrid 2/WinMac-Hybrid/apple/gptk/lib'),
-                       (('Desktop/'+apple, 'Desktop/'+privat), '~/Desktop/apple/gptk/lib'), (('Downloads/'+privat,), ''), (('Downloads/WinMac-Hybrid/'+apple,), ''),
-                       (('Desktop/Neu/HybridMac/'+apple, 'Desktop/Neu/HybridMac/'+privat), ''),
-                       (('Downloads/hybridmac-main/HybridMac/'+apple, 'Downloads/hybridmac-main/HybridMac/'+privat), '~/Downloads/hybridmac-main/HybridMac/apple/gptk/lib'),
+                       (neben('Downloads/WinMac-Hybrid 2/WinMac-Hybrid/'), '~/Downloads/WinMac-Hybrid 2/WinMac-Hybrid/apple/gptk/lib'),
+                       (neben('Desktop/'), '~/Desktop/apple/gptk/lib'), (neben('Desktop/', alt=True), ''), (neben('Downloads/')[:1], ''),
+                       (neben('Downloads/WinMac-Hybrid/')[1:], ''), (neben('Desktop/Neu/HybridMac/'), ''),
+                       (neben('Downloads/hybridmac-main/HybridMac/'), '~/Downloads/hybridmac-main/HybridMac/apple/gptk/lib'),
                        (('Downloads/anderes.dmg', 'Downloads/Urlaub/gptk.dmg', 'Downloads/gptk.dmg/x'), '')):
             for n in da:
                 (self.d/'home'/n).parent.mkdir(parents=True, exist_ok=True)
@@ -149,10 +152,16 @@ class Install(unittest.TestCase):
             for o in orte:
                 o.exists() and o.chmod(0o755)
             setup = (any(einrichten.GPTK_NAME.fullmatch(p.name) and p.is_file() for o in orte for p in o.glob('*')) or
-                     any((p.parent/eigenes.TOOLKIT/'external/D3DMetal.framework').is_dir() for p in eigenes.suchen(orte)))
+                     any(all((p.parent/eigenes.TOOLKIT/'external'/n).is_dir() for n in ('D3DMetal.framework', 'CrossArchitecture.framework')) for p in eigenes.suchen(orte)))
             self.assertEqual(setup, bool(wo), da)
             for o in orte:
                 shutil.rmtree(o, ignore_errors=True)
+
+    def test_altes_toolkit(self):
+        """Hat Setup frueher eines uebernommen, dem etwas fehlt, geht Apples Seite noch einmal auf"""
+        self.fertig('brew', 'tools', 'rosetta', 'altes toolkit')
+        code, bild, log = self.lauf('y')
+        self.assertEqual((code, [x.split()[0] for x in log][:3], 'leave it in Downloads' in bild), (0, ['open', 'git', 'start-command'], True), bild)
 
     def test_nein_laesst_alles_wie_es_ist(self):
         for da in ((), ('brew', 'tools')):

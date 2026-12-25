@@ -30,8 +30,8 @@ It builds the program on your Mac: about 6 minutes on an M5 Pro (added up from i
 Three things only you can bring:
 
 - your own copy of the game: the folder with its `.exe` and `shaders.rpf`
-- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. The window opens the page; leave
-  the file in Downloads, Setup finds it there
+- [Apple's Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/), free with any Apple account. The window opens the page; take the
+  newest version (tested with 4.0 beta 4, older ones can lack parts) and leave the file in Downloads, Setup finds it there
 - the password of an administrator of this Mac. macOS asks for it when you click **Open Anyway** and when Homebrew is installed; HybridMac never does
 
 Everything else Setup gets or builds itself, Wine included. More about each step: [GUIDE.md](GUIDE.md).

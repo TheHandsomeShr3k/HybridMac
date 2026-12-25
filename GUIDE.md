@@ -16,7 +16,7 @@ Three steps. Everything after them is for looking things up. This text is in the
 | **Apple's developer tools** | macOS opens a window of its own. Click **Install**, then **Agree**. |
 | **Rosetta** | Click **Agree and install**. |
 | **Homebrew** | Click **Open the installer** and go through it. It asks for the password of an administrator of this Mac. |
-| **Apple's Game Porting Toolkit** | Click **Open Apple's page**, sign in with any Apple account, download the toolkit and leave the file in Downloads. You do not have to open it. |
+| **Apple's Game Porting Toolkit** | Click **Open Apple's page**, sign in with any Apple account, download the newest toolkit (tested with 4.0 beta 4) and leave the file in Downloads. You do not have to open it. |
 
 Everything else goes by itself. You can close the app or restart the Mac: open HybridMac again, and it goes on where it was. When it is done, the
 window shows what is left: **Choose game…** and pick the `.exe` in the folder of your own copy, **Make native**, and then **Start game**.
@@ -56,7 +56,7 @@ It does the same as the download. The line for step 2:
 1. Open **Terminal**: press Command and Space together, type `Terminal`, press Enter.
 2. Copy the line above, paste it there with Command and V, and press Enter. If you are asked something, type **y** and press Enter. If you are
    asked for the password of an administrator of this Mac, type it and press Enter; nothing appears while you type.
-3. Apple's page opens in your browser. Sign in with any Apple account, download the **Game Porting Toolkit** and leave the file in Downloads.
+3. Apple's page opens in your browser. Sign in with any Apple account, download the newest **Game Porting Toolkit** and leave the file in Downloads.
    You do not have to open it. If the file is there already, the page stays closed.
 4. Wait until the window of HybridMac opens. Click **Choose game…** and pick the `.exe` in the folder of your own copy. Then click
    **Make native**.

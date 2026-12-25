@@ -79,6 +79,9 @@ SYSENV = wine_bau.SYSENV
 ZIEL = 'x86_64-pc-windows-gnullvm'
 CROSSOVER_GEPRUEFT, GPTK_GEPRUEFT = '20261211', '4.0b4'
 GPTK_SEITE, GPTK_NAME = 'https://developer.apple.com/games/game-porting-toolkit/', re.compile(r'(?i)(?:game.?porting.?toolkit|evaluation.environment|gptk).*\.dmg')
+# Das braucht HybridMac daraus. Ein aelteres Toolkit heisst genauso, hat aber nur das Erste: Das muss Setup sagen, bevor es etwas baut
+GPTK_TEILE = ('external/D3DMetal.framework/Versions/A/Resources/Info.plist', 'external/CrossArchitecture.framework',
+              'wine/aarch64-unix/libcrossarchitecture.so', 'wine/aarch64-windows/libcrossarchitecture.dll')
 SDK = 26                                                             # die Bruecke benutzt Metal 4 und MetalFX aus dem SDK von macOS 26
 PLATZ_GB, PLATZ_BAU_GB = 20, 10                                      # beim ersten Mal, und fuer eine weitere Fassung
 # MB auf der Platte, gemessen auf einem Mac am 24.12.2026. Wie viel davon geladen wird, zeigt Homebrew beim Laden.
@@ -532,10 +535,18 @@ class Mac:
         return 'crossover' if self.crossover_stand() else 'own'      # ein CrossOver, das nicht mehr da ist, haelt niemanden auf
 
     def toolkit(self, o=None):
-        """(Ordner mit external/D3DMetal.framework, Version) des schon uebernommenen Toolkits, sonst (None, '')"""
+        """(Ordner mit external/D3DMetal.framework, Version) des schon uebernommenen Toolkits, sonst (None, ''). Fehlt ihm ein Teil, zaehlt es nicht: Dann
+        bittet Setup gleich am Anfang um ein anderes und legt es an dieselbe Stelle."""
         o = o or self.apple
-        p = o/'external/D3DMetal.framework/Versions/A/Resources/Info.plist'
-        return (o, lauf('/usr/bin/plutil', '-extract', 'CFBundleShortVersionString', 'raw', p).stdout.strip()) if p.is_file() else (None, '')
+        return (o, toolkit_version(o)) if all((o/n).exists() for n in GPTK_TEILE) else (None, '')
+
+    def toolkit_reicht_nicht(self, wo, o=None):
+        """Ein Satz, wenn hier Apples Toolkit liegt, aber eines, dem ein Teil fehlt, sonst ''. `wo` ist sein Anfang, etwa: This Mac has"""
+        o = o or self.apple
+        if self.toolkit(o)[0] or not (o/GPTK_TEILE[0]).is_file():
+            return ''
+        return "%s Apple's toolkit %s. HybridMac needs parts that are not in it. Download the newest one from Apple's page (we used %s)." % (
+            wo, schoen(toolkit_version(o)), schoen(GPTK_GEPRUEFT))
 
     def frei_gb(self):
         p = self.heim
@@ -680,8 +691,8 @@ class Mac:
         dazu('rust', 'Rust %s' % rust_version(), 'missing' if r else 'ok', {'': 'Installed, with the Windows target.', 'target': 'The Windows target is missing (about %d MB on disk).' % RUST_ZIEL_MB,
              'missing': 'Missing (about %d MB on disk).' % RUST_MB}[r])
         t, v = self.toolkit()
-        dazu('gptk', "Apple's Game Porting Toolkit", 'ok' if t else 'you', 'Version %s%s.' % (v, '' if v == GPTK_GEPRUEFT else ', not tested (we used %s)' % GPTK_GEPRUEFT) if t else
-             'Download it yourself (any Apple account) from https://developer.apple.com/games/game-porting-toolkit/ (tested with %s). Setup then asks for the file.' % GPTK_GEPRUEFT)
+        dazu('gptk', "Apple's Game Porting Toolkit", 'ok' if t else 'you', 'Version %s%s.' % (schoen(v), '' if v == GPTK_GEPRUEFT else ', not tested (we used %s)' % schoen(GPTK_GEPRUEFT)) if t else
+             self.toolkit_reicht_nicht('This Mac has') or 'Download it yourself (any Apple account) from https://developer.apple.com/games/game-porting-toolkit/ (tested with %s). Setup then asks for the file.' % schoen(GPTK_GEPRUEFT))
         if not nicht:
             dazu('wine-hybrid', 'Wine for the Hybrid', 'ok' if da else 'missing', ('Built. ' if da else 'Not built yet. ')+self.wine_satz(aus_wine), aus=aus_wine)
         dazu('version', 'HybridMac itself', 'ok' if ganz else 'missing', 'Version %s is in use.' % an if ganz else 'Not built yet.')
@@ -728,6 +739,15 @@ class Mac:
 
 def brew_mb(pakete):
     return sum(dict(BREW, **BREW_EIGEN)[n] for n in pakete)
+
+
+def toolkit_version(o):
+    return lauf('/usr/bin/plutil', '-extract', 'CFBundleShortVersionString', 'raw', o/GPTK_TEILE[0]).stdout.strip()
+
+
+def schoen(version):
+    """So steht sie auf Apples Seite: 4.0 beta 4 statt 4.0b4"""
+    return re.sub(r'(?<=\d)b(?=\d+$)', ' beta ', version) or 'of an unknown version'
 
 
 def mb(n):
@@ -1307,6 +1327,11 @@ class Setup:
             self.toolkit_nehmen(Path(self.wahl.pop('gptk')))
         if self.m.toolkit()[0]:
             return True
+        alt = self.m.toolkit_reicht_nicht('This Mac has')            # uebernommen, als Setup noch nicht nach allen Teilen sah
+        if alt and self.m.apple not in self.kein_toolkit:
+            self.nicht_das_toolkit(self.m.apple, alt)
+            shutil.rmtree(self.m.apple, ignore_errors=True)           # Setups eigene Kopie, zu nichts gut. Eine aeltere App hielte diesen Schritt mit ihr fuer erledigt
+            self.r.sag('note', alt, id='gptk')
         self.hinsehen()
         for p in self.toolkit_dateien():
             try:
@@ -1326,8 +1351,8 @@ class Setup:
 
     def toolkit_bitten(self):
         offen = os.environ.get('WINMAC_HYBRID_PAGE') == 'open'        # install.sh hat Apples Seite gerade schon geoeffnet
-        self.r.sag('you', "Apple's Game Porting Toolkit is missing. Only you can download it, free with any Apple account: %s (tested with %s). %s" % (
-            GPTK_SEITE, GPTK_GEPRUEFT, 'Leave the file in Downloads, then run Setup again.' if not self.r.jemand() else
+        self.r.sag('you', "%sOnly you can download it, free with any Apple account: %s (tested with %s). %s" % (
+            'It has to be the newest toolkit. ' if self.m.apple in self.kein_toolkit else "Apple's Game Porting Toolkit is missing. ", GPTK_SEITE, schoen(GPTK_GEPRUEFT), 'Leave the file in Downloads, then run Setup again.' if not self.r.jemand() else
             ('' if self.r.fenster else 'The page is open in your browser. ' if offen else 'The page opens in your browser now. ')+
             'Setup goes on by itself as soon as the file is in Downloads.'), id='gptk')
         if self.r.terminal() and not offen:
@@ -1390,6 +1415,9 @@ class Setup:
         for o in (p/'redist/lib', p):
             if self.m.toolkit(o)[0]:
                 return self.schritt('gptk', "Taking over Apple's toolkit from your folder", lambda: self.toolkit_kopie(o))
+            grund = self.m.toolkit_reicht_nicht('The folder %s has' % p.name, o)
+            if grund:
+                raise Abbruch(grund)
         if p.suffix.lower() != '.dmg' or not p.is_file():
             raise Abbruch("%s is not Apple's Game Porting Toolkit." % p.name)
         return self.schritt('gptk', "Taking over Apple's toolkit from %s" % p.name, lambda: self.toolkit_dmg(p))
@@ -1432,6 +1460,9 @@ class Setup:
                 ort = self.abbild(datei, o)
                 if self.m.toolkit(ort/'redist/lib')[0]:
                     return self.toolkit_kopie(ort/'redist/lib')
+                grund = self.m.toolkit_reicht_nicht('%s is' % dmg.name, ort/'redist/lib')
+                if grund:
+                    raise Abbruch(grund)
                 datei = next(iter(sorted(ort.glob('Evaluation*.dmg'))), None)
                 if datei is None:
                     break
@@ -1627,9 +1658,11 @@ class Setup:
         tk = self.toolkit_dazu(toolkit) if toolkit and toolkit.resolve() != self.m.apple.resolve() else ''
         alt, self.m = self.m, Mac(self.wahl)
         self.m.fsr4_geht, self.m.strahlen_geht = alt.fsr4_geht, alt.strahlen_geht      # das weiss nur liste()
+        zu_alt = "The toolkit in it (%s) was left out: HybridMac needs parts that are not in it." % schoen(toolkit_version(toolkit)) if (
+            toolkit and self.m.toolkit_reicht_nicht('', toolkit)) else ''
         saetze = ['Taken over: %s.' % ', '.join([eigenes.namen(neu)]*bool(neu)+["Apple's toolkit "+tk]*bool(tk)) if neu or tk else
-                  'Everything in this folder is here already. Nothing was changed.' if not blieb else 'Nothing was changed.']
-        return ' '.join(saetze+['Kept as they are: %s.' % eigenes.namen(blieb)]*bool(blieb))
+                  'Everything in this folder is here already. Nothing was changed.' if not blieb and not zu_alt else 'Nothing was changed.']
+        return ' '.join(saetze+['Kept as they are: %s.' % eigenes.namen(blieb)]*bool(blieb)+[zu_alt]*bool(zu_alt))
 
     def regeln(self, quelle, ziel):
         """(Teile, die nicht mitkommen, Teile, denen das hier Gebaute Platz macht) fuer das, was auch Setup selbst macht: die Raytracing-Programme und

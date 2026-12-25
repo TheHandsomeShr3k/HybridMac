@@ -317,7 +317,8 @@ class Erststart(unittest.TestCase):
         for w in was:
             {'tools': self.werkzeuge, 'homebrew': self.brew}.get(w, lambda w=w: (self.d/dict(rosetta='rosetta', toolkit='apple')[w]).touch())()
             if w == 'toolkit':
-                (self.d/'heim/Library/Application Support/WinMac-Hybrid/apple/gptk/lib/external/D3DMetal.framework').mkdir(parents=True)
+                for n in ('D3DMetal', 'CrossArchitecture'):
+                    (self.d/('heim/Library/Application Support/WinMac-Hybrid/apple/gptk/lib/external/%s.framework' % n)).mkdir(parents=True)
 
     def werkzeuge(self, sdk='27.0'):
         for n in ('git', 'python3'):

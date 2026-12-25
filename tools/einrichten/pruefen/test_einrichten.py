@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import re
 import stat
 import subprocess as sp
@@ -399,7 +400,7 @@ class Ausgedacht(unittest.TestCase):
             st.enter_context(mock.patch.object(e.Setup, 'rufe', getattr(type(self), 'rufe', None) or (lambda s, cmd, env, was, grenze=None: self.fail('started: %s' % was))))
             st.enter_context(mock.patch.object(e.Setup, 'fassung', getattr(type(self), 'fassung', None) or (
                 lambda s: gebaut.append('hybrid') or setattr(self, 'mit_fsr4', s.fsr4()) or 'version1')))
-            st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
+            st.enter_context(mock.patch.object(e, 'lauf', lambda *a, echt=e.lauf, **k: echt(*a, **k) if 'apply' in a or a[0] == '/usr/bin/plutil' else self.gerufen.append(a) or sp.CompletedProcess(a, 0, '', '')))
             st.enter_context(mock.patch.object(e, 'baum_kennung', lambda: 'version1'))
             if self.original_da:
                 st.enter_context(mock.patch.object(e.Setup, 'original_offen', lambda s: []))
@@ -1814,6 +1815,84 @@ class Toolkit(Ausgedacht):
             self.datei('gptk.dmg', inhalt='gut')
             self.assertTrue(s.toolkit_suchen())
         self.assertEqual(gesehen, ['halb', 'gut'])
+
+    def leg_toolkit(self, o, version, ganz=True):
+        """So liegt es in Apples Abbild. Einem aelteren fehlen die Teile fuer ARM64"""
+        for n in e.GPTK_TEILE if ganz else e.GPTK_TEILE[:1]:
+            (o/n).parent.mkdir(parents=True, exist_ok=True)
+            (o/n).write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=version)))
+        p = o/'external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib'
+        p.write_text(version)
+        return o
+
+    def test_zu_altes_toolkit(self):
+        """Ein Toolkit, dem Teile fehlen, zaehlt nicht: weder in Downloads noch eines, das Setup frueher uebernommen hat. Das sagt es, bevor es etwas laedt oder
+        baut, und nicht erst nach einer halben Stunde"""
+        alt, echt = self.leg_toolkit(self.heim/'alt', '3.0', ganz=False), dict(toolkit=e.Mac.toolkit)
+        satz = "Apple's toolkit %s. HybridMac needs parts that are not in it. Download the newest one from Apple's page (we used 4.0 beta 4)."
+        for n in e.GPTK_TEILE[1:]:                                    # jedes einzelne Teil zaehlt
+            o = self.leg_toolkit(self.heim/'fast', '4.0b1')
+            self.assertEqual((e.Mac().toolkit(o)[0], e.Mac().toolkit_reicht_nicht('This Mac has', o)), (o, ''))
+            (o/n).unlink()
+            self.assertEqual((e.Mac().toolkit(o), e.Mac().toolkit_reicht_nicht('This Mac has', o)), ((None, ''), 'This Mac has '+satz % '4.0 beta 1'), n)
+        s = e.Setup(e.Reden(True))
+        for p in (alt, self.heim/'alt/redist/lib'):
+            if p != alt:
+                self.leg_toolkit(p, '3.0', ganz=False)
+            with self.assertRaises(e.Abbruch) as c:
+                s.toolkit_nehmen(alt)
+            self.assertEqual(str(c.exception), 'The folder alt has '+satz % '3.0')
+        aussen, innen = self.heim/'aussen', self.heim/'innen'                                             # das Abbild im Abbild, wie bei Apple
+        self.leg_toolkit(innen/'redist/lib', '3.0', ganz=False)
+        aussen.mkdir()
+        (aussen/'Evaluation environment 3.0.dmg').write_text('x')
+        with mock.patch.object(e.Setup, 'abbild', lambda s, datei, o: aussen if datei.name.startswith('Game') else innen), self.assertRaises(e.Abbruch) as c:
+            s.toolkit_dmg(self.laden/'Game_Porting_Toolkit_3.0.dmg')
+        self.assertEqual(str(c.exception), 'Game_Porting_Toolkit_3.0.dmg is '+satz % '3.0')
+        self.leg_toolkit(self.heim/'apple/gptk/lib', '3.0', ganz=False)                                   # so blieb es bei manchen liegen
+        x = next(x for x in self.setup(tun='check', **echt)[1][0]['teile'] if x['id'] == 'gptk')
+        self.assertEqual((x['stand'], x['text']), ('you', 'This Mac has '+satz % '3.0'))
+        code, z, gebaut = self.setup(**echt)
+        self.assertEqual((code, gebaut, [(x['art'], x['text']) for x in z if x.get('id') == 'gptk'][0]), (4, [], ('note', 'This Mac has '+satz % '3.0')), z)
+        self.assertNotIn('is missing', json.dumps(z))
+        self.assertFalse((self.heim/'apple/gptk/lib').exists())       # eine aeltere App sieht nur nach D3DMetal: Laege es noch da, waere der Schritt fuer sie erledigt
+
+    def test_privater_ordner_mit_zu_altem_toolkit(self):
+        """Es kommt nicht mit, und der Satz am Ende sagt das, statt zu behaupten, es sei alles schon da"""
+        ordner = self.heim/'WinMac-Hybrid vom alten Mac'
+        self.leg_toolkit(ordner/'apple/gptk/lib', '3.0', ganz=False)
+        with redirect_stdout(io.StringIO()):
+            s = e.Setup(e.Reden(True))
+            self.assertEqual(s.privat_holen(str(ordner)), 'Nothing was changed. The toolkit in it (3.0) was left out: HybridMac needs parts that are not in it.')
+        self.assertEqual((s.m.toolkit(), s.m.apple.exists(), (ordner/'apple/gptk/lib'/e.GPTK_TEILE[0]).is_file()), ((None, ''), False, True))
+
+    def test_neues_statt_dem_alten(self):
+        """Vor dem Fenster, wie bei dem, der es gemeldet hat: Das alte ist schon uebernommen und liegt noch in Downloads. Setup nimmt es kein zweites Mal, wartet, nimmt
+        das neue, legt es an die Stelle des alten und baut damit"""
+        self.leg_toolkit(self.heim/'apple/gptk/lib', '3.0', ganz=False)
+        self.datei('Game_Porting_Toolkit_3.0.dmg', inhalt='3.0')
+
+        def dmg(s, p):                                                # das Abbild selbst: test_abbild
+            o = self.leg_toolkit(self.heim/'offen'/p.stem, p.read_text(), ganz=p.read_text() != '3.0')
+            grund = s.m.toolkit_reicht_nicht(p.name+' is', o)
+            if grund:
+                raise e.Abbruch(grund)
+            s.toolkit_kopie(o)
+
+        def lauf(*a, **k):
+            return echt(*a, **k) if a[0] in ('/usr/bin/plutil', '/usr/bin/ditto') else sp.CompletedProcess(a, 0, '', '')
+        echt, warte = e.lauf, lambda s, sekunden: self.datei('Game_Porting_Toolkit_4.0_beta_4.dmg', inhalt='4.0b4', alt=60) and None
+        with mock.patch.dict(os.environ, WINMAC_HYBRID_WINDOW='1'), mock.patch.multiple(e.Setup, werkzeuge=lambda s: None, toolkit_dmg=dmg, fassung=lambda s: 'version1'), \
+                mock.patch.object(e.Reden, 'warte', warte), mock.patch.object(e.Mac, 'toolkit', e.Mac.toolkit):
+            s, aus = e.Setup(e.Reden(True, True)), io.StringIO()
+            with mock.patch.object(e, 'such_orte', lambda: [self.laden]), mock.patch.object(e, 'lauf', lauf), redirect_stdout(aus):
+                self.assertFalse(s.toolkit_suchen())
+                s.toolkit_warten()
+        z = [json.loads(x) for x in aus.getvalue().splitlines()]
+        self.assertEqual([(x['art'], x.get('datei'), x['text'].split('. ')[0]) for x in z if x.get('id') == 'gptk'],
+                         [('note', None, "This Mac has Apple's toolkit 3.0"), ('note', 'Game_Porting_Toolkit_3.0.dmg', "Game_Porting_Toolkit_3.0.dmg is Apple's toolkit 3.0"),
+                          ('waiting', None, "Game_Porting_Toolkit_3.0.dmg is Apple's toolkit 3.0")], z)
+        self.assertEqual((s.m.toolkit(), (s.m.apple/e.GPTK_TEILE[1]).exists()), ((s.m.apple, '4.0b4'), True))
 
     def test_app_ist_abgestuerzt(self):
         """Dann baut Setup nicht ohne Fenster weiter, und das naechste wartet kurz auf sein Ende, statt sich zu beschweren"""

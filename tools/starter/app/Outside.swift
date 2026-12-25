@@ -121,8 +121,8 @@ struct Outside: Sendable {
     /// Apple's Installer writes this down when Homebrew's package is through with everything, also with its own last steps.
     func packageIsThrough() async -> Bool { await run(.pkgutil, ["--pkg-info", "sh.brew.homebrew"], quiet: true).code == 0 }
     var hasRosetta: Bool { exists(rosetta) }
-    /// Setup has taken it over already
-    var hasToolkit: Bool { exists(support.appending(path: "apple/gptk/lib/external/D3DMetal.framework")) }
+    /// Setup has taken it over already. An older one without all its parts does not count (GPTK_TEILE in tools/einrichten/einrichten.py): Setup asks for another
+    var hasToolkit: Bool { ["D3DMetal", "CrossArchitecture"].allSatisfy { exists(support.appending(path: "apple/gptk/lib/external/\($0).framework")) } }
 
     var freeGB: Double {
         free?() ?? Double((try? URL(filePath: home.path).resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity) ?? 0) / 1e9

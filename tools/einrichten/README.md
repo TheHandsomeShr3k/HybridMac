@@ -40,7 +40,8 @@ Three things only you can do:
 3. **Apple's Game Porting Toolkit** (tested with 4.0 beta 4): Apple gives it only to people who sign in. Setup finds the `.dmg` in Downloads or on
    the Desktop by itself and opens it read-only. If it is missing, [Apple's page](https://developer.apple.com/games/game-porting-toolkit/) opens in the
    browser, the build tools are installed meanwhile, and Setup goes on as soon as the file is complete. Dragging the file into the window or
-   `--gptk PATH` works too. The app looks only in Downloads and opens the page when you click on its button.
+   `--gptk PATH` works too. The app looks only in Downloads and opens the page when you click on its button. A toolkit without all the parts HybridMac
+   needs, as in older versions, is not taken: Setup says so at once and asks for the newest one, also when it took such a toolkit over earlier.
 
 Your copy of the game is chosen in the starter. Setup never searches your Mac for it.
 

@@ -39,7 +39,7 @@ toolkit_there() {                              # where Setup looks too: Apple's 
     print -rl -- $place/(#i)(game(?|)porting(?|)toolkit|evaluation?environment|gptk)*.dmg(-.)
     for folder in $place $place/(#i)*(winmac|hybridmac)*(/) $place/(#i)*(winmac|hybridmac)*/(#i)*(winmac|hybridmac)*(/); do
       local -a private=($folder/(#i)nur[-_\ ]lokal*(/))
-      (( $#private )) && [[ -d $folder/apple/gptk/lib/external/D3DMetal.framework ]] && print -r -- $folder/apple/gptk/lib
+      (( $#private )) && [[ -d $folder/apple/gptk/lib/external/D3DMetal.framework && -d $folder/apple/gptk/lib/external/CrossArchitecture.framework ]] && print -r -- $folder/apple/gptk/lib
     done
   done
 }
@@ -69,7 +69,7 @@ main() {
     ask "Install this now?" || stop "Nothing was installed. HybridMac cannot be built without it. Paste the line again whenever you like."
   fi
 
-  if [[ ! -d $state/apple/gptk/lib ]]; then
+  if [[ ! -d $state/apple/gptk/lib/external/CrossArchitecture.framework ]]; then      # an older toolkit does not have it, and Setup asks for another one
     print -r -- $'\n'"Looking for Apple's Game Porting Toolkit in Downloads and on the Desktop. If macOS asks whether Terminal may, allow it."
     local -a found=(${(f)"$(toolkit_there)"})
     if (( $#found )); then
