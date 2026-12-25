@@ -28,7 +28,7 @@ use super::xasync::{self, AsyncBlock, E_INVALIDARG};
 use super::xgameruntime::{
     Guid, HRESULT, Interface, Methods, Object, S_OK, add_ref, missing, put, text,
 };
-use super::{storage, xuser};
+use super::{clock_start, storage, xuser};
 use crate::runtime;
 
 pub const PROVIDER: Guid = Guid::new(
@@ -656,9 +656,7 @@ fn report(
             .map(|v| {
                 let modified = std::fs::metadata(v.dir.join(MANIFEST))
                     .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs() as i64);
+                    .map_or(0, clock_start::title_date);
                 let size = v.sizes().iter().map(|(_, s)| s).sum();
                 let count = v.blobs.len() as u32;
                 (cstring(&v.name), cstring(&v.display), count, size, modified)
@@ -1689,5 +1687,44 @@ mod tests {
         assert_eq!(update(root, "two", &[("b", Some("new b"))]), NO_ACCESS);
         assert_eq!(std::fs::read(slot.join("v1/0")).unwrap(), b"old a");
         assert!(!slot.join("v2").exists());
+    }
+
+    /// A title whose calendar starts elsewhere (`clock_start`) is told dates of that calendar.
+    #[test]
+    fn a_save_has_a_date_of_the_titles_calendar() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        const START: u64 = 1_700_000_000;
+        if !clock_start::tests::in_child() {
+            let name = "xgamesave::tests::a_save_has_a_date_of_the_titles_calendar";
+            return clock_start::tests::again(name, &[(clock_start::SWITCH, &START.to_string())]);
+        }
+        extern "system" fn date(info: *const ContainerInfo, out: *mut c_void) -> bool {
+            // SAFETY: valid during the callback; the context is the number below.
+            unsafe { *out.cast() = (*info).last_modified as u64 };
+            true
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let seen = || {
+            let mut out = 0_u64;
+            report(root, |_| true, (&raw mut out).cast(), date);
+            out
+        };
+        let start = clock_start::title_date(SystemTime::now());
+        assert_eq!(update(root, "one", &[("a", Some("a"))]), S_OK);
+        // Made in this run: just now, by the title's clock too.
+        let now = clock_start::title_date(SystemTime::now());
+        assert!((start as u64..=now as u64).contains(&seen()), "{start} {} {now}", seen());
+        assert!((START..START + 60).contains(&seen()));
+        // There before: an hour older than the start on every day, and never younger than the start.
+        let manifest = container_dir(root, "Slot").join("v1").join(MANIFEST);
+        let made = |time| std::fs::File::options().write(true).open(&manifest).unwrap().set_modified(time).unwrap();
+        made(UNIX_EPOCH + Duration::from_secs(START - 3600));
+        assert_eq!(seen(), START - 3600);
+        made(SystemTime::now() - Duration::from_secs(3600));
+        assert_eq!(seen(), START);
+        // Later than this computer's clock, which was set back: just now.
+        made(SystemTime::now() + Duration::from_secs(3600));
+        assert!((START..START + 60).contains(&seen()), "{}", seen());
     }
 }

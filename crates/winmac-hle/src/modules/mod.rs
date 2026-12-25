@@ -38,6 +38,7 @@ pub mod job_waits;
 pub mod own_events;
 #[cfg(windows)]
 pub mod clock_direct;
+pub mod clock_start;
 #[cfg(windows)]
 pub mod fmodf_direct;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -142,6 +143,12 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if job_waits::on() && !frame_waits::any_on() {
         all.push(job_waits::module());
+    }
+    // mac: the title's calendar from a given start (off unless asked for).
+    // After `own_events`, which has one of the same functions: that one asks here for the due time.
+    #[cfg(windows)]
+    if clock_start::on() {
+        all.push(clock_start::module());
     }
     all
 }

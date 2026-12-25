@@ -15,6 +15,7 @@ use windows_sys::Win32::System::Threading as host;
 use winmac_gpu::thread_class::{Group, enter};
 use winmac_gpu::title_events::{closing, let_go, made, reset, set, wait};
 
+use super::clock_start;
 use crate::{HleModule, hle_export};
 
 type Handle = *mut c_void;
@@ -149,7 +150,7 @@ extern "system" fn RegisterWaitForSingleObject(
 extern "system" fn SetThreadpoolWait(waits: isize, object: Handle, timeout: *const handles::FILETIME) {
     let_go(object);
     // SAFETY: the title's call, passed on.
-    unsafe { host::SetThreadpoolWait(waits, object, timeout) }
+    clock_start::host_due(timeout, |timeout| unsafe { host::SetThreadpoolWait(waits, object, timeout) });
 }
 
 extern "system" fn DuplicateHandle(

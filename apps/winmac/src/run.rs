@@ -512,6 +512,10 @@ pub fn run(
         Console::SeriesS => winmac_hle::console::Console::SeriesS,
     });
     println!("console        {}", winmac_hle::console::current().name());
+    // A given start of the title's calendar (`WINMAC_CLOCK_START`): from here on it runs.
+    if let Some(line) = winmac_hle::modules::clock_start::line() {
+        println!("title clock    {line}");
+    }
     let dlls = winmac_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
