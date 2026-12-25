@@ -2,5 +2,7 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# The one file that is no text: the save of the benchmark
+/tools/starter/benchmark/save.zip binary
 # git archive and "Download ZIP" on GitHub write the commit into this file, so a copy without Git data still knows its version.
 tools/update/archiv.txt export-subst

@@ -120,6 +120,7 @@ struct Click {
         check("a note goes into the log", noted?.note == "It ran fine." && noted?.summary.contains("It ran fine.") == true)
         check("a short session says why it makes no benchmark", noted?.benchmark.reason.hasPrefix("Too short") == true && noted?.benchmark.scenes.count == 6)
         let report = await starter.report("world", "- fine", on: starter.openLog!)
+        check("and it was not the built-in one", noted?.benchmark.builtin == "" && noted?.benchmark.result == "")
         check("and makes none", report == nil && starter.notice?.title == "The benchmark was not made" && starter.notice?.text.hasPrefix("Too short") == true)
         starter.notice = nil
         starter.openLog = nil
@@ -130,6 +131,20 @@ struct Click {
         starter.newSave = nil
         starter.useSave("original")
         await wait("a yes switches, and the session can come back") { starter.status?.saves?.kind == "original" && starter.status?.saves?.earlier.count == 1 }
+
+        // The benchmark: own save, own settings, it ends by itself, and nothing of it stays
+        let before = starter.status!, offered = before.benchmark
+        check("the benchmark offers both consoles and says what to do", offered.values.map(\.id) == ["x", "s"] && offered.reason.isEmpty && offered.steps.count == 4)
+        try script("benchmark")
+        starter.play(benchmark: "s")
+        await wait("the benchmark runs") { if case .playing = starter.work { true } else { false } }
+        await wait("the game closes by itself") { !starter.busy }
+        let result = starter.openLog?.benchmark
+        check("the result is there at once", starter.notice == nil && result?.builtin == "Xbox Series S" && result?.result == "28.6 FPS on average, 28.6 in the median" && result?.reason == "")
+        let sent = await starter.report("", "", on: starter.openLog!)
+        check("a message to HybridMac is filled in", sent?.issue.host() == "github.com" && sent?.issue.path() == "/TheHandsomeShr3k/HybridMac/issues/new" && sent?.text.contains("native_fps=28.57") == true)
+        check("settings and save are the ones from before", starter.status?.choice == before.choice && starter.status?.saves?.kind == before.saves?.kind && starter.status?.saves?.earlier.count == before.saves?.earlier.count)
+        starter.openLog = nil
 
         try script("laeuft")
         starter.play()
@@ -148,7 +163,7 @@ struct Click {
         check("its log can still be saved", starter.notice?.unsaved != nil)
         starter.saveLog(of: starter.notice!.unsaved!)
         await wait("and is saved") { starter.openLog != nil }
-        await wait("three logs are listed") { starter.status?.logs.list.count == 3 }
+        await wait("four logs are listed") { starter.status?.logs.list.count == 4 }
         (starter.openLog, starter.notice) = (nil, nil)
 
         // Updates, with a question on the way

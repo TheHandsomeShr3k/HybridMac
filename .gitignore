@@ -85,6 +85,8 @@ code.pack
 *.bk2
 *.awc
 *.zip
+# The one exception: the save of the benchmark (docs/asset-policy.md)
+!/tools/starter/benchmark/save.zip
 *.7z
 *.rar
 

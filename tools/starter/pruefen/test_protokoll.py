@@ -91,8 +91,8 @@ class MitLauf(unittest.TestCase):
         self.pfade = mac_bauen(self.w)
         self.orte = Orte.lesen(self.pfade)
 
-    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0):
-        """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %."""
+    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0, menge=1):
+        """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %, in `menge` Auftraegen je Bild."""
         run = self.w/'Laeufe.noindex'/name
         run.mkdir(parents=True)
         t, start = 10**12, 10**12
@@ -100,7 +100,7 @@ class MitLauf(unittest.TestCase):
         with (run/'Spiel.log').open('w') as log:
             for i in range(1, bilder+1):
                 ms = 80 if i % 100 == 0 else 50
-                log.write('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*.1e6), t+int(ms*1e6)-1000, t+int(ms*1e6)))
+                log.write(menge*('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*.1e6), t+int(ms*1e6)-1000, t+int(ms*1e6))))
                 t += int(ms*1e6)
                 log.write('GPUCLOCK p %d %d %d %d %d 1\n' % (i, t-2000, t-900, t, t+10))
                 if ms == 80:
@@ -240,6 +240,73 @@ class Benchmark(MitLauf):
         for falsch in ('winmac', 'macbox', 'frame generation on', 'interpolation', 'cpu_union', 'lock_held', 'working_set', 'bvh', 'code 3', 'code 4'):
             self.assertNotIn(falsch, t.lower())
 
+    def test_mehr_als_30_verlangt_das_spiel_nicht(self):
+        """Wer alle 30 Bilder macht, den bremst nur das Spiel selbst, auch wenn die Karte dabei fast voll ist. Der Text sagt es, sonst saehen alle schnellen Macs
+        gleich aus. Und er sagt, wenn das Spiel im Benchmark nicht vorn war."""
+        zahlen = lambda ms, karte: bericht.zaehlen([(i, int(i*ms*1e6), ms, karte, ms-karte, 0, 5, 0) for i in range(7200)])
+        for ms, karte, grenze in ((33.34, 30, '30 FPS limit'), (33.34, 15, '30 FPS limit'), (33.7, 31, '30 FPS limit'), (33.9, 20, '30 FPS limit'), (33.95, 33, 'graphics chip'), (40, 39, 'graphics chip'),
+                                  (40, 20, 'processor'), (20, 19, 'graphics chip')):
+            self.assertEqual(zahlen(ms, karte)['limited_by'], grenze, (ms, karte))
+        s, voll = protokoll.lesen(Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path']))[0], zahlen(33.34, 29.7)
+        t = bericht.text(s, voll, 'world')
+        for stueck in ('p5=30.0', '>=30:100%', 'gpu_ms=29.7', 'asks for 30 frames per second and no more'):
+            self.assertIn(stueck, t)
+        self.assertNotIn('no more', bericht.text(s, s['benchmark'], 'world'))
+        for anteil, gesagt in ((None, False), (100, False), (95, False), (94, True), (1, True)):
+            t = bericht.text(dict(s, benchmark_run=dict(profile='x', differs=[], finished=True, front_pct=anteil)), voll, 'world')
+            self.assertEqual('please note: the game was in front for only %s %% of the time' % anteil in t, gesagt)
+            self.assertNotIn('winmac', t.lower())
+        self.assertEqual(bericht.nicht_vorn(dict(front_pct=0)), 'the game was never in front, and Game Mode needs that')
+
+    def test_oeffentlich_ohne_das_spiel(self):
+        """Nach dem eingebauten Benchmark kommt das Paket in eine Meldung, die jeder lesen kann: ohne game.log, ohne die Namen anderer Programme. Wurde er
+        nicht fertig, ist es ein gewoehnliches Log. Zu einer eigenen Sitzung gehoert nur der Text."""
+        def fahrt(name, bilder, fest):
+            run = self.lauf(bilder=bilder, name=name, menge=5 if fest else 1)       # so viele sind es in der Welt
+            start = json.loads((run/'Start.json').read_text())
+            start.update(fremdlast=dict(summe_kerne=1.5, programme={'Mein Tagebuch': 1.4}), **dict(benchmark=dict(profile='x', differs=[])) if fest else {})
+            (run/'Start.json').write_text(json.dumps(start))
+            p = Path(protokoll.packen(run, self.orte)['path'])
+            with zipfile.ZipFile(p) as z:
+                return p, set(z.namelist()), json.loads(z.read('summary.json')), b''.join(z.read(n) for n in z.namelist())
+        p, namen, s, alles = fahrt('20261224-100000-000001_Hybrid_1', 6100, True)
+        self.assertEqual((namen, s['benchmark_run']['finished'], s['other_programs']),
+                         ({'summary.txt', 'summary.json', 'seconds.csv', 'frames.csv', 'threads.csv', 'buffers.csv'}, True, dict(summe_kerne=1.5)))
+        self.assertNotIn(b'Tagebuch', alles)
+        r = bericht.machen(p, self.orte, '')
+        self.assertTrue(r['attach'])
+        self.assertIn('Please drag this file in here', urllib.parse.unquote(r['issue']))
+        self.assertIn('To repeat it: this commit (its save works until 14 Jan 2027), shaders prepared', r['text'])
+        self.zip_aendern(p, lambda s, teile: s['switches'].update(WINMAC_CLOCK_START='1'))      # die Uhr im Spiel steht fest: Er laeuft nie ab
+        self.assertIn('To repeat it: this commit, shaders prepared', bericht.machen(p, self.orte, '')['text'])
+        self.assertIn('Limited by the graphics chip', self.auswerten(p))
+        for name, bilder, fest in (('20261224-110000-000001_Hybrid_1', 400, True), ('20261224-120000-000001_Hybrid_1', 9000, False)):
+            p, namen, s, alles = fahrt(name, bilder, fest)
+            self.assertIn('game.log', namen)
+            self.assertIn(b'Tagebuch', alles)
+        r = bericht.machen(p, self.orte, 'world')
+        self.assertFalse(r['attach'])
+        self.assertNotIn('drag', urllib.parse.unquote(r['issue']))
+
+    def test_eigene_aenderungen_am_quelltext(self):
+        """Sie haengen am Commit, und der Text verschweigt sie nicht: Mit dem Commit allein bekaeme niemand dieselben Zahlen."""
+        p = Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path'])
+        for stand, satz in (('abc'*4, 'To repeat it: this commit, these settings'), ('abc'*4+'-1a2b3c', 'To repeat it: this commit, with the changes of its own it ran with, these')):
+            self.zip_aendern(p, lambda s, teile: s['version'].update(commit=stand))
+            t = bericht.machen(p, self.orte, 'world')['text']
+            self.assertIn('commit=%s source' % stand, t)
+            self.assertIn(satz, t)
+
+    def test_was_im_ergebnis_steht(self):
+        """Wer am Anschlag des Spiels ankommt, liest es gleich in der ersten Zeile. Und der Skalierer des Spiels heisst so, dass ihn auch andere verstehen."""
+        for ms, karte, satz in ((33.34, 29.7, '30.0 FPS on average, 30.0 in the median, the limit of the game'), (34.5, 20, '29.0 FPS on average, 29.0 in the median'),
+                                (33.34*.9, 29.9, '33.3 FPS on average, 33.3 in the median')):
+            self.assertEqual(bericht.ergebnis(bericht.zaehlen([(i, int(i*ms*1e6), ms, karte, ms-karte, 0, 5, 0) for i in range(7200)])), satz)
+        self.assertEqual(bericht.ergebnis({}), '')
+        p = Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path'])
+        self.zip_aendern(p, lambda s, teile: s.update(upscaler='game'))
+        self.assertIn("1920x1080, the game's own upscaler, draw", bericht.machen(p, self.orte, 'world')['text'])
+
     def test_logs_der_fassung_davor(self):
         """Sie haben die Zahlen nicht in der Zusammenfassung und keine Spalte fuer erzeugte Bilder, aber eine Zeile je Bild."""
         a = protokoll.packen(self.lauf(bilder=9000, stufe='medium', mhz=(1600, 800)), self.orte)
@@ -274,9 +341,9 @@ class Benchmark(MitLauf):
         """Der Link fuellt jedes Feld aus und bleibt kurz genug fuer GitHub, auch nach Stunden und mit einer Notiz voller Bildchen."""
         p, stand = Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path']), 'abc'*4
         self.zip_aendern(p, lambda s, teile: s['version'].update(commit=stand))
-        for notiz, ganz in (('', True), ('\U0001f697'*300, False)):
+        for notiz, ganz in (('', True), ('\u6d77'*200, False)):
             r = bericht.machen(p, self.orte, 'street', notiz)
-            self.assertLessEqual(len(r['link']), bericht.LINK_MAX)
+            self.assertLessEqual(len(urllib.parse.quote(r['link'], safe='')), 6845)      # so lang war die laengste Adresse, die GitHubs Anmeldeseite noch nahm
             teile = urllib.parse.urlsplit(r['link'])
             f = {k: v[0] for k, v in urllib.parse.parse_qs(teile.query, strict_parsing=True).items()}
             self.assertEqual((teile.netloc, teile.path), ('github.com', '/metalwatch-vi/metalwatch-vi.github.io/issues/new'))

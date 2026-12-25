@@ -36,6 +36,12 @@
   "tools/update/archiv.txt": "one line that Git replaces with the commit and its date when it packs a ZIP",
   "tools/update/base.json": "which published WinMac this fork is based on"
  },
+ "saves": {
+  "tools/starter/benchmark/save.zip": {
+   "sha256": "f8a1a05024be51a924f2412870f381014ba732ee53ec2fea6799f35d83aa6553",
+   "why": "the one save for the benchmark, made by playing, so that every Mac measures the same place; no file of the game"
+  }
+ },
  "big": {
   "crates/winmac-shader/src/emit/lower.rs": "the heart of the shader translator, 6 KiB longer than the published one; splitting it would change the shader cache's key",
   "tools/macos/metal-bridge.sh": "the bridge to Metal is one file, as in the published WinMac"

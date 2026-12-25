@@ -245,9 +245,9 @@ def angepasst(wahl, lage=None):
             continue
         frei = moeglich(name, wahl, lage)
         if frei:
-            wahl[name] = frei[0]
+            alt, wahl[name] = wahl[name], frei[0]
             if name != 'inner':      # ergibt sich aus der Ausgabe, das muss niemand gesagt bekommen
-                saetze.append('%s: %s. %s' % (NACH_ID[name].titel, zeigen(name, frei[0]), grund))
+                saetze.append('%s: %s. %s%s' % (NACH_ID[name].titel, zeigen(name, frei[0]), zeigen(name, alt)+': ' if name == 'version' else '', grund))
     return wahl, saetze
 
 

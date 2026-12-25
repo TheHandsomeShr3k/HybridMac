@@ -16,6 +16,7 @@ runs, and the repository never carries the title's files.
 * memory dumps, crash dumps, GPU captures and replay captures;
 * logs, screenshots or traces that carry game data (buffer contents, decoded
   strings, asset names in bulk);
+* saves, except the one below;
 * keys and certificates, names, e-mail addresses, paths with a user's name.
 
 Remarks in the published WinMac name some of the title's shaders, by name or by
@@ -25,6 +26,18 @@ every new one, whole or shortened.
 You supply your own legally obtained copy of the title. WinMac reads it from
 `game_dir` in `winmac.toml` and writes derived data to `cache_dir`; both live
 outside the repository. So does everything the shader workshop makes.
+
+## The save of the benchmark
+
+`tools/starter/benchmark/save.zip` is the one file here that is not text. It is a
+save that was made by playing, right next to a mission. The benchmark plays on a
+copy of it, so that every Mac measures the same place. It is no file of the
+title, and the licence of this project does not speak for it. Both checks let it
+pass at this place and with this content only, and there is no second one.
+
+To replace it, `packen` in `tools/starter/kern/benchmark.py` makes the archive from
+the folder of a save. Its new checksums go into that file (`SUMME`), into
+`tools/sauber.json` (SHA-256) and into `xtask/src/policy.rs` (`git hash-object`).
 
 ## Files taken from the published original at setup
 
@@ -110,8 +123,8 @@ could be such a place in our own `title_fixes.rs`.
 ## Enforcement
 
 `tools/sauber.py` is the gate. It is a positive list: a file that is byte for
-byte the published one passes; anything else must be small text of a known kind
-in a known place, a new data file must be named, and every new line is
+byte the published one passes; anything else but the save above must be small
+text of a known kind in a known place, a new data file must be named, and every new line is
 searched for shader text, names of game programs, addresses, disassembly, code
 written down again from the title, notices of closed source, keys, names, e-mail addresses and private paths.
 What it finds although it is ours is entered in `tools/sauber.json` with the

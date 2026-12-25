@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Der ganze Weg eines Starts mit einem Scheinprogramm statt Wine: Kopien, Zaun, Wache, Notbremse, Abbruch, Spielstand, Session
 log, Aufraeumen, Rettung nach einem Stromausfall und das Original.   /usr/bin/python3 -I -B test_lauf.py [Klasse]"""
+import contextlib
 import json
 import os
+import pty
 import shutil
 import signal
 import subprocess as sp
@@ -18,9 +20,11 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
-from kern import fenster, haengt, kopie, lauf, optionen as o, wache, zaun              # noqa: E402
+from kern import benchmark, bericht, fenster, haengt, kopie, lauf, optionen as o, wache, zaun              # noqa: E402
 from kern.lage import Lage, laufzeit                                                    # noqa: E402
 from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
+
+LAEUFT_SCHON = lauf.laeuft_schon
 
 
 class Basis(unittest.TestCase):
@@ -33,6 +37,9 @@ class Basis(unittest.TestCase):
         self.w = Path(self.ort.name).resolve()
         self.addCleanup(lambda: self.assertEqual(uebrig(self.w), [], 'still running after the test'))
         self.pfade = mac_bauen(self.w, self.im_einrichten)
+        fremd = mock.patch.object(lauf, 'laeuft_schon', lambda namen: False)      # wie in bausteine.py: ein fremdes probe.exe geht die Pruefung nichts an
+        fremd.start()
+        self.addCleanup(fremd.stop)
         self.neu_lesen()
         self.wahl = dict(o.STANDARD, version=self.fassung)
 
@@ -399,6 +406,215 @@ class Abbruch(Basis):
             pass
 
 
+class Benchmark(Basis):
+    """Der eingebaute Benchmark: eigener Spielstand, feste Einstellungen, 4 Minuten, und das Spiel geht von selbst zu. Vom Menschen vor dem Mac bleibt alles, wie es war."""
+
+    def fahren(self, art, *mehr):
+        """(Code, Meldungen, Zusammenfassung, Protokoll). Nach einem fertigen Benchmark ist kein Protokoll dabei"""
+        self.drehbuch(art)
+        p = sp.run(self.befehl('start', '--version', self.fassung, '--for-app', *mehr), capture_output=True, text=True, timeout=25)
+        zeilen = [json.loads(z) for z in p.stdout.splitlines()]
+        log = next((z['log'] for z in zeilen if z.get('log')), None)
+        if not log:
+            return p.returncode, zeilen, None, ''
+        with zipfile.ZipFile(log['path']) as paket:
+            text = paket.read('game.log').decode() if 'game.log' in paket.namelist() else None
+            return p.returncode, zeilen, dict(json.loads(paket.read('summary.json')), log=log), text
+
+    def test_vier_minuten(self):
+        code, zeilen, s, text = self.fahren('benchmark', '--benchmark', 's')
+        self.assertEqual(code, 0, zeilen)
+        self.assertEqual(self.art(zeilen, 'end'), ['The game has ended.'])
+        schritte = ' '.join(self.art(zeilen, 'step'))
+        for stueck in ('fresh copies of the Wine profile, the save of the benchmark', "Raul's mission is right next to you", 'running, for 4 minutes', 'is done. The game closes by itself'):
+            self.assertIn(stueck, schritte)
+        self.assertIn('Benchmark: 28.6 real frames per second on average, 28.6 in the median, over 4 minutes.', self.art(zeilen, 'note'))
+        self.assertEqual((s['ended'], s['performance']['seconds'], s['benchmark_run']), ('benchmark finished', 240, dict(
+            profile='s', differs=['own title notes', 'no fixes for water and fog', 'not known whether the shaders are prepared'], save=benchmark.SUMME[:8],
+            finished=True, front_pct=None)))
+        self.assertEqual((s['log']['benchmark']['builtin'], s['log']['benchmark']['reason']), ('Xbox Series S', ''))
+        self.assertIn('\ndifferent on this Mac: own title notes, ', bericht.text(s, s['benchmark'], 'world'))
+        self.assertIsNone(text)             # dieses Paket kommt in eine oeffentliche Meldung
+        self.assertEqual((self.w/'nach vorn').read_text(), '..')        # vor dem Spiel, und danach, weil das Ergebnis aufgeht
+        self.assertEqual(s['switches'][benchmark.UHR], str(benchmark.gespeichert()+3600))       # im Spiel ist es eine Stunde nach dem Speichern
+        # nichts davon bleibt haengen: kein Spielstand, keine Einstellung, keine gelernten Shader
+        self.assertEqual({p.name for p in (self.w/'zustand').iterdir()}, {'pfade.json', 'starter.lock', 'Session Logs'})
+        self.assertEqual((self.w/'stand/Slot~1/daten').read_text(), 'Spielstand\n')
+        self.assertEqual(self.runs(), [])
+        code, text = self.rufen('logs', 'report')
+        self.assertEqual(code, 0, text)
+        self.assertIn('https://github.com/TheHandsomeShr3k/HybridMac/issues/new?title=Benchmark%20Series%20S%3A%2028.6%20FPS%20on%20M5%20Pro%2C%2024%20GB&body=', text)
+
+    def test_shader_fehlen_noch(self):
+        """Etwa nach einem neuen macOS: Das Ergebnis ist dann zu niedrig, und das steht dabei. Weiss die Werkstatt nichts, steht auch das da."""
+        stand = dict(ok=True, done=False, small=False, ready=9, total=12)
+        for mehr, soll in (({}, ['Shaders 9 of 12 prepared']), (dict(done=True), []), (dict(small=True), []), (dict(ok=False, ready=0, total=0), ['not known whether the shaders are prepared'])):
+            with mock.patch.object(benchmark.werkstatt, 'stand', lambda orte: dict(stand, **mehr)):
+                self.assertEqual(benchmark.ohne_shader(self.lage.orte), soll)
+
+    def test_war_das_spiel_vorn(self):
+        """Gefragt wird nur, solange gezaehlt wird, und das Ergebnis sagt es, wenn etwas davor war."""
+        a, stufen, job = benchmark.Ablauf(None), iter((0, 1, 2, 2, 2, 2, 3)), mock.Mock(pid=7)
+
+        def poll():
+            a.stufe = next(stufen)
+        job.poll = poll
+        with mock.patch.object(wache, 'vorn', side_effect=[(7, 'spiel'), (7, 'spiel'), (9, 'Fenster davor'), (0, '')]):
+            a.vorn_zaehlen(job, 0)
+        self.assertEqual(a.vorn, [True, True, False, False])
+        for k in range(7201+3000):
+            for art in '4444p':
+                a.zeile(b'GPUCLOCK %c %d %d %d %d %d 1' % (ord(art), k, k*33340000, k*33340000+10**6, k*33340000+30*10**6, k*33340000+31*10**6))
+        z = a.ergebnis()
+        self.assertEqual((z['fertig'], z['vorn_pct'], z['limited_by']), (True, 50, '30 FPS limit'))
+        for stueck in ('30.0 real frames per second', 'The game itself asks for 30 and no more. The graphics chip needed 29.0 of the 33.3 ms', 'in front for only 50 % of the time', 'Better do it once more'):
+            self.assertIn(stueck, benchmark.satz(z))
+        self.assertNotIn('in front', benchmark.satz(dict(z, vorn_pct=100)))
+
+    def test_sekunde_fuer_sekunde(self):
+        """Wie im Spiel: Jede Sekunde kommen 30 Bilder dazu. Ein Menue mit vier Auftraegen ist nicht die Welt, und zu geht das Spiel erst nach vollen 4 Minuten."""
+        zu = []
+        a = benchmark.Ablauf(lambda: zu.append(1))
+        with mock.patch.object(wache, 'sagen'):
+            for i in range(1, 12000):
+                for k in range(4 if i <= 1000 else 8, 0, -1):
+                    a.zeile(b'GPUCLOCK %s %d %d %d %d 0 1' % (b'p' if k == 1 else b'4', i, i*33*10**6, i*33*10**6+1, i*33*10**6+30*10**6))
+                if i % 30 == 0:
+                    a.blick()
+                if zu:
+                    break
+        self.assertEqual(a.da, 986*33*10**6+30*10**6)       # 135 von 150 Bildern reichen
+        self.assertTrue(a.ergebnis()['fertig'])
+
+    def test_fenster_verdeckt(self):
+        """Fehlen Bilder, gibt es keine Zahl. Und selbst ein Fehler beim Packen haelt den naechsten Start nicht auf."""
+        bilder, t = [], 0
+        for i in range(2000):
+            ms = 245000 if i == 1745 else 35
+            t += ms
+            bilder.append((i, t*10**6, ms, 30., 5., 0., 8))
+        self.assertEqual(bericht.strecke(bilder), [])
+        run = self.w/'Laeufe.noindex/20261225-100000-000000_Classic_1'
+        run.mkdir(parents=True)
+        (run/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR, command=['wine'], wahl=dict(self.wahl, log='on'))))
+        with mock.patch.object(lauf.protokoll, 'packen', side_effect=IndexError), mock.patch.object(wache, 'sagen'):
+            lauf.nachholen(self.lage.orte)
+        self.assertTrue((run/'fertig').exists())
+
+    def test_nichts_bleibt_und_nichts_wird_gelesen(self):
+        meta = dict(benchmark=dict(profile='x', differs=[]), kopie=dict(vorgewaermt=True))
+        ende = dict(game_exit=0, abbruch='15:11:25', protokoll=dict(schutz=True))      # so endet das echte Spiel, wenn der Starter es schliesst
+        with mock.patch.object(kopie, 'lernen', side_effect=AssertionError('learned')), mock.patch.object(lauf, 'Staende', side_effect=AssertionError('read')):
+            lauf.lernen(self.w, self.lage, self.wahl, meta, ende)
+            lauf.vorbedingungen(self.lage, self.wahl, 'x')
+
+    def test_haenger_beim_schliessen(self):
+        """Haengt die Grafikkarte, waehrend der fertige Benchmark das Spiel schliesst, bleibt es ein Haenger und wird kein gutes Ende."""
+        def spielen(*args):
+            args[-1].update(gestartet=True, game_exit=97, abbruch='15:11:25', wache=dict(bilder=9000, haenger='no finished command buffer for 6 s'),
+                            benchmark=dict(fertig=True, sekunden=240, average_fps=30., median_fps=30., gpu_ms=29., limited_by='30 FPS limit', vorn_pct=None))
+        with mock.patch.object(lauf, 'spielen', spielen), mock.patch.object(lauf, 'bereiten'), mock.patch.object(zaun, 'bauen', lambda *a: []), \
+                mock.patch.object(lauf.nebenbei, 'Fremdlast'), mock.patch.object(lauf, 'aufheben'), mock.patch.object(lauf, 'schreiben'), mock.patch.object(wache, 'zeichen_an'), mock.patch.object(wache, 'sagen'):
+            self.assertEqual(lauf.starten(self.lage, self.wahl, bench='x'), 97)
+
+    def test_zu_frueh_beendet(self):
+        code, zeilen, s, text = self.fahren('kurz', '--benchmark', 'x')
+        self.assertEqual((code, s['ended'], s['benchmark'], s['benchmark_run']['finished']), (0, 'normal', {}, False), zeilen)
+        self.assertIn('The benchmark was not finished: the game closed after 31 of its 240 seconds.', ' '.join(self.art(zeilen, 'note')))
+        self.assertEqual((self.w/'nach vorn').read_text(), '.')
+        # der Spielstand kam mit seinen Zeiten an
+        with zipfile.ZipFile(benchmark.DATEI) as z:
+            soll = {'save: ./%s %d %s' % (i.filename, i.file_size, i.comment.decode()) for i in z.infolist()}
+        self.assertLessEqual(soll, set(text.splitlines()))
+        self.assertNotIn('ZAUN OFFEN', text)
+        self.assertFalse(self.stand_ordner.exists())
+        code, text = self.rufen('logs', 'report')
+        self.assertEqual(code, 1)
+        self.assertIn('was not finished, so there is no result', text)
+
+    def test_seine_einstellungen_gelten(self):
+        """Die Vorgabe steht hier noch einmal. Aenderte sonst jemand die beiden Profile, liessen sich neue Ergebnisse still nicht mehr mit den alten
+        vergleichen."""
+        fest = dict(output='1080p', inner='1280x720', fsr4='on', sharpness='game', raytracing='on', draw_distance=.7, pedestrians=.5, traffic=.5, prewarmed='on', log='on', log_level='medium')
+        for art in 'xs':
+            w = benchmark.wunsch(art, dict(o.STANDARD, controller='xbox', version='original', output='1440p', traffic=1.5, fsr4='off', log='off'))
+            self.assertEqual(w, dict(o.STANDARD, console=art, controller='xbox', version='hybrid', **fest))
+        self.assertEqual((bericht.WEG_S, bericht.MESSEN_S), (60, 240))
+        for mehr in (('--fsr4', 'off'), ('--profile', 'max'), ('--version', 'original')):
+            code, text = self.rufen('start', '--benchmark', 'x', *mehr)
+            self.assertEqual(code, 1)
+            self.assertIn('always uses its own settings', text)
+
+    def test_was_ein_mac_nicht_kann(self):
+        klein = Lage(self.lage.orte, dict(geraet=dict(GERAET, chip='Apple M4', familie=1009, ram_gib=16), optionen={}))
+        a = benchmark.anzeige(klein, self.wahl)
+        x, s = a['values']
+        self.assertEqual((a['chosen'], a['reason'], s['blocked']), ('s', '', ''))
+        self.assertRegex(x['blocked'], r'^Series X: Needs \d+ GB of memory')
+        self.assertIn('FSR 4: Off. Needs an M5 chip.', s['text'])
+        self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['FSR 4 Off', 'Start prewarmed Off'])
+        alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Needs macOS 26.'))))
+        self.assertIn('needs macOS 26', benchmark.anzeige(alt, self.wahl)['reason'])
+        self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %.')
+
+    def test_zu_wenig_speicher_fuer_beide(self):
+        """Genannt wird die Konsole, die weniger braucht. Sonst stehen im selben Fenster zwei Zahlen."""
+        nein = {'series_'+k: dict(id='series_'+k, geht='nein', grund='Needs %d GB of memory.' % gb) for k, gb in (('x', 24), ('s', 16))}
+        klein = Lage(self.lage.orte, dict(geraet=dict(GERAET, chip='Apple M1', familie=1007, ram_gib=8), optionen=nein))
+        self.assertIn('Needs 16 GB', benchmark.anzeige(klein, self.wahl)['reason'])
+
+    def test_frage_im_terminal(self):
+        """Ohne vorbereitete Shader steht vor dem Start, dass das Ergebnis zu niedrig wird. Strg+D an der Frage ist kein Absturz."""
+        pfade = json.loads(self.pfade.read_text())
+        pfade['klassisch'].pop('warmcache')
+        self.pfade.write_text(json.dumps(pfade))
+        befehl, text = self.befehl('start', '--version', 'classic', '--benchmark', 'X'), b''
+        pid, fd = pty.fork()
+        if not pid:
+            os.execv(befehl[0], befehl)
+        with contextlib.suppress(OSError), open(fd, 'r+b', 0) as h:
+            while neu := h.read(9999):
+                text += neu
+                if b'to leave' in neu:
+                    h.write(b'\x04')
+        self.assertEqual(os.waitpid(pid, 0)[1] >> 8, 130, text.decode())
+        self.assertIn(b'the result is too low', text)
+        self.assertNotIn(b'Traceback', text)
+
+    def test_der_spielstand_laeuft_ab(self):
+        """Drei Wochen nach dem Speichern begaenne das Spiel woanders. Nur wenn winmac.exe die Uhr stellen kann, gilt der Spielstand fuer immer."""
+        spaet = benchmark.gespeichert()+20*86400
+        for exe, jetzt, geht in (('exe', spaet-1, True), ('exe', spaet, False), ('exe '+benchmark.UHR, spaet, True)):
+            (self.w/self.im_einrichten/'probe.exe').write_text(exe)
+            self.neu_lesen()
+            with mock.patch.object(benchmark.time, 'time', lambda: jetzt):
+                grund = benchmark.anzeige(self.lage, self.wahl)['reason']
+            self.assertEqual(grund.partition(' from ')[0], '' if geht else 'The save of this benchmark is')
+            if not geht:        # im Terminal fragt niemand vorher, da muss es der Start selbst merken
+                with mock.patch.object(benchmark.time, 'time', lambda: jetzt), mock.patch.object(wache, 'zeichen_an'), self.assertRaisesRegex(ValueError, 'too old by now'):
+                    lauf.starten(self.lage, self.wahl, bench=self.wahl['console'])
+
+    def test_falscher_spielstand(self):
+        falsch = self.w/'save.zip'
+        self.assertNotEqual(benchmark.packen(self.w/'stand', falsch), benchmark.SUMME)
+        with mock.patch.object(benchmark, 'DATEI', falsch), self.assertRaisesRegex(ValueError, 'not the right one'):
+            benchmark.auspacken(self.w/'neu')
+        with mock.patch.object(benchmark, 'DATEI', falsch), mock.patch.object(benchmark, 'SUMME', benchmark.packen(self.w/'stand', falsch)):
+            self.assertEqual(kopie.abdruck(benchmark.auspacken(self.w/'neu')), kopie.abdruck(self.w/'stand'))
+
+    def test_strom_weg_im_benchmark(self):
+        """Der Spielstand des Benchmarks darf nie zum eigenen werden, und ein eigener Lauf davor wird trotzdem gerettet."""
+        for tag, bench in (('20261224', {}), ('20261225', dict(benchmark=dict(profile='x', differs=[])))):
+            run = self.w/('Laeufe.noindex/%s-100000-000000_Classic_1' % tag)
+            hier = kopie.im_profil(self.w/self.im_einrichten/'prefix', lauf.Staende(self.lage.orte).ziel).relative_to(self.w/self.im_einrichten)
+            (run/'Spielkopie'/hier/'Slot~1').mkdir(parents=True)
+            (run/'Spielkopie'/hier/'Slot~1/daten').write_text('vom '+tag)
+            (run/'Start.json').write_text(json.dumps(dict(starter=lauf.WIR, command=['wine'], wahl=self.wahl, **bench)))
+        lauf.nachholen(self.lage.orte)
+        self.assertEqual((self.stand_ordner/'current/Slot~1/daten').read_text(), 'vom 20261224')
+        self.assertFalse((self.stand_ordner/'earlier').exists())
+
+
 class Gelernt(unittest.TestCase):
     """Die Liste der gebrauchten Pipelines: ohne neue Dateien, bei voller Liste und mit einem spaeter neu vorbereiteten Speicher."""
     def setUp(self):
@@ -568,14 +784,14 @@ class Wachen(Basis):
         r = self.regel(lambda t: 100)
         self.assertEqual(self.bis(r, 60, lambda r, t: None), (None, None))          # es kommt gar keine Zeile mehr
 
-    def wachen(self, skript, wer, grenze):
+    def wachen(self, skript, wer, grenze, mit=None):
         run = self.w/'lauf'
         run.mkdir()
         log = (run/'Spiel.log').open('wb', buffering=0)
         self.addCleanup(log.close)
         job = sp.Popen(['/bin/bash', '-c', skript], stdout=log)
         w = wache.Wache(self.lage.orte, run, job, job.kill, takt=.2, regel=haengt.Haengt(grenze=grenze, last=lambda: 100),
-                        wer=lambda: (wer(job), 'x'), geduld=3)
+                        wer=lambda: (wer(job), 'x'), geduld=3, mit=mit)
         w.start()
         return run, job.wait(40), w
 
@@ -586,6 +802,15 @@ class Wachen(Basis):
         self.assertIn('no finished command buffer', w.urteil(code)['haenger'])
         self.assertTrue(wache.gesperrt(self.lage.orte))
 
+    def test_ein_fehler_im_benchmark_laesst_den_schutz_stehen(self):
+        kaputt = mock.Mock()
+        kaputt.zeile.side_effect = ZeroDivisionError
+        run, code, w = self.wachen('echo "GPUCLOCK p 1"; echo "winmac_metal: Metal 4 frame failed: code 3, Hang"; exec sleep 30', lambda j: j.pid, 5.,
+                                   mit=kaputt)
+        self.assertEqual((code, kaputt.zeile.call_count), (-signal.SIGKILL, 1))
+        self.assertIn('graphics error', w.urteil(code)['haenger'])
+        self.assertIn('the benchmark failed: ZeroDivisionError()', (run/'Wache.txt').read_text())
+
     def test_nicht_vorn_wird_nur_gemeldet(self):
         run, code, w = self.wachen('echo "GPUCLOCK p 1"; for i in $(seq 40); do echo ton; sleep .3; done', lambda j: 1, 4.)
         self.assertEqual(code, 0)
@@ -594,6 +819,9 @@ class Wachen(Basis):
 
 
 class Merker(Basis):
+    def test_laeuft_schon(self):
+        self.assertEqual([LAEUFT_SCHON(n) for n in (['launchd'], ['LAUNCHD', 'x'], ['launch'], ['gibt-es.exe'], [])], [True, True, False, False, False])
+
     def test_merkdatei_eines_anderen_pakets_sperrt_bis_zum_neustart(self):
         fremd = self.w/'gemeinsam'
         self.lage.orte.neustart_merker = [fremd]

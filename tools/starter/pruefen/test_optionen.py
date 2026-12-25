@@ -230,7 +230,8 @@ class Regeln(unittest.TestCase):
     def test_geraetepruefung_sperrt(self):
         lage = mac(pruefung={'hybrid': dict(geht='nein', grund='Needs macOS 27.'), 'series_s': dict(geht='ungeprueft', grund='x')})
         self.assertEqual(o.sperre('version', 'hybrid', o.STANDARD, lage), 'Needs macOS 27.')
-        self.assertEqual(o.angepasst(o.STANDARD, lage)[0]['version'], 'classic')
+        wahl, saetze = o.angepasst(o.STANDARD, lage)
+        self.assertEqual((wahl['version'], saetze[0]), ('classic', 'Version: Classic. Hybrid: Needs macOS 27.'))
         self.assertEqual(o.sperre('console', 's', o.STANDARD, lage), '')
 
     def test_standard_ist_durchgehend_geprueft(self):

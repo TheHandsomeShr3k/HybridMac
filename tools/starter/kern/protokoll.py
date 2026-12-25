@@ -228,6 +228,9 @@ def kennzahlen(bilder, fuenfer=()):
     return werte(b) if len(b) >= 300 else {}
 
 
+GRENZE_SPIEL = '30 FPS limit'
+
+
 def werte(b):
     """Bildrate, Bildabstaende und Auslastung aus genau diesen Bildern."""
     ms = sorted(x[2] for x in b)
@@ -235,14 +238,16 @@ def werte(b):
     stelle = lambda anteil: ms[int((len(ms)-1)*anteil)]
     langsam = ms[-max(len(ms)//100, 1):]
     fps, last = 1000*len(b)/summe, 100*voll/summe
-    grenze = 'graphics chip' if last >= 88 else '30 FPS limit' if stelle(.5) < 34 and fps > 28 else 'processor'
+    # Das Spiel verlangt selbst hoechstens 30 Bilder je Sekunde. Wer sie alle macht, den bremst nichts anderes, auch wenn die Karte fast voll ist
+    grenze = GRENZE_SPIEL if stelle(.5) < 34 and (29.5 if last >= 88 else 28) < fps < 31 else 'graphics chip' if last >= 88 else 'processor'
     return dict(frames=len(b), seconds=round(summe/1000), average_fps=round(fps, 2), slowest_1pct_fps=round(1000*len(langsam)/sum(langsam), 2),
                 median_ms=round(stelle(.5), 1), p95_ms=round(stelle(.95), 1), p99_ms=round(stelle(.99), 1), worst_ms=round(ms[-1], 1),
                 gpu_busy_pct=round(last, 1), limited_by=grenze)
 
 
 def fassung_text(orte, name):
-    """Welcher Stand unseres Quelltexts lief: aus fassung.json neben der exe (tools/einrichten), sonst unbekannt."""
+    """Welcher Stand unseres Quelltexts lief: aus fassung.json neben der exe (tools/einrichten), sonst unbekannt. Eigene Aenderungen daran haengen als
+    "-" und 6 Zeichen am Commit und gehoeren dazu."""
     if name == 'original':
         z = original.stand(orte)
         return dict(name='Original '+str(z.get('tag', '')), commit=str(z.get('commit', ''))[:12], built='')
@@ -251,7 +256,7 @@ def fassung_text(orte, name):
         z = json.loads((exe.parent/'fassung.json').read_text(encoding='utf-8'))
     except (OSError, ValueError, AttributeError):
         z = {}
-    return dict(name=o.zeigen('version', name), commit=str(z.get('commit', ''))[:12], built=str(z.get('gebaut', '')))
+    return dict(name=o.zeigen('version', name), commit=str(z.get('commit', ''))[:19], built=str(z.get('gebaut', '')))
 
 
 def zusammenfassung(run, orte, d, notiz):
@@ -261,14 +266,16 @@ def zusammenfassung(run, orte, d, notiz):
     angaben, p = start.get('angaben') or {}, end.get('protokoll') or {}
     ram = tafel(run/'ram.tsv')
     gross = lambda n: round(max((float(z[n]) for z in ram), default=0)/2**30, 2)
-    code = end.get('game_exit')
-    wie = ('hang' if w.get('haenger') else 'stopped by you' if end.get('abbruch') else 'normal' if code == 0 else
-           'still running or lost' if code is None else 'error')
+    code, bench = end.get('game_exit'), start.get('benchmark')
+    strecke = bericht.strecke(d['bilder']) if bench else []         # im eingebauten Benchmark zaehlen nur diese Bilder
+    wie = ('hang' if w.get('haenger') else 'benchmark finished' if strecke and (end.get('abbruch') or code == 0) else
+           'stopped by you' if end.get('abbruch') else 'normal' if code == 0 else 'still running or lost' if code is None else 'error')
     e = json.loads((run/'env.json').read_text(encoding='utf-8')) if (run/'env.json').is_file() else {}
     schalter = {k: v if k != 'WINMAC_SHADER_REPLACE' else '%d programs' % (v.count(',')+1) for k, v in sorted(e.items())
                 if k.startswith(('WINMAC_', 'MTL_', 'WINE', 'SDL_', 'ROSETTA'))}
     hitch = sorted(((ms, bild, gpu, warum, neu) for bild, (ms, gpu, warum, neu) in d['hitch'].items() if ms >= RUCKELER_MS), reverse=True)
-    geladen = [x for x in hitch if x[1] > wache.GELADEN]
+    geladen = [x for x in hitch if (strecke[0][0] <= x[1] <= strecke[-1][0] if strecke else x[1] > wache.GELADEN)]
+    messung = bericht.zaehlen(strecke, takte(run)) if strecke else {} if bench else bericht.messen(d['bilder'], takte(run))
     return dict(
         format=FORMAT, app='HybridMac', note=notiz, level=wahl['log_level'] if wahl['log'] == 'on' else 'off',
         version=fassung_text(orte, wahl['version']), started_utc=start.get('start_utc', ''), ended_utc=end.get('exit_utc', ''),
@@ -277,14 +284,17 @@ def zusammenfassung(run, orte, d, notiz):
                  memory_GB=g.get('ram_gib'), macos=g.get('macos'), build=g.get('build'), gpu_family=g.get('familie')),
         profile=profile.name(profile.profil_von(wahl)), settings=wahl, rendered=p.get('innen') or angaben.get('innen'),
         output=angaben.get('ausgabe'), upscaler=p.get('skalierer', ''), confirmed_by_log=end.get('belege') or {},
-        performance=kennzahlen(d['bilder'], d['fuenfer']), benchmark=bericht.messen(d['bilder'], takte(run)), gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1),
+        performance=werte(strecke) if strecke else kennzahlen(d['bilder'], d['fuenfer']), benchmark=messung,
+        benchmark_run=dict(bench, finished=bool(strecke), front_pct=(end.get('benchmark') or {}).get('vorn_pct')) if bench else {},
+        gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1),
         stutters=dict(over_ms=RUCKELER_MS, count=len(geladen), by_cause=dict(collections.Counter(x[3] for x in geladen).most_common()),
                       worst=[dict(zip(('ms', 'frame', 'gpu_ms', 'cause', 'new_pipelines'), x)) for x in geladen[:20]])
         if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
         audio=d['ton'] if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
         memory=dict(peak_GB=gross('peak_B'), swap_GB=gross('swap_B'), device_GB=d['geraet_GB'],
                     seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram)),
-        thermal_max=max((int(z['thermal']) for z in ram), default=0), other_programs=start.get('fremdlast') or {},
+        thermal_max=max((int(z['thermal']) for z in ram), default=0),
+        other_programs={k: v for k, v in (start.get('fremdlast') or {}).items() if k != 'programme' or not strecke},        # ihre Namen gehen niemanden etwas an
         guard=dict(confirmed=bool(p.get('schutz')), longest_gap_s=w.get('laengste_pause_s'), finished_buffers=w.get('auftraege')),
         messages=[dict(count=n, text=t) for t, n in d['meldungen'].most_common(40)], switches=schalter)
 
@@ -299,7 +309,10 @@ def als_text(s):
     z += ['Mac        %s, %s GPU cores, %s GB, macOS %s (%s)' % (m['chip'], m['gpu_cores'], m['memory_GB'], m['macos'], m['model'] or 'model unknown'),
           'Version    %s%s' % (s['version']['name'], ', build '+s['version']['commit'] if s['version']['commit'] else ''),
           'Profile    '+s['profile'],
-          'Started    %s UTC' % s['started_utc'][:19].replace('T', ' '), 'Ended      %s%s' % (s['ended'], '' if s['exit_code'] in (0, None) else ' (code %s)' % s['exit_code'])]
+          *('Benchmark  %s, %s' % (bericht.KONSOLE[b['profile']], 'finished' if b['finished'] else 'not finished, so there is no result')
+            for b in [s.get('benchmark_run')] if b),
+          'Started    %s UTC' % s['started_utc'][:19].replace('T', ' '), 'Ended      %s%s' % (
+              s['ended'], '' if s['exit_code'] in (0, None) or s['ended'] == 'benchmark finished' else ' (code %s)' % s['exit_code'])]
     if s['hang']:
         z.append('Hang       '+s['hang'])
     z.append('')
@@ -310,7 +323,8 @@ def als_text(s):
     if p.get('from_5s_averages'):
         z.append('Speed after loading: %.1f FPS on average (from its own 5-second lines)' % p['average_fps'])
     elif p:
-        z += ['Speed after loading (%d min %02d s)' % divmod(dauer, 60),
+        wo = 'in the benchmark' if (s.get('benchmark_run') or {}).get('finished') else 'after loading'
+        z += ['Speed %s (%d min %02d s)' % (wo, *divmod(dauer, 60)),
               '  %.1f FPS on average, the slowest 1 %% at %.1f FPS' % (p['average_fps'], p['slowest_1pct_fps']),
               '  half of all frames within %s ms, 95 %% within %s ms, 99 %% within %s ms, longest %s ms' % (p['median_ms'], p['p95_ms'], p['p99_ms'], p['worst_ms']),
               '  graphics chip busy %s %%, limited by: %s' % (p['gpu_busy_pct'], p['limited_by'])]
@@ -382,7 +396,8 @@ def packen(run, orte, notiz=''):
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 for name, inhalt in teile.items():
                     z.writestr(name, inhalt)
-                z.write(text, 'game.log')
+                if not s['benchmark_run'].get('finished'):      # sonst kommt dieses Paket in eine oeffentliche Meldung: nichts darin nennt Programme oder Dateien des Spiels
+                    z.write(text, 'game.log')
             nachsehen(tmp, sauber)
             if tmp.stat().st_size <= ZIP_MAX:
                 break
@@ -439,7 +454,8 @@ def angaben(p):
     return dict(path=str(p), name=p.name, day=tag, bytes=p.stat().st_size, seconds=lauf.get('seconds') or dauer_s(s), fps=lauf.get('average_fps'),
                 ended=s['ended'], version=s['version']['name'], level=s['level'], note=s['note'], summary=text,
                 files=[dict(name=n, bytes=b) for n, b in dateien],
-                benchmark=dict(reason=bericht.warum_nicht(s, [n for n, _ in dateien]), scenes=[dict(id=k, name=v) for k, v in bericht.SZENEN.items()]))
+                benchmark=dict(reason=bericht.warum_nicht(s, [n for n, _ in dateien]), scenes=[dict(id=k, name=v) for k, v in bericht.SZENEN.items()],
+                               builtin=bericht.KONSOLE.get((s.get('benchmark_run') or {}).get('profile'), ''), result=bericht.ergebnis(s.get('benchmark'))))
 
 
 def dauer_s(s):

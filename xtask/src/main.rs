@@ -20,7 +20,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Enforce the asset policy: the repository holds only small text files
-    /// we wrote. Checks tracked and untracked-but-not-ignored files.
+    /// we wrote, and the save of the benchmark. Checks tracked and
+    /// untracked-but-not-ignored files.
     Policy {
         /// Check only what is staged for commit (used by the pre-commit hook).
         #[arg(long)]

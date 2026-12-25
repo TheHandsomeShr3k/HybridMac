@@ -126,6 +126,22 @@ struct ProgressLine: View {
     }
 }
 
+struct BenchmarkCard: View {
+    @Held private var asking = false
+    let benchmark: Status.Benchmark
+
+    var body: some View {
+        Card(title: "Benchmark", symbol: "speedometer") {
+            Caption("How fast is this Mac? 4 minutes with a save and settings that are the same for everyone, so the numbers can be compared.")
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Button("Benchmark…") { asking = true }.fixedSize().disabled(!benchmark.reason.isEmpty)
+                if !benchmark.reason.isEmpty { Caption(benchmark.reason) }
+            }
+        }
+        .sheet(isPresented: $asking) { BenchmarkSheet(benchmark: benchmark) }
+    }
+}
+
 struct LogCard: View {
     @Environment(Starter.self) private var starter
     @Held private var deleting = false
@@ -145,7 +161,9 @@ struct LogCard: View {
                 }
                 if !status.logs.list.isEmpty {
                     Menu("\(status.logs.list.count == 1 ? "1 log" : "\(status.logs.list.count) logs"), \(status.logs.bytes.asSize)") {
-                        ForEach(status.logs.list) { log in Button("\(log.day) · \(log.version) · \(log.line)") { starter.openLog = log } }
+                        ForEach(status.logs.list) { log in
+                            Button("\(log.day) · \(log.benchmark.builtin.isEmpty ? "" : "Benchmark · ")\(log.version) · \(log.line)") { starter.openLog = log }
+                        }
                         Divider()
                         Button("Delete logs…", role: .destructive) { deleting = true }
                     }

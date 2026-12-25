@@ -3,7 +3,8 @@
 //!
 //! This is an allowlist, not a blocklist: a file passes only if its name is
 //! on the list, it is not too big, it is text, and it does not smuggle data
-//! inside text (long hex/base64 runs).
+//! inside text (long hex/base64 runs). One file is no text, the save of the
+//! benchmark, and only its exact content passes ([`EXCEPTIONS`]).
 //!
 //! This is the check that runs with the tests. The gate in front of every
 //! commit and push is stricter and looks at the lines, too: tools/sauber.py.
@@ -36,8 +37,34 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE-APACHE",
 ];
 
-/// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[];
+/// Files explicitly exempted: the path, the name Git gives to exactly this
+/// content (`git hash-object`), and the reason. Nothing else may join it.
+const EXCEPTIONS: &[(&str, &str, &str)] = &[(
+    "tools/starter/benchmark/save.zip",
+    "77326014338b61ac1b9453e3cdd4ace7e2b5e718",
+    "the one save for the benchmark, made by playing; no file of the game",
+)];
+
+/// Whether a file is one of [`EXCEPTIONS`], with exactly that content.
+fn exempt(path: &str, blob: &str) -> bool {
+    EXCEPTIONS.iter().any(|(p, b, _)| *p == path && *b == blob)
+}
+
+/// The name Git gives to the content of a file, in the index or on the disk.
+fn blob(root: &Path, path: &str, staged: bool) -> Result<String> {
+    let index = format!(":{path}");
+    let args: &[&str] = if staged {
+        &["rev-parse", &index]
+    } else {
+        &["hash-object", "--no-filters", "--", path]
+    };
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .context("running git")?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
 
 /// Folders that never go in, whatever is in them. The published WinMac has
 /// replacement shaders in the first one; this fork ships none and translates
@@ -95,7 +122,7 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
+        if EXCEPTIONS.iter().any(|(p, ..)| p == path) && exempt(path, &blob(root, path, staged)?) {
             continue;
         }
         let content = if staged {
@@ -302,7 +329,17 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{EXCEPTIONS, check, exempt};
+
+    #[test]
+    fn the_save_of_the_benchmark_passes_only_as_it_is() {
+        let (path, blob, _) = EXCEPTIONS[0];
+        assert_eq!(EXCEPTIONS.len(), 1);
+        assert!(exempt(path, blob));
+        assert!(!exempt(path, &"0".repeat(40)) && !exempt(path, ""));
+        assert!(!exempt("tools/starter/other/save.zip", blob) && !exempt("save.zip", blob));
+        assert!(!check(path, b"PK\x03\x04").is_empty(), "every other archive");
+    }
 
     #[test]
     fn replacement_shaders_never_go_in() {

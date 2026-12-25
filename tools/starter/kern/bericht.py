@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Benchmark: Aus einem Session log wird ein kurzer Text zum Vergleichen, mit echter Bildrate, Szene, Chip, RAM, Einstellungen und Commit.
 Er ist so geschrieben, wie ihn der Auswerter von MetalWatch VI liest (metalwatch-vi.github.io/bench), dazu kommt der Link zu dessen
-Formular, fertig ausgefuellt. Verschickt wird nichts: Das Formular geht im Browser auf, absenden kann es nur der Mensch davor.
-Gezaehlt wird jedes echte Bild ab zwei Minuten nach dem Laden der Welt bis zum Ende. Ausgesucht wird nichts."""
+Formular und der zu einer Meldung bei uns, beide fertig ausgefuellt. Verschickt wird nichts: Sie gehen im Browser auf, absenden kann nur
+der Mensch davor. Gezaehlt wird jedes echte Bild, im eingebauten Benchmark (benchmark.py) genau 4 Minuten lang, sonst ab zwei Minuten nach
+dem Laden bis zum Ende. Ausgesucht wird nichts."""
 import csv
 import io
 import statistics as st
@@ -14,10 +15,13 @@ from . import optionen as o, privat, profile, wache
 from .kopie import muss
 
 QUELLE = 'https://github.com/TheHandsomeShr3k/HybridMac'
+MELDUNG = QUELLE+'/issues/new'
 FORMULAR = 'https://github.com/metalwatch-vi/metalwatch-vi.github.io/issues/new'
 AUFWAERMEN_S, MINDESTENS_S, FENSTER_S = 120, 120, 5
+WEG_S, MESSEN_S = 60, 240           # der eingebaute Benchmark: so lange nach dem Laden der Welt beginnt er, und so lange zaehlt er
+BILDER, ANTEIL, AUFTRAEGE = 150, 135, 5
 ZEILEN = 12             # so viele Zeilen hat der Verlauf hoechstens, sonst wird der Link fuer GitHub zu lang
-LINK_MAX = 6000
+LINK_MAX = 6800         # verschluesselt gezaehlt: Wer nicht angemeldet ist, kommt erst auf GitHubs Anmeldeseite, und die nimmt die Adresse so bis 6845 Zeichen
 # Woertlich aus dem Formular, sonst fuellt GitHub das Feld nicht aus
 SZENEN = {'world': 'Open World - Free Roam / Driving / City / Highway (heaviest)',
           'water': 'Chapter 1 - Boat & Water Sequence (GPU-heavy exterior)',
@@ -30,10 +34,33 @@ STRAHLEN = {'on': 'Hardware Metal RT (M3+ experimental ray queries)', 'off': 'RT
 KONSOLE = {'x': 'Xbox Series X', 's': 'Xbox Series S'}
 
 
+def welt(bilder, von=0):
+    """Das erste Bild der geladenen Welt, als Stelle in der Liste, None = noch nicht da: Von 150 Bildern ab dort haben mindestens 135 fuenf
+    Auftraege oder mehr. Menue und Ladebild haben hoechstens vier. Nachgesehen am 25.12.2026 an neun Fahrten."""
+    n = 0
+    for i in range(von, len(bilder)):
+        n += bilder[i][6] >= AUFTRAEGE
+        if i-von >= BILDER:
+            n -= bilder[i-BILDER][6] >= AUFTRAEGE
+        if n >= ANTEIL and i-von >= BILDER-1:
+            return i-BILDER+1
+    return None
+
+
+def strecke(bilder):
+    """Die Bilder, die im eingebauten Benchmark zaehlen, [] = er wurde nicht fertig. Ein Menue und ein verdecktes Fenster (dann kommt kein Bild) sind kein
+    Spiel: Neun Zehntel der Zeit muessen Bilder der Welt sein, und ein einzelnes Bild zaehlt dafuer hoechstens eine Sekunde."""
+    da = welt(bilder)
+    if da is None:
+        return []
+    a, b = (next((i for i in range(da, len(bilder)) if bilder[i][1] > bilder[da][1]+s*1e9), None) for s in (WEG_S, WEG_S+MESSEN_S))
+    s = bilder[a:b] if b else []
+    return s if sum(min(x[2], 1000) for x in s if x[6] >= AUFTRAEGE) >= .9*MESSEN_S*1000 else []
+
+
 def messen(bilder, takt=()):
-    """Die Zahlen eines Benchmarks aus allen Bildern eines Laufs (protokoll.Auftraege.bilder) und dem Takt der Grafikkarte: (Zeit in ns, MHz).
+    """Die Zahlen aus allen Bildern eines gewoehnlichen Laufs (protokoll.Auftraege.bilder) und dem Takt der Grafikkarte: (Zeit in ns, MHz).
     {} = zu kurz gespielt."""
-    from .protokoll import werte
     b, ms = bilder[wache.GELADEN:], 0.
     for i, x in enumerate(b):
         if ms >= AUFWAERMEN_S*1000:
@@ -42,10 +69,13 @@ def messen(bilder, takt=()):
         ms += x[2]
     else:
         return {}
-    summe = sum(x[2] for x in b)
-    if summe < MINDESTENS_S*1000:
-        return {}
-    schritt = -(-summe//(ZEILEN*60000))         # Minuten je Zeile im Verlauf, aufgerundet
+    return zaehlen(b, takt) if sum(x[2] for x in b) >= MINDESTENS_S*1000 else {}
+
+
+def zaehlen(b, takt=()):
+    """Die Zahlen aus genau diesen Bildern."""
+    from .protokoll import werte
+    schritt = -(-sum(x[2] for x in b)//(ZEILEN*60000))         # Minuten je Zeile im Verlauf, aufgerundet
     fenster, verlauf = [], []
     for liste, dauer in ((fenster, FENSTER_S*1000), (verlauf, schritt*60000)):
         teil, ms = [], 0.
@@ -58,7 +88,7 @@ def messen(bilder, takt=()):
         if liste is verlauf and ms >= dauer/4:      # der angefangene Rest, wenn er lang genug ist
             liste.append((teil, ms))
     f = sorted(1000*len(t)/ms for t, ms in fenster)
-    ab = lambda grenze: round(100*sum(x >= grenze for x in f)/len(f))
+    ab = lambda grenze: round(100*sum(round(x, 1) >= grenze for x in f)/len(f))        # gerundet wie die Zahlen daneben, sonst faellt 29.99 durch
 
     def mhz(teil):
         w = [m for z, m in takt if teil[0][1] <= z <= teil[-1][1]]
@@ -81,12 +111,28 @@ def nachmessen(p):
                       [(zahl(x['t_s'])*1e9, float(x['gpu_mhz'])) for x in tafel('seconds.csv') if x.get('gpu_mhz')])
 
 
+def nicht_vorn(fest):
+    """Nur vor allen anderen Fenstern gilt der Spielmodus. War das Spiel im Benchmark laenger dahinter, gehoert das zum Ergebnis."""
+    p = (fest or {}).get('front_pct')
+    return '' if p is None or p >= 95 else 'the game was %s, and Game Mode needs that' % ('in front for only %d %% of the time' % p if p else 'never in front')
+
+
+def ergebnis(b):
+    from .protokoll import GRENZE_SPIEL
+    if not b:
+        return ''
+    am_anschlag = b['limited_by'] == GRENZE_SPIEL and b['average_fps'] > 29.5
+    return '%.1f FPS on average, %.1f in the median%s' % (b['average_fps'], b['median_fps'], ', the limit of the game' if am_anschlag else '')
+
+
 def warum_nicht(s, namen=()):
     """Warum aus diesem Log kein Benchmark wird, '' = es geht."""
+    if s.get('benchmark_run') and not s['benchmark_run']['finished']:
+        return 'The benchmark was not finished, so there is no result. It ends by itself, %d minutes after the world is loaded, and a long time in a menu or out of sight does not count.' % ((WEG_S+MESSEN_S)//60)
     if s['settings'].get('frame_generation') == 'on' or s['performance'].get('generated_frames'):
         return 'Frame generation was on in this session. A benchmark counts only real frames: switch it off and play once more.'
     if s['performance'].get('from_5s_averages'):
-        return 'This session ran with the original WinMac, which writes no line per frame.'
+        return 'This session has no line per frame. The original WinMac writes none, and before macOS 26 nobody does.'
     if 'benchmark' not in s and 'frames.csv' not in namen:
         return 'This log has no line per frame. Play once more with this version.'
     if not s.get('benchmark', True):
@@ -98,12 +144,15 @@ def bildschirm(s):
     """Aufloesung, Skalierer und was an der Welt weniger ist als im Spiel vorgesehen. Wer vergleicht, muss das wissen."""
     w = s['settings']
     z = ['%dx%d -> %dx%d' % (*s['rendered'], *s['output'])] if s['rendered'] and s['output'] else []
-    return ', '.join(z+[s['upscaler'] or 'upscaler unknown']+['%s %s' % (o.NACH_ID[n].titel.lower(), o.zeigen(n, w[n])) for n in ('draw_distance', 'pedestrians', 'traffic')])
+    z.append("the game's own upscaler" if s['upscaler'] == 'game' else s['upscaler'] or 'upscaler unknown')
+    return ', '.join(z+['%s %s' % (o.NACH_ID[n].titel.lower(), o.zeigen(n, w[n])) for n in ('draw_distance', 'pedestrians', 'traffic')])
 
 
 def text(s, b, szene, notiz=''):
     """Der Text. Das Wort im Namen des Originals darf nicht vorkommen: Daran erkennt der Auswerter dessen Logs und schriebe ihm unsere Zahlen zu."""
-    m, w, f, k = s['mac'], s['settings'], b['windows'], s['memory']
+    from . import benchmark
+    from .protokoll import GRENZE_SPIEL
+    m, w, f, k, fest = s['mac'], s['settings'], b['windows'], s['memory'], s.get('benchmark_run')
     strahlen = 'on, hardware ray queries' if w['raytracing'] == 'on' else 'off'
     if s['confirmed_by_log'].get('raytracing') is False:
         strahlen += ' (not confirmed by the log)'
@@ -113,24 +162,56 @@ def text(s, b, szene, notiz=''):
              m.get('model_id') or m['model'] or 'unknown', m['chip'], m['gpu_cores'], m['memory_GB'], m['macos'], ' (%s)' % m['build'] if m['build'] else ''),
          'profile: %s | res: %s | fg=OFF' % (KONSOLE[w['console']], bildschirm(s)),
          'scene: '+SZENEN[szene]]
+    if fest:
+        z.append('benchmark: the built-in one, %s, save %s: the same save, settings and %d minutes on every Mac' % (KONSOLE[fest['profile']], fest.get('save', 'unknown'), MESSEN_S//60))
+        z += ['different on this Mac: '+', '.join(fest['differs'])]*bool(fest['differs'])
+    if nicht_vorn(fest):
+        z.append('please note: '+nicht_vorn(fest))
     if notiz:
         z.append('what: '+notiz)
     z += ['ray tracing: '+strahlen,
           'settings: "%s", version %s, %s, %s' % (s['profile'], s['version']['name'], o.zeigen('display', w['display']).lower(), 'prepared shaders' if w['prewarmed'] == 'on' else 'empty shader cache'),
           'duration=%dm n=%d min=%s p5=%s p10=%s med=%s mean=%s >=20:%d%% >=25:%d%% >=30:%d%%' % (
-              b['seconds']//60, f['n'], f['min'], f['p5'], f['p10'], f['median'], f['mean'], f['from_20_pct'], f['from_25_pct'], f['from_30_pct']),
+              MESSEN_S//60 if fest else b['seconds']//60, f['n'], f['min'], f['p5'], f['p10'], f['median'], f['mean'], f['from_20_pct'], f['from_25_pct'], f['from_30_pct']),
           'native_fps=%s median_fps=%s frame_ms=%s gpu_ms=%s | %d frames in %d s' % (b['average_fps'], b['median_fps'], b['median_ms'], b['gpu_ms'], b['frames'], b['seconds']),
           'slowest 1 %% of frames %s FPS | 95 %% within %s ms, 99 %% within %s ms, longest %s ms' % (b['slowest_1pct_fps'], b['p95_ms'], b['p99_ms'], b['worst_ms']),
           'graphics chip busy %s %%, limited by: %s' % (b['gpu_busy_pct'], b['limited_by']),
+          *['the game itself asks for 30 frames per second and no more, so this Mac may be faster than that']*(
+              b['limited_by'] == GRENZE_SPIEL),
           'memory: peak_ram_gib=%s | swap up to %s GB | heat level of macOS at most %d (0 = normal)' % (k['peak_GB'], k['swap_GB'], s['thermal_max']),
           '%sended: %s' % ('gpu_errors=%d | ' % s['gpu_errors'] if 'gpu_errors' in s else '', s['hang'] and 'graphics chip hung' or s['ended'])]
     if s.get('left_out_MB'):
         z.append('a long session: the middle of its log was left out, these numbers are from its beginning and its end')
     z += ['', 'minute    FPS  median ms  chip busy %'+'  chip MHz'*any(len(x) > 3 for x in b['rows'])]
     z += ['%6d %6.1f %10.1f %12d' % (i*b['minutes_per_row'], *x[:3])+''.join('%10d' % y for y in x[3:]) for i, x in enumerate(b['rows'])]
-    return '\n'.join(z+['', 'Measured: every real frame the graphics chip finished, from %d minutes after the world was loaded to the end, nothing picked out.' % (AUFWAERMEN_S//60),
+    wann = ('for %d minutes, beginning %d minute after the world was loaded' % (MESSEN_S//60, WEG_S//60) if fest else
+            'from %d minutes after the world was loaded to the end' % (AUFWAERMEN_S//60))
+    stand = 'this commit, with the changes of its own it ran with' if '-' in s['version']['commit'] else 'this commit'
+    if fest and benchmark.UHR not in s['switches']:
+        stand += ' (its save works until %s)' % benchmark.gueltig_bis()
+    nochmal = stand+(', shaders prepared with "Make native", then Benchmark in the window or ./Start.command start --benchmark %s' % fest['profile'] if fest else
+                     ', these settings, shaders prepared with "Make native", this scene for 5 minutes or more with the session log on')
+    return '\n'.join(z+['', 'Measured: every real frame the graphics chip finished, %s, nothing picked out.' % wann,
                         'n, min, p5, p10, med and mean are windows of %d seconds. native_fps is frames by time, median_fps the median frame time.' % FENSTER_S,
-                        'To repeat it: this commit, these settings, shaders prepared with "Make native", this scene for 5 minutes or more with the session log on.'])+'\n'
+                        'To repeat it: %s.' % nochmal])+'\n'
+
+
+def ausgefuellt(ort, felder, feld, inhalt, rahmen='```text\n%s\n```'):
+    """Der Link zu einem Formular bei GitHub, in dem alles schon steht. Zu lang darf er nicht werden, dann bleibt der Verlauf weg."""
+    for rest in (inhalt, inhalt.split('\n\n')[0]):
+        url = ort+'?'+urllib.parse.urlencode(dict(felder, **{feld: rahmen % rest.strip()}), quote_via=urllib.parse.quote)
+        if len(urllib.parse.quote(url, safe='')) <= LINK_MAX:
+            break
+    return url
+
+
+def meldung(s, b, inhalt, datei):
+    """Eine Meldung bei uns. Nach dem eingebauten Benchmark gehoert sein Log dazu, und das muss der Mensch hineinziehen: Ein Link kann keine Datei
+    anhaengen. Das Log einer eigenen Sitzung bleibt hier, darin stehen Programme und Dateien des Spiels."""
+    m, fest = s['mac'], s.get('benchmark_run')
+    was = 'Benchmark '+KONSOLE[fest['profile']].replace('Xbox ', '') if fest else 'Speed'
+    titel = '%s: %.1f FPS on %s, %s GB' % (was, b['average_fps'], m['chip'].replace('Apple ', ''), m['memory_GB'])
+    return ausgefuellt(MELDUNG, dict(title=titel), 'body', inhalt, ('**Please drag this file in here:** `'+datei+'`\n\n' if fest else '')+'```text\n%s\n```\n')
 
 
 def link(s, b, szene, inhalt):
@@ -142,21 +223,20 @@ def link(s, b, szene, inhalt):
         project='HybridMac (TheHandsomeShr3k)', source_url='%s (commit %s)' % (QUELLE, s['version']['commit'][:7] or 'unknown'),
         hardware=next(z for z in inhalt.split('\n') if z.startswith('host: '))[6:], track=ART, profile=KONSOLE[w['console']], scene=SZENEN[szene],
         ray_tracing=STRAHLEN[w['raytracing']], visuals=bildschirm(s),
-        metrics='%.1f native FPS avg, %.1f median (%s ms), slowest 5 s %s FPS, %d min after %d min warm-up, frame generation off' % (
-            b['average_fps'], b['median_fps'], b['median_ms'], f['min'], b['seconds']//60, AUFWAERMEN_S//60))
-    for rest in (inhalt, inhalt.split('\n\n')[0]):       # ohne den Verlauf, wenn der Link sonst zu lang wuerde
-        url = FORMULAR+'?'+urllib.parse.urlencode(dict(felder, notes='```text\n%s\n```' % rest.strip()), quote_via=urllib.parse.quote)
-        if len(url) <= LINK_MAX:
-            break
-    return url
+        metrics='%.1f native FPS avg, %.1f median (%s ms), slowest 5 s %s FPS, %s, frame generation off' % (
+            b['average_fps'], b['median_fps'], b['median_ms'], f['min'], 'built-in benchmark of %d min' % (MESSEN_S//60) if s.get('benchmark_run') else
+            '%d min after %d min warm-up' % (b['seconds']//60, AUFWAERMEN_S//60)))
+    return ausgefuellt(FORMULAR, felder, 'notes', inhalt)
 
 
 def machen(p, orte, szene, notiz=''):
-    """Text und Link zu einem gespeicherten Log. `notiz`: was man in der Szene gemacht hat, in eigenen Worten."""
+    """Text und Links zu einem gespeicherten Log. `notiz`: was man in der Szene gemacht hat, in eigenen Worten. Im eingebauten Benchmark
+    steht die Szene fest."""
     from .protokoll import lesen
     s, _, dateien = lesen(p)
     grund = warum_nicht(s, [n for n, _ in dateien])
     muss(not grund, grund)
+    szene = 'world' if s.get('benchmark_run') else szene
     muss(szene in SZENEN, 'Say which scene it was: '+', '.join(SZENEN)+'.')
     b = s.get('benchmark') or nachmessen(p)
     muss(b, warum_nicht(dict(s, benchmark={})))
@@ -165,5 +245,5 @@ def machen(p, orte, szene, notiz=''):
     rest = sauber.reste(notiz)
     muss(not rest, 'The note still contains private data (%s).' % ', '.join(rest))
     inhalt = text(s, b, szene, notiz)
-    return dict(text=inhalt, link=link(s, b, szene, inhalt), name='hybridmac-benchmark-%s.txt' % p.name[len('winmac-log-'):][:15],
-                line='%.1f FPS on average, %.1f in the median, over %d minutes' % (b['average_fps'], b['median_fps'], b['seconds']//60))
+    return dict(text=inhalt, link=link(s, b, szene, inhalt), issue=meldung(s, b, inhalt, p.name), attach=bool(s.get('benchmark_run')), line=ergebnis(b),
+                name='hybridmac-benchmark-%s.txt' % p.name[len('winmac-log-'):][:15])

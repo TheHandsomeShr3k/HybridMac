@@ -2,6 +2,54 @@
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 import SwiftUI
 
+/// Before the built-in benchmark: Series X or Series S, and what to do in the game.
+struct BenchmarkSheet: View {
+    @Environment(Starter.self) private var starter
+    @Environment(\.dismiss) private var dismiss
+    @Held private var console: String
+    let benchmark: Status.Benchmark
+
+    init(benchmark: Status.Benchmark) {
+        self.benchmark = benchmark
+        _console = State(initialValue: benchmark.chosen)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Benchmark").font(.title2.bold())
+                Spacer(minLength: 12)
+                Text("Console")
+                Segments(title: "Console", values: benchmark.values, selected: console) { console = $0 }.fixedSize()
+            }
+            Caption("Series X shows more detail, Series S needs less memory. Compare your result only with others of the same console.")
+            ForEach(benchmark.values.filter { !$0.blocked.isEmpty }) { Caption($0.blocked) }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(benchmark.steps.enumerated()), id: \.offset) { number, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("\(number + 1)").font(.headline).foregroundStyle(.tint).frame(width: 14)
+                        Text(step).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background.secondary, in: .rect(cornerRadius: 10))
+            Caption(benchmark.settings)
+            if let text = benchmark.values.first(where: { $0.id == console })?.text, !text.isEmpty { Caption("On this Mac: " + text) }
+            if let shaders = starter.shaders, !shaders.usable { Banner(symbol: "exclamationmark.triangle.fill", tint: .orange, text: benchmark.shaders) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Start benchmark") {
+                    dismiss()
+                    starter.play(benchmark: console)
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 560)
+    }
+}
+
 /// After the game: what the log says, what is in it, and three ways to pass it on. Nothing is sent without a click.
 struct LogSheet: View {
     @Environment(Starter.self) private var starter
@@ -18,11 +66,18 @@ struct LogSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Session log ready").font(.title2.bold())
-            Text(log.line).foregroundStyle(.secondary)
+            if log.benchmark.builtin.isEmpty {
+                Text("Session log ready").font(.title2.bold())
+                Text(log.line).foregroundStyle(.secondary)
+            } else {
+                Text(log.benchmark.result.isEmpty ? "Benchmark not finished" : log.benchmark.result).font(.title2.bold())
+                Text("Benchmark, \(log.benchmark.builtin)").foregroundStyle(.secondary)
+                BenchmarkPart(log: log)
+                Divider()
+            }
             TextField("What happened? (optional)", text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
             DisclosureGroup("What's inside") { Contents(log: log) }
-            DisclosureGroup("Share the frame rate") { BenchmarkPart(log: log) }
+            if log.benchmark.builtin.isEmpty { DisclosureGroup("Share the frame rate") { BenchmarkPart(log: log) } }
             Caption("Names, addresses, serial numbers and the place of your game are already replaced.")
             if let sent { Label(sent, systemImage: "checkmark.circle").foregroundStyle(.green) }
             HStack {
@@ -31,7 +86,9 @@ struct LogSheet: View {
                 if starter.uploads { Button("Upload to private repo", action: upload) }
                 if working { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Done") { Task { if await saveNote() { dismiss() } } }.keyboardShortcut(.defaultAction)
+                // after a benchmark the big button is the one that sends it
+                Button("Done") { Task { if await saveNote() { dismiss() } } }
+                    .keyboardShortcut(log.benchmark.builtin.isEmpty || log.benchmark.result.isEmpty ? .defaultAction : .cancelAction)
             }
             .disabled(working)
         }
@@ -63,7 +120,7 @@ struct LogSheet: View {
     }
 }
 
-/// A short text about the speed of this session, for others to compare. MetalWatch's form opens in the browser, and only the player can send it.
+/// A short text about the speed of this session, for others to compare. Everything opens in the browser, and only the player can send it.
 struct BenchmarkPart: View {
     @Environment(Starter.self) private var starter
     @Held private var scene = ""
@@ -74,12 +131,22 @@ struct BenchmarkPart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if log.benchmark.reason.isEmpty {
-                Picker("Scene", selection: $scene) {
-                    Text("Choose where you played").tag("")
-                    ForEach(log.benchmark.scenes) { Text($0.name).tag($0.id) }
+                if log.benchmark.builtin.isEmpty {
+                    Picker("Scene", selection: $scene) {
+                        Text("Choose where you played").tag("")
+                        ForEach(log.benchmark.scenes) { Text($0.name).tag($0.id) }
+                    }
+                    TextField("What did you do there? (optional)", text: $what).textFieldStyle(.roundedBorder)
                 }
-                TextField("What did you do there? (optional)", text: $what).textFieldStyle(.roundedBorder)
                 HStack {
+                    Button("Send to HybridMac…") {
+                        make { report in
+                            if report.attach { NSWorkspace.shared.activateFileViewerSelecting([log.url]) }      // the file to drag into the message
+                            NSWorkspace.shared.open(report.issue)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Send to MetalWatch…") { make { NSWorkspace.shared.open($0.link) } }
                     Button("Copy text") {
                         make { report in
                             NSPasteboard.general.clearContents()
@@ -88,12 +155,13 @@ struct BenchmarkPart: View {
                         }
                     }
                     Button("Save text…") { make(save) }
-                    Button("Open MetalWatch's form…") { make { NSWorkspace.shared.open($0.link) } }
-                    if let done { Label(done, systemImage: "checkmark.circle").foregroundStyle(.green) }
+                    if let done { Image(systemName: "checkmark.circle").foregroundStyle(.green).help(done).accessibilityLabel(done) }
                 }
-                .disabled(scene.isEmpty)
-                Caption("Real frames per second, the scene, this Mac and this version, without names. metalwatch-vi.github.io compares such results. "
-                    + "Its form opens in your browser, filled in: only you can send it, with your GitHub account, and then everyone can read it.")
+                .disabled(log.benchmark.builtin.isEmpty && scene.isEmpty)
+                Caption("“Send to HybridMac…” opens a message in your browser, filled in"
+                    + (log.benchmark.builtin.isEmpty ? ". " : ", and shows the log file in Finder: drag it into the message. ")
+                    + "MetalWatch compares how fast such projects run, on metalwatch-vi.github.io. Only you can send either one, with your GitHub "
+                    + "account, and then everyone can read it. There are no names in it.")
             } else {
                 Caption(log.benchmark.reason)
             }

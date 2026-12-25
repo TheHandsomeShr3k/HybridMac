@@ -53,6 +53,8 @@ struct Status: Decodable, Sendable {
     struct Saves: Decodable, Sendable { let kind, text: String; let original: Bool; let earlier: [Earlier]; let offer: Offer?; let note: String? }
     struct Guard: Decodable, Sendable { let on: Bool; let text: String }
     struct Start: Decodable, Sendable { let ok: Bool; let reason: String }
+    /// The built-in benchmark: Series X or Series S, and what to do in the game. `reason`: why it is not possible here, empty if it is.
+    struct Benchmark: Decodable, Sendable { let values: [Value]; let steps: [String]; let chosen, reason, settings, shaders: String }
     struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }
     struct Built: Decodable, Sendable, Identifiable { let id, commit, built: String }
     struct Original: Decodable, Sendable { let tag, commit: String; let ready: Bool }
@@ -70,6 +72,7 @@ struct Status: Decodable, Sendable {
     let saves: Saves?
     let `guard`: Guard
     let start: Start
+    let benchmark: Benchmark
     let blocked: String
     let running: Bool
     let logs: Logs
@@ -84,6 +87,8 @@ struct SessionLog: Decodable, Sendable, Identifiable {
     struct Benchmark: Decodable, Sendable {
         struct Scene: Decodable, Sendable, Identifiable { let id, name: String }
         let reason: String      // why this session makes none, empty if it does
+        let builtin: String     // the console, if this was the built-in benchmark
+        let result: String      // in one line, empty if there is none
         let scenes: [Scene]
     }
     let path, name, day, version, level, note, summary: String

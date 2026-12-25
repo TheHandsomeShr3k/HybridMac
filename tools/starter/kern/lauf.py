@@ -16,7 +16,7 @@ import subprocess as sp
 import threading
 import time
 
-from . import kopie, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, umgebung, wache, zaun
+from . import benchmark, kopie, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, umgebung, wache, zaun
 from .kopie import muss
 from .monitor import Monitor, uhr_ns
 from .orte import bauart
@@ -57,7 +57,7 @@ def platz(orte):
     muss(shutil.disk_usage(vorhanden(orte.laeufe)).free >= FREI, 'Less than 17 GB are free on this disk. Please make room first.')
 
 
-def vorbedingungen(lage, wahl):
+def vorbedingungen(lage, wahl, bench=None):
     """Alles, was vor einem Start stimmen muss. Schreibt nichts."""
     orte = lage.orte
     platz(orte)
@@ -66,7 +66,7 @@ def vorbedingungen(lage, wahl):
     f = orte.fassung(wahl['version'])
     zaun.pfade_ok(lage, wahl)
     kopie.profil_ok(f.prefix)
-    quelle = Staende(orte).quelle()[0]
+    quelle = None if bench else Staende(orte).quelle()[0]
     if quelle:
         kopie.abdruck(quelle)
     muss(f.prozessor in bauart(orte.msc), "Apple's shader converter does not fit this version.")
@@ -123,8 +123,8 @@ def allein(orte, spiel=True):
         yield
 
 
-def bereiten(run, lage, wahl):
-    """Die Kopien, auf denen gespielt wird."""
+def bereiten(run, lage, wahl, bench=None):
+    """Die Kopien, auf denen gespielt wird. Ein Benchmark hat seinen eigenen Spielstand."""
     orte, f = lage.orte, lage.orte.fassung(wahl['version'])
     if wahl['fsr4'] == 'on':
         orte.fsr4_anpassen()
@@ -134,7 +134,7 @@ def bereiten(run, lage, wahl):
     kopie.ordner_kopieren(f.prefix, w/'prefix', run)
     kopie.profil_ok(w/'prefix')
     staende = Staende(orte)
-    quelle, art = staende.quelle()
+    quelle, art = (benchmark.auspacken(w/'benchmark'), 'benchmark') if bench else staende.quelle()
     aus = dict(spielstand=None, spielstand_art=art, vorgewaermt=wahl['prewarmed'] == 'on', gelernt=0)
     if quelle:
         aus['spielstand'] = kopie.spielstand_dazu(quelle, w/'prefix', staende.ziel, run)
@@ -148,7 +148,9 @@ def bereiten(run, lage, wahl):
     return aus
 
 
-def uebersicht(lage, wahl, angaben, saetze):
+def uebersicht(lage, wahl, angaben, saetze, bench=None):
+    if bench:
+        wache.sagen('Benchmark, '+benchmark.ART[bench])
     if wahl['version'] == 'original':
         wache.sagen('Original WinMac %s, %s' % (original.stand(lage.orte)['tag'], o.zeigen('console', wahl['console'])))
         wache.sagen(original.OHNE_SCHUTZ, 'note')
@@ -173,7 +175,7 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
     orte, eigene = lage.orte, wahl['version'] != 'original'
     schreiben(run/'env.json', e)
     schreiben(run/'Start.json', dict(meta, start_utc=jetzt(), monotonic_ns=uhr_ns(), command=cmd))
-    job = mon = w_ = None
+    job = mon = w_ = ablauf = None
     with (run/'Spiel.log').open('xb') as log, (run/'Monitor.log').open('xb') as err:
         def rufen(*was, zeit):
             return sp.run(server+list(was), env=e, cwd=w, timeout=zeit, stdin=sp.DEVNULL, stdout=err, stderr=sp.STDOUT).returncode
@@ -200,7 +202,13 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
                              daemon=True).start()
             threading.Thread(target=rohlog.aufpassen, args=(run/'Spiel.log', job), daemon=True).start()
             wache.wach_halten(job.pid)
-            w_ = wache.Wache(orte, run, job, beenden)
+            if meta.get('benchmark'):
+                def genug():        # wie "Quit game", nur drueckt hier niemand darauf
+                    end['abbruch'] = time.strftime('%H:%M:%S')
+                    threading.Thread(target=beenden, daemon=True).start()
+                ablauf = benchmark.Ablauf(genug)
+                threading.Thread(target=ablauf.vorn_zaehlen, args=(job,), daemon=True).start()
+            w_ = wache.Wache(orte, run, job, beenden, mit=ablauf)
             w_.start()
             if wahl['log'] == 'on':
                 mon = Monitor(job.pid, run, stufe=wahl['log_level'])
@@ -227,6 +235,11 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
                         end['rest_laeuft'] = True
             if w_ is not None:
                 end['wache'] = w_.urteil(end.get('game_exit'), 'abbruch' in end)
+            if ablauf is not None:
+                try:
+                    end['benchmark'] = ablauf.ergebnis()
+                except Exception as ex:         # wie in Wache.mitlesen: Der Abschluss, auch der nach einem Haenger, geht vor
+                    end['benchmark'] = dict(fertig=False, sekunden=0, fehler=repr(ex))
             if job is not None and job.returncode is not None:
                 with contextlib.suppress(OSError):
                     rohlog.glaetten(run/'Spiel.log')
@@ -238,12 +251,14 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
                     end['belege_fehler'] = str(ex)
             end['end_utc'] = jetzt()
             schreiben(run/'Ende.json', dict(end))
-    if (end.get('wache') or {}).get('haenger'):
+    haenger = (end.get('wache') or {}).get('haenger')
+    if haenger or (end.get('benchmark') or {}).get('fertig'):
         with contextlib.suppress(OSError, ValueError):
-            nebenbei.starter_nach_vorn()        # damit die Meldung zu sehen ist
+            nebenbei.starter_nach_vorn()        # damit die Meldung oder das Ergebnis zu sehen ist
+    if haenger:
         wache.sagen('One moment, checking the graphics chip …', 'step')
         with contextlib.suppress(OSError, ValueError):
-            schreiben(run/'Notbremse.json', nachher.nach_haenger(run, seit, end['wache']['haenger']))
+            schreiben(run/'Notbremse.json', nachher.nach_haenger(run, seit, haenger))
     return end
 
 
@@ -257,7 +272,9 @@ def abschluss(run, wahl, end):
             wache.sagen('There was not a single picture. The log ends like this:\n  '+'\n  '.join(zeilen), 'note')
     else:
         r = end.get('bildrate')
-        if r:
+        if end.get('benchmark'):
+            wache.sagen(benchmark.satz(end['benchmark']), 'note')
+        elif r:
             wache.sagen('%d minutes played, %.1f frames per second on average. 99 of 100 frames were there within %s ms.' % (
                 round(r['sekunden']/60), r['fps'], r['p99_ms']), 'note')
         ja, p = end.get('belege') or {}, end.get('protokoll') or {}
@@ -284,8 +301,10 @@ def sauber_zu_ende(end):
 
 
 def lernen(run, lage, wahl, meta, end):
-    """Neu gebaute Grafikprogramme für den nächsten Start, nur nach einem Lauf ohne jeden Fehler."""
-    if end.get('game_exit') != 0 or not sauber_zu_ende(end) or not end.get('protokoll') or not (meta.get('kopie') or {}).get('vorgewaermt'):
+    """Neu gebaute Grafikprogramme für den nächsten Start, nur nach einem Lauf ohne jeden Fehler. Ein Benchmark lernt nichts, damit der
+    nächste genauso beginnt."""
+    if (end.get('game_exit') != 0 or not sauber_zu_ende(end) or not end.get('protokoll') or not (meta.get('kopie') or {}).get('vorgewaermt')
+            or meta.get('benchmark')):
         return
     f = lage.orte.fassung(wahl['version'])
     try:
@@ -307,7 +326,7 @@ def wegwerfen(orte, ordner):
 def aufheben(run, orte, wahl, meta, end):
     """Nach dem Spiel: Spielstand übernehmen, Log packen, Kopien wegräumen. Läuft auch nach, wenn der Mac mitten im Spiel ausging."""
     profil = run/'Spielkopie/prefix'
-    if wahl['version'] != 'original' and profil.is_dir():
+    if wahl['version'] != 'original' and profil.is_dir() and not meta.get('benchmark'):
         try:
             satz = Staende(orte).aufheben(profil, (meta.get('kopie') or {}).get('spielstand'))
             if satz:
@@ -322,7 +341,7 @@ def aufheben(run, orte, wahl, meta, end):
             z = protokoll.packen(run, orte)
             gepackt = True
             wache.sagen('Session log ready: %s (%.1f MB)' % (z['path'], z['bytes']/1e6), 'log', log=z)
-        except (OSError, ValueError, sp.SubprocessError) as err:
+        except Exception as err:        # auch ein Fehler von uns: Sonst scheitert an diesem Ordner jeder weitere Start
             wache.sagen('The session log could not be saved: %s The raw files stay here: %s' % (wache.klartext(err), run), 'note')
     if end.get('rest_laeuft'):
         return
@@ -345,6 +364,8 @@ def nachholen(orte):
     for run in [r for r in laeufe if not protokoll.gespielt(r)]:        # beim Kopieren abgebrochen
         laeufe.remove(run)
         wegwerfen(orte, run)
+    # Benchmarks nach hinten, darin steckt kein eigener Spielstand
+    laeufe.sort(key=lambda r: 'benchmark' in json.loads((r/'Start.json').read_text(encoding='utf-8')))
     for i, run in enumerate(laeufe):
         if (run/'fertig').exists():
             if i >= 3:
@@ -364,8 +385,8 @@ def nachholen(orte):
             wache.sagen('An older session folder could not be tidied up: %s' % wache.klartext(err), 'note')
 
 
-def starten(lage, wahl, saetze=(), melden=False):
-    """Rückgabe: 0 = gutes Ende, 78 = gesperrt bis zum Mac-Neustart, sonst der Code des Spiels."""
+def starten(lage, wahl, saetze=(), melden=False, bench=None):
+    """Rückgabe: 0 = gutes Ende, 78 = gesperrt bis zum Mac-Neustart, sonst der Code des Spiels. `bench`: 'x' oder 's', der eingebaute Benchmark."""
     wache.FUER_APP = melden
     stille()
     wache.zeichen_an()
@@ -374,22 +395,27 @@ def starten(lage, wahl, saetze=(), melden=False):
     if gesperrt:
         wache.sagen('\n'+gesperrt, 'hang')
         return wache.GESPERRT
-    fehlt = lage.start_fehlt(wahl)
+    fehlt = benchmark.fehlt(bench, wahl, lage) if bench else lage.start_fehlt(wahl)
     muss(not fehlt, fehlt)
     with allein(orte):
         nachholen(orte)
-        vorbedingungen(lage, wahl)
+        vorbedingungen(lage, wahl, bench)
         run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
         e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})
-        uebersicht(lage, wahl, angaben, saetze)
+        if bench and benchmark.feste_uhr(lage, wahl['version']):
+            e[benchmark.UHR] = str(benchmark.gespeichert()+3600)        # im Spiel ist es immer eine Stunde nach dem Speichern
+        uebersicht(lage, wahl, angaben, saetze, bench)
         run.mkdir(mode=0o700, parents=True)
         schreiben(run/'Start.json', dict(starter=WIR))      # so erkennt ihn der nächste Start als unseren, falls gleich der Strom ausfällt
         meta = dict(starter=WIR, wahl=wahl, angaben=angaben, geraet=lage.geraet, profil=profile.profil_von(wahl))
-        wache.sagen('Making fresh copies of the Wine profile, your save and the prepared shaders …' if eigene else 'Getting ready …', 'step')
+        if bench:
+            meta['benchmark'] = dict(profile=bench, differs=benchmark.anders(bench, wahl)+benchmark.dazu(lage, angaben), save=benchmark.SUMME[:8])
+        wache.sagen('Making fresh copies of the Wine profile, %s and the prepared shaders …' % ('the save of the benchmark' if bench else 'your save')
+                    if eigene else 'Getting ready …', 'step')
         try:
             neben = nebenbei.Fremdlast()
             if eigene:
-                meta['kopie'] = bereiten(run, lage, wahl)
+                meta['kopie'] = bereiten(run, lage, wahl, bench)
                 args = zaun.bauen(run, lage, wahl)
                 f = orte.fassung(wahl['version'])
                 cmd, server, w = args+umgebung.befehl(wahl, orte, angaben['konsole']), args+[str(f.server)], run/'Spielkopie'
@@ -413,5 +439,9 @@ def starten(lage, wahl, saetze=(), melden=False):
             else:
                 wegwerfen(orte, run)        # das Spiel lief hier nie, die Kopien braucht niemand
         aufheben(run, orte, wahl, meta, end)
+        if (end.get('benchmark') or {}).get('fertig') and not melden:
+            wache.sagen('The result, and a message that is filled in: ./Start.command logs report')
     code = end.get('game_exit')
+    if (end.get('benchmark') or {}).get('fertig') and sauber_zu_ende(end):
+        code = 0        # der Starter hat es selbst geschlossen
     return 1 if code is None else code if 0 <= code <= 255 else 1

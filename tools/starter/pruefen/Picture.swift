@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Draws the window into a PNG file without showing it. Only for looking at it after a change, see bilder.sh.
-//   Picture STATUS.json SHADERS.json OUT.png [idle|playing|shaders|log|inside|update|guide=REPO] [dark] [small]
+//   Picture STATUS.json SHADERS.json OUT.png [idle|playing|shaders|benchmark|log|share|inside|update|guide=REPO] [dark] [small]
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.
 import SwiftUI
 
@@ -28,12 +28,13 @@ struct Picture {
             "Example: first change", "Example: second change", "Example: third change"]))
         default: Starter(status: status, shaders: shaders)
         }
-        let size = scene == "log" || scene == "inside" || scene == "benchmark" ? CGSize(width: 560, height: 620) : words.contains("small") ? CGSize(width: 860, height: 760)
+        let size = ["log", "inside", "share", "benchmark"].contains(scene) ? CGSize(width: 560, height: 620) : words.contains("small") ? CGSize(width: 860, height: 760)
             : CGSize(width: 960, height: 1060)
         let root: AnyView = switch scene {
         case "log": AnyView(LogSheet(log: status.logs.list[0]))
         case "inside": AnyView(Contents(log: status.logs.list[0]).padding())
-        case "benchmark": AnyView(BenchmarkPart(log: status.logs.list[0]).padding())
+        case "benchmark": AnyView(BenchmarkSheet(benchmark: status.benchmark))
+        case "share": AnyView(BenchmarkPart(log: status.logs.list[0]).padding())
         case _ where scene.hasPrefix("guide="): AnyView(GuideWindow(repo: URL(filePath: String(scene.dropFirst(6)))))
         default: AnyView(MainWindow())
         }

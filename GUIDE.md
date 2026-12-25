@@ -200,19 +200,42 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
 | **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. |
 
+## Benchmark
+
+How fast is your Mac? The benchmark takes 4 minutes, with the same save and the same settings on every Mac. So the numbers can be compared, Series X
+with Series X and Series S with Series S.
+
+1. Prepare the shaders with **Make native**. Otherwise the game builds them during the benchmark, and the result is too low.
+2. Click **Benchmark…**, choose **Series X** or **Series S**, and click **Start benchmark**.
+3. Go on with the story in the game's start menu. Raul's mission is right next to you: go there and start it. Cutscenes can be skipped.
+4. Play on, without a break in the menu. The 4 minutes begin 1 minute after the world is loaded. Then the game closes by itself.
+5. The result opens. **Send to HybridMac…** opens a message in your browser, filled in, and shows the log file in Finder. Drag that file into the
+   message and send it. You need a GitHub account for that, it is free. Everyone can read both. They hold numbers and settings, and nothing of the game.
+   Later you find the result on the card **Session log**, in the list of logs.
+
+The settings are always these: 1280 × 720 shown at 1920 × 1080 with FSR 4, ray tracing on, draw distance 70 %, pedestrians and traffic 50 %. What your
+Mac cannot do is left out, and the result says so. **Version** and **Controller** stay the way you chose them. Your own settings and your own save
+are not touched. It needs macOS 26 or newer, and there is no result if a menu or another window was in front of the game for long.
+
+The game itself asks for 30 frames per second and no more. So a Mac that shows 30.0 may be faster than that. `gpu_ms` in the result is a hint: the time the
+graphics chip needs for one frame, out of 33.3 ms. No more than a hint, because a chip with time to spare also runs slower.
+
+In Terminal: `./Start.command start --benchmark x` (or `s`), and afterwards `./Start.command logs report`.
+
 ## Share how fast it runs
 
-Others with the same Mac want to know what to expect. This makes a short text that can be compared:
+A session of your own can be shared too, if it had the **Session log** on. Play one kind of scene for at least 5 minutes, without a break in the menu:
+the first 2 minutes after loading do not count. Then quit the game. In the window that comes, open **Share the frame rate** and choose the scene.
 
-1. Prepare the shaders with **Make native** and switch **Session log** on.
-2. Play one kind of scene for at least 5 minutes, without a break in the menu. The first 2 minutes after loading do not count.
-3. Quit the game. In the window that opens, click **Share the frame rate** and choose the scene.
-4. **Copy text** or **Save text…** gives you the text. **Open MetalWatch's form…** opens the form of [MetalWatch VI](https://metalwatch-vi.github.io)
-   in your browser, filled in. It compares how fast such projects run on different Macs. Only you can send the form, with your GitHub account.
+| Button | What it does |
+|---|---|
+| **Send to HybridMac…** | Opens a message to this project in your browser, filled in. The text is enough, the log file stays with you. |
+| **Send to MetalWatch…** | Opens the form of [MetalWatch VI](https://metalwatch-vi.github.io) in your browser, filled in. That page compares how fast such projects run on different Macs. |
+| **Copy text**, **Save text…** | Only the text, for any other place |
 
-The text says how many real frames per second there were, on average and in the median, the slowest ones, the course over time, the scene, your chip,
-memory and macOS, the settings and the exact version. Nothing is picked out: every frame from 2 minutes after loading to the end counts. Your name and
-the name of your Mac are not in it. Once you send the form, everyone can read it.
+The page gets the text when it opens. Only you can send it there, with your GitHub account, and then everyone can read it. The text says how many real
+frames per second there were, on average and in the median, the slowest ones, the course over time, the scene, your chip, memory and macOS, the settings
+and the exact version. Nothing is picked out: every frame of the measured time counts. Your name and the name of your Mac are not in it.
 
 In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, `cell`, `menu`, `replay`).
 
@@ -259,6 +282,7 @@ In Terminal, in the folder of the project (`cd ~/WinMac-Hybrid`):
 ./Start.command shaders all               # prepare the shaders
 ./Start.command check                     # is everything ready? starts nothing
 ./Start.command start                     # play
+./Start.command start --benchmark x       # the benchmark, as Series X (or s for Series S)
 ```
 
 More about each part: [Setup](tools/einrichten/README.md), [Starter](tools/starter/README.md), [Shaders](tools/shader-werkstatt/README.md).

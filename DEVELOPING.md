@@ -4,7 +4,7 @@ How HybridMac is worked on, on the base of the original's rules. Mac details are
 
 ## Rules the code follows
 
-- **Assets:** no game files and no Apple SDK files in the tree ([docs/asset-policy.md](docs/asset-policy.md)). No shaders either, in any form. `tools/sauber.py` checks it; `git config core.hooksPath .githooks` (Setup does it once per copy) makes every commit and every push run it. A push it refuses is never forced.
+- **Assets:** no game files and no Apple SDK files in the tree ([docs/asset-policy.md](docs/asset-policy.md)). No shaders either, in any form, and no save but the one of the benchmark. `tools/sauber.py` checks it; `git config core.hooksPath .githooks` (Setup does it once per copy) makes every commit and every push run it. A push it refuses is never forced.
 - **The shader cache's key:** never change `Cargo.lock`, `rust-toolchain.toml` or anything in `crates/winmac-shader` without need, not even a comment. They are part of the key, and with a new key every Mac translates every shader again. If every program still comes out as before, an entry in `crates/winmac-shader/same-key.txt` keeps the old key; that file says what proof an entry needs. `crates/winmac-gpu/src/shader_cache.rs` has no such way out: its own text is part of the key.
 - **One fix per commit.** Mac-only changes start with `mac:`.
 - **New behaviour goes behind a `WINMAC_*` switch.** The code's default is off; once a switch is measured with no cost it is turned on in `tools/macos/play-main-mac.sh`, where `<SWITCH>=0` still turns it off. Mac-only changes stay in their own files or functions where possible.

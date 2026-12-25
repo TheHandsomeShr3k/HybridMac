@@ -72,6 +72,7 @@ struct Cards: View {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(spacing: 16) {
                         GameCard(status: status).disabled(starter.busy)
+                        BenchmarkCard(benchmark: status.benchmark).disabled(starter.busy || status.running || !status.blocked.isEmpty)
                         LogCard(status: status).disabled(starter.busy)
                         SetupCard(setup: status.setup).disabled(starter.busy)
                     }

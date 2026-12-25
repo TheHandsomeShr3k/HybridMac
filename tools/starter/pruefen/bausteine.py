@@ -34,7 +34,7 @@ echo "winmac_metal: Waechter an: WINMAC_M4_RESID_WARTEN=5, Flugschreiber an, Not
 echo "2026-12-24T10:00:00.000Z  WARN probe: Koeder @KOEDER@ in $WINMAC_GAME_DIR und $HOME"
 printf '%s\n' "$@" > "$HOME/aufruf"
 stand="$WINEPREFIX/drive_c/users/crossover/AppData/Local/winmac/data/@STAND@"
-[ "$art" = still ] || { mkdir -p "$stand/Slot~1"; echo "gespielt von $$" >> "$stand/Slot~1/daten"; }
+[ "$art" = still ] || [ "$art" = benchmark ] || { mkdir -p "$stand/Slot~1"; echo "gespielt von $$" >> "$stand/Slot~1/daten"; }
 ( echo x > "$spiel/eingebrochen" ) 2>/dev/null && echo "ZAUN OFFEN: Schreiben"
 /bin/cat "@GEHEIM@" >/dev/null 2>&1 && echo "ZAUN OFFEN: Lesen"
 /usr/bin/nc -w 1 -U /var/run/mDNSResponder </dev/null >/dev/null 2>&1 && echo "ZAUN OFFEN: Namensdienst"
@@ -52,8 +52,15 @@ echo neu > "$c/pipelines-delta-late-1-2.metallib"; echo neu > "$c/ir/neues"
 l="$WINMAC_METAL_CACHE/pipelines/early-pipelines.txt"; { printf '%032d\n' 7; cat "$l" 2>/dev/null; } > "$l.neu"; mv "$l.neu" "$l"
 for i in 1 2 3; do echo "GPUCLOCK p $i"; sleep 0.1; done
 bilder() { for i in $(seq $1 $2); do echo "GPUCLOCK p $i $((i*35))000000 $((i*35+1))000000 $((i*35+30))000000 $((i*35+31))000000 1"; done; }
+# Bilder $1 bis $2 mit je $3 Auftraegen: 1 wie im Menue, 5 wie in der Welt
+welt() { /usr/bin/awk -v a=$1 -v b=$2 -v n=$3 'BEGIN { for (i = a; i <= b; i++) for (k = n; k; k--)
+  printf "GPUCLOCK %s %d %d000000 %d000000 %d000000 %d000000 1\n", (k == 1 ? "p" : "4"), i, i*35, i*35+1, i*35+30, i*35+31 }'; }
 case "$art" in
   gut|still) exit 0 ;;
+  benchmark|kurz) ( cd "$stand" && /usr/bin/find . -type f -exec /usr/bin/stat -f 'save: %N %z %m' {} + )
+    welt 1 400 1; welt 401 3000 5
+    [ "$art" = kurz ] && exit 0
+    welt 3001 9500 5; while :; do sleep 0.2; done ;;
   lang) bilder 1600 2400; exit 0 ;;
   viel) for k in 1 2 3 4 5 6 7 8; do bilder $((k*5000)) $((k*5000+4999)); sleep .3; done; exit 0 ;;
   absturz) echo "Fehler im Spiel"; exit 5 ;;
@@ -161,7 +168,7 @@ def mac_bauen(w, *fassungen):
         so = next(p for p in (f/'bruecke').iterdir() if p.name.endswith('-unix'))/'winmac_metal.so'
         bruecke_bauen(so, 'arm64' if arm else 'x86_64')
         (f/'bruecke/x86_64-windows/winmac_metal.dll').write_text('dll')
-        (f/'probe.exe').write_text('exe')
+        (f/'probe.exe').write_text('exe WINMAC_CLOCK_START')       # kennt die feste Uhr, sonst liefe der Benchmark in diesen Pruefungen irgendwann ab
         pfade[name] = {n: str(f/x) for n, x in (('wine', 'wine'), ('exe', 'probe.exe'), ('bruecke', 'bruecke'), ('prefix', 'prefix'), ('warmcache', 'warm'))}
     bruecke_bauen(w/'msc.dylib', 'arm64 x86_64')
     (w/'zustand/pfade.json').write_text(json.dumps(pfade))
@@ -182,12 +189,14 @@ def uebrig(w):
 
 
 if __name__ == '__main__':
-    from kern import lage, nebenbei, rohlog
+    from kern import lage, lauf, nebenbei, rohlog
     if os.environ.get('WINMAC_PRUEFUNG_ROHLOG'):
         rohlog.HOECHSTENS, rohlog.KOPF, rohlog.ENDE, rohlog.TAKT = 2**20, 2**18, 2**18, .1
     nebenbei.Fremdlast.pruefung_holen = lambda self: None
-    nebenbei.starter_nach_vorn = lambda: 'test'
+    zettel = Path(sys.argv[sys.argv.index('--pfade')+1]).parents[1]/'nach vorn'
+    nebenbei.starter_nach_vorn = lambda: zettel.open('a').write('.') and 'test'       # ein Punkt je Mal
     nebenbei.spiel_nach_vorn = lambda run, job, stand, spielmodus: None
+    lauf.laeuft_schon = lambda namen: False         # ein fremdes probe.exe auf diesem Mac geht die Pruefung nichts an
     lage.geraet_holen = lambda ordner=None, frisch=False: dict(geraet=GERAET, optionen={})
     sys.argv = sys.argv[1:]
     runpy.run_path(sys.argv[0], run_name='__main__')

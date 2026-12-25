@@ -21,8 +21,8 @@ here.
 
 Read [DEVELOPING.md](DEVELOPING.md) first. The rules that are broken most easily:
 
-- No game files, no shaders in any form, nothing out of Apple's or CodeWeavers' packages. `tools/sauber.py` has to say that everything is clean. A
-  push it refuses is never forced.
+- No game files, no shaders in any form, no save but the one of the benchmark, nothing out of Apple's or CodeWeavers' packages. `tools/sauber.py` has
+  to say that everything is clean. A push it refuses is never forced.
 - Never change `Cargo.lock`, `rust-toolchain.toml` or anything in `crates/winmac-shader` without need, not even a comment: every Mac would have to
   translate every shader again.
 - One fix per commit. New behaviour goes behind a `WINMAC_*` switch that is off.

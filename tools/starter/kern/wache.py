@@ -199,8 +199,9 @@ def abbruch(laeuft, beenden, end):
 class Wache(threading.Thread):
     """Liest jede Sekunde nur den neuen Teil des Protokolls. Nichts im Spiel wartet auf sie."""
 
-    def __init__(self, orte, run, job, beenden, streng=False, takt=1., regel=None, wer=vorn, geduld=15):
+    def __init__(self, orte, run, job, beenden, streng=False, takt=1., regel=None, wer=vorn, geduld=15, mit=None):
         super().__init__(name='wache', daemon=True)
+        self.mit = mit          # wer sonst noch mitliest: der Benchmark
         self.orte, self.ordner, self.job, self.beenden = orte, run, job, beenden
         self.streng, self.takt, self.wer, self.geduld = streng, takt, wer, geduld
         self.regel = regel or haengt.Haengt()
@@ -233,6 +234,7 @@ class Wache(threading.Thread):
         self.rest = text[ende:][-65536:]
         for zeile in text[:ende].split(b'\n'):
             self.regel.zeile(zeile)
+            self.mitlesen('zeile', zeile)
             flug = FLUG.search(zeile)
             if flug:
                 self.voll = int(flug[1])
@@ -244,6 +246,15 @@ class Wache(threading.Thread):
                 self.haenger = 'graphics error: '+zeile.decode('utf-8', 'replace')[:220]
         if self.regel.bremse and not self.haenger:
             self.haenger = 'emergency stop: '+self.regel.bremse[:260]
+
+    def mitlesen(self, was, *mehr):
+        """Geht beim Benchmark etwas schief, merkt der Schutz davon nichts: Er liest dann allein weiter."""
+        if self.mit:
+            try:
+                getattr(self.mit, was)(*mehr)
+            except Exception as err:
+                self.mit = None
+                self.merk('the benchmark failed: %r' % err)
 
     def spiel_vorn(self):
         return self.wer()[0] == self.job.pid
@@ -268,6 +279,7 @@ class Wache(threading.Thread):
                 self.lies()
                 if self.haenger:
                     break
+                self.mitlesen('blick')
                 grund = self.regel.blick()
                 if not grund:
                     if self.verdacht and self.regel.fertig is not None and self.regel.uhr()-self.regel.fertig < 3:

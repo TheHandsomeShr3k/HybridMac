@@ -116,11 +116,16 @@ final class Starter {
         }
     }
 
-    func play() {
+    func play() { start([]) }
+
+    /// Its save and its settings come with HybridMac. Yours are not touched.
+    func play(benchmark console: String) { start(["--benchmark", console]) }
+
+    private func start(_ more: [String]) {
         Task {
             saving?.cancel()
             await save()
-            await perform(.starting, .starter, ["start", "--for-app"]) { [self] message in
+            await perform(.starting, .starter, ["start"] + more + ["--for-app"]) { [self] message in
                 switch message.art {
                 case "running": work = .playing(since: .now)
                 case "hang": notice = Notice(title: "Please restart your Mac", text: message.text ?? "")
@@ -183,9 +188,10 @@ final class Starter {
         }
     }
 
-    struct Report: Decodable, Sendable { let text, name, line: String; let link: URL }
+    struct Report: Decodable, Sendable { let text, name, line: String; let link, issue: URL; let attach: Bool }
 
-    /// The speed of a session in a few lines that others can compare, and MetalWatch's form filled in with them. Nothing is sent.
+    /// The speed of a session in a few lines that others can compare. `issue` is a message to HybridMac and `link` MetalWatch's form, both
+    /// filled in with them. Nothing is sent. `attach`: the log belongs into the message, as after the built-in benchmark.
     func report(_ scene: String, _ what: String, on log: SessionLog) async -> Report? {
         do { return try await core?.ask(["logs", "report", log.path, "--scene", scene, "--text=" + what, "--json"], as: Report.self) } catch {
             show("The benchmark was not made", error)

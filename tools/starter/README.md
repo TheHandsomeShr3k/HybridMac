@@ -11,6 +11,7 @@ a window of its own.
 ./Start.command check                         # check everything and print the exact command; starts nothing
 ./Start.command start                         # start the game with the last settings
 ./Start.command start --profile max --traffic 0.3
+./Start.command start --benchmark x           # 4 minutes with the same save and settings on every Mac (or s)
 ./Start.command game "/path/to/the game.exe"  # choose your own copy of the game
 ./Start.command shaders all                   # prepare the shaders for exactly this graphics chip
 ./Start.command update check                  # look for changes; nothing is loaded or built without "install"
@@ -68,7 +69,24 @@ While you play, the raw log takes at most 200 MB (it grows by about 2.5 MB per m
 left out, and the summary says so. After a clean end it is deleted.
 
 `logs report --scene world` turns a session log into a short text for comparing: real frames only, from 2 minutes after loading to the end. It is
-written the way the log analyzer of [MetalWatch VI](https://metalwatch-vi.github.io/bench/) reads it, and comes with a link to their form, filled in.
+written the way the log analyzer of [MetalWatch VI](https://metalwatch-vi.github.io/bench/) reads it, and comes with two links, filled in: a message to
+this project and their form. The ZIP file itself is for you, or for an issue about a fault: its `game.log` names programs and files of the game.
+
+## Benchmark
+
+`start --benchmark x` (or `s`) plays on the save in `benchmark/save.zip`, with the settings of the profile **Standard** (or **Compact**), the session log
+on and frame generation off. It counts for 4 minutes, from 1 minute after the world is loaded, then it closes the game. "Loaded" means: of 150 frames in a
+row at least 135 have 5 command buffers or more. The menu and the loading picture have 4 at most.
+
+From your settings it takes only version and controller. It does not read your save, and it changes neither. It keeps no newly built shaders, so the next
+one begins the same way. What this Mac cannot do is left out and named in the result. So is everything else that makes a difference: shaders that are not
+prepared yet, title notes and fixes that are missing, or ones of your own. There is no result if less than nine tenths of the 4 minutes were pictures of
+the world, because of a menu or a window in front of the game. Before macOS 26 there is no benchmark: the bridge writes no line per frame there.
+
+The ZIP file of a finished benchmark belongs into a public message: it has no `game.log` and no names of the other programs that were busy.
+
+The game looks at how old a save is: 21 days after it was made it would begin in another place. So the benchmark sets the game's clock to one hour after the
+save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of an older version, which does not know that switch, the save counts for 20 days.
 
 ## Where things are
 
@@ -83,7 +101,8 @@ written the way the log analyzer of [MetalWatch VI](https://metalwatch-vi.github
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
 | `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
-| `kern/bericht.py` | from a session log to a benchmark others can compare |
+| `kern/bericht.py` | from a session log to a text others can compare |
+| `kern/benchmark.py`, `benchmark/save.zip` | the built-in benchmark, and the one save it plays on |
 | `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 

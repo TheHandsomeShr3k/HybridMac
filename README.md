@@ -7,6 +7,7 @@ holder. Until 24 December 2026 it was called WinMac Hybrid; its folders keep tha
 
 **There is no game in here:** no files, no shaders, no code of one. You need your own copy. What the source knows about the game's program
 are positions in it, the layout of some of its data, a few bytes to compare and the names of some of its shaders, all as in the published original.
+The one save in here was made by playing. It is for the benchmark only, so that every Mac measures the same place.
 
 ## Install
 
@@ -49,6 +50,8 @@ has a switch.
 3. **Make native.** Your Mac translates the game's shaders for exactly its graphics chip. This runs once per Mac and took about 27 minutes on an
    M5 Pro; you can stop it and go on later. The result stays on that Mac. After an update click it once more: it adds only what is new.
 4. **Start game.** The profile that suits this Mac is preselected: [tools/starter/README.md](tools/starter/README.md).
+
+**Benchmark…** measures how fast your Mac is: 4 minutes with the same save and the same settings as on every other Mac. [How it works](GUIDE.md#benchmark).
 
 Later, open **HybridMac** in your Applications folder. [Where everything is, and how to remove it](GUIDE.md). Everything also works in a terminal:
 `./Start.command --help`.

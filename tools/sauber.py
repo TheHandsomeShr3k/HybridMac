@@ -23,7 +23,8 @@ How it decides. It is a positive list, not a search for known bad files:
  2. Everything else must be small text of a known kind in a known place. A new data file must be named in
     tools/sauber.json. Every rule below looks at the lines that are new, and what a rule finds although it is ours has an
     entry there too, with the reason and, for shader text, the checksum of the lines somebody has read. Change such a
-    line, and it has to be read again.
+    line, and it has to be read again. One file is no text: the save of the benchmark (docs/asset-policy.md). It passes at
+    its one place and only with the checksum that is entered under "saves".
  3. A push uploads the history, not only the newest files. So --push looks at every version of every file.
 The counter-tests run before every check. If one of them no longer finds its made-up example, nothing passes."""
 import argparse
@@ -279,7 +280,9 @@ class Allowed:
         self.outside_sums = {x[k] for x in originals for k in ('sha256', 'sha256_danach')} | {x['sha256'] for x in never}
         self.no_places = {x['path'] for x in never if x.get('ours')}                # we have a file of the same name, without the places in the game
         self.files, self.big, self.tables = (data.get(k, {}) for k in ('files', 'big', 'tables'))
-        self.shader_files, self.shader_lines = data.get('shader_files', {}), data.get('shader_lines', {})
+        self.shader_files, self.shader_lines, self.saves = (data.get(k, {}) for k in ('shader_files', 'shader_lines', 'saves'))
+        if len(self.saves) > 1:
+            raise Broken('%s: "saves" is for one file, the save of the benchmark. No other file that is not text goes in' % LIST)
         self.words = collections.defaultdict(list)           # a word, or "#" and its checksum, which --explain shows
         for e in data.get('words', []):
             for w in e['words']:
@@ -287,7 +290,7 @@ class Allowed:
                     raise Broken('%s: enter the checksum for the rule "%s", so that the list does not say the word itself' % (LIST, e['rule']))
                 self.words[(e['rule'], plain(w))].append(e.get('in', ''))
         reasons = [(k, p, why) for k in ('public', 'files', 'big', 'tables') for p, why in data.get(k, {}).items()]
-        reasons += [(k, p, e.get('why')) for k in ('shader_files', 'shader_lines') for p, e in data.get(k, {}).items()]
+        reasons += [(k, p, e.get('why')) for k in ('shader_files', 'shader_lines', 'saves') for p, e in data.get(k, {}).items()]
         reasons += [('words', ' '.join(e['words'])[:60], e.get('why')) for e in data.get('words', [])]
         reasons += [(ORIGINALS, x['path'], x.get('why')) for x in originals] + [('never', x['path'], x.get('why')) for x in never]
         for kind, what, why in reasons:
@@ -399,6 +402,8 @@ def check(path, data, public, allowed, names, oid=None):
         return [('original', 0, 'a file of the original WinMac that never goes in (%s or %s says why); Setup gets it on every Mac' % (ORIGINALS, LIST))]
     if oid is not None and oid in public.files.get(path, ()):
         return []                                # byte for byte the published file
+    if path in allowed.saves and allowed.saves[path].get('sha256') == hashlib.sha256(data).hexdigest():
+        return []                                # the save of the benchmark, byte for byte the one that was entered
     out, name = [], path.rsplit('/', 1)[-1]
     ext = name.rsplit('.', 1)[-1].lower() if '.' in name[1:] else ''
     if name in NAMES or ext in DATA:
@@ -529,9 +534,10 @@ def commit_texts(commits):
 # ---- 6. Counter-tests: made-up examples that must be found, and harmless ones that must not ------------------------------
 def selftest():
     """Everything here is invented. The examples are put together at run time, so that this file passes its own check."""
-    public, given = Public(), '5a1b'+'2c3d'+'4e5f'+'6071'
+    public, given, save = Public(), '5a1b'+'2c3d'+'4e5f'+'6071', b'PK\x03\x04a\0b'
     allowed = Allowed({'files': {'ok.md': 'an example of the test', LIST: 'the list of the test'}, 'words': [
         {'rule': 'program-id', 'words': ['0x9e3779b97f4a7c15'], 'why': 'a constant of hash functions'}, {'rule': 'program-id', 'words': ['#'+digest(given)], 'why': 'given by its checksum'}],
+        'saves': {'tools/a/save.zip': {'sha256': hashlib.sha256(save).hexdigest(), 'why': 'an example of the test'}},
         'never': [{'path': 'crates/a/src/later.rs', 'sha256': hashlib.sha256(b'fn later() {}').hexdigest(), 'why': 'an example of the test'},
                   {'path': 'crates/a/src/ours.rs', 'sha256': hashlib.sha256(b'fn theirs() {}').hexdigest(), 'ours': True, 'why': 'an example of the test'}]},
         [{'path': 'crates/a/src/outside.rs', 'sha256': hashlib.sha256(b'fn as_published() {}').hexdigest(), 'sha256_danach': hashlib.sha256(b'fn changed() {}').hexdigest(), 'why': 'an example of the test'}])
@@ -554,7 +560,8 @@ def selftest():
         'restated': [('b.rs', j(['// the title\'s function transc', 'ribed branch for branch']).encode()), ('b.rs', j(['// (read in its dis', 'assembly)']).encode()),
                      ('b.rs', j(['// from the game\'s decomp', 'ilation']).encode())],
         'binary': [('a.md', b'MZ\x90'), ('a.json', b'MTLB....'), ('a.md', b'\xcf\xfa\xed\xfe'), ('a.md', b'DXBC'), ('a.md', b'a\0b'), ('a.md', b'\xff\xfe\x00'), ('a.md', b'\x89PNG'),
-                   ('a.md', b'PK\x03\x04'), ('a.md', b'RPF8'), ('a.patch', b'GIT binary patch\nliteral 5\n'), ('a.md', b'version https://git-lfs.github.com/spec/v1\n')],
+                   ('a.md', b'PK\x03\x04'), ('a.md', b'RPF8'), ('a.patch', b'GIT binary patch\nliteral 5\n'), ('a.md', b'version https://git-lfs.github.com/spec/v1\n'),
+                   ('tools/a/save.zip', save+b'c'), ('tools/b/save.zip', save), ('save.zip', save)],
         'file': [('tools/a.dylib', b'a'), ('tools/a.exe', b'a'), ('tools/a.so', b'a'), ('a/b.app/Contents/MacOS/wine', b'a'), ('a.p12', b'a'), ('a.mobileprovision', b'a'), ('a.pem', b'a'),
                  ('docs/images/a.png', b'a'), ('tools/other/a.m', b'int a;'), ('a.bin', b'a'), ('a.ini', b'a'), ('a.md', b' '*600000), ('tools/a.metallib', b'a'), ('sub/Start.command', b'a'),
                  ('new.json', b'{}'), ('new.txt', b'a'), ('sub/LICENSE', b'a'), ('protocol.log', b'a')],
@@ -580,7 +587,7 @@ def selftest():
         'email': [('a.md', j(['someone', '@', 'example', '.com']).encode())],
         'name': [('a.md', j(['Muster', 'mann war hier']).encode()), ('a.md', j(['x_MUSTER', 'MANN_1']).encode()), ('a.md', j(['desMuster', 'mannMac']).encode())],
     }
-    fine = [('a.rs', b'let a = 0x9e37_79b9_7f4a_7c15_u64; // 0123456789abcdee is published\n'), ('Start.command', b'#!/bin/sh\necho hello\n'), ('ok.md', b'text'),
+    fine = [('tools/a/save.zip', save), ('a.rs', b'let a = 0x9e37_79b9_7f4a_7c15_u64; // 0123456789abcdee is published\n'), ('Start.command', b'#!/bin/sh\necho hello\n'), ('ok.md', b'text'),
             ('a.rs', b'//! `$HOME/Library` and /Users/you/x and ~/Library\nlet z = 0xffff_ffff_ffff_ffff_u64;'), ('.githooks/pre-push', b'#!/bin/sh\n'),
             ('a.rs', b'const T: [u32; 4] = [0x1f, 0x2f, 0x3f, 0x4f]; // a kernel of truth\n'), ('a.toml', b'checksum = "'+b'a1'*32+b'"\n'), ('a.rs', j('%d, 7, a%d,\n' % (b, b) for b in bytes_).encode()),
             ('a.rs', ('let y = 0x%s_%s; let z = 7_123_456_789_012_345_678_u64;' % (given[:8], given[8:].upper())).encode()), (LIST, ('{"words": [{"rule": "program-id", "words": ["%s"]}]}' % num).encode()),
@@ -607,12 +614,14 @@ def selftest():
         bad.append('links are not found')
     if set(check_all([('a.md', '120000', None, b''), ('Mustermann.py', '100644', None, b'')], public, allowed, names)[0]) != {'a.md', 'Mustermann.py'}:
         bad.append('a link or a name in a file name was not found')
-    try:
-        Allowed({'words': [{'rule': 'key', 'words': ['a word itself'], 'why': 'an example of the test'}]})
-        bad.append('the list may say a key')
-    except Broken:
-        pass
-    return bad, sum(map(len, find.values()))+len(fine)+4
+    for what, data in (('say a key', {'words': [{'rule': 'key', 'words': ['a word itself'], 'why': 'an example of the test'}]}),
+                       ('allow a second save', {'saves': {p: dict(sha256=hashlib.sha256(save).hexdigest(), why='an example of the test') for p in ('a.zip', 'b.zip')}})):
+        try:
+            Allowed(data)
+            bad.append('the list may '+what)
+        except Broken:
+            pass
+    return bad, sum(map(len, find.values()))+len(fine)+5
 
 
 # ---- 7. Front end -------------------------------------------------------------------------------------------------------

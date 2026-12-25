@@ -184,7 +184,10 @@ Hybrid's Wine from there.
 
 No game files
 -------------
-This repository contains no game executables, data, assets, shaders or saves.
+This repository contains no game executables, data, assets or shaders. The one
+save in it, tools/starter/benchmark/save.zip, was made by playing and is there
+for the benchmark. It is no file of the game, and the licence of this project
+does not speak for it.
 You need your own legally obtained copy. HybridMac is not affiliated with,
 endorsed by or sponsored by any game developer, publisher or platform holder,
 nor by the authors of the original WinMac. All trademarks belong to their

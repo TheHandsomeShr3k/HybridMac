@@ -144,11 +144,25 @@ def pruefen(args):
 
 
 def starten(args):
-    from kern import lauf
+    from kern import benchmark, lauf
     lage = Lage.lesen(args.pfade, frisch=True)
-    wunsch, wahl, saetze = wuenschen(args, lage)
-    auswahl_merken(lage.orte, wunsch)
-    return lauf.starten(lage, wahl, saetze, melden=args.for_app)
+    if not args.benchmark:
+        wunsch, wahl, saetze = wuenschen(args, lage)
+        auswahl_merken(lage.orte, wunsch)
+        return lauf.starten(lage, wahl, saetze, melden=args.for_app)
+    if args.profile or args.version == 'original' or any(getattr(args, n, None) is not None for n in o.NACH_ID if n not in benchmark.FREI):
+        raise ValueError('The benchmark always uses its own settings. Only --version hybrid or classic and --controller can be added.')
+    _, wahl, saetze = wuenschen(args, lage, grund=benchmark.wunsch(args.benchmark, auswahl_lesen(lage)))      # nichts davon wird gemerkt
+    if not args.for_app:        # im Fenster steht beides vor dem Start
+        if sys.stdin.isatty():
+            sagen('Benchmark, %s\n' % benchmark.ART[args.benchmark])
+            for i, satz in enumerate(benchmark.schritte(app=False), 1):
+                sagen('  %d. %s' % (i, satz))
+        if wahl['prewarmed'] != 'on' or benchmark.ohne_shader(lage.orte):
+            sagen('\n'+benchmark.OHNE_SHADER % './Start.command shaders all')
+        if sys.stdin.isatty():
+            input('\nPress Enter to start, Ctrl+C to leave. ')
+    return lauf.starten(lage, wahl, saetze, melden=args.for_app, bench=args.benchmark)
 
 
 def umgebung_zeigen(args):
@@ -275,7 +289,9 @@ def logs(args):
             raise ValueError('There is no such session log.')
         if args.what == 'report':
             z = bericht.machen(p, orte, args.scene or '', args.text or '')
-            json_zeile(z) if args.json else sagen(z['text']+'\nMetalWatch\'s form, filled in (opens in a browser, nothing is sent before you send it there):\n'+z['link'])
+            json_zeile(z) if args.json else sagen('%s\nBoth links open a page in your browser, filled in with this text. Only you can send it there, and then everyone can read it.\n\n'
+                                                  'To HybridMac%s:\n%s\n\nTo MetalWatch, which compares how fast such projects run:\n%s' % (
+                                                      z['text'], ' (drag the log file into it: %s)' % p if z['attach'] else '', z['issue'], z['link']))
             return 0
         if args.what == 'upload':
             satz = protokoll.hochladen(p, orte)
@@ -320,6 +336,8 @@ def parser():
         if name == 'env':
             q.add_argument('--fitted', action='store_true', help=argparse.SUPPRESS)      # gilt inzwischen immer
         if name == 'start':
+            q.add_argument('--benchmark', type=str.lower, choices=('x', 's'), help='4 minutes with a save and settings that are the same on every Mac, as Series X or Series S. '
+                           'Your own ones are not touched')
             q.add_argument('--for-app', action='store_true', help=argparse.SUPPRESS)
     u.add_parser('ready').set_defaults(los=eingerichtet)
     q = u.add_parser('state')         # ohne Hilfetext: nur für die App, steht nicht in der Liste
@@ -374,7 +392,7 @@ if __name__ == '__main__':
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     try:
         sys.exit(main(sys.argv[1:]))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):       # EOFError: Strg+D an einer Frage
         sys.exit(130)
     except (OSError, ValueError, RuntimeError, sp.SubprocessError) as fehler:
         from kern.wache import klartext
