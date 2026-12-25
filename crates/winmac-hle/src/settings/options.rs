@@ -119,7 +119,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "present_filter",
         page: Page::Picture,
         label: "Window scaling",
-        about: "How the title's picture is scaled to the window: nearest texel, linear, or MetalFX spatial (only where the window is larger than the picture).",
+        about: "How a picture smaller than the window is scaled to it: nearest texel, linear, or MetalFX spatial. A larger picture is averaged down, except with frame generation.",
         target: Target::PresentFilter,
         choices: &[c("nearest", 0.0), c("linear", 1.0), c("metalfx", 2.0)],
         when: When::Now,

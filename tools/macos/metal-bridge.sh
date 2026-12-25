@@ -3617,7 +3617,7 @@ static NTSTATUS make_layer(void *p)
 // The present pass: a full-screen triangle that samples the plane at the
 // nearest texel centre for each drawable pixel (composite.rs's rule), plus
 // an optional live FPS HUD pill (disable with WINMAC_METAL_FPS_OVERLAY=0).
-static id<MTLRenderPipelineState> present_pipeline, present_linear_pipeline, overlay_pipeline, fps_hud_pipeline, panel_pipeline;
+static id<MTLRenderPipelineState> present_pipeline, present_linear_pipeline, present_shrink_pipeline, overlay_pipeline, fps_hud_pipeline, panel_pipeline;
 // The counter's rows: 0 the frame rate and time,
 // 1 the Mac's CPU and the program's memory, 2 and 3 the shader queue while pipelines are being made, with a bar under
 // them. 32 glyphs a row; a glyph's top bit marks it dim (labels, units), the next one marks it on a chip of its own
@@ -3668,6 +3668,30 @@ static NSString *const PRESENT_SOURCE = @
     "fragment float4 present_linear_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
     "    return float4(plane.sample(s, v.uv).rgb, 1);\n"
+    "}\n"
+    // For a picture wider or higher than the place it is shown in: the mean of what one pixel covers, two to four linear
+    // samples a side. They are one texel apart, further only where a pixel covers more than four. So a pattern of single
+    // texels comes out as an even grey and no thin line gets lost, wherever the pixels fall. The outer two count as much as
+    // the pixel reaches beyond the inner two. On a side that does not get smaller they all fall on one place.
+    // Rounded, because the steps of `uv` are not exact and a side of 1, 2 or 4 texels a pixel must not waver. A side of 1 is
+    // read in the middle of its texel: one line less than the picture has (1080 on 1079) would else blur towards the middle.
+    // Up to 0.8 % larger counts as 1 as well: that stays sharp, and the lines there are too many of are left out.
+    "fragment float4 present_shrink_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
+    "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+    "    float2 size = float2(plane.get_width(), plane.get_height());\n"
+    "    float2 covers = round(abs(float2(dfdx(v.uv.x), dfdy(v.uv.y))) * size * 64.0) / 64.0;\n"
+    "    float2 apart = select(max(covers / 4.0, 1.0), float2(0.0), covers <= 1.0) / size;\n"
+    "    float2 outer = saturate(covers / 2.0 - 1.0);\n"
+    "    int2 first = select(int2(0), int2(1), outer == 0.0);\n"
+    "    float2 uv = select(v.uv, (floor(v.uv * size) + 0.5) / size, covers == 1.0);\n"
+    "    float3 sum = 0.0;\n"
+    "    for (int y = first.y; y < 4 - first.y; y++) {\n"
+    "        for (int x = first.x; x < 4 - first.x; x++) {\n"
+    "            float share = (x % 3 == 0 ? outer.x : 1.0) * (y % 3 == 0 ? outer.y : 1.0);\n"
+    "            sum += plane.sample(s, uv + (float2(x, y) - 1.5) * apart, level(0)).rgb * share;\n"
+    "        }\n"
+    "    }\n"
+    "    return float4(sum / (4.0 * (1.0 + outer.x) * (1.0 + outer.y)), 1);\n"
     "}\n"
     OVERLAY_SUM
     "fragment float4 overlay_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
@@ -4087,6 +4111,10 @@ static id<MTLRenderPipelineState> make_present_pipeline(void)
     present_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
     d.fragmentFunction = [library newFunctionWithName:@"present_linear_fragment"];
     present_linear_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    d.fragmentFunction = [library newFunctionWithName:@"present_shrink_fragment"];
+    present_shrink_pipeline = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+    if (!present_shrink_pipeline)
+        fprintf(stderr, "winmac_metal: a picture larger than the window is shown texel by texel: %s\n", e.localizedDescription.UTF8String ?: "?");
     // The overlay plane over it: lerp by the overlay's alpha (composite.rs).
     d.fragmentFunction = [library newFunctionWithName:@"overlay_fragment"];
     d.colorAttachments[0].blendingEnabled = YES;
@@ -4113,8 +4141,9 @@ static id<MTLRenderPipelineState> make_present_pipeline(void)
 // drawable. Every `refit` frames the drawable size follows the window.
 // WINMAC_METAL_PRESENT_FILTER=nearest (default) | linear | metalfx: how the title's output plane is scaled to the drawable.
 // metalfx is Apple's spatial scaler (MTLFXSpatialScaler), used only when the drawable is at least as big as the plane in both
-// directions (it cannot shrink); otherwise the present stays nearest. Normally a blit behind the title's fence copies
-// the plane into the scaler's tracked input. WINMAC_METAL_PRESENT_DIRECT=1 lets MetalFX wait on that fence itself.
+// directions (it cannot shrink). A larger plane is averaged, whatever the filter (present_shrinks). Normally a blit behind the
+// title's fence copies the plane into the scaler's tracked input. WINMAC_METAL_PRESENT_DIRECT=1 lets MetalFX wait on that fence
+// itself.
 // What the environment asks for; the settings menu changes `present_filter_mode` while the title runs (entry 18).
 static int present_filter_env(void)
 {
@@ -6069,6 +6098,20 @@ static int present_1to1(id<MTLTexture> plane, MTLViewport v)
 #endif
 }
 
+// The picture is wider or higher than the place it is shown in (a 4K picture on a smaller screen, any in a small window):
+// present_shrink_pipeline draws it. Not without that pipeline: then it is as it was before there was one. Under submit_lock.
+static int present_shrinks(id<MTLTexture> plane, MTLViewport v)
+{
+    const NSUInteger w = (NSUInteger)v.width, h = (NSUInteger)v.height;
+    if (!plane || !present_shrink_pipeline || (plane.width <= w && plane.height <= h)) return 0;
+    static NSUInteger said[4];
+    if (said[0] != plane.width || said[1] != plane.height || said[2] != w || said[3] != h) {
+        said[0] = plane.width; said[1] = plane.height; said[2] = w; said[3] = h;
+        fprintf(stderr, "winmac_metal: the picture is averaged down %lux%lu -> %lux%lu\n", (unsigned long)said[0], (unsigned long)said[1], (unsigned long)w, (unsigned long)h);
+    }
+    return 1;
+}
+
 // `pipes_left` and `pipes_done`: the PE side's pipeline queue, for the counter's shader rows.
 struct present_args { u64 frame, refit, texture, overlay, ok, width, height, cpu_ns, waited_ns, pipes_left, pipes_done; };
 #if defined(__MAC_26_0)
@@ -6140,13 +6183,15 @@ static NTSTATUS present(void *p)
         // when `filter == 2`, achieving 0 cross-queue MTLSharedEvent handoffs/frame!).
         if (metal4_active() && !(mfx_fg_enabled && mfx_fg_ok) && !fps_overlay_enabled() && !panels_shown) {
             id<MTLTexture> plane = pipeline ? present_src : nil;
-            int want_fx = (filter == 2 && plane != nil);
+            const int shrink = present_shrinks(plane, viewport);
+            int want_fx = (filter == 2 && plane != nil && !shrink);
             if (want_fx && m4_present_skip_1to1() &&
                 plane.width == (NSUInteger)viewport.width && plane.height == (NSUInteger)viewport.height)
                 want_fx = 0;
             id<MTLTexture> scaled4 = want_fx ? m4_fx_prepare(plane, target.pixelFormat, (NSUInteger)viewport.width, (NSUInteger)viewport.height) : nil;
             if (!want_fx || scaled4) {
-                id<MTLRenderPipelineState> ppipe = (filter == 1 && present_linear_pipeline && !scaled4) ? present_linear_pipeline : pipeline;
+                id<MTLRenderPipelineState> ppipe = shrink ? present_shrink_pipeline
+                    : (filter == 1 && present_linear_pipeline && !scaled4) ? present_linear_pipeline : pipeline;
                 id<MTLTexture> ov = (a->overlay && overlay_pipeline) ? OBJ(a->overlay) : nil;
                 int lv_frame = frame_levels_on() && pipeline && plane && (!lv_shots_at_set() || lv_shot_window(time(NULL)));
                 if (m4_present_native(target, plane, scaled4, ov, ppipe, fit, viewport, a->frame, drawable, lv_frame, nil)) {
@@ -6472,6 +6517,8 @@ static NTSTATUS present(void *p)
         }
         id<MTLTexture> plane = pipeline ? present_src : nil;
         const int same_size = plane && present_1to1(plane, viewport);
+        // Not with frame generation: the made pictures are drawn texel by texel above, and every second one softer would flicker.
+        const int shrink = !(mfx_fg_enabled && mfx_fg_ok) && present_shrinks(plane, viewport);
         id<MTLTexture> scaled = (filter == 2 && plane && !same_size) ? fx_prepare(plane, target.pixelFormat, viewport.width, viewport.height) : nil;
 #ifdef WINMAC_HAVE_FSR4
         if (fsr4_requested() && atomic_fetch_add(&fsr4_presents, 1) == 1799 && !atomic_load(&fsr4_encoded))
@@ -6506,7 +6553,8 @@ static NTSTATUS present(void *p)
         // overwrites the presented texture (all untracked).
         [encoder waitForFence:fence beforeStages:MTLRenderStageFragment];
         if (pipeline) {
-            [encoder setRenderPipelineState:(filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline];
+            [encoder setRenderPipelineState:shrink ? present_shrink_pipeline
+                : (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline];
             [encoder setFragmentTexture:scaled ?: plane atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             if (a->overlay && overlay_pipeline) {
