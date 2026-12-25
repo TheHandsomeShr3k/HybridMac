@@ -1818,6 +1818,20 @@ pub(crate) fn title_texture(this: This) -> Option<(texture::Layout, usize, usize
     Some((plane.layout.clone(), r.data() as usize, size))
 }
 
+/// Whether passes draw into title texture `this` and its texels lie in
+/// title memory row after row (`crate::texback`).
+#[cfg(windows)]
+pub(crate) fn linear_target(this: This) -> bool {
+    texture_memory(this).is_some_and(|(_, desc)| is_linear_target(&desc))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_linear_target(desc: &ResourceDesc) -> bool {
+    const RENDER_TARGET: u32 = 1;
+    desc.flags & RENDER_TARGET != 0
+        && texture_desc_for(desc).is_some_and(|t| t.swizzle == texture::Swizzle::LINEAR)
+}
+
 /// mac (`WINMAC_DEPTH_TOUCH_LOG`, `crate::depth_touch`): dimension, width,
 /// height, format and flags of a resource of ours, as the title gave them.
 #[cfg(windows)]
@@ -3467,6 +3481,23 @@ mod tests {
             S_OK
         );
         heap
+    }
+
+    /// A linear colour target is told by its description, whichever way it
+    /// names the layout. What the library picks for a target is another one.
+    #[test]
+    fn a_linear_colour_target_is_told_by_its_description() {
+        const LINEAR: u32 = 1;
+        const TARGET: u32 = 1;
+        const UNORDERED: u32 = 4;
+        let told = |layout: u32, flags: u32| {
+            is_linear_target(&ResourceDesc { layout, flags, ..texture(100, 30, 28, 1) })
+        };
+        assert!(told(LINEAR, TARGET) && told(0x100, TARGET) && told(LINEAR, TARGET | UNORDERED));
+        assert!(!told(0, TARGET), "the library's pick");
+        assert!(!told(0x100 | texture::Swizzle::SW_64KB_R_X.0, TARGET), "a layout of the GPU's own");
+        assert!(!told(LINEAR, 0) && !told(LINEAR, UNORDERED), "no pass draws into it");
+        assert!(!is_linear_target(&ResourceDesc { flags: TARGET, ..buffer(1 << 16) }), "a buffer");
     }
 
     /// A title texture's host texture is made when first asked for, and a

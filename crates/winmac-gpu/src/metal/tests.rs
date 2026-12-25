@@ -1267,6 +1267,48 @@ fn work_held_behind_a_title_store_runs_soon_with_no_call() {
     }
 }
 
+/// While a thread pays, nothing is told that came later: what it pays may be a copy that is not in the title's memory
+/// yet. A queue's Signal and a list without work for the GPU are told at once when nothing is owed, and what the GPU has
+/// finished when one of the title's threads comes by.
+#[test]
+fn nothing_is_told_while_a_thread_still_pays() {
+    use crate::object::{S_OK, This};
+    let Some(m) = bridge("nothing_is_told_while_a_thread_still_pays") else { return };
+    let memory = Memory::new(1 << 16);
+    let wrapped = m.wrap(memory.at, memory.len).expect("wrap");
+    let (done, queue) = (memory.at as u64, memory.at as usize + 0x300);
+    let mut fence = std::ptr::null();
+    assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence), S_OK);
+    // SAFETY: a word of the test's own memory, written by the thread that pays.
+    let told = || (crate::fence::value(fence), unsafe { (done as *const u64).read_volatile() });
+    let signal = || queue::signal(queue as This, fence, 1);
+    let empty = || queue::hold(queue, held_segment(Vec::new(), done, 7));
+    let finished = || {
+        let mut segment = crate::list::metal::Segment::default();
+        segment.stream.fill(wrapped.handle, 4096, 4096, 1);
+        segment.after = vec![(done, crate::queue::Written::Value(8), 8)];
+        queue::hold(queue, std::sync::Arc::new(segment));
+        let serial = queue::serial_for_token(queue::pending_token());
+        m.wait(serial.unwrap_or(0), Duration::from_secs(5));
+        queue::run_ready();
+    };
+    let ways: [(&dyn Fn(), _, _); 3] = [(&signal, (0, 0), (1, 0)), (&empty, (1, 0), (1, 7)), (&finished, (1, 7), (1, 8))];
+    for (tell, before, after) in ways {
+        queue::while_paying(|| {
+            tell();
+            queue::flush_submits();
+            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(told(), before, "told while a thread still paid");
+        });
+        let start = Instant::now();
+        while told() != after {
+            assert!(start.elapsed() < Duration::from_secs(5), "never told");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    m.release(wrapped.handle);
+}
+
 // The upscales of the FidelityFX stand-in (`WINMAC_FIDELITYFX_METALFX`).
 #[cfg(winmac_dxc_metal)]
 #[test]

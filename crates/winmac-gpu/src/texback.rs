@@ -42,9 +42,18 @@
 //! `WINMAC_TEXTURE_BACK=256x256f41,256x256f16,64x64f16,128x128f36`: the
 //! water's four kinds, as `<width>x<height>f<DXGI format>` separated by
 //! commas. `1` (or `on`) stands for the same four. Unset,
-//! empty, `0` or `off`: nothing is copied back, and nothing here runs but
-//! one check of a stored value per texture bound for unordered access. A
-//! value with an entry not of that form turns it off, with a warning.
+//! empty, `0` or `off`: no kind is copied back. A value with an entry not
+//! of that form turns it off, with a warning.
+//!
+//! `WINMAC_TEXTURE_BACK_LINEAR` (Metal only, on unless `0`): colour targets
+//! in the linear layout are copied back too, whatever their kind. Their
+//! texels lie row after row, as a processor reads a picture. A title asks
+//! for that where its own code reads what a pass drew, such as a photo it
+//! is about to save, and without the copy that photo is black. The rule
+//! takes small ones only, and so many a frame ([`within_limits`]). It
+//! leaves out what lies in the title's alias pool, since by the time a
+//! landing writes there, a later pass may use the same pages. It leaves
+//! out whole numbers too: those are no picture.
 //!
 //! A landing is skipped, and counted, when since the dispatch the title
 //! released the texture, made another texture at its address, or mapped or
@@ -164,21 +173,81 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// Whether some kind is copied back.
+/// Whether something is copied back.
+#[cfg(windows)]
 pub(crate) fn on() -> bool {
-    !kinds().is_empty()
+    !kinds().is_empty() || linear_on()
+}
+
+/// Whether linear colour targets are copied back whatever their kind. Only
+/// with Metal, which knows the title's alias pool.
+#[cfg(windows)]
+pub(crate) fn linear_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::metal::on()
+            && std::env::var_os("WINMAC_TEXTURE_BACK_LINEAR").is_none_or(|v| v != "0")
+    })
 }
 
 /// Says what is copied back, once, when the host device is ready.
+#[cfg(windows)]
 pub(crate) fn announce() {
-    if on() {
+    if !kinds().is_empty() {
         tracing::info!("{}", start_line(kinds()));
+    }
+    if linear_on() {
+        tracing::info!(
+            "WINMAC_TEXTURE_BACK_LINEAR: colour targets in the linear layout are copied back too, \
+             up to {} MiB each and {} MiB a frame, the first of a kind always (0: off)",
+            LARGEST >> 20,
+            SHARE >> 20
+        );
     }
 }
 
 /// Whether textures of `kind` are copied back.
 fn copied_back(kind: Kind) -> bool {
     kinds().contains(&kind)
+}
+
+/// Bytes the rule for linear colour targets takes at most: of one texture,
+/// and of all in a frame but the first of each kind. The title's fences
+/// wait until they have landed.
+const LARGEST: usize = 4 << 20;
+const SHARE: usize = 8 << 20;
+
+/// What the rule took in a frame: how many bytes, and which textures (their
+/// kind and owner).
+struct Taken {
+    frame: u64,
+    bytes: usize,
+    textures: Vec<(Kind, usize)>,
+}
+
+/// Whether the rule takes `texture`, `bytes` long, in frame `frame`. The
+/// first of a kind fits however much is taken: a title may fill the share
+/// with other targets before it draws its photo. One taken before fits
+/// again and counts once: were the copy of the last list that draws into it
+/// left out, its memory would keep an older picture.
+fn within_limits(taken: &mut Taken, frame: u64, texture: (Kind, usize), bytes: usize) -> bool {
+    if taken.frame != frame {
+        (taken.frame, taken.bytes) = (frame, 0);
+        taken.textures.clear();
+    }
+    if bytes > LARGEST {
+        return false;
+    }
+    if taken.textures.contains(&texture) {
+        return true;
+    }
+    let first = taken.textures.iter().all(|(kind, _)| *kind != texture.0);
+    let fits = first || taken.bytes + bytes <= SHARE;
+    if fits {
+        taken.bytes += bytes;
+        taken.textures.push(texture);
+    }
+    fits
 }
 
 /// A pending landing's claim on title memory: whose texture it is (the
@@ -320,8 +389,9 @@ fn frame_line(n: [u64; 8], frames: f64) -> String {
     )
 }
 
-/// With the frame line, over `frames` frames. Nothing while the switch is
-/// off.
+/// With the frame line, over `frames` frames. Nothing while the switches
+/// are off.
+#[cfg(windows)]
 pub(crate) fn log(frames: f64) {
     if !on() {
         return;
@@ -384,11 +454,18 @@ fn first_time(kind: Kind, what: u8) -> bool {
     first
 }
 
-/// Whether title texture `resource` is of a kind copied back (while the
-/// switch is off: one stored value looked at).
+/// Whether title texture `resource` is one copied back: of a kind named, or
+/// a linear colour target of anything but whole numbers. The answer holds
+/// for as long as the texture lives. (While the switches are off: two
+/// stored values looked at.)
 #[cfg(windows)]
 pub(crate) fn wanted(resource: This) -> bool {
-    on() && crate::resource::texture_kind(resource).is_some_and(copied_back)
+    on() && crate::resource::texture_kind(resource).is_some_and(|kind| {
+        copied_back(kind)
+            || linear_on()
+                && crate::descriptor::host::integer_format(kind.2).is_none()
+                && crate::resource::linear_target(resource)
+    })
 }
 
 /// A texture a list's shaders write, noted when the draw or dispatch is
@@ -767,6 +844,19 @@ impl MetalTarget {
             return None;
         }
         let end = at.checked_add(size).filter(|_| at != 0 && size != 0)?;
+        let named = copied_back(kind);
+        if !named {
+            static TAKEN: Mutex<Taken> = Mutex::new(Taken { frame: 0, bytes: 0, textures: Vec::new() });
+            if crate::metal::poolheap::range_of(at).is_some() {
+                refused(format_args!("it lies in the title's alias pool"));
+                return None;
+            }
+            let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !within_limits(&mut taken, crate::frame::current(), (kind, resource as usize), size) {
+                refused(format_args!("its {size} bytes are over the limits for linear targets"));
+                return None;
+            }
+        }
         // Mark GPU-written so our tiled write-back to title memory is never
         // mistaken for a title CPU write and re-uploaded to Metal.
         texture.gpu_wrote();
@@ -778,6 +868,7 @@ impl MetalTarget {
                 size,
                 swizzle = ?layout.desc.swizzle,
                 mips = layout.desc.mips,
+                named,
                 "the first texture of a kind copied back written through a bound view (Metal)"
             );
         }
@@ -974,6 +1065,26 @@ mod tests {
         assert!(line.ends_with(
             "256x256 f41 (R32_FLOAT), 256x256 f16 (R32G32_FLOAT), 64x64 f16 (R32G32_FLOAT), 128x128 f36 (R16G16_UINT)"
         ));
+    }
+
+    /// The rule for linear targets takes small ones, and of those a frame's
+    /// share, but always the first of a kind. One that several lists draw
+    /// into counts once and is never left out half way. What does not fit
+    /// does not count, and the next frame has its own share.
+    #[test]
+    fn the_rule_takes_small_targets_and_a_share_of_them_a_frame() {
+        let (data, photo): (Kind, Kind) = ((8, 4, 28), (100, 30, 28));
+        let mut taken = Taken { frame: 0, bytes: 0, textures: Vec::new() };
+        assert!(!within_limits(&mut taken, 7, (data, 0), LARGEST + 1), "too large");
+        assert!((0..SHARE / LARGEST).all(|owner| within_limits(&mut taken, 7, (data, owner), LARGEST)));
+        assert!(!within_limits(&mut taken, 7, (data, 100), 1), "the share is used up");
+        assert!(within_limits(&mut taken, 7, (data, 0), LARGEST), "the next list that draws into one taken");
+        assert!(!within_limits(&mut taken, 7, (photo, 200), LARGEST + 1), "too large, first of its kind or not");
+        assert!(within_limits(&mut taken, 7, (photo, 200), LARGEST), "the first of its kind");
+        assert!(!within_limits(&mut taken, 7, (photo, 201), 1), "the second of its kind");
+        assert_eq!(taken.bytes, SHARE + LARGEST);
+        assert!((100..103).all(|owner| within_limits(&mut taken, 8, (data, owner), 1)) && taken.bytes == 3);
+        assert!(!within_limits(&mut taken, 8, (data, 103), usize::MAX));
     }
 
     /// Each kind of change invalidates only the landings it touches, and a

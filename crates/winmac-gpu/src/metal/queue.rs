@@ -619,6 +619,10 @@ static SUBMIT_CV: Condvar = Condvar::new();
 static PENDING_PRESENTS: Mutex<u64> = Mutex::new(0);
 static PRESENT_CV: Condvar = Condvar::new();
 static COMPLETION: Mutex<CompletionState> = Mutex::new(CompletionState { owed: VecDeque::new(), last: 0 });
+/// Held by the one thread that pays. What a finished serial owes leaves [`COMPLETION`] before it is paid, and paying
+/// takes a while where a texture is copied into title memory (`crate::texback`). A second thread that paid meanwhile
+/// told the title of later work first, and the copy was not there yet.
+static PAYING: Mutex<()> = Mutex::new(());
 /// Wakes the completion thread when something is owed, or work stays held.
 static OWING: Condvar = Condvar::new();
 static STREAM_ERRORS: AtomicU64 = AtomicU64::new(0);
@@ -1127,8 +1131,14 @@ fn flush_submits_tagged(caller: FlushCaller) {
 }
 
 /// Pays what every finished serial owes outside any queue lock; returns whether
-/// anything was finished.
+/// anything was finished. While another thread pays, it leaves the rest to the
+/// completion thread: a thread of the title's never waits here.
 fn complete() -> bool {
+    PAYING.try_lock().is_ok_and(complete_in)
+}
+
+/// [`complete`], by the thread whose turn it is ([`PAYING`]).
+fn complete_in(_turn: std::sync::MutexGuard<'static, ()>) -> bool {
     let Some(m) = super::metal() else { return false };
     advance_finished_tokens();
     let done = m.completed();
@@ -1796,6 +1806,13 @@ pub(crate) fn hold(queue: usize, segment: Arc<Segment>) {
     pump(&mut s);
 }
 
+/// Tests: runs `f` while a thread pays, which is this one.
+#[cfg(test)]
+pub(crate) fn while_paying(f: impl FnOnce()) {
+    let _turn = PAYING.lock().unwrap_or_else(|e| e.into_inner());
+    f();
+}
+
 /// Tests: whether `queue` holds work.
 #[cfg(test)]
 pub(crate) fn holds(queue: usize) -> bool {
@@ -2087,9 +2104,10 @@ fn workers() {
                     SubmitJob::Batch { seq, words, keep_bytes, owed } => {
                         if words.is_empty() {
                             let (pay_now, last) = {
+                                let turn = PAYING.try_lock();
                                 let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
                                 let last = c.last;
-                                let p = if can_pay_immediately(&c.owed, m.completed(), last) {
+                                let p = if turn.is_ok() && can_pay_immediately(&c.owed, m.completed(), last) {
                                     Some(owed)
                                 } else {
                                     owe(&mut c.owed, last, owed);
@@ -2171,8 +2189,9 @@ fn workers() {
                     }
                     SubmitJob::Signal { fence, value, pending_id } => {
                         let immediate = {
+                            let turn = PAYING.try_lock();
                             let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
-                            if can_pay_immediately(&c.owed, m.completed(), c.last) {
+                            if turn.is_ok() && can_pay_immediately(&c.owed, m.completed(), c.last) {
                                 true
                             } else {
                                 let last = c.last;
@@ -2278,7 +2297,7 @@ fn workers() {
                 m.wait(next, Duration::from_millis(100));
                 let woke = submit_trace::start();
                 gather_wake();
-                if complete() {
+                if complete_in(PAYING.lock().unwrap_or_else(|e| e.into_inner())) {
                     let mut s = state_from(StateCaller::Completion);
                     pump(&mut s);
                     if woke != 0 {
@@ -2307,7 +2326,8 @@ fn step_barrier(any_commands: bool, pending_barrier: &mut bool, need_barrier: bo
 
 /// Empty batches and fence signals may pay immediately only once both the GPU
 /// has reached `last` and no earlier serial's writes/signals are still queued
-/// in `owed` waiting for the completion thread to pay them.
+/// in `owed` waiting for the completion thread to pay them, and only when no
+/// thread is paying ([`PAYING`]): what it pays has left `owed` already.
 fn can_pay_immediately(owed: &VecDeque<(u64, Owed)>, completed: u64, last: u64) -> bool {
     owed.is_empty() && completed >= last
 }

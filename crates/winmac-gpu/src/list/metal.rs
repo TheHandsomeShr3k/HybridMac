@@ -7468,6 +7468,119 @@ mod tests {
         }
     }
 
+    /// `WINMAC_TEXTURE_BACK_LINEAR`: what a pass left in a linear colour target is in title memory, row by row,
+    /// before the title is told that the work is done. The bytes behind each row stay as they were, and so does
+    /// all memory of a target in a layout of the GPU's own.
+    #[test]
+    fn a_linear_target_is_in_title_memory_before_the_title_is_told() {
+        let name = "a_linear_target_is_in_title_memory_before_the_title_is_told";
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        // 100 x 30 texels of 4 bytes: rows of 400 bytes that lie 512 apart.
+        const ROW: usize = 400;
+        const PITCH: usize = 512;
+        const BYTES: usize = 30 * PITCH;
+        let targets = [1, 0].map(|layout| test_texture_for(100, 30, 28, layout, 1));
+        let memory = targets.map(|t| texture_memory(t).expect("title memory").0.cast_mut());
+        let mut r = Recording::default();
+        for (&target, &at) in targets.iter().zip(&memory) {
+            // SAFETY: the memory of either texture holds that many bytes.
+            unsafe { at.write_bytes(0xcd, BYTES) };
+            let handle = Box::leak(Box::new([0u64; 16])).as_mut_ptr() as u64;
+            crate::descriptor::create_rtv(std::ptr::null(), target, std::ptr::null(), handle);
+            let view = crate::descriptor::rtv_record(handle).expect("a view");
+            let (a, tex, size, slice_count, view_format) = attachment(&view, false).expect("a target");
+            r.colors.push(Some(view));
+            r.pending_clears.push(PendingClear {
+                resource: target, a, tex, size, slice_count, view_format,
+                depth: false, flags: 0, color: [0.2, 0.4, 0.6, 1.0], dval: 1.0, sval: 0,
+            });
+        }
+        assert!(r.pass_looked(), "a pass that clears both");
+        let told = buffer_bytes(test_buffer(1 << 16)).expect("buffer memory").0.cast::<u64>();
+        // SAFETY: the buffer's first word.
+        unsafe { told.write_volatile(0) };
+        r.current.after.push((told as u64, Written::Value(1), 8));
+        r.close();
+        for segment in std::mem::take(&mut r.done) {
+            crate::metal::queue::hold(told as usize + 0x100, segment);
+        }
+        let start = std::time::Instant::now();
+        // SAFETY: the buffer's first word, which the completion thread writes.
+        while unsafe { told.read_volatile() } != 1 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the GPU did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // SAFETY: as above; nothing writes there any more.
+        let [linear, own] = memory.map(|at| unsafe { std::slice::from_raw_parts(at.cast_const(), BYTES) });
+        let texel = if crate::texback::linear_on() { [51, 102, 153, 255] } else { [0xcd; 4] };
+        for row in linear.chunks_exact(PITCH) {
+            assert!(row[..ROW].chunks_exact(4).all(|t| t == texel), "a row starts with {:?}", &row[..4]);
+            assert!(row[ROW..].iter().all(|&b| b == 0xcd), "the bytes behind a row");
+        }
+        assert!(own.iter().all(|&b| b == 0xcd), "a target in another layout");
+        let wanted = [28, 30, 42].map(|format| crate::texback::wanted(test_texture_for(100, 30, format, 1, 1)));
+        assert_eq!(wanted, [crate::texback::linear_on(), false, false], "a picture, and two targets of whole numbers");
+    }
+
+    /// The title's Signal is told only once the copies of the work before it are in its memory. It comes here at another
+    /// time in each round after the GPU is done, so most often while the completion thread is at the copies. All rounds
+    /// are one frame: a target that many lists draw into is copied each time.
+    #[test]
+    fn a_signal_is_told_after_the_copies_of_the_work_before_it() {
+        use std::time::{Duration, Instant};
+        let name = "a_signal_is_told_after_the_copies_of_the_work_before_it";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        // Large ones, whose copies take a while.
+        let targets = [1024u32, 1023].map(|height| {
+            let target = test_texture_for(1024, height, 28, 1, 1);
+            let handle = Box::leak(Box::new([0u64; 16])).as_mut_ptr() as u64;
+            crate::descriptor::create_rtv(std::ptr::null(), target, std::ptr::null(), handle);
+            (target, handle)
+        });
+        let (memory, _) = texture_memory(targets[1].0).expect("title memory");
+        let last = memory.wrapping_add(1023 * 4096 - 4).cast::<[u8; 4]>();
+        let mut fence = std::ptr::null();
+        let made = crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence);
+        assert_eq!(made, crate::object::S_OK);
+        let early = (1..=40u8).filter(|&round| {
+            let mut r = Recording::default();
+            for &(resource, handle) in &targets {
+                let view = crate::descriptor::rtv_record(handle).expect("a view");
+                let (a, tex, size, slice_count, view_format) = attachment(&view, false).expect("a target");
+                r.colors.push(Some(view));
+                r.pending_clears.push(PendingClear {
+                    resource, a, tex, size, slice_count, view_format,
+                    depth: false, flags: 0, color: [f32::from(round) / 255.0; 4], dval: 1.0, sval: 0,
+                });
+            }
+            assert!(r.pass_looked(), "a pass that clears both");
+            r.close();
+            for segment in std::mem::take(&mut r.done) {
+                crate::metal::queue::hold(fence as usize, segment);
+            }
+            let serial = crate::metal::queue::serial_for_token(crate::metal::queue::pending_token());
+            m.wait(serial.unwrap_or(0), Duration::from_secs(5));
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_micros(20 * u64::from(round)) {
+                std::hint::spin_loop();
+            }
+            crate::metal::queue::signal(fence, fence, round.into());
+            while crate::fence::value(fence) < round.into() {
+                assert!(start.elapsed() < Duration::from_secs(5), "the Signal was never told");
+                std::hint::spin_loop();
+            }
+            // SAFETY: the last texel of the second target's memory.
+            (unsafe { last.read_volatile() }) != [round; 4]
+        }).count();
+        assert!(early == 0 || !crate::texback::linear_on(), "told before the copy was there: {early} times of 40");
+    }
+
     #[cfg(winmac_dxc_metal)]
     const ROOT_VIEW: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-root-view.dxil"));
 
