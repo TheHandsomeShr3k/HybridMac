@@ -13506,8 +13506,10 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         int nq_im = 0;
         if (!nq_an) nq_haupt_wartet();
         int m4_c_bar_pending = 0;
+        int m4_ind_bar = 0;                                             // the title put a barrier behind work of the open compute encoder (M4_IND_SPLIT)
         u64 cur_heap_h[5][2] = {{0}};
         const MTL4VisibilityOptions disp_vis = m4_dispatch_vis();
+        // WINMAC_METAL_DIRECT_INDIRECT_COMPUTE as in submit below; `2` parts the encoder behind a barrier of the title (M4_IND_SPLIT).
         static int direct_ind_c = -1;
         if (direct_ind_c < 0) {
             const char *v = getenv("WINMAC_METAL_DIRECT_INDIRECT_COMPUTE");
@@ -13599,7 +13601,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     prof_c_ind_recs = 0; prof_c_res_disp = 0; prof_c_res_ind_disp = 0; prof_c_res_ind_recs = 0; \
                 } \
                 if (m4_c_bar_pending) { atomic_fetch_add(&m4_lazy_bar_elided_n, 1); m4_c_bar_pending = 0; } \
-                m4_c_dirty = 0; m4_c_used = 0; m4_as_seen_n = 0; m4_as_read_n = 0; m4_rt_sz_n = 0; m4_as_blas_dirty = 0; m4_as_tlas_dirty = 0; m4_as_tlas_src_n = 0; \
+                m4_c_dirty = 0; m4_c_used = 0; m4_ind_bar = 0; m4_as_seen_n = 0; m4_as_read_n = 0; m4_rt_sz_n = 0; m4_as_blas_dirty = 0; m4_as_tlas_dirty = 0; m4_as_tlas_src_n = 0; \
                 m4_bw_n = 0; m4_br_n = 0; m4_bw_bloom = 0; m4_br_bloom = 0; m4_rtp_wn = 0; m4_rtp_rn = 0; m4_uav_wn = 0; cur_uav_clr_mode = -1; m4_c_wave_kind = M4_WAVE_NONE; \
                 M4_RESET_COMPUTE_CACHE(); \
                 if (nq_im) { nq_im = 0; if (ok) NQ_ENDE(1); } \
@@ -13727,6 +13729,27 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         } while (0)
 #define M4_FLUSH_PENDING_BAR() do { \
             if (m4_c_bar_pending) { M4_C_BARRIER(M4_COMP_STAGES); } \
+        } while (0)
+        // The graphics chip fetches the counts of an indirect call ahead of the barriers inside an encoder. Behind a barrier that was meant for them it could
+        // take the counts of the frame before: objects were missing or black for one frame, mostly after a cut. The start of an encoder does wait, so the
+        // encoder is parted there, as after the clamp. Once for all calls behind the same barrier. This only adds waiting.
+#define M4_IND_SPLIT() do { \
+            if (!use_qbar && m4_ind_fence && !nb_enc && !nq_im) { \
+                const MTLStages _pu = m4_c_used; \
+                [ce4 updateFence:m4_ind_fence afterEncoderStages:_pu]; \
+                [ce4 endEncoding]; \
+                ce4 = [m4_cb computeCommandEncoder]; \
+                atomic_fetch_add(&enc_compute, 1); \
+                [ce4 waitForFence:m4_ind_fence beforeEncoderStages:M4_COMP_STAGES]; \
+                if (m4_alias) [ce4 barrierAfterEncoderStages:M4_COMP_STAGES beforeEncoderStages:M4_COMP_STAGES visibilityOptions:M4_VIS]; \
+                [ce4 setArgumentTable:m4_arg_c]; \
+                if (m4_c_bar_pending) { atomic_fetch_add(&m4_lazy_bar_elided_n, 1); m4_c_bar_pending = 0; } \
+                m4_c_dirty = 0; m4_c_used = _pu; m4_as_seen_n = 0; m4_as_read_n = 0; m4_rt_sz_n = 0; m4_as_blas_dirty = 0; m4_as_tlas_dirty = 0; m4_as_tlas_src_n = 0; \
+                m4_bw_n = 0; m4_br_n = 0; m4_bw_bloom = 0; m4_br_bloom = 0; m4_rtp_wn = 0; m4_rtp_rn = 0; m4_uav_wn = 0; cur_uav_clr_mode = -1; m4_c_wave_kind = M4_WAVE_NONE; \
+                M4_RESET_COMPUTE_CACHE(); \
+            } else { M4_END_COMPUTE; M4_COMPUTE; } \
+            m4_ind_bar = 0; \
+            if (stats_on) atomic_fetch_add(&ind_direct_splits, 1); \
         } while (0)
 #define M4_BW_PUSH(bh, blo, bhi) do { \
             if (m4_bw_n < blit_cap) { \
@@ -14176,6 +14199,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     }
                     if (off == ~0ull) break;
                     if (stats_on) atomic_fetch_add(direct ? &ind_direct : &ind_clamped, 1);
+                    if (direct && direct_ind_c == 2 && m4_ind_bar) M4_IND_SPLIT();
                     M4_FLUSH_PENDING_BAR();
                     const int cur_ind_no_auto = early_comp_opt && (((o[15] >> 32) & 1ull) != 0);
                     const u64 ind_tz = o[15] & 0xffffffffull;
@@ -14413,6 +14437,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
             case K_BARRIER: {
                 int bar_frag_only = ((header >> 32) & 1ull) != 0;
                 if (header >> AW_ZEICHEN & 1) aw_frei();
+                if (ce4 && m4_c_used && !bar_frag_only) m4_ind_bar = 1;         // one for fragments alone never covers the counts of a call
                 if (ce4 && m4_c_dirty) {
                     if (lazy_bar) {
                         m4_c_bar_pending = 1;
@@ -16935,6 +16960,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
 #undef M4_SET_HEAP
 #undef M4_BR_PUSH
 #undef M4_BW_PUSH
+#undef M4_IND_SPLIT
 #undef M4_FLUSH_PENDING_BAR
 #undef M4_C_BARRIER
 #undef M4_COMPUTE
