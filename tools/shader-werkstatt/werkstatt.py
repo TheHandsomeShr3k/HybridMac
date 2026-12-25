@@ -165,8 +165,8 @@ class Lauf:
         from verbessern import optimierer_kennung
         teile, war = (enden(paket), bau.get('shader_schluessel') or datei_kennung(exe)), self.schritt_stand('translate').get('kennung')
         k = {'translate': kurz(*teile, w.schalter_kennung(), self.probe)}
-        if war not in (None, k['translate']) and war == kurz(*teile, w.schalter_kennung(alle=True), self.probe):
-            k['translate'] = war                                       # vorbereitet, als versteckte Dateien noch mitzaehlten: Das gilt weiter
+        if war not in (None, k['translate']) and war in [kurz(*teile, w.schalter_kennung(**s), self.probe) for s in (dict(alle=True), dict(WINMAC_MOUSE_PAD='1'))]:
+            k['translate'] = war                                       # vorbereitet, als versteckte Dateien oder der Schalter der Maus noch mitzaehlten: Das gilt weiter
         k['collect'] = kurz(k['translate'], bau.get('commit') or datei_kennung(exe))      # jede neue Fassung liest die Liste neu (15 s); bleibt sie gleich, ist der Rest noch gut
         k['umwandler'] = kurz(w.familie, datei_kennung(Path(msc).expanduser()) if msc else '')
         k['optik'] = kurz(k['umwandler'], optimierer_kennung(), sorted(self.beweise()))

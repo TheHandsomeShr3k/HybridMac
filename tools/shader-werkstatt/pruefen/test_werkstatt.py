@@ -211,7 +211,7 @@ class Ablauf(unittest.TestCase):
         self.assertFalse(self.stand()['bereit'])
         self.assertEqual(self.ruf('all')[0], 0)
         echt = kern.Werkstatt.schalter_kennung
-        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(kern.Werkstatt, 'schalter_kennung', lambda w, alle=True: echt(w, True)):
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(kern.Werkstatt, 'schalter_kennung', lambda w, alle=True, **anders: echt(w, True, **anders)):
             l = werkstatt.Lauf(True)                                   # derselbe Speicher, so wie ihn die erste Fassung hinterlassen haette
             k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
             l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
@@ -223,6 +223,23 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.ruf('all')[0], 0)
         ds.unlink()
         self.assertTrue(self.stand()['bereit'])
+
+    def test_die_maus_zaehlt_nicht(self):
+        """Der Schalter der Maus aendert keinen Shader: Was mit ihm auf 0 vorbereitet wurde, gilt mit 1 weiter und umgekehrt. Auch was eine Fassung
+        vorbereitet hat, die ihn mitzaehlte"""
+        maus = lambda wert: (self.o/'schalter.json').write_text(json.dumps(dict(WINMAC_GPU='metal', WINMAC_MOUSE_PAD=wert)))
+        maus('0')
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        maus('1')
+        self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
+        echt = kern.Werkstatt.schalter_kennung
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(kern.Werkstatt, 'schalter_kennung', lambda w, **anders: echt(w, WINMAC_MOUSE_PAD='1')):
+            l = werkstatt.Lauf(True)                                   # derselbe Speicher, so wie ihn die Fassung vom 25.12.2026, 04:41 Uhr hinterlassen haette
+            k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
+            l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
+            kern.schreib_json(p, dict(kern.lies_json(p), kennung=k['publish']))
+        self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
 
     def test_was_nicht_geht_haelt_nichts_auf(self):
         import hashlib

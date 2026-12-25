@@ -5,6 +5,7 @@ nachgestellten Macs. Startet nichts.   /usr/bin/python3 -I -B test_optionen.py""
 import ast
 import contextlib
 import hashlib
+import importlib.util
 import io
 import itertools
 import json
@@ -405,6 +406,23 @@ class Werkstatt(unittest.TestCase):
             with mock.patch.object(starter.Lage, 'lesen', return_value=lage):
                 self.assertEqual(args.los(args), 0)
         return json.loads(aus.getvalue())
+
+    def test_fertige_shader_gelten_nach_dem_update_weiter(self):
+        """Die Shader-Werkstatt merkt sich, mit welchen Schaltern des Starters sie uebersetzt hat (kern.py, schalter_kennung). Kommt einer dazu oder aendert sich
+        einer, muss nach dem Update jeder Mac alle Shader noch einmal vorbereiten: 23 Minuten auf einem M5 Pro, auf einem M1 weit mehr. Wird dieser Test rot und
+        der Schalter aendert gar keinen Shader, gehoert er in kern.py zu NUR_FAHRT (neuer Schalter) oder zu WIE_FRUEHER (anderer Wert), nicht hierher"""
+        spec = importlib.util.spec_from_file_location('werkstatt_kern', HIER.parents[2]/'tools/shader-werkstatt/kern.py')
+        werkstatt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(werkstatt)
+        ist = {}
+        for name in ('M1 16', 'M5 Pro 24'):
+            e = {k: 'Ort' if str(v)[:2] in ('Z:', 'z:') or str(v).startswith('/') else str(v) for k, v in self.schalter(name, 64, '--fitted').items()}
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d)/'schalter.json').write_text(json.dumps(e))
+                with mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=str(Path(d)/'schalter.json')):
+                    zaehlt = werkstatt.Werkstatt.schalter_kennung(object.__new__(werkstatt.Werkstatt))
+            ist[name] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
+        self.assertEqual(ist, {'M1 16': 65509, 'M5 Pro 24': 4204})
 
     def test_nur_was_der_mac_kann(self):
         for name, programme, worte, strahlen in (('M5 Pro 24', 64, (), True), ('M4 Max 48', 64, (), True), ('M1 16', 64, (), False),

@@ -35,6 +35,10 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|HOST_\w+|LOG|LOG
                        r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|TON_\w+|NATIVE_MSL\w*|'
                        r'PIPELINE_LOG|PREWARM|PREBUILD\w*|WARM_\w+|METAL_IR_ONLY|METAL_COMPILE_MAX|M4_IR_CACHE_CAP)')
 
+# Die Maus aendert keinen Shader. In den ersten Fassungen stand ihr Schalter fest auf 0 und zaehlte so mit. So zaehlt er weiter, gleich was der Starter heute
+# dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
+WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0'}
+
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet
 # Eigene Ordner fuer Apples Metal-Zwischenspeicher. Programme unter Rosetta und native duerfen sich keinen teilen, sie werfen ihn sich weg.
@@ -201,11 +205,11 @@ class Werkstatt:
         return {k: str(v) for k, v in alle.items()
                 if (k.startswith('WINMAC_') and not NUR_FAHRT.fullmatch(k)) or k in ('RAYS', 'RAYS_PLUS')}
 
-    def schalter_kennung(self, alle=False):
+    def schalter_kennung(self, alle=False, **anders):
         """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel und Umwandler haben ihre eigene.
         Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
         aus = {}
-        for n, v in self.schalter().items():
+        for n, v in {**self.schalter(), **WIE_FRUEHER, **anders}.items():
             if n in ('WINMAC_BIN', 'WINMAC_GAME_DIR', 'WINMAC_MSC_LIB'):
                 continue
             p = Path(v[2:].replace('\\', '/') if v[:2] in ('Z:', 'z:') else v)
