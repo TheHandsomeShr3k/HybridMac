@@ -339,6 +339,13 @@ class Lauf(Basis):
         self.assertIn('graphics error', json.loads((run/'Ende.json').read_text())['wache']['haenger'])
         self.assertTrue(wache.merkdatei(self.lage.orte).is_file())
 
+    def test_die_grenze_steht_in_der_uebersicht(self):
+        """Nur wenn sie eine andere ist als die des Spiels."""
+        for rate, ende in (('30', 'traffic 50 %'), ('40', 'traffic 50 %, frame limit 40 FPS'), ('60', 'traffic 50 %, frame limit 60 FPS'), ('max', 'traffic 50 %, no frame limit')):
+            with mock.patch.object(wache, 'sagen') as s, mock.patch.object(lauf.nebenbei, 'grosse_programme', lambda: []), mock.patch.object(lauf.nebenbei, 'speicher_knapp', lambda: False):
+                lauf.uebersicht(self.lage, dict(self.wahl, frame_rate=rate), dict(ausgabe=(1920, 1080), innen=(1280, 720)), [])
+            self.assertTrue(s.call_args_list[0][0][0].endswith(ende), s.call_args_list[0])
+
     def test_series_s_kommt_an(self):
         code, zeilen, run = self.starten('--console', 's', '--log', 'on', art='gut')
         self.assertEqual(code, 0, zeilen)
@@ -575,12 +582,21 @@ class Benchmark(Basis):
     def test_seine_einstellungen_gelten(self):
         """Die Vorgabe steht hier noch einmal. Aenderte sonst jemand die beiden Profile, liessen sich neue Ergebnisse still nicht mehr mit den alten
         vergleichen."""
-        fest = dict(output='1080p', inner='1280x720', fsr4='on', sharpness='game', raytracing='on', draw_distance=.7, pedestrians=.5, traffic=.5, prewarmed='on', log='on', log_level='medium')
+        fest = dict(output='1080p', inner='1280x720', fsr4='on', sharpness='game', raytracing='on', draw_distance=.7, pedestrians=.5, traffic=.5, prewarmed='on', log='on', log_level='medium',
+                    frame_rate='30')
+        rate = o.Option('frame_rate', 'Frame rate', 'picture', tuple(o.Wert(x, x) for x in ('30', '40', '60', 'max')), '', ())
         for art in 'xs':
-            w = benchmark.wunsch(art, dict(o.STANDARD, controller='xbox', version='original', output='1440p', traffic=1.5, fsr4='off', log='off'))
-            self.assertEqual(w, dict(o.STANDARD, console=art, controller='xbox', version='hybrid', **fest))
+            for x in ('30', '40', '60', 'max'):
+                with mock.patch.dict(o.NACH_ID, frame_rate=rate):
+                    w = benchmark.wunsch(art, dict(o.STANDARD, controller='xbox', version='original', output='1440p', traffic=1.5, fsr4='off', log='off', frame_rate=x))
+                self.assertEqual(w, dict(o.STANDARD, console=art, controller='xbox', version='hybrid', **fest))
+                self.assertEqual((o.groesse(w), bericht.ziel(w)), (((1920, 1080), (1280, 720)), 30))
+        with mock.patch.dict(o.NACH_ID):        # kennt die Liste der Optionen sie nicht, fehlt sie einfach, und auch das heisst 30
+            o.NACH_ID.pop('frame_rate', None)
+            w = benchmark.wunsch('x', {n: x for n, x in o.STANDARD.items() if n != 'frame_rate'})
+            self.assertEqual((bericht.ziel(w), benchmark.anders('x', w)), (30, []))
         self.assertEqual((bericht.WEG_S, bericht.MESSEN_S), (60, 240))
-        for mehr in (('--fsr4', 'off'), ('--profile', 'max'), ('--version', 'original')):
+        for mehr in (('--fsr4', 'off'), ('--profile', 'max'), ('--version', 'original'), *[('--frame-rate', '60')]*('frame_rate' in o.NACH_ID)):
             code, text = self.rufen('start', '--benchmark', 'x', *mehr)
             self.assertEqual(code, 1)
             self.assertIn('always uses its own settings', text)
@@ -595,7 +611,7 @@ class Benchmark(Basis):
         self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['FSR 4 Off', 'Start prewarmed Off'])
         alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Metal says this Mac has no Metal 4.'))))
         self.assertIn('needs Metal 4', benchmark.anzeige(alt, self.wahl)['reason'])
-        self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %.')
+        self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %, at most 30 frames per second.')
 
     def test_zu_wenig_speicher_fuer_beide(self):
         """Genannt wird die Konsole, die weniger braucht. Sonst stehen im selben Fenster zwei Zahlen."""

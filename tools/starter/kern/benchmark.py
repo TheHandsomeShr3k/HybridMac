@@ -19,7 +19,8 @@ DATEI = Path(__file__).resolve().parents[1]/'benchmark/save.zip'
 SUMME = 'f8a1a05024be51a924f2412870f381014ba732ee53ec2fea6799f35d83aa6553'
 ART = {'x': 'Series X', 's': 'Series S'}
 PROFIL = {'x': 'standard', 's': 'compact'}      # beide: 1280 x 720 auf 1080p, Sichtweite 70 %, Fussgaenger und Verkehr 50 %
-FEST = dict(prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off')
+# Die Bildrate bleibt bei den 30, die das Spiel selbst verlangt, egal was sonst eingestellt ist: Nur so passen neue Ergebnisse zu den alten
+FEST = dict(prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off', frame_rate='30')
 FREI = 'version', 'controller'                  # das waehlt jeder selbst, und es steht im Ergebnis
 RESERVE_S = 2
 # Drei Wochen nach dem Speichern faengt das Spiel mit diesem Spielstand woanders an. Kennt winmac.exe den Schalter fuer die Uhr, beginnt der Tag im Spiel immer
@@ -33,7 +34,7 @@ SENDEN = ('The result opens. Click “Send to HybridMac…”: a message opens i
           'You get a log file. ./Start.command logs report shows the result and a link to a message that is filled in: drag the log file into it and send it.')
 KONTO = ' You need a GitHub account for that, it is free.'
 OHNE_SHADER = 'Not all shaders are prepared yet. Do %s first: otherwise the game builds them during the benchmark, and the result is too low.'
-GLEICH = 'Always the same settings: %s, FSR 4, ray tracing, draw distance %s, pedestrians and traffic %s.'
+GLEICH = 'Always the same settings: %s, FSR 4, ray tracing, draw distance %s, pedestrians and traffic %s, at most 30 frames per second.'
 
 
 def schritte(app=True):

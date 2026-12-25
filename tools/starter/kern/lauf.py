@@ -16,7 +16,7 @@ import subprocess as sp
 import threading
 import time
 
-from . import benchmark, kopie, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, umgebung, wache, zaun
+from . import benchmark, bericht, kopie, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, umgebung, wache, zaun
 from .kopie import muss
 from .monitor import Monitor, uhr_ns
 from .orte import bauart
@@ -156,9 +156,11 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
         wache.sagen(original.OHNE_SCHUTZ, 'note')
     else:
         (ab, ah), (ib, ih) = angaben['ausgabe'], angaben['innen']
-        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s' % (
+        ziel = bericht.ziel(wahl)
+        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s' % (
             o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ib, ih, ab, ah, wahl['fsr4'], wahl['raytracing'],
-            *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic'))))
+            *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic')),
+            '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit'))
         wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
     for satz in saetze:
         wache.sagen(satz, 'note')

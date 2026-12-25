@@ -29,7 +29,11 @@ NOTBREMSE = 97
 GESPERRT = 78
 KARTE = re.compile(rb'failed: code|a Metal 4 GPU error|host GPU failure|that was a block of ray tracing structures on the second queue')
 FLUG = re.compile(rb'winmac_metal: FLUG seit [\d.]+ s kein Auftrag fertig, \d+ offen, Karte zu (\d+) %')    # Flugschreiber der Brücke
-GELADEN = 1500      # ab diesem Bild ist die Welt geladen
+# Ab diesem Bild ist die Welt geladen. Das sind Bilder, keine Sekunden, und es stimmt auch mit einer anderen Grenze als 30
+# (frame_rate): Menüs und Laden laufen immer mit 30 je Sekunde, schneller wird es erst in der geladenen Welt und frühestens ab
+# Bild 1800 (frame.rs, pace). Was danach kommt, rechnet mit Zeit: Ruckler je Minute, die Fenster zu 5 s, die 4 Minuten des
+# Benchmarks. Nur bericht.welt zählt noch Bilder, und der Benchmark läuft immer mit 30.
+GELADEN = 1500
 OHNE_BILD = 20      # gesunde Pausen dauern bis 15,4 s
 FUER_APP = False    # die App bekommt jede Meldung als JSON-Zeile
 

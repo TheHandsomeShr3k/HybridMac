@@ -93,21 +93,24 @@ class MitLauf(unittest.TestCase):
         self.pfade = mac_bauen(self.w)
         self.orte = Orte.lesen(self.pfade)
 
-    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0, menge=1, zwischen=10**9):
+    def lauf(self, bilder=6000, mhz=(1600, 1600), code=0, stufe='high', name='20261224-100000-000001_Hybrid_1', muell=0, menge=1, zwischen=10**9, jedes=50, leer=.1, gehoben=0, **mehr):
         """Ein Laufordner, wie ihn eine Fahrt hinterlaesst: 20 Bilder je Sekunde, jedes 100. dauert 80 ms, die Karte rechnet 90 %, in `menge` Auftraegen je
-        Bild. Ab dem Bild `zwischen` steht vor jedem echten Bild ein erzeugtes (Frame generation)."""
+        Bild. Ab dem Bild `zwischen` steht vor jedem echten Bild ein erzeugtes (Frame generation). `jedes`: ms je Bild, ausser 50 ohne Ausreisser, `leer`: so lange davon wartet die Karte,
+        `gehoben`: nach diesem Bild sagt das Programm, dass die gewaehlte Grenze jetzt gilt, `mehr`: andere Einstellungen."""
         run = self.w/'Laeufe.noindex'/name
         run.mkdir(parents=True)
         t, start = 10**12, 10**12
         z = random.Random(1)
         with (run/'Spiel.log').open('w') as log:
             for i in range(1, bilder+1):
-                ms = 80 if i % 100 == 0 else 50
-                log.write(menge*('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*.1e6), t+int(ms*1e6)-1000, t+int(ms*1e6))))
+                ms = 80 if i % 100 == 0 and jedes == 50 else jedes
+                log.write(menge*('GPUCLOCK 4 %d %d %d %d %d 1\n' % (i, t+10**6, t+int(ms*leer*1e6), t+int(ms*1e6)-1000, t+int(ms*1e6))))
                 t += int(ms*1e6)
                 if i >= zwischen:
                     log.write('GPUCLOCK g %d %d %d %d %d 1\n' % (i, t-9000, t-5000, t-3000, t))
                 log.write('GPUCLOCK p %d %d %d %d %d 1\n' % (i, t-2000, t-900, t, t+10))
+                if i == gehoben:
+                    log.write('2026-12-24T10:00:00Z  INFO \x1b[2mwinmac_gpu::frame\x1b[0m\x1b[2m:\x1b[0m frame interval raised \x1b[3minterval\x1b[0m\x1b[2m=\x1b[0m8.333ms\n')
                 if ms == 80:
                     log.write('2026-12-24T10:00:00Z  WARN \x1b[2mm\x1b[0m: metal hitch: lange frame=%d ms=80 guard_wait_ms=1 submit_ms=2 gpu_ms=70 upload_ms=1 '
                               'new_pipelines=[0, 0]\n' % i)
@@ -123,7 +126,7 @@ class MitLauf(unittest.TestCase):
             h.write(''.join('%d\t4000\t90\t8\t%d\t95\t20\n' % (start+i*10**9, mhz[0]+(mhz[1]-mhz[0])*i//max(sekunden, 1)) for i in range(sekunden+1)))
         with (run/'faeden.tsv').open('w') as h:
             h.write('monotonic_ns\ttid\tname\tcpu_ns\n'+''.join('%d\t7\tRender\t900000000\n' % (start+i*10**9) for i in range(sekunden+1)))
-        wahl = dict(o.STANDARD, log='on', log_level=stufe)
+        wahl = dict(o.STANDARD, log='on', log_level=stufe, **mehr)
         (run/'env.json').write_text(json.dumps({'WINMAC_OUTPUT': '1920x1080', 'HOME': HAUS, 'GH_TOKEN': 'ghp_'+'a'*30}))
         (run/'Start.json').write_text(json.dumps(dict(starter='WinMac Hybrid', wahl=wahl, angaben=dict(innen=[1280, 720], ausgabe=[1920, 1080]), geraet=GERAET,
                                                       start_utc='2026-12-24T10:00:00+00:00', monotonic_ns=start, fremdlast={})))
@@ -304,6 +307,104 @@ class Benchmark(MitLauf):
             self.assertEqual('please note: the game was in front for only %s %% of the time' % anteil in t, gesagt)
             self.assertNotIn('winmac', t.lower())
         self.assertEqual(bericht.nicht_vorn(dict(front_pct=0)), 'the game was never in front, and Game Mode needs that')
+
+    def test_eine_andere_grenze(self):
+        """Erkannt wird nur die eingestellte. Ohne Grenze gibt es keine des Spiels mehr, dafuer die des Bildschirms, bei 60 oder 120 und nur, wenn die Karte Zeit hat."""
+        bilder = lambda ms, karte, n=9000, menge=5: [(i, int(i*ms*1e6), ms, karte, ms-karte, 0, menge, 0) for i in range(n)]
+        for ziel, faelle in ((40, ((25., 24.5, '40 FPS limit'), (25.3, 10, '40 FPS limit'), (25.45, 25, 'graphics chip'), (25.6, 10, 'processor'), (33.34, 20, 'processor'), (33.34, 33, 'graphics chip'))),
+                             (60, ((16.67, 16, '60 FPS limit'), (16.67, 5, '60 FPS limit'), (16.96, 16.9, 'graphics chip'), (17.2, 8, 'processor'), (25, 10, 'processor'), (33.34, 20, 'processor'))),
+                             (None, ((16.67, 10, 'the screen'), (16.9, 10, 'the screen'), (8.33, 5, 'the screen'), (16.67, 16, 'graphics chip'), (8.33, 8, 'graphics chip'), (17.1, 10, 'processor'),
+                                     (16.3, 10, 'processor'), (20, 10, 'processor'), (33.34, 15, 'processor'), (33.34, 30, 'graphics chip'), (25, 20, 'processor'))),
+                             (30, ((33.34, 30, '30 FPS limit'), (25, 10, 'processor'), (16.67, 10, 'processor')))):
+            for ms, karte, grenze in faelle:
+                self.assertEqual(protokoll.werte(bilder(ms, karte), ziel)['limited_by'], grenze, (ziel, ms, karte))
+        self.assertEqual(protokoll.werte(bilder(33.34, 30)), protokoll.werte(bilder(33.34, 30), 30))
+        # Menues bleiben bei 30. In den Zahlen stehen sie, aber sie sagen nichts darueber, was in der Welt bremst
+        pause = bilder(33.34, 4, 3000, 4)
+        z = bericht.zaehlen(bilder(16.67, 10)+pause, (), 60)
+        self.assertEqual((z['limited_by'], round(z['average_fps'])), ('60 FPS limit', 48))
+        self.assertEqual(bericht.ergebnis(z), '48.0 FPS on average, 60.0 in the median')
+        self.assertEqual([protokoll.werte(bilder(ms, karte)+pause, None)['limited_by'] for ms, karte in ((20, 19), (20, 10), (8.33, 5))], ['graphics chip', 'processor', 'the screen'])
+        # Die erste gute Minute in der Welt laeuft noch mit 30
+        anlauf = [x for x in bilder(33.34, 29) if 1500 <= x[0] < 3600]
+        self.assertEqual([protokoll.werte(anlauf+bilder(16.67, 10)[3600:], ziel)['limited_by'] for ziel in (60, None)], ['60 FPS limit', 'the screen'])
+        self.assertEqual(protokoll.werte(bilder(16.67, 10, menge=2), 60)['limited_by'], '60 FPS limit')       # keine Welt zu sehen: dann zaehlen alle
+        # Wer vorher aufhoert, den haben noch die 30 des Spiels gebremst und nicht der Prozessor
+        self.assertEqual([protokoll.werte(bilder(ms, 20, 3700), ziel)['limited_by'] for ms in (33.34, 40) for ziel in (40, 60, None)], ['30 FPS limit']*3+['processor']*3)
+
+    def test_alte_logs_sind_30(self):
+        for wahl, soll in (({}, 30), (dict(frame_rate='30'), 30), (dict(frame_rate='40'), 40), (dict(frame_rate='60'), 60), (dict(frame_rate='max'), None),
+                           (dict(frame_rate='60', version='original'), 30)):       # das Original hat die Einstellung nicht
+            self.assertEqual(bericht.ziel(wahl), soll, wahl)
+        self.assertEqual((bericht.andere_grenze({}), bericht.andere_grenze(dict(frame_rate='30'))), ([], []))
+
+    def test_die_grenze_steht_dabei(self):
+        """Wer vergleicht, muss wissen, dass die Bildrate nicht bei 30 enden musste. Und umgekehrt: Bei 30 steht davon nichts da."""
+        gewaehlt = 'frame limit: %d FPS, set in the starter; the game itself asks for 30'
+        for nr, (rate, jedes, leer, grenze, satz, kurz, schneller, liest) in enumerate((
+                ('30', 33.34, .1, '30 FPS limit', '', 'the limit of the game', 'the game itself asks for 30 frames per second and no more, so this Mac may be faster', 'Runs at the 30 FPS limit.'),
+                ('40', 25., .1, '40 FPS limit', gewaehlt % 40, 'the limit you chose', '40 frames per second is the limit you chose, so this Mac may be faster', 'Runs at the 40 FPS limit.'),
+                ('60', 16.667, .1, '60 FPS limit', gewaehlt % 60, 'the limit you chose', '60 frames per second is the limit you chose, so this Mac may be faster', 'Runs at the 60 FPS limit.'),
+                ('max', 16.667, .5, 'the screen', 'no frame limit', 'the limit of the screen', 'the screen shows no more frames per second, so this Mac may be faster', 'Limited by the screen.'),
+                ('max', 20., .1, 'graphics chip', 'no frame limit', '', '', 'Limited by the graphics chip.'))):
+            run = self.lauf(bilder=int(400000/jedes), name='20261224-10000%d-000001_Hybrid_1' % nr, stufe='medium', menge=4, jedes=jedes, leer=leer, frame_rate=rate)
+            p = Path(protokoll.packen(run, self.orte)['path'])
+            s, text, _ = protokoll.lesen(p)
+            r = bericht.machen(p, self.orte, 'world')
+            metrik = urllib.parse.parse_qs(urllib.parse.urlsplit(r['link']).query)['metrics'][0]
+            self.assertEqual((s['performance']['limited_by'], s['benchmark']['limited_by']), (grenze, grenze), rate)
+            self.assertIn('limited by: '+grenze+'\n', r['text'])
+            self.assertEqual('limited by: %s\n  %s\n' % (grenze, satz) in text, bool(satz), text)
+            self.assertEqual((r['text'].count('\n'+satz+'\n'), metrik.endswith('frame generation off, '+satz)) if satz else ('frame limit' in r['text'], 'limit' in metrik),
+                             (1, True) if satz else (False, False), r['text'])
+            self.assertEqual(('Menus count too, and they always run at 30.' in r['text'], bericht.ANFANG in text), (bool(satz),)*2)
+            self.assertEqual('may be faster' in r['text'], bool(schneller))
+            self.assertIn(schneller, r['text'])
+            self.assertEqual(r['line'].partition('median')[2], ', '+kurz if kurz else '')
+            if satz:        # wer den Text mit einem Programm liest, findet zuerst die Bildrate
+                self.assertLess(r['text'].index('native_fps='), r['text'].index(satz))
+            aus = self.auswerten(p)
+            self.assertIn('\n'+liest+'\n', aus)
+            self.assertEqual([z for z in aus.split('\n') if 'rame limit' in z], [satz[0].upper()+satz[1:]+'.'] if satz else [])
+            self.assertEqual(json.loads(self.auswerten('--json', p))[0]['frame_limit'], None if rate == 'max' else int(rate))
+        alt = protokoll.alle(self.orte)[-1]     # das mit 30. So sieht eines aus, das die Einstellung noch nicht kannte
+        self.zip_aendern(alt, lambda s, teile: s['settings'].pop('frame_rate'))
+        self.assertRegex(self.auswerten(alt, p), r'frame_rate +30 -> max')
+        self.assertIn('Runs at the 30 FPS limit.', self.auswerten(alt))
+        self.assertEqual(bericht.machen(alt, self.orte, 'world')['line'], '30.0 FPS on average, 30.0 in the median, the limit of the game')
+
+    def test_ab_wann_die_andere_grenze_galt(self):
+        """Das steht im Log des Spiels, meist lange vor dem spaetesten Bild. Eine kurze Sitzung ohne Grenze, in der die Karte voll war, hing nicht an den 30"""
+        for nr, (gehoben, grenze) in enumerate(((0, '30 FPS limit'), (2071, 'graphics chip'), (3200, '30 FPS limit'))):      # 3200: danach kamen zu wenige Bilder
+            run = self.lauf(bilder=3300, name='20261224-12000%d-000001_Hybrid_1' % nr, stufe='medium', menge=4, jedes=32.5, leer=.03, gehoben=gehoben, frame_rate='max')
+            self.assertEqual(protokoll.lesen(Path(protokoll.packen(run, self.orte)['path']))[0]['performance']['limited_by'], grenze)
+
+    def test_eine_grenze_die_nie_stieg(self):
+        """Sagt das Log des Spiels, dass die gewaehlte Grenze nie galt, haben die 30 des Spiels gebremst. Dass sie nicht galt, steht dabei"""
+        for nr, (belege, grenze) in enumerate(((dict(frame_rate=False), '30 FPS limit'), (dict(frame_rate=True), 'processor'), ({}, 'processor'))):
+            run = self.lauf(bilder=12000, name='20261224-11000%d-000001_Hybrid_1' % nr, stufe='medium', menge=4, jedes=33.34, leer=.4, frame_rate='60')
+            ende = json.loads((run/'Ende.json').read_text())
+            (run/'Ende.json').write_text(json.dumps(dict(ende, belege=dict(console=True, **belege))))
+            p = Path(protokoll.packen(run, self.orte)['path'])
+            s, text, _ = protokoll.lesen(p)
+            self.assertEqual(s['performance']['limited_by'], grenze)
+            self.assertIn('limited by: %s\n  frame limit: 60 FPS, set in the starter; the game itself asks for 30\n  %s\n' % (grenze, bericht.ANFANG), text)
+            self.assertEqual("Not confirmed by the game's log: Frame rate" in text, belege.get('frame_rate') is False)
+
+    def test_pause_am_ende_ist_nicht_langsamer(self):
+        """Menues bleiben bei 30. Wer mit 60 spielt und zum Schluss darin steht, dessen Spiel wurde nicht langsamer. Wird es wirklich langsamer, ist die Karte voll."""
+        p = Path(protokoll.packen(self.lauf(bilder=24000, stufe='medium', menge=4, jedes=16.667, frame_rate='60'), self.orte)['path'])
+
+        def ende(fps, voll, rate):
+            def tun(s, teile):
+                s['settings']['frame_rate'] = rate
+                kopf, *z = csv.reader(io.StringIO(teile['seconds.csv'].decode()))
+                for x in z[-90:]:
+                    x[kopf.index('fps')], x[kopf.index('gpu_busy_pct')] = fps, voll
+                teile['seconds.csv'] = protokoll.tabelle(kopf, z).encode()
+            self.zip_aendern(p, tun)
+            return 'It gets slower over time' in self.auswerten(p)
+        self.assertEqual([ende(*x) for x in ((30., 13., '60'), (30., 13., 'max'), (30., 97., '60'), (45., 97., 'max'), (30., 13., '30'))], [False, False, True, True, True])
 
     def test_oeffentlich_ohne_das_spiel(self):
         """Nach dem eingebauten Benchmark kommt das Paket in eine Meldung, die jeder lesen kann: ohne game.log, ohne die Namen anderer Programme. Wurde er

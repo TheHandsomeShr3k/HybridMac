@@ -115,7 +115,7 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
     `grenze`: (Anfang, Ende) in Bytes, die vom Text bleiben, wenn er laenger ist."""
     a, hitch, meldungen, ton = Auftraege(), {}, collections.Counter(), dict(missing=0, longest_gap_ms=0.)
     neu, uebersetzt, geraet, fuenfer, fehlt = 0, 0, 0., [], 0.
-    text, laenge, schwanz, ausgelassen = [], 0, collections.deque(), 0
+    text, laenge, schwanz, ausgelassen, ab = [], 0, collections.deque(), 0, None
     with quelle.open('rb') as h, ziel.open('w', encoding='utf-8') as aus:
         def schreiben(stueck):
             aus.write(sauber(FARBE.sub(b'', b''.join(stueck)).decode('utf-8', 'replace')))
@@ -126,6 +126,8 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
             if z.startswith(rohlog.LUECKEN):
                 a.luecke()
                 fehlt += float(z.split(b']', 1)[1].split()[0])
+            if ab is None and b'frame interval raised' in z:
+                ab = max(a.erste, default=0)+1        # das erste Bild mit der anderen Grenze
             if b'metal hitch' in z:
                 m = HITCH.search(FARBE.sub(b'', z))
                 if m:
@@ -170,7 +172,7 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
         for i in range(0, len(schwanz), 4096):
             schreiben(schwanz[i:i+4096])
     return dict(bilder=a.schluss(), letzte=list(a.letzte), hitch=hitch, meldungen=meldungen, ton=ton, geraet_GB=geraet, fuenfer=fuenfer, luecken=a.luecken, fehlt_MB=fehlt,
-                fehler=a.fehler)
+                fehler=a.fehler, schneller_ab=ab)
 
 
 def tafel(p):
@@ -225,31 +227,49 @@ SEKUNDEN = ('t_s fps worst_ms gpu_busy_pct memory_GB swap_GB compressed_GB press
 BILDER = 'frame t_s interval_ms gpu_busy_ms gpu_idle_ms queue_ms buffers cause generated'.split()
 
 
-def kennzahlen(bilder, fuenfer=()):
+def kennzahlen(bilder, fuenfer=(), ziel=30, ab=None):
     """Aus allen Bildern ab dem Bild, an dem die Welt geladen ist. Das Original schreibt keine Zeile je Bild, dort bleibt nur das
     Mittel seiner eigenen Fuenf-Sekunden-Zeilen."""
     b = bilder[wache.GELADEN:]
     if not b and len(fuenfer) >= 6:
         return dict(seconds=5*len(fuenfer), average_fps=round(sum(fuenfer)/len(fuenfer), 2), from_5s_averages=True)
-    return werte(b) if len(b) >= 300 else {}
+    return werte(b, ziel, ab) if len(b) >= 300 else {}
 
 
-GRENZE_SPIEL = '30 FPS limit'
+GRENZE = '%d FPS limit'
+GRENZE_SPIEL, GRENZE_SCHIRM = GRENZE % 30, 'the screen'
+SCHNELLER_AB = 3600     # spaetestens ab diesem Bild gilt die andere Grenze, vorher bleibt es auch in der Welt bei 30 (frame.rs, pace; metal/memory.rs, COLD_REAP_END_FRAME)
 
 
-def werte(b):
-    """Bildrate, Bildabstaende und Auslastung aus genau diesen Bildern."""
+def bremse(b, ziel=30, ab=None):
+    """Was bei diesen Bildern gebremst hat. Das Spiel verlangt selbst hoechstens 30 Bilder je Sekunde, im Starter laesst sich eine andere Grenze waehlen (`ziel`,
+    None = keine). Wer sie alle macht, den bremst nichts anderes, auch wenn die Karte fast voll ist. Ohne Grenze ist beim Bildschirm Schluss, bei 60 oder 120."""
+    kurz = False
+    if ziel != 30:      # gilt nur in der Welt und nicht gleich am Anfang: Menues bleiben bei 30, und wie lange jemand darin war, sagt nichts ueber den Mac
+        welt = [x for x in b if x[0] >= (ab or SCHNELLER_AB) and x[6] >= bericht.AUFTRAEGE]
+        kurz = len(welt) < 300          # zu Ende, bevor die andere Grenze galt: Dann waren es noch die 30 des Spiels
+        b = b if kurz else welt
+    ms = sorted(x[2] for x in b)
+    fps, last, mitte = 1000*len(ms)/sum(ms), 100*sum(x[3] for x in b)/sum(ms), ms[(len(ms)-1)//2]
+    for grenze in (ziel, 30 if kurz else None):
+        if grenze and mitte < 34*30/grenze and (29.5 if last >= 88 else 28)*grenze/30 < fps < 31*grenze/30:
+            return GRENZE % grenze
+    if not ziel and last < 88 and any(abs(fps-hz) <= 1 and mitte < 34*30/hz for hz in (60, 120)):
+        return GRENZE_SCHIRM
+    return 'graphics chip' if last >= 88 else 'processor'
+
+
+def werte(b, ziel=30, ab=None):
+    """Bildrate, Bildabstaende und Auslastung aus genau diesen Bildern. `ziel`: die eingestellte Grenze (bericht.ziel)."""
     ms = sorted(x[2] for x in b)
     summe, voll = sum(ms), sum(x[3] for x in b)
     stelle = lambda anteil: ms[int((len(ms)-1)*anteil)]
     langsam = ms[-max(len(ms)//100, 1):]
     fps, last = 1000*len(b)/summe, 100*voll/summe
-    # Das Spiel verlangt selbst hoechstens 30 Bilder je Sekunde. Wer sie alle macht, den bremst nichts anderes, auch wenn die Karte fast voll ist
-    grenze = GRENZE_SPIEL if stelle(.5) < 34 and (29.5 if last >= 88 else 28) < fps < 31 else 'graphics chip' if last >= 88 else 'processor'
     dazu = sum(x[7] for x in b)
     return dict(dict(generated_frames=dazu, generated_fps=round(1000*dazu/summe, 2)) if dazu else {}, frames=len(b), seconds=round(summe/1000), average_fps=round(fps, 2), slowest_1pct_fps=round(1000*len(langsam)/sum(langsam), 2),
                 median_ms=round(stelle(.5), 1), p95_ms=round(stelle(.95), 1), p99_ms=round(stelle(.99), 1), worst_ms=round(ms[-1], 1),
-                gpu_busy_pct=round(last, 1), limited_by=grenze)
+                gpu_busy_pct=round(last, 1), limited_by=bremse(b, ziel, ab))
 
 
 def fassung_text(orte, name):
@@ -282,7 +302,8 @@ def zusammenfassung(run, orte, d, notiz):
                 if k.startswith(('WINMAC_', 'MTL_', 'WINE', 'SDL_', 'ROSETTA'))}
     hitch = sorted(((ms, bild, gpu, warum, neu) for bild, (ms, gpu, warum, neu) in d['hitch'].items() if ms >= RUCKELER_MS), reverse=True)
     geladen = [x for x in hitch if (strecke[0][0] <= x[1] <= strecke[-1][0] if strecke else x[1] > wache.GELADEN)]
-    messung = bericht.zaehlen(strecke, takte(run)) if strecke else {} if bench else bericht.messen(d['bilder'], takte(run))
+    ziel = 30 if (end.get('belege') or {}).get('frame_rate') is False else bericht.ziel(wahl)       # eine Grenze, die nie stieg, hat nichts gebremst
+    messung = bericht.zaehlen(strecke, takte(run), ziel) if strecke else {} if bench else bericht.messen(d['bilder'], takte(run), ziel)
     return dict(
         format=FORMAT, app='HybridMac', note=notiz, level=wahl['log_level'] if wahl['log'] == 'on' else 'off',
         version=fassung_text(orte, wahl['version']), started_utc=start.get('start_utc', ''), ended_utc=end.get('exit_utc', ''),
@@ -291,7 +312,7 @@ def zusammenfassung(run, orte, d, notiz):
                  memory_GB=g.get('ram_gib'), macos=g.get('macos'), build=g.get('build'), gpu_family=g.get('familie')),
         profile=profile.name(profile.profil_von(wahl)), settings=wahl, rendered=p.get('innen') or angaben.get('innen'),
         output=angaben.get('ausgabe'), upscaler=p.get('skalierer', ''), confirmed_by_log=end.get('belege') or {},
-        performance=werte(strecke) if strecke else kennzahlen(d['bilder'], d['fuenfer']), benchmark=messung,
+        performance=werte(strecke, ziel) if strecke else kennzahlen(d['bilder'], d['fuenfer'], ziel, d.get('schneller_ab')), benchmark=messung,
         benchmark_run=dict(bench, finished=bool(strecke), front_pct=(end.get('benchmark') or {}).get('vorn_pct')) if bench else {},
         gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1), slowed_down=end.get('gebremst') or {},
         stutters=dict(over_ms=RUCKELER_MS, count=len(geladen), by_cause=dict(collections.Counter(x[3] for x in geladen).most_common()),
@@ -334,7 +355,8 @@ def als_text(s):
         z += ['Speed %s (%d min %02d s)' % (wo, *divmod(dauer, 60)),
               '  %.1f FPS on average, the slowest 1 %% at %.1f FPS' % (p['average_fps'], p['slowest_1pct_fps']),
               '  half of all frames within %s ms, 95 %% within %s ms, 99 %% within %s ms, longest %s ms' % (p['median_ms'], p['p95_ms'], p['p99_ms'], p['worst_ms']),
-              '  graphics chip busy %s %%, limited by: %s' % (p['gpu_busy_pct'], p['limited_by'])]
+              '  graphics chip busy %s %%, limited by: %s' % (p['gpu_busy_pct'], p['limited_by']),
+              *('  '+satz for satz in bericht.andere_grenze(s['settings'])), *('  '+satz for satz in bericht.andere_grenze(s['settings']) and [bericht.ANFANG])]
         if p.get('generated_fps'):
             z.append('  These are real frames. Frame generation showed %.1f more per second in between.' % p['generated_fps'])
     else:

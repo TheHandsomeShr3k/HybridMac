@@ -34,6 +34,22 @@ STRAHLEN = {'on': 'Hardware Metal RT (M3+ experimental ray queries)', 'off': 'RT
 KONSOLE = {'x': 'Xbox Series X', 's': 'Xbox Series S'}
 
 
+def ziel(wahl):
+    """Wie viele Bilder je Sekunde das Spiel hoechstens macht: 30, so viele verlangt es selbst, ausser im Starter ist eine andere Grenze gewaehlt. None = keine.
+    Logs der Fassungen davor kennen die Einstellung nicht, und das Original hat sie nicht: Dort sind es immer 30."""
+    w = str(wahl.get('frame_rate', '30'))
+    return 30 if wahl.get('version') == 'original' else int(w) if w.isdigit() else None
+
+
+def andere_grenze(wahl):
+    """[Satz], wenn eine andere Grenze als 30 eingestellt war: Wer vergleicht, muss das wissen. Sonst []."""
+    n = ziel(wahl)
+    return [] if n == 30 else ['frame limit: %d FPS, set in the starter; the game itself asks for 30' % n if n else 'no frame limit']
+
+
+ANFANG = 'the first minute in the world runs at 30 all the same, and it counts here'       # hoechstens bis Bild 3600 (protokoll.py, SCHNELLER_AB)
+
+
 def welt(bilder, von=0):
     """Das erste Bild der geladenen Welt, als Stelle in der Liste, None = noch nicht da: Von 150 Bildern ab dort haben mindestens 135 fuenf
     Auftraege oder mehr. Menue und Ladebild haben hoechstens vier. Nachgesehen am 25.12.2026 an neun Fahrten."""
@@ -58,7 +74,7 @@ def strecke(bilder):
     return s if sum(min(x[2], 1000) for x in s if x[6] >= AUFTRAEGE) >= .9*MESSEN_S*1000 else []
 
 
-def messen(bilder, takt=()):
+def messen(bilder, takt=(), ziel=30):
     """Die Zahlen aus allen Bildern eines gewoehnlichen Laufs (protokoll.Auftraege.bilder) und dem Takt der Grafikkarte: (Zeit in ns, MHz).
     {} = zu kurz gespielt."""
     b, ms = bilder[wache.GELADEN:], 0.
@@ -69,11 +85,11 @@ def messen(bilder, takt=()):
         ms += x[2]
     else:
         return {}
-    return zaehlen(b, takt) if sum(x[2] for x in b) >= MINDESTENS_S*1000 else {}
+    return zaehlen(b, takt, ziel) if sum(x[2] for x in b) >= MINDESTENS_S*1000 else {}
 
 
-def zaehlen(b, takt=()):
-    """Die Zahlen aus genau diesen Bildern."""
+def zaehlen(b, takt=(), ziel=30):
+    """Die Zahlen aus genau diesen Bildern. Alle Fenster und Minuten sind Zeit, keine Bilderzahl: Sie stimmen bei jeder Bildrate."""
     from .protokoll import werte
     schritt = -(-sum(x[2] for x in b)//(ZEILEN*60000))         # Minuten je Zeile im Verlauf, aufgerundet
     fenster, verlauf = [], []
@@ -93,14 +109,14 @@ def zaehlen(b, takt=()):
     def mhz(teil):
         w = [m for z, m in takt if teil[0][1] <= z <= teil[-1][1]]
         return [round(st.mean(w))] if w else []
-    return dict(werte(b), median_fps=round(1000/st.median(x[2] for x in b), 2), gpu_ms=round(st.median(x[3] for x in b), 1),
+    return dict(werte(b, ziel), median_fps=round(1000/st.median(x[2] for x in b), 2), gpu_ms=round(st.median(x[3] for x in b), 1),
                 windows=dict(n=len(f), min=round(f[0], 1), p5=round(f[int(len(f)*.05)], 1), p10=round(f[int(len(f)*.1)], 1), median=round(st.median(f), 1),
                              mean=round(st.mean(f), 1), from_20_pct=ab(20), from_25_pct=ab(25), from_30_pct=ab(30)),
                 minutes_per_row=int(schritt), rows=[[round(1000*len(t)/ms, 1), round(st.median(x[2] for x in t), 1), round(100*sum(x[3] for x in t)/ms), *mhz(t)]
                                                     for t, ms in verlauf])
 
 
-def nachmessen(p):
+def nachmessen(p, ziel=30):
     """Dasselbe aus der Datei. Logs der Fassungen davor haben die Zahlen noch nicht in der Zusammenfassung, aber eine Zeile je Bild."""
     with zipfile.ZipFile(p) as z:
         if 'frames.csv' not in z.namelist():
@@ -108,7 +124,7 @@ def nachmessen(p):
         zahl, tafel = lambda x: float(x or 0), lambda n: csv.DictReader(io.StringIO(z.read(n).decode('utf-8')))
         return messen([(int(x['frame']), zahl(x['t_s'])*1e9, zahl(x['interval_ms']), zahl(x['gpu_busy_ms']), zahl(x['gpu_idle_ms']), zahl(x['queue_ms']),
                         int(x['buffers'] or 0), int(x.get('generated') or 0)) for x in tafel('frames.csv')],
-                      [(zahl(x['t_s'])*1e9, float(x['gpu_mhz'])) for x in tafel('seconds.csv') if x.get('gpu_mhz')])
+                      [(zahl(x['t_s'])*1e9, float(x['gpu_mhz'])) for x in tafel('seconds.csv') if x.get('gpu_mhz')], ziel)
 
 
 def nicht_vorn(fest):
@@ -117,25 +133,35 @@ def nicht_vorn(fest):
     return '' if p is None or p >= 95 else 'the game was %s, and Game Mode needs that' % ('in front for only %d %% of the time' % p if p else 'never in front')
 
 
+def anschlag(b):
+    """(Bilder je Sekunde, wessen Grenze das ist, der Satz dazu), wenn der Mac vielleicht mehr koennte. () = er selbst hat gebremst."""
+    from .protokoll import GRENZE_SCHIRM, GRENZE_SPIEL
+    was = b['limited_by']
+    if was == GRENZE_SPIEL:
+        return 30, 'the limit of the game', 'the game itself asks for 30 frames per second and no more'
+    if was == GRENZE_SCHIRM:
+        return round(b['average_fps']), 'the limit of the screen', 'the screen shows no more frames per second'
+    n = int(was.split()[0]) if was.endswith(' FPS limit') else 0
+    return (n, 'the limit you chose', '%d frames per second is the limit you chose' % n) if n else ()
+
+
 def ergebnis(b):
-    from .protokoll import GRENZE_SPIEL
     if not b:
         return ''
-    am_anschlag = b['limited_by'] == GRENZE_SPIEL and b['average_fps'] > 29.5
-    return '%.1f FPS on average, %.1f in the median%s' % (b['average_fps'], b['median_fps'], ', the limit of the game' if am_anschlag else '')
+    n, wessen, _ = anschlag(b) or (0, '', '')
+    return '%.1f FPS on average, %.1f in the median%s' % (b['average_fps'], b['median_fps'], ', '+wessen if n and b['average_fps'] > 29.5*n/30 else '')
 
 
 def zahlen(s):
     """Fuer die Seite mit dem Ergebnis im Fenster: wie lange die Karte an einem Bild rechnet, wie viel Zeit von einem zum naechsten vergeht, was das heisst
     (die wichtigste Zahl zwischen **), und der Verlauf in Minuten. None = kein eingebauter Benchmark oder kein Ergebnis."""
-    from .protokoll import GRENZE_SPIEL
     b = s.get('benchmark')
     if not b or not s.get('benchmark_run'):
         return None
     zahl = 'The graphics chip needed **%.1f of the %.1f ms** ' % (b['gpu_ms'], b['median_ms'])
-    satz = {GRENZE_SPIEL: 'The game itself asks for 30 frames per second and no more. ' + zahl + 'it has for each.',
-            'graphics chip': zahl + 'from one frame to the next. It is what limits the speed here.',
-            'processor': zahl + 'from one frame to the next. The processor is what limits the speed here.'}[b['limited_by']]
+    grenze = anschlag(b)        # hier immer die des Spiels: Der eingebaute Benchmark laeuft nur mit 30
+    satz = (grenze[2][0].upper()+grenze[2][1:]+'. ' + zahl + 'it has for each.' if grenze else
+            zahl + 'from one frame to the next. '+('It' if b['limited_by'] == 'graphics chip' else 'The processor')+' is what limits the speed here.')
     return dict(text=satz, chip=b['gpu_ms'], next=b['median_ms'], rows=[x[:3] for x in b['rows']])
 
 
@@ -165,7 +191,6 @@ def bildschirm(s):
 def text(s, b, szene, notiz=''):
     """Der Text. Das Wort im Namen des Originals darf nicht vorkommen: Daran erkennt der Auswerter dessen Logs und schriebe ihm unsere Zahlen zu."""
     from . import benchmark
-    from .protokoll import GRENZE_SPIEL
     m, w, f, k, fest = s['mac'], s['settings'], b['windows'], s['memory'], s.get('benchmark_run')
     strahlen = 'on, hardware ray queries' if w['raytracing'] == 'on' else 'off'
     if s['confirmed_by_log'].get('raytracing') is False:
@@ -190,8 +215,8 @@ def text(s, b, szene, notiz=''):
           'native_fps=%s median_fps=%s frame_ms=%s gpu_ms=%s | %d frames in %d s' % (b['average_fps'], b['median_fps'], b['median_ms'], b['gpu_ms'], b['frames'], b['seconds']),
           'slowest 1 %% of frames %s FPS | 95 %% within %s ms, 99 %% within %s ms, longest %s ms' % (b['slowest_1pct_fps'], b['p95_ms'], b['p99_ms'], b['worst_ms']),
           'graphics chip busy %s %%, limited by: %s' % (b['gpu_busy_pct'], b['limited_by']),
-          *['the game itself asks for 30 frames per second and no more, so this Mac may be faster than that']*(
-              b['limited_by'] == GRENZE_SPIEL),
+          *andere_grenze(w),        # erst hier: Wer den Text mit einem Programm liest, soll diese Zahl nicht fuer die Bildrate halten
+          *[x[2]+', so this Mac may be faster than that' for x in [anschlag(b)] if x],
           'memory: peak_ram_gib=%s | swap up to %s GB | heat level of macOS at most %d (0 = normal)' % (k['peak_GB'], k['swap_GB'], s['thermal_max']),
           '%sended: %s' % ('gpu_errors=%d | ' % s['gpu_errors'] if 'gpu_errors' in s else '', s['hang'] and 'graphics chip hung' or s['ended'])]
     if s.get('left_out_MB'):
@@ -205,7 +230,8 @@ def text(s, b, szene, notiz=''):
         stand += ' (its save works until %s)' % benchmark.gueltig_bis()
     nochmal = stand+(', shaders prepared with "Make native", then Benchmark in the window or ./Start.command start --benchmark %s' % fest['profile'] if fest else
                      ', these settings, shaders prepared with "Make native", this scene for 5 minutes or more with the session log on')
-    return '\n'.join(z+['', 'Measured: every real frame the graphics chip finished, %s, nothing picked out.' % wann,
+    return '\n'.join(z+['', 'Measured: every real frame the graphics chip finished, %s, nothing picked out.%s' % (
+                            wann, ' Menus count too, and they always run at 30.' if andere_grenze(w) else ''),
                         'n, min, p5, p10, med and mean are windows of %d seconds. native_fps is frames by time, median_fps the median frame time.' % FENSTER_S,
                         'To repeat it: %s.' % nochmal])+'\n'
 
@@ -237,9 +263,9 @@ def link(s, b, szene, inhalt):
         project='HybridMac (TheHandsomeShr3k)', source_url='%s (commit %s)' % (QUELLE, s['version']['commit'][:7] or 'unknown'),
         hardware=next(z for z in inhalt.split('\n') if z.startswith('host: '))[6:], track=ART, profile=KONSOLE[w['console']], scene=SZENEN[szene],
         ray_tracing=STRAHLEN[w['raytracing']], visuals=bildschirm(s),
-        metrics='%.1f native FPS avg, %.1f median (%s ms), slowest 5 s %s FPS, %s, frame generation off' % (
+        metrics=', '.join(['%.1f native FPS avg, %.1f median (%s ms), slowest 5 s %s FPS, %s, frame generation off' % (
             b['average_fps'], b['median_fps'], b['median_ms'], f['min'], 'built-in benchmark of %d min' % (MESSEN_S//60) if s.get('benchmark_run') else
-            '%d min after %d min warm-up' % (b['seconds']//60, AUFWAERMEN_S//60)))
+            '%d min after %d min warm-up' % (b['seconds']//60, AUFWAERMEN_S//60)), *andere_grenze(w)]))
     return ausgefuellt(FORMULAR, felder, 'notes', inhalt)
 
 
@@ -252,7 +278,7 @@ def machen(p, orte, szene, notiz=''):
     muss(not grund, grund)
     szene = 'world' if s.get('benchmark_run') else szene
     muss(szene in SZENEN, 'Say which scene it was: '+', '.join(SZENEN)+'.')
-    b = s.get('benchmark') or nachmessen(p)
+    b = s.get('benchmark') or nachmessen(p, ziel(s['settings']))
     muss(b, warum_nicht(dict(s, benchmark={})))
     sauber = privat.Sauber(orte)
     notiz = sauber(' '.join(notiz.split())[:200])

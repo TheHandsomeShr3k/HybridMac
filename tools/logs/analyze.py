@@ -37,10 +37,16 @@ class Log:
             raise ValueError('%s is not a session log of HybridMac (%s).' % (datei, err)) from None
         if self.s.get('format') != FORMAT:
             raise ValueError('%s was written by another version (format %s, this tool knows %d).' % (datei, self.s.get('format'), FORMAT))
+        self.s['settings'].setdefault('frame_rate', '30')       # Logs der Fassungen davor kennen die Einstellung nicht, da waren es immer 30
 
     @staticmethod
     def tafel(z, name):
         return list(csv.DictReader(io.StringIO(z.read(name).decode('utf-8')))) if name in z.namelist() else []
+
+    def ziel(self):
+        """Die eingestellte Grenze der Bildrate, None = keine. Das Original hat die Einstellung nicht, dort sind es immer 30."""
+        w = self.s['settings']
+        return 30 if w.get('version') == 'original' else int(w['frame_rate']) if str(w['frame_rate']).isdigit() else None
 
     def spiel(self):
         """Nur die Sekunden, in denen wirklich gespielt wurde: ab der ersten nach dem Laden bis zur letzten mit Bildern."""
@@ -48,8 +54,11 @@ class Log:
         return [z for z in self.sek if zahl(z['t_s']) >= t0 and zahl(z['fps'])]
 
     def verlauf(self, feld):
-        """(Mittel im ersten Fuenftel, Mittel im letzten Fuenftel) oder None bei zu kurzer Fahrt."""
-        w = [x for x in (zahl(z.get(feld)) for z in self.spiel()) if x is not None]
+        """(Mittel im ersten Fuenftel, Mittel im letzten Fuenftel) oder None bei zu kurzer Fahrt. Menues bleiben immer bei 30: Mit einer hoeheren Grenze saehe eine
+        Pause am Ende sonst aus, als wuerde das Spiel langsamer. Man erkennt sie daran, dass die Karte dabei fast nichts tut. Auch die erste gute Minute in der Welt
+        laeuft noch mit 30 (frame.rs, pace) und zaehlt dann nicht."""
+        menue = lambda z: self.ziel() != 30 and zahl(z['fps']) < 31 and (zahl(z.get('gpu_busy_pct')) or 0) < 25
+        w = [x for x in (zahl(z.get(feld)) for z in self.spiel()[70*(self.ziel() != 30):] if not menue(z)) if x is not None]
         n = len(w)//5
         return (st.mean(w[:n]), st.mean(w[-n:])) if n >= 30 else None
 
@@ -94,7 +103,7 @@ class Log:
         je_minute = lambda n: round(n/minuten, 1) if n is not None and minuten else None
         takt = {n: st.mean(w) for n in ('gpu_mhz', 'game_cpu_mhz') for w in [[x for z in self.spiel() for x in [zahl(z.get(n))] if x]] if w}
         return dict(fps=p.get('average_fps'), generated_fps=p.get('generated_fps'), slowest_1pct=p.get('slowest_1pct_fps'), p99_ms=p.get('p99_ms'), minutes=round(minuten, 1),
-                    limited_by=p.get('limited_by', ''), gpu_busy_pct=p.get('gpu_busy_pct'),
+                    limited_by=p.get('limited_by', ''), frame_limit=self.ziel(), gpu_busy_pct=p.get('gpu_busy_pct'),
                     stutters_per_minute=je_minute(st_.get('count')), stutters=st_.get('by_cause') or {},
                     missing_audio_per_minute=je_minute(s['audio'].get('missing')), memory_GB=k['peak_GB'], graphics_GB=k['device_GB'], swap_GB=k['swap_GB'],
                     short_of_memory_pct=round(100*k['seconds_under_pressure']/len(self.sek)) if self.sek else None, gpu_mhz=round(takt['gpu_mhz']) if 'gpu_mhz' in takt else None,
@@ -120,9 +129,12 @@ def einzeln(log):
         z.append('What happened: '+log.s['note'])
     z.append('')
     if k['fps']:
-        z.append('Limited by the %s.' % k['limited_by'] if k['limited_by'] and 'limit' not in k['limited_by'] else 'Runs at the 30 FPS limit.' if k['limited_by'] else '')
+        was = k['limited_by'].replace('the ', '')
+        z.append('Runs at the %s.' % was if 'limit' in was else 'Limited by the %s.' % was if was else '')
     else:
         z.append('The game did not run long enough after loading for numbers.')
+    if k['frame_limit'] != 30:
+        z.append('Frame limit: %d FPS, set in the starter; the game itself asks for 30.' % k['frame_limit'] if k['frame_limit'] else 'No frame limit.')
     z += ['  %-32s %s' % (name, form % k[feld]) for feld, name, form in ZEILEN if k[feld] is not None]
     if k['stutters']:
         z.append('  %-32s %s' % ('Causes of stutters', ', '.join('%s %d' % x for x in k['stutters'].items())))
