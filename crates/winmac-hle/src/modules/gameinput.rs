@@ -305,7 +305,57 @@ const DEFAULT_MOUSE_DEADZONE: f64 = 0.16;
 #[cfg(any(windows, test))]
 const MOUSE_FULL_SPEED_PX_PER_SEC: f64 = 700.0;
 
-/// Converts smoothed mouse velocity `(vx, vy)` in px/sec into radial
+/// mac: the mouse's speed: its motion over the last 40 ms, or over a frame of the title's where that is longer, so that
+/// each step of the hand counts in a frame and the camera stops when the hand does. (A smoothing that fades, as before,
+/// turned on for 160 ms after the hand had stopped, and at 15 frames a second a short flick turned a third to nearly
+/// double of what it should.)
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct MouseSpeed {
+    /// Per poll: its end and length (microseconds) and the motion in it.
+    polls: VecDeque<(u64, u64, f64, f64)>,
+    /// More than slow, fine aiming since the hand last rested.
+    fast: bool,
+}
+
+#[cfg(any(windows, test))]
+impl MouseSpeed {
+    const SPAN: u64 = 40_000;
+    const LONGEST: u64 = 100_000;
+
+    /// The speed (px/s) at `now`, after `dx`, `dy` since the last call, for a title that reads every `frame`.
+    fn step(&mut self, now: u64, dx: f64, dy: f64, frame: u64) -> (f64, f64) {
+        let took = self.polls.back().map_or(8_000, |p| now.saturating_sub(p.0)).clamp(1_000, Self::LONGEST);
+        self.polls.push_back((now, took, dx, dy));
+        while self.polls.front().is_some_and(|p| p.0 + 2 * Self::LONGEST < now) {
+            self.polls.pop_front();
+        }
+        // The motion of the last `span`, of a poll it cuts its share.
+        let over = |span: u64| {
+            self.polls.iter().fold((0.0, 0.0), |(x, y), &(end, took, dx, dy)| {
+                let share = (end + span).saturating_sub(now).min(took) as f64 / took as f64;
+                (x + dx * share, y + dy * share)
+            })
+        };
+        let mut span = 2 * frame.clamp(Self::SPAN, Self::LONGEST);
+        let (mut x, mut y) = over(span);
+        // Up to three steps in twice the time are slow, fine aiming, which would come and go over once the time.
+        self.fast |= x.hypot(y) > 3.0;
+        if self.fast {
+            span /= 2;
+            (x, y) = over(span);
+            if (x, y) == (0.0, 0.0) {
+                // At rest: the last steps of a fast motion are not to come back as a slow one.
+                self.polls.drain(..self.polls.len() - 1);
+                self.fast = false;
+            }
+        }
+        let seconds = span as f64 * 1e-6;
+        (x / seconds, y / seconds)
+    }
+}
+
+/// Converts the mouse's velocity `(vx, vy)` in px/sec into radial
 /// deadzone-compensated right-stick axes `[-1, 1]` with a responsive curve
 /// (`gamma = 0.80`) so small micro-aim adjustments immediately clear console
 /// stick deadzones while remaining FPS-independent.
@@ -379,8 +429,9 @@ trait Source: Send {
     fn script_keys(&mut self) -> Vec<u8> {
         Vec::new()
     }
-    /// Virtual-gamepad input from the host mouse (right stick look + triggers).
-    fn mouse_pad(&mut self) -> PadState {
+    /// Virtual-gamepad input from the host mouse (right stick look + triggers), for a title that reads every
+    /// `frame` microseconds.
+    fn mouse_pad(&mut self, _frame: u64) -> PadState {
         PadState::default()
     }
     /// Motor speeds: low frequency (left), high frequency (right).
@@ -762,12 +813,13 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
+        let frame = self.state().mac.frame();
         let (pads, keys, script_keys, mouse, scripted) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let keys = source.keys();
             let script_keys = source.script_keys();
-            let mouse = source.mouse_pad();
+            let mouse = source.mouse_pad(frame);
             #[cfg(any(test, feature = "diagnostics"))]
             let scripted = source.scripted_keys();
             #[cfg(not(any(test, feature = "diagnostics")))]
@@ -1668,11 +1720,7 @@ mod host {
         last_pos: Option<(i32, i32)>,
         wheel: u32,
         last_wheel: u32,
-        /// Smoothed mouse velocity in px/sec (25 ms EMA) so 8 ms polls never
-        /// discard mouse motion between lower-FPS game frames.
-        vx: f64,
-        vy: f64,
-        last_poll: Option<Instant>,
+        speed: MouseSpeed,
         was_captured: bool,
     }
 
@@ -1727,33 +1775,12 @@ mod host {
             })
         }
 
-        fn step_velocity(&mut self, dx: f64, dy: f64) -> (f32, f32) {
-            let now = Instant::now();
-            let dt = self
-                .last_poll
-                .map_or(0.008, |prev| now.duration_since(prev).as_secs_f64().clamp(0.001, 0.1));
-            self.last_poll = Some(now);
-            let inst_vx = dx / dt;
-            let inst_vy = dy / dt;
-            // 25 ms exponential smoothing time constant: keeps mouse motion
-            // continuous across 8 ms host polls and 20-60 FPS game frames.
-            let alpha = 1.0 - (-dt / 0.025).exp();
-            self.vx = self.vx * (1.0 - alpha) + inst_vx * alpha;
-            self.vy = self.vy * (1.0 - alpha) + inst_vy * alpha;
-            if self.vx.hypot(self.vy) < 2.0 {
-                self.vx = 0.0;
-                self.vy = 0.0;
-            }
-            mouse_velocity_stick(self.vx, self.vy, super::controls::mouse_speed(Self::sensitivity()), Self::deadzone())
+        fn look(&mut self, dx: f64, dy: f64, frame: u64) -> (f32, f32) {
+            let (vx, vy) = self.speed.step(now(), dx, dy, frame);
+            mouse_velocity_stick(vx, vy, super::controls::mouse_speed(Self::sensitivity()), Self::deadzone())
         }
 
-        fn reset_velocity(&mut self) {
-            self.vx = 0.0;
-            self.vy = 0.0;
-            self.last_poll = None;
-        }
-
-        fn poll(&mut self) -> PadState {
+        fn poll(&mut self, frame: u64) -> PadState {
             if !Self::enabled() {
                 return PadState::default();
             }
@@ -1767,10 +1794,10 @@ mod host {
                 if !m.captured {
                     self.wheel = 0;
                     self.last_wheel = 0;
-                    self.reset_velocity();
+                    self.speed = MouseSpeed::default();
                     return PadState::default();
                 }
-                let (right_x, right_y) = self.step_velocity(m.dx, m.dy);
+                let (right_x, right_y) = self.look(m.dx, m.dy, frame);
                 let mut btns = scroll_pulse(m.scroll_y, &mut self.wheel, &mut self.last_wheel);
                 if m.buttons & 4 != 0 {
                     btns |= RIGHT_STICK; // MMB -> R3 (look behind / zoom)
@@ -1794,7 +1821,7 @@ mod host {
                 self.locked = false;
                 self.toggle_held = false;
                 self.last_pos = None;
-                self.reset_velocity();
+                self.speed = MouseSpeed::default();
                 return PadState::default();
             };
             let mut rect = RECT::default();
@@ -1860,11 +1887,11 @@ mod host {
                 d
             } else {
                 self.last_pos = None;
-                self.reset_velocity();
+                self.speed = MouseSpeed::default();
                 return PadState::default();
             };
 
-            let (right_x, right_y) = self.step_velocity(f64::from(dx), f64::from(dy));
+            let (right_x, right_y) = self.look(f64::from(dx), f64::from(dy), frame);
             let right_trigger = if key_down(0x01) { 1.0 } else { 0.0 }; // VK_LBUTTON -> RT
             let left_trigger = if key_down(0x02) { 1.0 } else { 0.0 }; // VK_RBUTTON -> LT
             PadState {
@@ -2052,8 +2079,8 @@ mod host {
             self.script.clone()
         }
 
-        fn mouse_pad(&mut self) -> PadState {
-            self.mouse.poll()
+        fn mouse_pad(&mut self, frame: u64) -> PadState {
+            self.mouse.poll(frame)
         }
 
         fn rumble4(
@@ -3004,6 +3031,36 @@ mod tests {
         let merged = merge_pad(pc, PadState { right_trigger: 1.0, right_x: 0.4, ..Default::default() });
         assert_eq!(merged.right_trigger, 1.0);
         assert!((merged.right_x - 0.4).abs() < 1e-6);
+    }
+
+    /// The mouse's speed through 8 ms polls: `steps` gives the motion in each, `frame` how often the title reads.
+    fn speeds(steps: impl Iterator<Item = f64>, frame: u64) -> Vec<f64> {
+        let mut speed = MouseSpeed::default();
+        (1..).zip(steps).map(|(n, dx)| speed.step(n * 8_000, dx, 0.0, frame).0).collect()
+    }
+
+    #[test]
+    fn mouse_look_stops_with_the_hand_and_loses_no_step() {
+        // 5 and 2 px a poll for 200 ms, then nothing: 40 ms later the camera rests, and does not start again.
+        for px in [5.0, 2.0] {
+            let v = speeds((0..50).map(|n| if n < 25 { px } else { 0.0 }), 33_333);
+            assert!(v[4..25].iter().all(|&v| (v - px / 0.008).abs() < 1e-6), "{v:?}");
+            assert!(v[29..].iter().all(|&v| v == 0.0), "{v:?}");
+        }
+
+        // A flick of 12 px in 24 ms, seen by a title at 15 to 60 frames a second: whenever it falls into a frame, the
+        // speeds read times the frames' length are the 12 px, but for the polls' raster.
+        for frame in [66_667u64, 50_000, 40_000] {
+            for start in 0..12 {
+                let v = speeds((0..80).map(|n| if (start..start + 3).contains(&n) { 4.0 } else { 0.0 }), frame);
+                let turned: f64 = (1..9).map(|f| v[(f * frame / 8_000) as usize - 1] * frame as f64 * 1e-6).sum();
+                assert!((8.0..=16.0).contains(&turned), "{turned} px at {frame} us, from poll {start}");
+            }
+        }
+
+        // One step every 64 ms, which is slow, fine aiming: it goes on all the time and is about right.
+        let v = speeds((0..80).map(|n| if n % 8 == 0 { 1.0 } else { 0.0 }), 33_333);
+        assert!(v[10..].iter().all(|v| (10.0..=26.0).contains(v)), "{v:?}");
     }
 
     /// A key does the same under both of the title's control schemes, which have the actions on different buttons.

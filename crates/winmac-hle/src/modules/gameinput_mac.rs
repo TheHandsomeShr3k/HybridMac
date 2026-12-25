@@ -1098,6 +1098,9 @@ pub(super) struct Mac {
     latches: [Latch; LATCHED],
     /// Share of stick travel read as centred; 0 is off.
     dead_zone: f32,
+    /// When the title last read the stand-in pad for a new frame, and how long that was after the frame before.
+    read: u64,
+    frame: u64,
 }
 
 /// A round dead zone of `zone` on one stick.
@@ -1171,8 +1174,18 @@ impl Mac {
         Some(latch.apply(pad, now, hold))
     }
 
+    /// The title's frame, as long as its last one was by its readings of the stand-in pad.
+    pub(super) fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// A reading of device `index` went to the title at `now`.
     pub(super) fn handed(&mut self, index: usize, now: u64) {
+        // Two readings close together are for one frame.
+        if index == FALLBACK && now.saturating_sub(self.read) >= 5_000 {
+            self.frame = now - self.read;
+            self.read = now;
+        }
         if self.latch.is_some()
             && let Some(latch) = self.latches.get_mut(index)
         {
@@ -1225,6 +1238,16 @@ mod tests {
     use super::*;
 
     const A: u32 = 4;
+
+    #[test]
+    fn a_frame_is_as_long_as_from_one_reading_of_the_stand_in_to_the_next() {
+        let mut mac = Mac::default();
+        // The second reading of a frame, and one of a pad, start no frame.
+        for (device, now) in [(FALLBACK, 100_000), (FALLBACK, 102_000), (0, 120_000), (FALLBACK, 133_000), (FALLBACK, 135_000)] {
+            mac.handed(device, now);
+        }
+        assert_eq!(mac.frame(), 33_000);
+    }
 
     #[test]
     fn one_pad_takes_every_button_and_the_furthest_axis() {
