@@ -367,6 +367,7 @@ pub struct MetalMouse {
     /// Relative motion in points since the last poll (right and down positive).
     pub dx: f64,
     pub dy: f64,
+    /// Notches of the wheel since the last poll, down positive.
     pub scroll_y: f64,
     /// Held or pressed since the last poll: bit 0 left, 1 right, 2 middle.
     pub buttons: u32,

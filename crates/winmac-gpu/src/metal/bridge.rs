@@ -141,7 +141,7 @@ pub(crate) struct DualSenseArgs {
 const _: () = assert!(size_of::<DualSenseArgs>() == 88);
 
 /// `poll_mouse`'s: the AppKit mouse look's input since the last call: relative motion
-/// and scroll summed, `buttons` held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is captured;
+/// and the wheel's notches (`scroll_y`, down positive) summed, `buttons` held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is captured;
 /// the click's Force Touch pressure (`WINMAC_TRACKPAD_PRESSURE`): last `pressure` 0..1 and `stage`, `pressure_seen`
 /// 1 once the click held had a pressure event, `pressure_capable` 1 when its mouse down came from a pressure device
 /// (a Force Touch trackpad; a plain mouse sends none). `ok` 0 until the window's monitor is in.

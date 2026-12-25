@@ -3230,7 +3230,7 @@ static void install_refit_observers_main(void)
 // `generic` (the default: one stage, no force-click step, pressure across the whole range), `default` (the system's:
 // stage 2 at the force click, with its haptic step), `accelerator`.
 static os_unfair_lock mouse_lock = OS_UNFAIR_LOCK_INIT;
-static double mouse_dx, mouse_dy, mouse_scroll_y;
+static double mouse_dx, mouse_dy, mouse_scroll_y; // the last in notches of the wheel, down positive
 static uint32_t mouse_held, mouse_pressed;
 static int mouse_captured, mouse_cursor_hidden, mouse_monitor_installed;
 static __weak NSWindow *mouse_window;
@@ -3338,6 +3338,38 @@ static void press_down(NSEvent *event, uint32_t bit, int pressure)
             (unsigned long long)n, bit, (unsigned long long)event.associatedEventsMask, capable);
 }
 
+// The bit of a mouse button's event; 0 for the buttons at the side of a mouse, which do nothing here.
+static uint32_t mouse_bit(NSEvent *event)
+{
+    NSEventType type = event.type;
+    if (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp) return 1u;
+    if (type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp) return 2u;
+    return event.buttonNumber == 2 ? 4u : 0u;
+}
+
+// The notch of the wheel in `event`: 1 down (towards the hand), -1 up, 0 none, the same with "Natural scrolling" on or
+// off. A trackpad and a smooth wheel send many small steps instead: there a swipe is one notch, a long one another for
+// every 100 points, and what rolls on after the fingers have left is none.
+static int wheel_notch(NSEvent *event)
+{
+    static double moved, due;
+    if (event.momentumPhase != NSEventPhaseNone) return 0;
+    double d = event.scrollingDeltaY;
+    // With Shift held, the key to run with, AppKit turns the wheel sideways.
+    if (d == 0.0 && (event.modifierFlags & NSEventModifierFlagShift)) d = event.scrollingDeltaX;
+    if (!isfinite(d)) return 0;
+    if (!event.isDirectionInvertedFromDevice) d = -d;
+    if (!event.hasPreciseScrollingDeltas) return (d > 0.0) - (d < 0.0);
+    if (event.phase == NSEventPhaseBegan || d * moved < 0.0 || due == 0.0) {
+        moved = 0.0;
+        due = 15.0;
+    }
+    moved += d;
+    if (fabs(moved) < due) return 0;
+    due += 100.0;
+    return moved > 0.0 ? 1 : -1;
+}
+
 static void install_mouse_monitor_main(void)
 {
     if (mouse_monitor_installed || !mouse_pad_enabled()) return;
@@ -3408,7 +3440,7 @@ static void install_mouse_monitor_main(void)
             unsigned short kc = event.keyCode;
             if (kc == 53 && (event.modifierFlags & NSEventModifierFlagOption)) { // Option+Esc releases capture (plain Esc opens pause menu)
                 if (mouse_captured) set_mouse_captured_main(0);
-            } else if (kc == 100) { // F8 toggles capture
+            } else if (kc == 100 && !event.isARepeat) { // F8 toggles capture, once however long it is held
                 if (mouse_captured) {
                     set_mouse_captured_main(0);
                 } else if (gw && gw.isKeyWindow && NSApp.isActive) {
@@ -3418,9 +3450,8 @@ static void install_mouse_monitor_main(void)
             return event;
         }
         if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeOtherMouseUp) {
-            uint32_t bit = type == NSEventTypeLeftMouseUp ? 1u : type == NSEventTypeRightMouseUp ? 2u : 4u;
             os_unfair_lock_lock(&mouse_lock);
-            mouse_held &= ~bit;
+            mouse_held &= ~mouse_bit(event);
             if (!(mouse_held & 3u)) {
                 press_pressure = 0.0;
                 press_stage = 0;
@@ -3444,8 +3475,8 @@ static void install_mouse_monitor_main(void)
             return event;
         }
         if (type == NSEventTypeRightMouseDown || type == NSEventTypeOtherMouseDown) {
-            if (mouse_captured) {
-                uint32_t bit = type == NSEventTypeRightMouseDown ? 2u : 4u;
+            uint32_t bit = mouse_bit(event);
+            if (mouse_captured && bit) {
                 if (pressure && bit == 2u) [pressure_config() set];
                 press_down(event, bit, pressure);
             }
@@ -3457,14 +3488,10 @@ static void install_mouse_monitor_main(void)
             return event;
         }
         if (type == NSEventTypeScrollWheel) {
-            if (event.momentumPhase == NSEventPhaseNone) {
-                double sy = event.scrollingDeltaY;
-                if (isfinite(sy) && sy != 0.0) {
-                    os_unfair_lock_lock(&mouse_lock);
-                    mouse_scroll_y += sy;
-                    os_unfair_lock_unlock(&mouse_lock);
-                }
-            }
+            int notch = wheel_notch(event);
+            os_unfair_lock_lock(&mouse_lock);
+            mouse_scroll_y += notch;
+            os_unfair_lock_unlock(&mouse_lock);
             return event;
         }
         double dx = event.deltaX;
@@ -20170,7 +20197,7 @@ static NTSTATUS structure(void *p)
 }
 
 // 23: the mouse look's input since the last call (`install_mouse_monitor_main`): relative
-// motion and scroll summed, buttons held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is
+// motion and the wheel's notches (down positive) summed, buttons held or pressed since (bit 0 left, 1 right, 2 middle), whether the cursor is
 // captured; and the click's trackpad pressure (WINMAC_TRACKPAD_PRESSURE): its last pressure 0..1 and stage, and
 // `pressure_seen` 1 once this click had a pressure event, `pressure_capable` 1 when its mouse down came from a pressure
 // device. `ok` 0 until the window's monitor is in.

@@ -323,8 +323,8 @@ fn mouse_velocity_stick(vx: f64, vy: f64, sens_mul: f64, deadzone: f64) -> (f32,
     ((ux * mag).clamp(-1.0, 1.0) as f32, (uy * mag).clamp(-1.0, 1.0) as f32)
 }
 
-/// Maps vertical scroll wheel deltas to `LEFT_SHOULDER` (up) / `RIGHT_SHOULDER`
-/// (down), inserting a released poll between repeated presses so each scroll
+/// Maps the wheel's notches to `LEFT_SHOULDER` (down, positive) / `RIGHT_SHOULDER`
+/// (up), inserting a released poll between repeated presses so each scroll
 /// notch registers cleanly.
 #[cfg(any(windows, test))]
 fn scroll_pulse(scroll_y: f64, pending: &mut u32, last: &mut u32) -> u32 {
