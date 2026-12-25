@@ -47,6 +47,14 @@ beside it:
 
 Together about 27 minutes. The finished store takes about 4 GB, with the intermediate files about 6 GB. No other Mac was measured.
 
+The list had 26,903 pipelines then, now it has 31,161. A new setup should take about one and a half to two minutes longer for that (calculated). It
+should not need more space: pipelines that share a program now lie in one archive, which made a block of 2,048 pipelines 40 percent smaller (measured
+for one block, calculated for the whole store).
+
+A store that is already finished gets the new ones added. On the same Mac Metal had to build 2,887 pipelines for that, and the store grew by 0.32 GB
+(measured). With only two threads and other heavy work beside it that took 15 minutes. With all threads it should take about four, because every
+pipeline is checked again (calculated).
+
 While it works, every line says how much time is left, calculated from the last 45 seconds. `status` says it after a stop, as soon as the
 steps that are left were measured once on the same Mac. A sample (`trial`) is too small for that.
 
@@ -78,9 +86,14 @@ is not used here. `rezepte.json` says which steps run for which kind of program.
   source the original's author publishes ([../einrichten/README.md](../einrichten/README.md)); without them ray tracing stays off.
 - **Both settings of ray tracing** at once. It prepares for ray tracing where this Mac can do it and the replacements are there, otherwise without. No other
   option in the starter changes a shader. If you switch ray tracing off, the game makes the programs that differ (at most 74) when it first needs them.
-- **Every pipeline** cannot be known in advance. The pack describes about 28,000. About 1,000 of them use a state this version cannot name, and the
-  game builds some pipelines that are described nowhere. Of the 6,073 pipelines noted in our own sessions, 57 % are in the list the workshop
-  prepares (compared by name). The game makes the others when it first needs them, and the starter keeps them for the next time.
+- **Every pipeline** cannot be known in advance. The pack describes about 28,000. For 31 of them it lacks a shader or this version cannot name a state,
+  and Apple's converter refuses 13 more; the others are all prepared. The game also draws with the same shaders in ways the pack does not describe.
+  The three we saw most often are prepared too: the scene's surfaces in a shadow map that keeps their colour, masks that add up, and glass that tints
+  what is behind it. One drive on an M5 Pro began with an empty archive, so Metal had to build all 2,899 pipelines the game asked for. All but 21 of
+  them are in the workshop's archive now. 19 of those belong to a library of the game that lies beside the pack: it creates them at the start, but in
+  five other drives none of them was used. What is still missing the game makes when it first needs it, and the starter keeps it for the next time.
+- **Counted by name** about a fifth of a drive's pipelines seems to be missing. Most of those are there: the game draws shadows with half the depth
+  bias the pack lists, and our name for a pipeline contains the bias. Metal gets the bias with every draw instead, so for Metal both are one pipeline.
 - **Settings for single programs.** In our test version more than 300 of 15,911 files had settings of their own, chosen one by one. Here one rule for all large
   compute programs takes their place (`large_from` in `rezepte.json`). Judged by Apple's compiled code it reaches about three quarters of the same gain; the
   rest is worth about 0.1 ms per frame on an M5 Pro (calculated, not measured).

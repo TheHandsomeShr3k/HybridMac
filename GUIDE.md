@@ -213,6 +213,8 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 **Check for updates** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without the game and only
 then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so.
 
+A new version can know more pipelines than the one before. After an update click **Make native** once: it adds what is new and keeps the rest.
+
 A Mac that was set up before the evening of 24 December 2026 may have only Classic. After the update the window offers **Add the Hybrid** at the top:
 one click, and one question before the downloads. Classic and the prepared shaders stay as they are.
 

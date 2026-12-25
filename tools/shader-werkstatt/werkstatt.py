@@ -229,24 +229,30 @@ class Lauf:
         r, log = self.programm('collect', {'WINMAC_PREBUILD_KEYS': fensterpfad(neu)})
         if r or not neu.is_file():
             raise self.fehler('collect', log, r)
-        rechnen, zeichnen, benutzt, ohne = set(), set(), set(), 0
+        rechnen, zeichnen, benutzt, ohne = set(), {}, set(), 0
         for z in zeilen(neu):
             t = z.split('\t')
             if SCHLUESSEL.fullmatch(t[0]):
-                (rechnen if t[1].startswith('Compute') else zeichnen).add(t[0])
-                benutzt.update(PROGRAMM.findall(t[2]))                 # nicht jedes Programm des Pakets kommt in einer Pipeline vor
+                namen = PROGRAMM.findall(t[2])
+                if t[1].startswith('Compute'):
+                    rechnen.add(t[0])
+                else:
+                    zeichnen[t[0]] = namen[::-1]                       # the pixel program first
+                benutzt.update(namen)                                  # nicht jedes Programm des Pakets kommt in einer Pipeline vor
             else:
                 ohne += 1
         neu.unlink()
         if not rechnen and not zeichnen:
             raise Abbruch('The shader pack describes no pipeline this program knows. Is the game folder complete?')
-        alle = [(x, 'compute') for x in sorted(rechnen)]+[(x, 'graphics') for x in sorted(zeichnen-rechnen)]
+        # Every block writes an archive with its own copies of the programs in it, so pipelines that share a pixel program stand together.
+        nur = sorted(zeichnen.keys()-rechnen, key=lambda x: (zeichnen[x], x))
+        alle = [(x, 'compute') for x in sorted(rechnen)]+[(x, 'graphics') for x in nur]
         im_paket = len(alle)
         if self.probe:                                                 # gleichmaessig aus beiden Arten, immer dieselben
             z = random.Random(1)
             n = min(self.probe//2, len(rechnen))
             alle = [(x, 'compute') for x in sorted(z.sample(sorted(rechnen), n))]
-            alle += [(x, 'graphics') for x in sorted(z.sample(sorted(zeichnen-rechnen), min(self.probe-n, len(zeichnen-rechnen))))]
+            alle += [(x, 'graphics') for x in sorted(z.sample(sorted(nur), min(self.probe-n, len(nur))))]
         # Zahl der Programme im Paket: der kleinste Block zaehlt alle und uebersetzt nur ein 256stel
         stufe = {}
         r, log = self.programm('count', {'WINMAC_WARM_SHADERS': '0/256'}, lambda z: self.stufen(z, stufe), pipelines=False)
@@ -619,7 +625,7 @@ def bericht(l):
     extra = ['improved %s of %s shader files (%s with the careful recipe, %s kept unchanged)' % tuple(map(zahl, (
         s.get('verbessert', 0), l.schritt_stand('improve').get('gesamt', 0), s.get('vorsichtig', 0), s.get('original_behalten', 0))))] if s.get('verbessert') is not None else []
     if s.get('ohne_schluessel'):
-        extra.append('%s descriptions in the pack use a state this version cannot name; the game builds those itself' % zahl(s['ohne_schluessel']))
+        extra.append('%s descriptions in the pack are left out: a shader is missing in it, or this version cannot name a state; the game builds those itself' % zahl(s['ohne_schluessel']))
     return teile, extra
 
 

@@ -4,6 +4,7 @@
 //! is defined in docs/asset-policy.md.
 
 pub mod cityhash;
+pub mod containers;
 pub mod hooks;
 // The title functions of mip streaming that name memory (`WINMAC_MIPS_ON_CARD`).
 pub mod mips;

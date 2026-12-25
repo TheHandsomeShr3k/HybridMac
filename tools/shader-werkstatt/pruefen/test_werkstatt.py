@@ -52,7 +52,7 @@ class Ablauf(unittest.TestCase):
         self.bewiesen()
 
     def schein(self, **neu):
-        self.s = dict(getattr(self, 's', dict(rechnen=30, zeichnen=60, ohne=4, programme=700, familie=self.g['familie'], geht_nicht=[], absturz=[])), **neu)
+        self.s = dict(getattr(self, 's', dict(rechnen=30, zeichnen=60, pixel=20, doppelt=0, ohne=4, programme=700, familie=self.g['familie'], geht_nicht=[], absturz=[])), **neu)
         (self.o/'wine/bin/schein.json').write_text(json.dumps(self.s))
 
     def bau(self, schluessel, commit='c1'):
@@ -93,7 +93,7 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(len((w/'pipelines/early-pipelines.txt').read_text().split()), 30)      # vor der ersten Fahrt: alle Rechenprogramme
         self.assertEqual(json.loads((self.o/'zustand/pfade.json').read_text())['klassisch']['warmcache'], str(w))
         self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
-        self.assertEqual(json.loads((self.speicher/'werkstatt/stand.json').read_text())['dateien'], 30+2*60)      # die Programme, die in Pipelines vorkommen
+        self.assertEqual(json.loads((self.speicher/'werkstatt/stand.json').read_text())['dateien'], 30+60+20)      # die Programme, die in Pipelines vorkommen
         self.assertEqual(self.ruf('all')[0], 0)
         self.assertEqual(self.aufrufe(), [])
 
@@ -184,6 +184,27 @@ class Ablauf(unittest.TestCase):
         self.assertEqual((self.ruf('all')[0], self.aufrufe()), (0, ['index', 'shaders 0/256', 'warm 80']))
         s = self.stand()
         self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 80, 80))
+
+    def test_counts_pipelines_and_not_records(self):
+        """Several lines of the list can be the same pipeline: it is built and counted once. The report says how many have no name."""
+        self.schein(doppelt=7, ohne=3)
+        code, z = self.ruf('all')
+        self.assertEqual((code, z[-1]['art']), (0, 'done'), z[-3:])
+        self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
+        s = self.stand()
+        self.assertEqual((s['bereit'], s['fertig'], s['gesamt']), (True, 90, 90))
+        self.assertIn('3 descriptions in the pack are left out', ' '.join(x['text'] for x in z))
+
+    def test_pipelines_that_share_a_pixel_program_stand_together(self):
+        """Every archive has its own copies of the programs in it: a program whose pipelines were scattered would be in many archives."""
+        import hashlib
+        self.assertEqual(self.ruf('all')[0], 0)
+        schluessel = lambda n, art: hashlib.md5(('%s%d' % (art, n)).encode()).hexdigest()
+        pixel = {schluessel(i, 'g'): i % 20 for i in range(60)}
+        z = [x.split('\t') for x in (self.speicher/'werkstatt/pipelines.tsv').read_text().splitlines()[1:]]
+        self.assertEqual([a for _, a in z], ['compute']*30+['graphics']*60)
+        order = [pixel[k] for k, a in z if a == 'graphics']
+        self.assertEqual(len([1 for a, b in zip(order, order[1:]) if a != b]), 19)
 
     def test_private_dateien_zaehlen_nach_inhalt(self):
         a, b = self.o/'a/titel.toml', self.o/'b/titel.toml'

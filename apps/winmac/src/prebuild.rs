@@ -7,6 +7,8 @@
 //! device for that pipeline (`winmac_game::pipelines`), which goes through
 //! the run's own code (`winmac_gpu::pipeline::Prebuild`): a pipeline is
 //! only ever used if its host description is the run's, byte for byte.
+//! For Metal some records give a second stream, for a use of their shaders
+//! that the pack does not describe (`pipelines::Use`).
 //! Records whose states cannot be named, or whose shaders are refused, are
 //! counted by cause and skipped. The library is saved as it grows: an
 //! interrupted pre-build keeps its work, and the next one finds those
@@ -22,7 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
-use winmac_game::pipelines::{self, Named, Unnamed};
+use winmac_game::containers::Containers;
+use winmac_game::pipelines::{self, Named, Unnamed, Use};
 use winmac_game::{sgd5, shaderpack};
 use winmac_gpu::pipeline::{self, Prebuild};
 use winmac_shader::{Container, FourCC, HwStage, native_programs};
@@ -30,18 +33,22 @@ use winmac_shader::{Container, FourCC, HwStage, native_programs};
 use crate::shader::{MAX_FILE, Source, sources};
 use crate::translate::lock;
 
-/// Where a native program's container is: file, source, and its stage.
-type Found = (usize, usize, HwStage);
+/// Where a native program's container is (file and source), the stage it
+/// runs as, and what its shader hands on.
+type Found = (usize, usize, HwStage, Outputs);
 
-/// One pipeline to make: a graphics or compute record of the pack.
+/// One pipeline to make: a graphics or compute record of the pack, for a
+/// pixel shader that several containers hold which of them, and what the
+/// shaders are used for.
 #[derive(Clone, Copy, Debug)]
 enum Job {
-    Graphics(usize),
+    Graphics(usize, usize, Use),
     Compute(usize),
 }
 
 pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     let started = Instant::now();
+    let metal = std::env::var("WINMAC_GPU").as_deref() == Ok("metal");
     pipeline::use_pipeline_cache(winmac_core::Config::load()?.cache_subdir("pipelines")?);
     // The files that hold shaders (or the pack itself).
     let files: Vec<(PathBuf, Vec<u8>)> = paths
@@ -70,8 +77,15 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     // Every container by the hash instructions its native program starts
     // with, which the pack's programs start with too.
     let sources: Vec<Vec<Source>> = files.iter().map(|(_, d)| sources(d)).collect();
-    let programs: Mutex<HashMap<[u8; 24], Found>> = Mutex::new(HashMap::new());
+    let databases: Vec<Vec<sgd5::Database>> =
+        files.iter().map(|(_, d)| sgd5::databases(d)).collect();
+    let programs: Mutex<Containers<Found>> = Mutex::new(Containers::default());
     for (f, list) in sources.iter().enumerate() {
+        // What the databases call the shader of each packed container.
+        let hashes: HashMap<usize, u64> = (databases[f].iter())
+            .flat_map(|db| db.shaders.iter().flatten())
+            .map(|s| (s.record.offset, s.hash))
+            .collect();
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..threads.min(list.len()) {
@@ -82,23 +96,22 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
                         let Some(bytes) = source.bytes() else {
                             continue;
                         };
-                        // Several containers can hold the same native program. The first one in the pack
-                        // counts, not the fastest thread: the pipelines keep their keys from one start to the next.
+                        let hash = match source {
+                            Source::Packed(r) => hashes.get(&r.offset).copied(),
+                            Source::Raw { .. } => None,
+                        };
+                        let out = Outputs::of(&bytes);
                         for (id, stage) in program_ids(&bytes) {
-                            let mut programs = lock(&programs);
-                            let found = programs.entry(id).or_insert((f, i, stage));
-                            if (f, i) < (found.0, found.1) {
-                                *found = (f, i, stage);
-                            }
+                            lock(&programs).add(id, (f, i, stage, out), hash);
                         }
                     }
                 });
             }
         });
     }
-    let programs = programs.into_inner().unwrap_or_else(|e| e.into_inner());
-    let databases: Vec<sgd5::Database> =
-        files.iter().flat_map(|(_, d)| sgd5::databases(d)).collect();
+    let mut programs = programs.into_inner().unwrap_or_else(|e| e.into_inner());
+    programs.sort();
+    let databases: Vec<sgd5::Database> = databases.into_iter().flatten().collect();
     let named = Named::find(&pack, &databases);
     eprintln!(
         "{}: shader pack, {} graphics and {} compute pipelines; states named: {} depth-stencil, {} rasteriser, {} blend",
@@ -110,19 +123,24 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         named.blend.len(),
     );
 
-    let container = |code: &[u8]| -> Option<(Vec<u8>, HwStage)> {
-        let &(f, i, stage) = programs.get(&shaderpack::program_id(code)?)?;
+    let container = |(f, i, stage, _): Found| -> Option<(Vec<u8>, HwStage)> {
         let bytes = sources[f][i].bytes()?;
         // As the title passes it: the container's own size.
         let size = u32::from_le_bytes(bytes.get(0x18..0x1c)?.try_into().ok()?) as usize;
         Some((bytes.get(..size)?.to_vec(), stage))
     };
+    // The shader a record names, and the `n`th container of its pixel shader, which it does not name.
+    let first_shader = |code: &[u8], hash: u64| programs.named(code, hash).and_then(container);
+    let pixel_shader =
+        |code: &[u8], n: usize| Some(programs.all(code).nth(n).and_then(container)?.0);
     // A job's pipeline, or why it has none.
     let prepare = |job: Job| -> Result<Prebuild, String> {
-        let g = match job {
-            Job::Graphics(i) => &graphics[i],
+        let (g, n, purpose) = match job {
+            Job::Graphics(i, n, purpose) => (&graphics[i], n, purpose),
             Job::Compute(i) => {
-                let (cs, _) = container(compute[i].stage.program).ok_or("shader not found")?;
+                let c = &compute[i];
+                let (cs, _) =
+                    first_shader(c.stage.program, c.shader_hash).ok_or("shader not found")?;
                 return Ok(Prebuild::compute(&cs));
             }
         };
@@ -132,10 +150,10 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         }
         let (first, stage) = vs
             .or(gs)
-            .and_then(|s| container(s.program))
+            .and_then(|s| first_shader(s.program, g.shader_hash))
             .ok_or("shader not found")?;
         let pixel = match ps {
-            Some(ps) => Some(container(ps.program).ok_or("shader not found")?.0),
+            Some(ps) => Some(pixel_shader(ps.program, n).ok_or("shader not found")?),
             None => None,
         };
         let mesh = match stage {
@@ -143,15 +161,16 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
             HwStage::Vs => false,
             _ => return Err("first stage not a vertex or mesh shader".into()),
         };
-        let stream = pipelines::stream(g, &named, &first, mesh, pixel.as_deref()).map_err(|u| {
-            match u {
-                Unnamed::DepthStencil => "depth-stencil state not named",
-                Unnamed::Rasterizer => "rasteriser state not named",
-                Unnamed::Blend => "blend state not named",
-                Unnamed::Metadata => "metadata not read",
-            }
-            .to_owned()
-        })?;
+        let stream = pipelines::stream(g, purpose, &named, &first, mesh, pixel.as_deref())
+            .map_err(|u| {
+                match u {
+                    Unnamed::DepthStencil => "depth-stencil state not named",
+                    Unnamed::Rasterizer => "rasteriser state not named",
+                    Unnamed::Blend => "blend state not named",
+                    Unnamed::Metadata => "metadata not read",
+                }
+                .to_owned()
+            })?;
         // SAFETY: the stream points at `first`, `pixel` and its own input
         // elements, all alive here.
         Ok(unsafe { Prebuild::graphics(stream.bytes()) })
@@ -159,29 +178,54 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
 
     // A job's shaders as a run names them (diagnostics).
     let shaders_of = |job: Job| {
-        let stages: Vec<(&str, &[u8])> = match job {
-            Job::Compute(i) => vec![("compute", compute[i].stage.program)],
-            Job::Graphics(i) => {
-                let [ps, vs, gs, ..] = graphics[i].stages;
-                let first = vs
-                    .map(|s| ("vertex", s.program))
-                    .or(gs.map(|s| ("mesh", s.program)));
-                first
-                    .into_iter()
-                    .chain(ps.map(|s| ("pixel", s.program)))
+        let stages: Vec<(&str, Option<Vec<u8>>)> = match job {
+            Job::Compute(i) => {
+                let c = &compute[i];
+                let cs = first_shader(c.stage.program, c.shader_hash);
+                vec![("compute", cs.map(|(c, _)| c))]
+            }
+            Job::Graphics(i, n, _) => {
+                let g = &graphics[i];
+                let [ps, vs, gs, ..] = g.stages;
+                let first = vs.map(|s| ("vertex", s)).or(gs.map(|s| ("mesh", s)));
+                (first.into_iter())
+                    .map(|(stage, s)| {
+                        let c = first_shader(s.program, g.shader_hash);
+                        (stage, c.map(|(c, _)| c))
+                    })
+                    .chain(ps.map(|s| ("pixel", pixel_shader(s.program, n))))
                     .collect()
             }
         };
         let names: Vec<String> = (stages.iter())
-            .map(|(stage, code)| match container(code) {
-                Some((c, _)) => format!("{stage} {}", &blake3::hash(&c).to_hex()[..16]),
+            .map(|(stage, container)| match container {
+                Some(c) => format!("{stage} {}", &blake3::hash(c).to_hex()[..16]),
                 None => format!("{stage} ?"),
             })
             .collect();
         format!("[{}]", names.join(", "))
     };
     let mut jobs: Vec<Job> = (0..compute.len()).map(Job::Compute).collect();
-    jobs.extend((0..graphics.len()).map(Job::Graphics));
+    let mut others: Vec<Job> = Vec::new();
+    for (i, g) in graphics.iter().enumerate() {
+        let [ps, vs, gs, ..] = g.stages;
+        let first = vs
+            .or(gs)
+            .and_then(|s| programs.named(s.program, g.shader_hash));
+        let clips = first.is_some_and(|(.., out)| out.clips);
+        let pixel: Vec<Found> = ps.map_or(Vec::new(), |s| programs.all(s.program).collect());
+        for n in 0..pixel.len().max(1) {
+            jobs.push(Job::Graphics(i, n, Use::Own));
+            // Metal builds neither the rasteriser nor the depth-stencil
+            // state into a pipeline, so what is known of the other uses is
+            // enough there, and only there.
+            if metal && let Some((.., out)) = pixel.get(n) {
+                let other = pipelines::other_use(g, &named, clips, out.targets);
+                others.extend(other.map(|purpose| Job::Graphics(i, n, purpose)));
+            }
+        }
+    }
+    jobs.append(&mut others);
     // Diagnostics, `WINMAC_PREBUILD_KEYS=<file>`: make nothing, list each
     // record's key (what a run lists pipelines by) with its shaders and
     // state as a run's `WINMAC_PIPELINE_LOG` has them, or why it is
@@ -327,7 +371,7 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     pipeline::save_pipeline_cache();
     let (made, loaded) = counts();
     println!(
-        "pipelines    {} in the pack, {:.1} s: {made} made, {} already in the library",
+        "pipelines    {} from the pack, {:.1} s: {made} made, {} already in the library",
         jobs.len(),
         started.elapsed().as_secs_f64(),
         listed + loaded as usize,
@@ -336,6 +380,36 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         println!("  {n:>7}  skipped: {why}");
     }
     Ok(())
+}
+
+/// What a shader hands on, by the system values in its output signature:
+/// how many targets a pixel shader writes, and whether a vertex or mesh
+/// shader cuts its triangles at a plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Outputs {
+    targets: usize,
+    clips: bool,
+}
+
+impl Outputs {
+    fn of(container: &[u8]) -> Outputs {
+        let container = Container::parse(container).ok();
+        let Some(part) = container.as_ref().and_then(|c| c.part(FourCC::OSG1)) else {
+            return Outputs::default();
+        };
+        let word = |at: usize| {
+            let b = part.data.get(at..at + 4)?;
+            Some(u32::from_le_bytes(b.try_into().ok()?))
+        };
+        // 32 bytes an element, the fourth word its system value.
+        let values: Vec<u32> = (0..word(0).unwrap_or(0) as usize)
+            .map_while(|i| word(8 + 32 * i + 12))
+            .collect();
+        Outputs {
+            targets: values.iter().filter(|&&v| v == 64).count(),
+            clips: values.contains(&2),
+        }
+    }
 }
 
 /// Runs `f` on every job, on `threads` threads.
@@ -367,4 +441,38 @@ fn program_ids(bytes: &[u8]) -> Vec<([u8; 24], HwStage)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_output_signature_says_what_a_shader_hands_on() {
+        // Elements of 32 bytes behind a count, with these system values.
+        let signature = |values: &[u32]| {
+            let mut s: Vec<u8> = [values.len() as u32, 8].map(u32::to_le_bytes).concat();
+            for value in values {
+                let mut element = [0u8; 32];
+                element[12..16].copy_from_slice(&value.to_le_bytes());
+                s.extend(element);
+            }
+            s
+        };
+        let of = |s: &[u8]| {
+            let o = Outputs::of(&winmac_shader::dxbc::build(&[(FourCC::OSG1, s)]));
+            (o.targets, o.clips)
+        };
+        // Two targets and a depth; a position and a plane to cut at.
+        let pixel = signature(&[64, 76, 64]);
+        assert_eq!(of(&pixel), (2, false));
+        assert_eq!(of(&signature(&[0, 1, 2])), (0, true));
+        assert_eq!(of(&signature(&[0, 1])), (0, false));
+        // Cut short, without a signature, no container.
+        assert_eq!(of(&pixel[..50]), (1, false));
+        assert_eq!(of(&[]), (0, false));
+        let none = Outputs::default();
+        assert_eq!(Outputs::of(&winmac_shader::dxbc::build(&[])), none);
+        assert_eq!(Outputs::of(b"no container"), none);
+    }
 }

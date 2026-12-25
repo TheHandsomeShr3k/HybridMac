@@ -38,7 +38,10 @@ cache = Path(E['WINMAC_METAL_CACHE'])
 if 'WINMAC_PREBUILD_KEYS' in E:
     aufruf('index')
     z = ['{0}\tCompute({1})\t["compute {0:.16}"]\t'.format(schluessel(i, 'c'), i) for i in range(S['rechnen'])]
-    z += ['{0}\tGraphics({1})\t["mesh {0:.16}", "pixel {0:.16}"]\tstate'.format(schluessel(i, 'g'), i) for i in range(S['zeichnen'])]
+    # `pixel` different pixel programs, so several pipelines share one
+    z += ['{0}\tGraphics({1}, 0, Own)\t["mesh {0:.16}", "pixel {2:.16}"]\tstate'.format(schluessel(i, 'g'), i, schluessel(i % S['pixel'], 'p')) for i in range(S['zeichnen'])]
+    # A record whose pixel shader lies in two containers gives two lines, and two records can be the same pipeline
+    z += ['{0}\tGraphics({1}, 1, Own)\t["mesh {0:.16}", "pixel {2:.16}"]\tstate'.format(schluessel(i, 'g'), i, schluessel(i % S['pixel'], 'p')) for i in range(S['doppelt'])]
     mac(E['WINMAC_PREBUILD_KEYS']).write_text('\n'.join(z+['-\tGraphics\tno name for its state']*S['ohne'])+'\n')
 elif 'WINMAC_WARM_SHADERS' in E:
     aufruf('shaders '+E['WINMAC_WARM_SHADERS'])
