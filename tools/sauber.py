@@ -41,6 +41,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = 'tools/sauber.json'
+PLACE = re.compile(r'0[xX][0-9a-fA-F_]{5,}|(?<![\w.])\d[\d_]{5,}(?!\w)')      # as large as a place in a program
 ORIGINALS = 'tools/einrichten/original.json'    # files of the published WinMac that Setup gets and this repository never holds
 MAX_SIZE = 512*1024
 MAX_RUN = 512                       # characters of hex or base64 in one piece, hex digits in one row of numbers
@@ -273,8 +274,10 @@ class Allowed:
 
     def __init__(self, data, originals=()):
         self.public = list(data.get('public', {}))
-        self.outside = {x['path'] for x in originals}
-        self.outside_sums = {x[k] for x in originals for k in ('sha256', 'sha256_danach')}
+        never = data.get('never', [])                        # files of later versions of the original: Setup reads them on every Mac, they never go in
+        self.outside = {x['path'] for x in (*originals, *never) if not x.get('ours')}
+        self.outside_sums = {x[k] for x in originals for k in ('sha256', 'sha256_danach')} | {x['sha256'] for x in never}
+        self.no_places = {x['path'] for x in never if x.get('ours')}                # we have a file of the same name, without the places in the game
         self.files, self.big, self.tables = (data.get(k, {}) for k in ('files', 'big', 'tables'))
         self.shader_files, self.shader_lines = data.get('shader_files', {}), data.get('shader_lines', {})
         self.words = collections.defaultdict(list)           # a word, or "#" and its checksum, which --explain shows
@@ -286,7 +289,7 @@ class Allowed:
         reasons = [(k, p, why) for k in ('public', 'files', 'big', 'tables') for p, why in data.get(k, {}).items()]
         reasons += [(k, p, e.get('why')) for k in ('shader_files', 'shader_lines') for p, e in data.get(k, {}).items()]
         reasons += [('words', ' '.join(e['words'])[:60], e.get('why')) for e in data.get('words', [])]
-        reasons += [(ORIGINALS, x['path'], x.get('why')) for x in originals]
+        reasons += [(ORIGINALS, x['path'], x.get('why')) for x in originals] + [('never', x['path'], x.get('why')) for x in never]
         for kind, what, why in reasons:
             if not isinstance(why, str) or len(why) < 12:
                 raise Broken('%s: "%s" gives no reason for %s' % (LIST, kind, what))
@@ -393,7 +396,7 @@ def check(path, data, public, allowed, names, oid=None):
     if SHADER_PATH.search(path):
         return [('shader', 0, 'this path is one of replacement shaders or of compiled ones; they never go in')]
     if path in allowed.outside or hashlib.sha256(data).hexdigest() in allowed.outside_sums:
-        return [('original', 0, 'a file of the original WinMac that never goes in (%s says why); Setup gets it on every Mac' % ORIGINALS)]
+        return [('original', 0, 'a file of the original WinMac that never goes in (%s or %s says why); Setup gets it on every Mac' % (ORIGINALS, LIST))]
     if oid is not None and oid in public.files.get(path, ()):
         return []                                # byte for byte the published file
     out, name = [], path.rsplit('/', 1)[-1]
@@ -412,6 +415,8 @@ def check(path, data, public, allowed, names, oid=None):
     if text is None:
         return out+[('binary', 0, 'it is not text')]
     new = New(without_words(text) if path == LIST else text, public)
+    if path in allowed.no_places:
+        out += [('places', i, 'a number that could be a place in the game: the file of this name in the original has them, ours must not') for i, line in new.lines if PLACE.search(line)]
     if SHADER_FILE.search(name):
         e = allowed.shader_files.get(path)
         if not e or e.get('sha256') != hashlib.sha256(data).hexdigest():
@@ -526,7 +531,9 @@ def selftest():
     """Everything here is invented. The examples are put together at run time, so that this file passes its own check."""
     public, given = Public(), '5a1b'+'2c3d'+'4e5f'+'6071'
     allowed = Allowed({'files': {'ok.md': 'an example of the test', LIST: 'the list of the test'}, 'words': [
-        {'rule': 'program-id', 'words': ['0x9e3779b97f4a7c15'], 'why': 'a constant of hash functions'}, {'rule': 'program-id', 'words': ['#'+digest(given)], 'why': 'given by its checksum'}]},
+        {'rule': 'program-id', 'words': ['0x9e3779b97f4a7c15'], 'why': 'a constant of hash functions'}, {'rule': 'program-id', 'words': ['#'+digest(given)], 'why': 'given by its checksum'}],
+        'never': [{'path': 'crates/a/src/later.rs', 'sha256': hashlib.sha256(b'fn later() {}').hexdigest(), 'why': 'an example of the test'},
+                  {'path': 'crates/a/src/ours.rs', 'sha256': hashlib.sha256(b'fn theirs() {}').hexdigest(), 'ours': True, 'why': 'an example of the test'}]},
         [{'path': 'crates/a/src/outside.rs', 'sha256': hashlib.sha256(b'fn as_published() {}').hexdigest(), 'sha256_danach': hashlib.sha256(b'fn changed() {}').hexdigest(), 'why': 'an example of the test'}])
     names, title = {digest('mustermann')}, digest('beispielspiel')
     public.add(b'int published = 1; // 0123456789abcdee\n')
@@ -541,7 +548,9 @@ def selftest():
                    ('apps/a/src/m.rs', j(['[num', 'threads(8, 8, 1)]']).encode()), ('apps/a/src/m.rs', j(['%3 = call float @dx', '.op.unary.f32(i32 7, float %2)']).encode()),
                    ('a.md', j(['#include <metal', '_stdlib>']).encode()), ('tools/a.py', j(['Texture2D<float4> t : reg', 'ister(t0);']).encode()),
                    ('a.rs', j(['float4 main() : S', 'V_Target0']).encode()), ('a.rs', j(['layout(', 'location = 0) out vec4 c;']).encode()), ('a.rs', j(['def', 'ine void @main() {']).encode())],
-        'original': [('crates/a/src/outside.rs', b'x'), ('b.rs', b'fn as_published() {}'), ('b.rs', b'fn changed() {}')],
+        'original': [('crates/a/src/outside.rs', b'x'), ('b.rs', b'fn as_published() {}'), ('b.rs', b'fn changed() {}'), ('crates/a/src/later.rs', b'x'), ('b.rs', b'fn later() {}'),
+                     ('crates/a/src/ours.rs', b'fn theirs() {}')],
+        'places': [('crates/a/src/ours.rs', b'const AT: usize = 0x12_34ab;'), ('crates/a/src/ours.rs', b'let at = 1_234_567;')],
         'restated': [('b.rs', j(['// the title\'s function transc', 'ribed branch for branch']).encode()), ('b.rs', j(['// (read in its dis', 'assembly)']).encode()),
                      ('b.rs', j(['// from the game\'s decomp', 'ilation']).encode())],
         'binary': [('a.md', b'MZ\x90'), ('a.json', b'MTLB....'), ('a.md', b'\xcf\xfa\xed\xfe'), ('a.md', b'DXBC'), ('a.md', b'a\0b'), ('a.md', b'\xff\xfe\x00'), ('a.md', b'\x89PNG'),

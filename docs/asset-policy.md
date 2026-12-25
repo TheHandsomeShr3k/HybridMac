@@ -98,6 +98,8 @@ numbers (NOTICE). The same question of Setup covers the files (40 KB; mark,
 sizes and SHA-256 in `tools/einrichten/notizen.py`). Setup writes a title
 profile from them, outside of the repository. What is here knows the form of the
 two files and of a few machine instructions, and its tests use made-up ones.
+`tools/sauber.py` refuses the two files and the one with the fixes for water and
+fog, and any number that could be such a place in our own `title_fixes.rs`.
 
 `WINMAC_M4_SHADOW_LISTEN=<file>` is a list of the same kind for
 `WINMAC_M4_SHADOW_OVERLAP`. No profile and no such list is ever committed.

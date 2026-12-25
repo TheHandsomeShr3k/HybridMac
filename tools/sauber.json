@@ -121,6 +121,24 @@
    "why": "remarks and made-up tests that name inputs and outputs of a shader"
   }
  },
+ "never": [
+  {
+   "path": "crates/winmac-shader/src/emit/water.rs",
+   "sha256": "8bc5fce89186587055aec3b2dfe26226fe3401fd2f5a674e52f619bd2847c44b",
+   "why": "It names shaders of the game and places in them. Setup makes the file of fixes from it on every Mac (tools/einrichten/korrekturen.py)."
+  },
+  {
+   "path": "crates/winmac-loader/src/upscaler.rs",
+   "sha256": "eb8bdec6133018143e8b368ec1d0b221c5f6ae99ad28561113654a34ffd5d7e2",
+   "why": "It names places in the program of the game. Setup makes title notes from it on every Mac (tools/einrichten/notizen.py)."
+  },
+  {
+   "path": "apps/winmac/src/title_fixes.rs",
+   "sha256": "81638b062e7b1f2781b580d0d0c5338ba18b512e810161c0d63c54d976a91afa",
+   "ours": true,
+   "why": "The original's file of this name has places in the program of the game. Ours has the code without them; Setup makes title notes from theirs."
+  }
+ ],
  "words": [
   {
    "rule": "program-id",
