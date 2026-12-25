@@ -27,6 +27,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::Shader;
 use super::host::{GraphicsState, QUADS, RECTANGLES, host_blend};
 use super::layout::{Layout, layout};
+pub(crate) use super::order::called;
+use super::order::{by_change, changed, named_in};
 use crate::metal::format::{self, mtl};
 use crate::metal::stream::GeometrySizes;
 use crate::metal::{DepthArgs, Handle, Program, RenderTargets, VertexInput, blend_word};
@@ -355,11 +357,6 @@ fn wire_overlay_on() -> bool {
     }
 }
 
-/// Whether `list` names the compute program `cs`: hashes of 16 hex digits, parted by commas.
-fn named_in(list: &str, cs: u64) -> bool {
-    cs != 0 && list.split(',').map(str::trim).any(|s| s.len() == 16 && u64::from_str_radix(s, 16) == Ok(cs))
-}
-
 /// The two lists [`ordered_after`] reads, and whether there is none where one is needed ([`by_change`]).
 fn barrier_lists() -> &'static ([String; 2], bool) {
     static LISTS: std::sync::OnceLock<([String; 2], bool)> = std::sync::OnceLock::new();
@@ -396,22 +393,6 @@ pub(crate) fn ordered_at_change(before: (Handle, bool), now: (Handle, bool)) -> 
     changed(before, now) && barrier_lists().1
 }
 
-/// The next `before` of [`ordered_at_change`], after the call `now`, with a barrier right before it or not.
-pub(crate) fn called(before: (Handle, bool), now: (Handle, bool), barrier: bool) -> (Handle, bool) {
-    (now.0, now.1 && (barrier || before.1))
-}
-
-fn changed(before: (Handle, bool), now: (Handle, bool)) -> bool {
-    before.0 != now.0 && !(before.1 && now.1)
-}
-
-/// Whether compute steps wait for the title's barriers alone (`WINMAC_METAL_SERIAL_COMPUTE=0`) and nothing says after which programs the title
-/// forgets one, for example because the title profile that says so was refused. Without any, the picture turned white. A barrier after every call
-/// would do too, but took a third of the frames.
-fn by_change(serial: Option<&str>, lists: &[String]) -> bool {
-    serial == Some("0") && lists.iter().all(|list| list.trim().is_empty())
-}
-
 /// The same full barrier after every call of a compute program whose 64-bit atomics run under locks (`locks`: on Metal only those bind the marks,
 /// `HostShader::view_marks`). Two calls of it on the same data hold up each other's locks, 0.1 to 0.5 s in a crowd's hair, and the title asks for no
 /// barrier between them. `WINMAC_METAL_BARRIER_AFTER_LOCKS=0`: only the lists above count.
@@ -422,31 +403,6 @@ fn ordered_after_locks(cs: u64, locks: bool) -> bool {
     }
     tracing::info!("WINMAC_METAL_BARRIER_AFTER_LOCKS: a full barrier after every call of {cs:016x}");
     true
-}
-
-#[test]
-fn ordered_programs_are_named_by_whole_hashes() {
-    // Invented hashes.
-    let list = "0123456789abcdef, FEDCBA9876543210,,76543210";
-    assert!(named_in(list, 0x0123_4567_89ab_cdef) && named_in(list, 0xfedc_ba98_7654_3210));
-    for cs in [0, 0x7654_3210, 0x0123_4567_89ab_cdee, u64::MAX] {
-        assert!(!named_in(list, cs), "{cs:x}");
-    }
-    assert!(!named_in("", 1) && !named_in("0000000000000000", 0));
-}
-
-#[test]
-fn without_a_list_a_direct_call_of_another_program_waits() {
-    let (none, named) = (["", " "].map(String::from), ["", "0123456789abcdef"].map(String::from));
-    assert!(by_change(Some("0"), &none) && !by_change(Some("0"), &named));
-    for serial in [None, Some("1"), Some("direct"), Some("pipeline")] {
-        assert!(!by_change(serial, &none), "{serial:?}");
-    }
-    assert!(changed((0, false), (2, true)) && changed((1, false), (2, false)) && changed((1, true), (2, false)) && changed((1, false), (2, true)));
-    assert!(!changed((2, false), (2, false)) && !changed((1, true), (2, true)));
-    // An indirect call never waits here. So one that needs no barrier, after one that does, does not hide that one from the next direct call.
-    assert_eq!(called((1, false), (2, true), false), (2, false));
-    assert_eq!((called((1, false), (2, true), true), called((1, true), (2, true), false), called((1, true), (2, false), true)), ((2, true), (2, true), (2, false)));
 }
 
 #[cfg(test)]

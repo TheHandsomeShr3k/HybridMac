@@ -186,7 +186,8 @@ original's author publishes the ones for this in two files: `title_fixes.rs`, wi
 
 A third file makes the game faster with every console. `play-main-mac.sh`, the original's start script, names the one program after which the game
 forgets a barrier. Whoever knows it can let the graphics chip wait only where the game asks for it (`WINMAC_METAL_SERIAL_COMPUTE=0`). Without it each
-direct step with another program has to wait as well (`direct`). At the sea, on an M5 Pro with Series X, that was 30.1 instead of 31.6 ms per frame.
+direct step with another program has to wait as well (`direct`). At the sea, on an M5 Pro with Series X and without FSR 4, the graphics chip needed
+30.1 instead of 31.6 ms per frame.
 Setup only reads this script and never runs it.
 
 They belong to the same question as the ray tracing programs, and updates handle them like the fixes for water and fog. `notizen.py` checks the loaded

@@ -2393,6 +2393,8 @@ mod builder;
 pub(crate) mod host;
 #[cfg(any(windows, test))]
 pub(crate) mod layout;
+#[cfg(any(windows, test))]
+mod order;
 #[cfg(windows)]
 pub(crate) mod plan;
 #[cfg(windows)]
