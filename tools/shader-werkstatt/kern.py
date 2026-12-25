@@ -37,7 +37,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|HOST_
                        r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|TON_\w+|NATIVE_MSL\w*|'
                        r'PIPELINE_LOG|PREWARM|PREBUILD\w*|WARM_\w+|METAL_IR_ONLY|METAL_COMPILE_MAX|M4_IR_CACHE_CAP|'
                        r'FENCE_SLEEP|OWN_EVENTS|METAL_LAZY_STEP_MB|VIEWED_ROLL|DRAW_LEAN|STREAM_ROOM|'      # weniger Arbeit fuer den Prozessor
-                       r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND)')
+                       r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND|ONE_PAD)')
 
 # Die Maus, die Zwischenbilder und die 4-KiB-Seiten aendern keinen Shader. In den ersten Fassungen standen ihre Schalter fest auf 0, 0, 0 und 1 und zaehlten so
 # mit. So zaehlen sie weiter, gleich was der Starter heute dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.

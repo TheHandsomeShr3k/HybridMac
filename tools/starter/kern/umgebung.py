@@ -222,7 +222,7 @@ def bauen(wahl, lage, lauf=None):
     if wahl['version'] == 'classic':      # diese Schalter liest nur unser umgebauter Tontreiber, den hat der Hybrid nicht
         e.update(GRUND['ton_bisherige'])
         altes_rosetta(e, lage.geraet.get('macos'))
-    e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # beide zaehlen nur, solange kein Controller da ist
+    e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # neben dem Controller (WINMAC_ONE_PAD)
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
     e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]

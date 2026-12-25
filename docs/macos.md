@@ -72,7 +72,7 @@ WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace -
 
 ## Controls
 
-Pads come from XInput (host slots 0 to 3). While no pad is connected, the keyboard drives one stand-in pad, only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). The F10 settings menu has a Controls page that sets the mouse look speed in play ([tuning.md](tuning.md)).
+Pads come from XInput (host slots 0 to 3). With `WINMAC_ONE_PAD=leaves`, which the launchers set, the title sees one pad: the keyboard, the mouse and every host pad drive it, the keyboard only while the title's window has focus (`crates/winmac-hle/src/modules/gameinput.rs`). A good second after the controller that is played with, the pad goes too, so that the title can pause; a controller that comes, in any slot, a key or a click brings it back (`gameinput_onepad.rs`). With `1` it never goes. With `0` each host pad is a device of its own and the keyboard drives a stand-in only while there is none; a title that keeps to the pad it started with may then answer to none after a pad came or went. The F10 settings menu has a Controls page that sets the mouse look speed in play ([tuning.md](tuning.md)).
 
 ### PC layout (`WINMAC_KEYMAP=pc`, set by the launcher)
 

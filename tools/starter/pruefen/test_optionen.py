@@ -126,12 +126,14 @@ class Alle(unittest.TestCase):
         self.assertEqual('WINMAC_SPILL_SHADERS' in e, lage.geraet['ram_gib'] < 20)
 
     def test_tastatur_und_maus(self):
-        """Beide gehen in jeder Wahl, denn sie zaehlen nur ohne Controller. Ohne Maus gibt es Gas, Bremse, Zielen und Schiessen nur auf O und U.
+        """Beide gehen in jeder Wahl, auch neben einem Controller: Das Spiel sieht immer nur ein Pad. So ist ein Controller, der sich in der
+        Pause abschaltet und wiederkommt, fuer das Spiel kein anderes Geraet. Ohne Maus gibt es Gas, Bremse, Zielen und Schiessen nur auf O und U.
         Die Tabelle im Leitfaden nennt genau die Tasten aus dem Programm."""
         for fassung, wahl in itertools.product(('hybrid', 'classic'), ('dualsense', 'xbox', 'keyboard')):
             e = u.bauen(dict(o.STANDARD, version=fassung, controller=wahl), mac())[0]
             self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
             self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
+            self.assertEqual(e.get('WINMAC_ONE_PAD'), 'leaves', wahl)
         repo = HIER.parents[2]
         quelle = (repo/'crates/winmac-hle/src/modules/gameinput.rs').read_text(encoding='utf-8')
         tabelle = re.search(r'const PC_BUTTONS: .*?= \[(.*?)\n\];', quelle, re.S)[1]

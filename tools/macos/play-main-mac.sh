@@ -81,6 +81,10 @@ d WINMAC_INPUT_LATCH 1;           d WINMAC_INPUT_REFOCUS 1
 # WINMAC_KEYMAP=legacy turns the PC layout off.
 d WINMAC_KEYMAP pc
 d WINMAC_INPUT_WATCH 1;           d WINMAC_STICK_DEADZONE 0.15
+# The title sees one pad, fed by the controllers, the keyboard and the mouse: a controller that switched itself off and
+# comes back is no other device for it. The pad goes while that controller is gone; with 1 it never does, 0 gives each
+# its own.
+d WINMAC_ONE_PAD leaves
 d WINMAC_TIME_STEP_MAX 0.25;     d WINMAC_DESCRIPTOR_AS_DATA 1
 d WINMAC_PAD_REARM 1;            d WINMAC_PAD_RUMBLE 0
 d WINMAC_SLOT_STEPS batch;       d WINMAC_QUAD_SWAP 1
