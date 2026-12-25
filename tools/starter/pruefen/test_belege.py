@@ -108,14 +108,14 @@ class Belege(unittest.TestCase):
         r = sp.run(['/bin/sh', REPO/'tools/macos/tests/frame-generation-defaults.sh'], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'frame generation defaults: ok'), r.stderr)
 
-    def test_startskript_vor_macos_27(self):
+    def test_startskript_vor_macos_27_2(self):
         """play-main-mac.sh startet immer das x86-Wine und haelt es mit WINMAC_WATCH_SUBPAGES wie Classic im Starter. Wer den Schalter selbst setzt, behaelt ihn."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (('play-main-mac.sh', (REPO/'tools/macos/play-main-mac.sh').read_text(encoding='utf-8')),
                                ('winmac.sh', '#!/bin/sh\necho "$WINMAC_WATCH_SUBPAGES"\n'), ('sw_vers', '#!/bin/sh\necho "$MACOS"\n')):
                 (Path(d)/name).write_text(text, encoding='utf-8')
                 (Path(d)/name).chmod(0o755)
-            for macos, eigene, soll in (('26.7.3', {}, '0'), ('15.7', {}, '0'), ('27.0', {}, '1'), ('27.2.1', {}, '1'),
+            for macos, eigene, soll in (('26.7.3', {}, '0'), ('15.7', {}, '0'), ('27.0', {}, '0'), ('27.1.2', {}, '0'), ('27.2', {}, '1'), ('28.0', {}, '1'),
                                         ('26.7.3', {'WINMAC_WATCH_SUBPAGES': '1'}, '1'), ('27.2.1', {'WINMAC_WATCH_SUBPAGES': '0'}, '0')):
                 r = sp.run(['/bin/sh', d+'/play-main-mac.sh', 'test.exe'], capture_output=True, text=True,
                            env=dict(eigene, PATH=d+':/usr/bin:/bin:/usr/sbin', MACOS=macos, WINMAC_GPU='metal', RAYS='0'))

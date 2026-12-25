@@ -177,9 +177,9 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_DSTORAGE_UNSTAGED 1
   # Write faults: a write to a 4 KiB page of a guarded block that no tracker's bytes lie on opens that page alone, and a
   # texture's tracker covers only the levels uploaded (238 -> 96 write faults a frame). A texture that stays coarse or
-  # stale would be these: 0 to rule out. Before macOS 27 the whole block opens: every such page is one more border at
+  # stale would be these: 0 to rule out. Before macOS 27.2 the whole block opens: every such page is one more border at
   # which Rosetta can stop (docs/macos.md, "Stores into protected pages").
-  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ] || d WINMAC_WATCH_SUBPAGES 0
+  case "$(sw_vers -productVersion)" in 1?.*|2[0-6].*|27.[01]|27.[01].*) d WINMAC_WATCH_SUBPAGES 0 ;; esac
   d WINMAC_WATCH_SUBPAGES 1
   d WINMAC_METAL_TRACK_LEVELS 1
   # Eight recording threads for the title's render phases instead of five (turns the title's async compute off): about

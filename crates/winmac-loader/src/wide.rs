@@ -1,6 +1,6 @@
 //! 256-bit vector stores redone as two 128-bit stores (Mac port).
 //!
-//! Before macOS 27, Rosetta 2 cannot take a fault in the second page of a
+//! Before macOS 27.2, Rosetta 2 cannot take a fault in the second page of a
 //! 32-byte store that began in a writable page: it aborts with
 //! "unexpectedly need to EmulateForward on a synchronous exception" before
 //! any handler runs (measured in ~/winmac-mac/rosetta-test/t2.c: `vmovdqu

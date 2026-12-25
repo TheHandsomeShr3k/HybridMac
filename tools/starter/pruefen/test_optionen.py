@@ -186,10 +186,10 @@ class Regeln(unittest.TestCase):
         for name in ('M5 Pro 24', 'M5 Max 64', 'M6 Max 64'):
             self.assertEqual(o.fehler(o.STANDARD, mac(name)), [])
 
-    def test_classic_vor_macos_27(self):
+    def test_classic_vor_macos_27_2(self):
         """Dort bricht Rosetta an der Grenze zwischen einer offenen und einer gesperrten Seite ab: keine einzelnen 4-KiB-Seiten."""
-        for macos, version, soll in (('26.7.3', 'classic', '0'), ('15.7', 'classic', '0'), ('27.0', 'classic', '1'), ('27.2.1', 'classic', '1'),
-                                     (None, 'classic', '1'), ('27.2.1', 'hybrid', '1')):
+        for macos, version, soll in (('26.7.3', 'classic', '0'), ('15.7', 'classic', '0'), ('27.0', 'classic', '0'), ('27.1.2', 'classic', '0'),
+                                     ('27.2', 'classic', '1'), ('27.2.1', 'classic', '1'), ('28.0', 'classic', '1'), (None, 'classic', '1'), ('27.0', 'hybrid', '1')):
             lage = mac()
             lage.geraet['macos'] = macos
             self.assertEqual(u.bauen(dict(o.STANDARD, version=version), lage)[0]['WINMAC_WATCH_SUBPAGES'], soll, (macos, version))
