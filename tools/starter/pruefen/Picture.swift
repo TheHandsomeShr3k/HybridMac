@@ -28,11 +28,12 @@ struct Picture {
             "Example: first change", "Example: second change", "Example: third change"]))
         default: Starter(status: status, shaders: shaders)
         }
-        let size = scene == "log" || scene == "inside" ? CGSize(width: 560, height: 620) : words.contains("small") ? CGSize(width: 860, height: 760)
+        let size = scene == "log" || scene == "inside" || scene == "benchmark" ? CGSize(width: 560, height: 620) : words.contains("small") ? CGSize(width: 860, height: 760)
             : CGSize(width: 960, height: 1060)
         let root: AnyView = switch scene {
         case "log": AnyView(LogSheet(log: status.logs.list[0]))
         case "inside": AnyView(Contents(log: status.logs.list[0]).padding())
+        case "benchmark": AnyView(BenchmarkPart(log: status.logs.list[0]).padding())
         case _ where scene.hasPrefix("guide="): AnyView(GuideWindow(repo: URL(filePath: String(scene.dropFirst(6)))))
         default: AnyView(MainWindow())
         }

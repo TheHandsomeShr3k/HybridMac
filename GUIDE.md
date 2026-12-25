@@ -200,6 +200,22 @@ A profile sets all of them at once. "Tested" next to its name means that we drov
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
 | **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. |
 
+## Share how fast it runs
+
+Others with the same Mac want to know what to expect. This makes a short text that can be compared:
+
+1. Prepare the shaders with **Make native** and switch **Session log** on.
+2. Play one kind of scene for at least 5 minutes, without a break in the menu. The first 2 minutes after loading do not count.
+3. Quit the game. In the window that opens, click **Share the frame rate** and choose the scene.
+4. **Copy text** or **Save text…** gives you the text. **Open MetalWatch's form…** opens the form of [MetalWatch VI](https://metalwatch-vi.github.io)
+   in your browser, filled in. It compares how fast such projects run on different Macs. Only you can send the form, with your GitHub account.
+
+The text says how many real frames per second there were, on average and in the median, the slowest ones, the course over time, the scene, your chip,
+memory and macOS, the settings and the exact version. Nothing is picked out: every frame from 2 minutes after loading to the end counts. Your name and
+the name of your Mac are not in it. Once you send the form, everyone can read it.
+
+In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, `cell`, `menu`, `replay`).
+
 ## If something goes wrong
 
 | What you see | What to do |

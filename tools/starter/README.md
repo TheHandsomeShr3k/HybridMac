@@ -67,6 +67,9 @@ sent without your click. `tools/logs/analyze.py LOG.zip [OTHER.zip]` reads one l
 While you play, the raw log takes at most 200 MB (it grows by about 2.5 MB per minute). In a session of more than about 70 minutes its middle is
 left out, and the summary says so. After a clean end it is deleted.
 
+`logs report --scene world` turns a session log into a short text for comparing: real frames only, from 2 minutes after loading to the end. It is
+written the way the log analyzer of [MetalWatch VI](https://metalwatch-vi.github.io/bench/) reads it, and comes with a link to their form, filled in.
+
 ## Where things are
 
 `~/Library/Application Support/WinMac-Hybrid/`: `pfade.json` (written by Setup), `auswahl.json` (your settings), `Saves/`, `Session Logs/`,
@@ -80,6 +83,7 @@ left out, and the summary says so. After a clean end it is deleted.
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
 | `kern/kopie.py`, `kern/staende.py`, `kern/zaun.py` | copies, saves, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
+| `kern/bericht.py` | from a session log to a benchmark others can compare |
 | `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 

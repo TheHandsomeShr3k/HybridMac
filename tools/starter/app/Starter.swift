@@ -183,6 +183,16 @@ final class Starter {
         }
     }
 
+    struct Report: Decodable, Sendable { let text, name, line: String; let link: URL }
+
+    /// The speed of a session in a few lines that others can compare, and MetalWatch's form filled in with them. Nothing is sent.
+    func report(_ scene: String, _ what: String, on log: SessionLog) async -> Report? {
+        do { return try await core?.ask(["logs", "report", log.path, "--scene", scene, "--text=" + what, "--json"], as: Report.self) } catch {
+            show("The benchmark was not made", error)
+            return nil
+        }
+    }
+
     func upload(_ log: SessionLog) async -> String? {
         struct Answer: Decodable { let text: String }
         do { return try await core?.ask(["logs", "upload", log.path, "--json"], as: Answer.self).text } catch {
@@ -316,5 +326,5 @@ final class Starter {
         job?.answer(yes)
     }
 
-    private func show(_ title: String, _ error: Error) { notice = Notice(title: title, text: error.localizedDescription) }
+    func show(_ title: String, _ error: Error) { notice = Notice(title: title, text: error.localizedDescription) }
 }

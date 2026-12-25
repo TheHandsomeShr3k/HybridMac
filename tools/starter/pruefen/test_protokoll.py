@@ -12,13 +12,14 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 import zipfile
 from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
-from bausteine import GERAET, mac_bauen, spiel_bauen          # noqa: E402
-from kern import lauf, nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
+from bausteine import GERAET, STARTER, mac_bauen, spiel_bauen          # noqa: E402
+from kern import bericht, lauf, nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
 from kern.orte import Orte                                     # noqa: E402
 
 AUSWERTER = HIER.parents[1]/'logs/analyze.py'
@@ -80,7 +81,9 @@ class Privat(unittest.TestCase):
             self.assertEqual(self.sauber(t), t)
 
 
-class Paket(unittest.TestCase):
+class MitLauf(unittest.TestCase):
+    """Ein nachgebauter Mac, dazu Laufordner nach Wunsch."""
+
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -128,6 +131,8 @@ class Paket(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+
+class Paket(MitLauf):
     def test_zahlen_stufen_und_auswerter(self):
         a = protokoll.packen(self.lauf(), self.orte, 'Es ruckelt am Strand')
         with zipfile.ZipFile(a['path']) as z:
@@ -202,10 +207,100 @@ class Paket(unittest.TestCase):
         self.assertTrue(fremd.is_dir())
 
 
-class LangeSitzung(Paket):
+class Benchmark(MitLauf):
+    """Der Text fuer andere: die Zahlen aller echten Bilder nach dem Aufwaermen, so geschrieben, wie der Auswerter von MetalWatch VI sie liest."""
+
+    def zip_aendern(self, pfad, tun):
+        with zipfile.ZipFile(pfad) as z:
+            teile = {n: z.read(n) for n in z.namelist()}
+        s = json.loads(teile['summary.json'])
+        tun(s, teile)
+        with zipfile.ZipFile(pfad, 'w') as z:
+            for n, inhalt in dict(teile, **{'summary.json': json.dumps(s).encode()}).items():
+                z.writestr(n, inhalt)
+
+    def test_zahlen_und_schreibweise(self):
+        run = self.lauf(bilder=9000, stufe='medium', mhz=(1600, 800))
+        with (run/'Spiel.log').open('a') as h:
+            h.write('GPUCLOCK 4 9001 5 0 0 5 0\n')      # ein Auftrag mit Fehler
+        a = protokoll.packen(run, self.orte)
+        self.assertEqual((a['benchmark']['reason'], [x['id'] for x in a['benchmark']['scenes']]), ('', list(bericht.SZENEN)))
+        r = bericht.machen(Path(a['path']), self.orte, 'world', 'abends am Strand,\n karla'+'@beispiel.org')
+        t = r['text']
+        gemessen = 9000*50.3/1000-1500*50.3/1000-120         # ohne das Laden, ohne die zwei Minuten
+        for stueck in ('fg=OFF', 'commit=unknown', 'Chip: Apple M5 Pro | GPU: 16c | RAM: 24 GB | macOS: 27.2.1', 'what: abends am Strand, <EMAIL>', bericht.SZENEN['world'],
+                       'profile: Xbox Series X | res: 1280x720 -> 1920x1080, FSR 4, draw distance 70 %, pedestrians 50 %, traffic 50 % |', 'gpu_errors=1',
+                       'duration=%dm n=%d min=19.9 ' % (gemessen//60, gemessen//5.03), ' med=19.9 mean=19.9 >=20:0%', 'native_fps=19.88 median_fps=20.0 frame_ms=50.0 gpu_ms=45.0'):
+            self.assertIn(stueck, t)
+        zeilen = [z.split() for z in t.split('\n\n')[1].split('\n')[1:]]
+        self.assertEqual([z[0] for z in zeilen], ['0', '1', '2', '3', '4'])       # die letzte ist angebrochen
+        self.assertEqual({(z[1], z[2], z[3]) for z in zeilen}, {('19.9', '50.0', '90')})
+        self.assertEqual(sorted((int(z[4]) for z in zeilen), reverse=True), [int(z[4]) for z in zeilen])       # der Takt faellt, und man sieht es
+        # Daran erkennt der Auswerter andere Fassungen, Zwischenbilder und Fehler. Nichts davon darf zufaellig dastehen.
+        for falsch in ('winmac', 'macbox', 'frame generation on', 'interpolation', 'cpu_union', 'lock_held', 'working_set', 'bvh', 'code 3', 'code 4'):
+            self.assertNotIn(falsch, t.lower())
+
+    def test_logs_der_fassung_davor(self):
+        """Sie haben die Zahlen nicht in der Zusammenfassung und keine Spalte fuer erzeugte Bilder, aber eine Zeile je Bild."""
+        a = protokoll.packen(self.lauf(bilder=9000, stufe='medium', mhz=(1600, 800)), self.orte)
+        p = Path(a['path'])
+        neu = bericht.machen(p, self.orte, 'cell')
+
+        def frueher(s, teile):
+            del s['benchmark'], s['gpu_errors'], s['mac']['model_id']
+            teile['frames.csv'] = b'\n'.join(z.rsplit(b',', 1)[0] for z in teile['frames.csv'].split(b'\n'))
+        self.zip_aendern(p, frueher)
+        self.assertEqual(protokoll.angaben(p)['benchmark']['reason'], '')
+        self.assertEqual(bericht.machen(p, self.orte, 'cell')['text'].split('\n')[7:9], neu['text'].split('\n')[7:9])
+        self.zip_aendern(p, lambda s, teile: teile.pop('frames.csv'))
+        self.assertIn('no line per frame', protokoll.angaben(p)['benchmark']['reason'])
+
+    def test_was_keinen_gibt(self):
+        kurz = protokoll.packen(self.lauf(bilder=6000), self.orte)
+        self.assertIn('Too short', kurz['benchmark']['reason'])
+        mit = protokoll.packen(self.lauf(bilder=9000, name='20261224-110000-000001_Hybrid_1'), self.orte)
+        self.zip_aendern(mit['path'], lambda s, teile: s['settings'].update(frame_generation='on'))
+        self.assertIn('Frame generation was on', protokoll.angaben(Path(mit['path']))['benchmark']['reason'])
+        for a, szene in ((kurz, 'world'), (mit, 'world')):
+            with self.assertRaises(ValueError):
+                bericht.machen(Path(a['path']), self.orte, szene)
+        # ohne Aufzeichnung je Bild reicht es auch, aber ohne Szene nicht
+        leise = Path(protokoll.packen(self.lauf(bilder=9000, stufe='low', name='20261224-120000-000001_Hybrid_1'), self.orte)['path'])
+        self.assertIn('native_fps=19.88', bericht.machen(leise, self.orte, 'water')['text'])
+        with self.assertRaisesRegex(ValueError, 'which scene'):
+            bericht.machen(leise, self.orte, '')
+
+    def test_formular(self):
+        """Der Link fuellt jedes Feld aus und bleibt kurz genug fuer GitHub, auch nach Stunden und mit einer Notiz voller Bildchen."""
+        p, stand = Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path']), 'abc'*4
+        self.zip_aendern(p, lambda s, teile: s['version'].update(commit=stand))
+        for notiz, ganz in (('', True), ('\U0001f697'*300, False)):
+            r = bericht.machen(p, self.orte, 'street', notiz)
+            self.assertLessEqual(len(r['link']), bericht.LINK_MAX)
+            teile = urllib.parse.urlsplit(r['link'])
+            f = {k: v[0] for k, v in urllib.parse.parse_qs(teile.query, strict_parsing=True).items()}
+            self.assertEqual((teile.netloc, teile.path), ('github.com', '/metalwatch-vi/metalwatch-vi.github.io/issues/new'))
+            self.assertEqual((f['template'], f['profile'], f['scene'], f['ray_tracing'], f['track']),
+                             ('benchmark_report.yml', 'Xbox Series X', bericht.SZENEN['street'], bericht.STRAHLEN['on'], bericht.ART))
+            self.assertEqual(f['title'], '[Mac Test] HybridMac on M5 Pro / 24 GB: Prologue, 19.9 native FPS')
+            self.assertTrue(f['source_url'].endswith('/HybridMac (commit %s)' % stand[:7]))
+            self.assertIn('19.9 native FPS avg, 20.0 median (50.0 ms)', f['metrics'])
+            self.assertIn('commit='+stand, f['notes'])
+            self.assertEqual('minute' in f['notes'], ganz)
+        lang = bericht.messen([(i, i*33*10**6, 33.3, 30., 3.3, 0, 1, 0) for i in range(3*108000)])
+        self.assertEqual((len(lang['rows']), lang['minutes_per_row'], lang['windows']['n']), (12, 15, (3*108000-1500-3604)//151))        # 151 Bilder sind fuenf Sekunden
+
+    def test_im_terminal(self):
+        a = protokoll.packen(self.lauf(bilder=9000), self.orte)
+        r = sp.run([sys.executable, '-I', '-B', str(HIER/'bausteine.py'), str(STARTER), '--pfade', str(self.pfade), 'logs', 'report', a['name'], '--scene', 'menu',
+                    '--text=- nur das Menue', '--json'], capture_output=True, text=True)
+        z = json.loads(r.stdout.strip().split('\n')[-1])
+        self.assertEqual((r.returncode, z['name']), (0, 'hybridmac-benchmark-20261224-100000.txt'), r.stderr)
+        self.assertIn('what: - nur das Menue', z['text'])
+
+
+class LangeSitzung(MitLauf):
     """Das rohe Protokoll darf waehrend des Spiels nicht ueber seine Grenze wachsen. Hier mit einer kleinen Grenze."""
-    test_ordner_der_ersten_fassung = None
-    test_zahlen_stufen_und_auswerter = test_notiz_bleibt_sauber = test_bleibt_klein_und_nur_zehn = test_fremde_ordner_bleiben = None
 
     def setUp(self):
         super().setUp()

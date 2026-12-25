@@ -144,7 +144,7 @@ struct LogCard: View {
                     Button("Save log of the last session") { starter.saveLog(of: status.logs.unsaved) }
                 }
                 if !status.logs.list.isEmpty {
-                    Menu("\(status.logs.list.count) logs, \(status.logs.bytes.asSize)") {
+                    Menu("\(status.logs.list.count == 1 ? "1 log" : "\(status.logs.list.count) logs"), \(status.logs.bytes.asSize)") {
                         ForEach(status.logs.list) { log in Button("\(log.day) · \(log.version) · \(log.line)") { starter.openLog = log } }
                         Divider()
                         Button("Delete logs…", role: .destructive) { deleting = true }

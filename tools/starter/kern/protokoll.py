@@ -16,7 +16,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import optionen as o, original, privat, profile, rohlog, wache
+from . import bericht, optionen as o, original, privat, profile, rohlog, wache
 from .kopie import SYSENV, muss
 from .nachher import FARBE
 
@@ -44,6 +44,7 @@ class Auftraege:
         self.offen, self.enden, self.bilder = [], collections.deque(), []
         self.erste, self.letzte = {}, collections.deque(maxlen=5000)
         self.vorher, self.luecken = None, []        # Luecken: [letztes Bild davor, erstes danach]
+        self.fehler = 0         # Auftraege, die die Grafikkarte mit einem Fehler beendet hat
 
     def zeile(self, z):
         try:
@@ -51,6 +52,7 @@ class Auftraege:
             bild, gab, an, aus = int(bild), int(gab), int(an), int(aus)
         except ValueError:
             return
+        self.fehler += gut == b'0'
         if aus < an or not an:
             return
         self.letzte.append((art.decode(), bild, gab, an, aus, int(gut)))
@@ -162,7 +164,8 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
         schwanz = list(schwanz)
         for i in range(0, len(schwanz), 4096):
             schreiben(schwanz[i:i+4096])
-    return dict(bilder=a.schluss(), letzte=list(a.letzte), hitch=hitch, meldungen=meldungen, ton=ton, geraet_GB=geraet, fuenfer=fuenfer, luecken=a.luecken, fehlt_MB=fehlt)
+    return dict(bilder=a.schluss(), letzte=list(a.letzte), hitch=hitch, meldungen=meldungen, ton=ton, geraet_GB=geraet, fuenfer=fuenfer, luecken=a.luecken, fehlt_MB=fehlt,
+                fehler=a.fehler)
 
 
 def tafel(p):
@@ -171,6 +174,11 @@ def tafel(p):
             return list(csv.DictReader(h, delimiter='\t'))
     except OSError:
         return []
+
+
+def takte(run):
+    """Takt der Grafikkarte, ab der Stufe Medium jede Sekunde einmal: (Zeit in ns, MHz)."""
+    return [(int(z['monotonic_ns']), float(z['gpu_mhz'])) for z in tafel(run/'takt.tsv') if z.get('gpu_mhz') not in (None, '', '-1')]
 
 
 def tabelle(kopf, zeilen):
@@ -217,8 +225,11 @@ def kennzahlen(bilder, fuenfer=()):
     b = bilder[wache.GELADEN:]
     if not b and len(fuenfer) >= 6:
         return dict(seconds=5*len(fuenfer), average_fps=round(sum(fuenfer)/len(fuenfer), 2), from_5s_averages=True)
-    if len(b) < 300:
-        return {}
+    return werte(b) if len(b) >= 300 else {}
+
+
+def werte(b):
+    """Bildrate, Bildabstaende und Auslastung aus genau diesen Bildern."""
     ms = sorted(x[2] for x in b)
     summe, voll = sum(ms), sum(x[3] for x in b)
     stelle = lambda anteil: ms[int((len(ms)-1)*anteil)]
@@ -262,11 +273,11 @@ def zusammenfassung(run, orte, d, notiz):
         format=FORMAT, app='HybridMac', note=notiz, level=wahl['log_level'] if wahl['log'] == 'on' else 'off',
         version=fassung_text(orte, wahl['version']), started_utc=start.get('start_utc', ''), ended_utc=end.get('exit_utc', ''),
         ended=wie, exit_code=code, hang=w.get('haenger') or '',
-        mac=dict(chip=g.get('chip'), model=g.get('modell_kurz') or g.get('modell'), gpu_cores=g.get('gpu_kerne'), cpu_cores=g.get('cpu_kerne'),
+        mac=dict(chip=g.get('chip'), model=g.get('modell_kurz') or g.get('modell'), model_id=g.get('modell_id') or '', gpu_cores=g.get('gpu_kerne'), cpu_cores=g.get('cpu_kerne'),
                  memory_GB=g.get('ram_gib'), macos=g.get('macos'), build=g.get('build'), gpu_family=g.get('familie')),
         profile=profile.name(profile.profil_von(wahl)), settings=wahl, rendered=p.get('innen') or angaben.get('innen'),
         output=angaben.get('ausgabe'), upscaler=p.get('skalierer', ''), confirmed_by_log=end.get('belege') or {},
-        performance=kennzahlen(d['bilder'], d['fuenfer']), left_out_MB=round(d['fehlt_MB'], 1),
+        performance=kennzahlen(d['bilder'], d['fuenfer']), benchmark=bericht.messen(d['bilder'], takte(run)), gpu_errors=d['fehler'], left_out_MB=round(d['fehlt_MB'], 1),
         stutters=dict(over_ms=RUCKELER_MS, count=len(geladen), by_cause=dict(collections.Counter(x[3] for x in geladen).most_common()),
                       worst=[dict(zip(('ms', 'frame', 'gpu_ms', 'cause', 'new_pipelines'), x)) for x in geladen[:20]])
         if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
@@ -427,7 +438,8 @@ def angaben(p):
         tag = 'unknown day'
     return dict(path=str(p), name=p.name, day=tag, bytes=p.stat().st_size, seconds=lauf.get('seconds') or dauer_s(s), fps=lauf.get('average_fps'),
                 ended=s['ended'], version=s['version']['name'], level=s['level'], note=s['note'], summary=text,
-                files=[dict(name=n, bytes=b) for n, b in dateien])
+                files=[dict(name=n, bytes=b) for n, b in dateien],
+                benchmark=dict(reason=bericht.warum_nicht(s, [n for n, _ in dateien]), scenes=[dict(id=k, name=v) for k, v in bericht.SZENEN.items()]))
 
 
 def dauer_s(s):

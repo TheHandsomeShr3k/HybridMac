@@ -10,7 +10,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py game    [PATH TO .exe]    show or choose your copy of the game
   starter.py shaders status|all|warm   shaders for exactly this graphics chip: progress, prepare all, only prewarm
   starter.py saves   list|original|restore ID|take [FOLDER]      which save the next start uses; take copies one, for example of a WinMac on this Mac
-  starter.py logs    list|show|pack|note|upload|delete
+  starter.py logs    list|show|pack|note|report|upload|delete
   starter.py update  status|check|install|switch|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
   starter.py fsr4 [FOLDER]             take over the FSR 4 runtime of a WinMac on this Mac, or of the folder you name, and build it in
@@ -239,7 +239,7 @@ def staende(args):
 
 
 def logs(args):
-    from kern import protokoll
+    from kern import bericht, protokoll
     orte = Orte.lesen(args.pfade)
     alle = protokoll.alle(orte)
     if args.what == 'can-upload':
@@ -273,6 +273,10 @@ def logs(args):
         p = next((x for x in alle if not args.path or x.name == Path(args.path).name), None)
         if p is None:
             raise ValueError('There is no such session log.')
+        if args.what == 'report':
+            z = bericht.machen(p, orte, args.scene or '', args.text or '')
+            json_zeile(z) if args.json else sagen(z['text']+'\nMetalWatch\'s form, filled in (opens in a browser, nothing is sent before you send it there):\n'+z['link'])
+            return 0
         if args.what == 'upload':
             satz = protokoll.hochladen(p, orte)
             json_zeile(dict(ok=True, text=satz)) if args.json else sagen(satz)
@@ -335,9 +339,10 @@ def parser():
     q.add_argument('id', nargs='?', metavar='ID or FOLDER')
     q.set_defaults(los=staende)
     q = u.add_parser('logs', help='session logs')
-    q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
+    q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'report', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
     q.add_argument('path', nargs='?', help='which log, otherwise the newest')
-    q.add_argument('--text', help='what happened (for note and pack)')
+    q.add_argument('--text', help='what happened (for note and pack), or what you did in the scene (for report)')
+    q.add_argument('--scene', help='for report, a benchmark others can compare: world, water, street, cell, menu or replay')
     q.add_argument('--yes', action='store_true')
     q.set_defaults(los=logs)
     for name in ('game', 'shaders', 'saves', 'logs'):

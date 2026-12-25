@@ -22,6 +22,7 @@ struct LogSheet: View {
             Text(log.line).foregroundStyle(.secondary)
             TextField("What happened? (optional)", text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
             DisclosureGroup("What's inside") { Contents(log: log) }
+            DisclosureGroup("Share the frame rate") { BenchmarkPart(log: log) }
             Caption("Names, addresses, serial numbers and the place of your game are already replaced.")
             if let sent { Label(sent, systemImage: "checkmark.circle").foregroundStyle(.green) }
             HStack {
@@ -59,6 +60,60 @@ struct LogSheet: View {
             sent = await starter.upload(log)
             working = false
         }
+    }
+}
+
+/// A short text about the speed of this session, for others to compare. MetalWatch's form opens in the browser, and only the player can send it.
+struct BenchmarkPart: View {
+    @Environment(Starter.self) private var starter
+    @Held private var scene = ""
+    @Held private var what = ""
+    @Held private var done: String?
+    let log: SessionLog
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if log.benchmark.reason.isEmpty {
+                Picker("Scene", selection: $scene) {
+                    Text("Choose where you played").tag("")
+                    ForEach(log.benchmark.scenes) { Text($0.name).tag($0.id) }
+                }
+                TextField("What did you do there? (optional)", text: $what).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Copy text") {
+                        make { report in
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(report.text, forType: .string)
+                            done = "Copied"
+                        }
+                    }
+                    Button("Save text…") { make(save) }
+                    Button("Open MetalWatch's form…") { make { NSWorkspace.shared.open($0.link) } }
+                    if let done { Label(done, systemImage: "checkmark.circle").foregroundStyle(.green) }
+                }
+                .disabled(scene.isEmpty)
+                Caption("Real frames per second, the scene, this Mac and this version, without names. metalwatch-vi.github.io compares such results. "
+                    + "Its form opens in your browser, filled in: only you can send it, with your GitHub account, and then everyone can read it.")
+            } else {
+                Caption(log.benchmark.reason)
+            }
+        }
+        .padding(.top, 6)
+        .onChange(of: [scene, what]) { done = nil }
+    }
+
+    private func make(_ then: @escaping @MainActor (Starter.Report) -> Void) {
+        Task { if let report = await starter.report(scene, what, on: log) { then(report) } }
+    }
+
+    private func save(_ report: Starter.Report) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = report.name
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try report.text.write(to: url, atomically: true, encoding: .utf8)
+            done = "Saved"
+        } catch { starter.show("The text was not saved", error) }
     }
 }
 

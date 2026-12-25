@@ -81,10 +81,16 @@ struct Status: Decodable, Sendable {
 
 struct SessionLog: Decodable, Sendable, Identifiable {
     struct File: Decodable, Sendable, Identifiable { let name: String; let bytes: Int; var id: String { name } }
+    struct Benchmark: Decodable, Sendable {
+        struct Scene: Decodable, Sendable, Identifiable { let id, name: String }
+        let reason: String      // why this session makes none, empty if it does
+        let scenes: [Scene]
+    }
     let path, name, day, version, level, note, summary: String
     let bytes, seconds: Int
     let fps: Double?
     let files: [File]
+    let benchmark: Benchmark
     var id: String { name }
     var url: URL { URL(filePath: path) }
     var line: String {

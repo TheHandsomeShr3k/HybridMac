@@ -118,6 +118,10 @@ struct Click {
         check("a clean end only shows the log", starter.notice == nil && starter.openLog != nil)
         let noted = await starter.note("It ran fine.", on: starter.openLog!)
         check("a note goes into the log", noted?.note == "It ran fine." && noted?.summary.contains("It ran fine.") == true)
+        check("a short session says why it makes no benchmark", noted?.benchmark.reason.hasPrefix("Too short") == true && noted?.benchmark.scenes.count == 6)
+        let report = await starter.report("world", "- fine", on: starter.openLog!)
+        check("and makes none", report == nil && starter.notice?.title == "The benchmark was not made" && starter.notice?.text.hasPrefix("Too short") == true)
+        starter.notice = nil
         starter.openLog = nil
         check("the session is where the next start goes on", starter.status?.saves?.kind == "session")
         starter.take(save: words[6])
