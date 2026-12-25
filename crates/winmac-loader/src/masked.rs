@@ -597,23 +597,28 @@ pub(crate) fn jump(site: u64, len: usize, to: u64) -> Option<Vec<u8>> {
     Some(c)
 }
 
-/// The bytes of the executable section that holds `rva`, in the image
-/// file, and where `rva` is in them.
+/// The code at `rva` of the image mapped at `base`, as long as one
+/// instruction can be; none outside the executable sections.
 #[cfg(windows)]
-fn code_at<'a>(info: &ImageInfo, file: &'a [u8], rva: u32) -> Option<(&'a [u8], usize)> {
-    let s = info.sections.iter().find(|s| {
-        s.characteristics & section_flags::MEM_EXECUTE != 0
-            && s.rva <= rva
-            && rva - s.rva < s.file_size
+fn code_at<'a>(base: u64, info: &ImageInfo, rva: u32) -> Option<&'a [u8]> {
+    let end = info.sections.iter().find_map(|s| {
+        let end = s.rva.checked_add(s.virtual_size.min(s.file_size))?;
+        let code = s.characteristics & section_flags::MEM_EXECUTE != 0;
+        (code && (s.rva..end).contains(&rva)).then_some(end)
     })?;
-    let start = s.file_offset as usize;
-    let code = file.get(start..start.checked_add(s.file_size as usize)?)?;
-    Some((code, (rva - s.rva) as usize))
+    let len = (end - rva).min(15) as usize;
+    // SAFETY: inside a section of the mapped image, which stays mapped.
+    Some(unsafe { std::slice::from_raw_parts((base + u64::from(rva)) as *const u8, len) })
 }
 
 /// Patches the stores of the image mapped at `base` that `wanted` picks
 /// to jump to trampolines of plain stores, and returns how many it
 /// patched. Before any title thread runs.
+///
+/// `file` says where they are, the mapped code what they are by now: one
+/// that `relocate` aimed at an array it moved would, redone from the file,
+/// go on writing to the old place, and one a detour lies over is no store
+/// any more.
 #[cfg(windows)]
 pub fn patch(base: u64, info: &ImageInfo, file: &[u8], wanted: &Wanted) -> usize {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
@@ -625,17 +630,14 @@ pub fn patch(base: u64, info: &ImageInfo, file: &[u8], wanted: &Wanted) -> usize
     let mut stores: Vec<(u32, Store)> = masked_stores(info, file)
         .into_iter()
         .filter(|m| wanted.picks(m.rva))
-        .filter_map(|m| {
-            let (code, at) = code_at(info, file, m.rva)?;
-            Some((m.rva, decode_store(code, at)?))
-        })
+        .filter_map(|m| Some((m.rva, decode_store(code_at(base, info, m.rva)?, 0)?)))
         .collect();
     // Named RVAs the scan did not find: plain 256-bit stores.
     for &rva in &wanted.rvas {
         if stores.iter().any(|(r, _)| *r == rva) {
             continue;
         }
-        match code_at(info, file, rva).and_then(|(code, at)| decode_wide_move(code, at)) {
+        match code_at(base, info, rva).and_then(|code| decode_wide_move(code, 0)) {
             Some(store) => stores.push((rva, store)),
             None => tracing::warn!(
                 rva = format_args!("{rva:#x}"),
@@ -974,6 +976,48 @@ mod patch_tests {
             let (plain, patched) = (run(false), run(true));
             assert_eq!(plain, patched, "case {k}");
             assert_ne!(plain, [7u32; 12], "case {k} wrote something");
+        }
+    }
+
+    /// The file has the store with the operand it was built with, the mapped
+    /// code with the place `relocate` moved its array to: that is written.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    #[test]
+    fn a_store_aimed_elsewhere_is_redone_as_mapped() {
+        use windows_sys::Win32::System::Memory::*;
+        const RVA: u32 = 0x1000;
+        // f(_, _, src r8): vmovdqu ymm1, [r8];
+        // vextractf128 [image + to], ymm1, 1; vzeroupper; ret.
+        let code = |to: u32| {
+            let mut c = vec![0xc4, 0xc1, 0x7e, 0x6f, 0x08, 0xc4, 0xe3, 0x7d, 0x19, 0x0d];
+            c.extend_from_slice(&(to - (RVA + 15)).to_le_bytes());
+            c.extend_from_slice(&[1, 0xc5, 0xf8, 0x77, 0xc3]);
+            c
+        };
+        let (file, mapped) = (code(0x2000), code(0x3000));
+        let info = tests::exec_info(RVA, file.len() as u32);
+        // SAFETY: our own memory, laid out like a mapped image, at a place
+        // with room below it for the trampolines.
+        unsafe {
+            let image = (1..64usize)
+                .map(|k| (k << 40) as *const _)
+                .map(|at| {
+                    VirtualAlloc(at, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
+                })
+                .find(|p| !p.is_null())
+                .unwrap() as *mut u8;
+            image
+                .add(RVA as usize)
+                .copy_from_nonoverlapping(mapped.as_ptr(), mapped.len());
+            let wanted = wanted_from(Some("all"));
+            assert_eq!(patch(image as u64, &info, &file, &wanted), 1);
+            assert_eq!(*image.add(RVA as usize + 5), 0xe9);
+            let f: extern "system" fn(usize, usize, *const u32) =
+                std::mem::transmute(image.add(RVA as usize));
+            f(0, 0, [1u32, 2, 3, 4, 5, 6, 7, 8].as_ptr());
+            let at = |rva| *image.add(rva).cast::<[u32; 4]>();
+            assert_eq!((at(0x2000), at(0x3000)), ([0; 4], [5, 6, 7, 8]));
+            VirtualFree(image.cast(), 0, MEM_RELEASE);
         }
     }
 
