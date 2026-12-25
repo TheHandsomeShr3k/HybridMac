@@ -26,7 +26,7 @@ Options for run:
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download. The same
 question covers three small files of that source: one with fixes for the game's water and fog (korrekturen.py), two with the places in the
 game that Series X needs for FSR 4 and MetalFX (notizen.py). An update gets these three without asking again and says so. Whoever once said
-no to such a download does not get them; "run" asks again.
+no to such a download does not get them; whoever was never asked is asked once. "run" asks again.
 FSR 4, title and replacements are also found without an option in ~/Library/Application Support/WinMac-Hybrid/nur-lokal. "private"
 puts them there: it copies what is missing, asks where something differs, and never overwrites or deletes anything (README.md).
 If a WinMac on this Mac has the FSR 4 runtime, Setup copies it by itself and tests it on your graphics chip before it is used.
@@ -1154,7 +1154,7 @@ class Setup:
 
     def klein_lage(self, nochmal):
         """{Schluessel: was zu tun ist}: None (nichts), 'machen' (alles liegt hier), 'laden' oder 'fragen'. Beim Update fragt niemand noch einmal: Wer
-        damals Nein gesagt hat, bekommt es nicht; bei jedem anderen holt es die Dateien und sagt, was es holt."""
+        damals Nein gesagt hat, bekommt es nicht; wer Ja gesagt hat, dem holt es die Dateien und sagt, was es holt."""
         d, aus = lies_json(self.heim/'einrichten.json', {}) or {}, {}
         if self.m.korrekturen() == 'kaputt':
             self.r.sag('note', self.m.kaputte_korrekturen())
@@ -1168,7 +1168,7 @@ class Setup:
                 self.r.sag('note', 'The %s are left out, because you did not allow such a download before. Setup asks again.' % KLEIN[n][1])
                 aus[n] = None
             else:
-                aus[n] = 'laden' if ja == 'yes' or not nochmal else 'fragen'
+                aus[n] = 'laden' if ja == 'yes' else 'fragen'             # wer noch nie gefragt wurde (M1 und M2, eigener Satz Raytracing), wird es jetzt
         return aus
 
     def klein_machen(self, n, laden):
@@ -1185,6 +1185,7 @@ class Setup:
         try:
             self.schritt(n, 'Adding the %s%s' % (name, ': %s of the original WinMac %s (%s, %s), from its author on GitHub' % (
                 'one file' if len(dateien) == 1 else '%d files' % len(dateien), modul.MARKE, ', '.join(Path(p).name for p, _, _ in dateien), groesse(sum(b for _, b, _ in dateien))) if laden else ' of the original WinMac'), tun)
+            return True
         except BrokenPipeError:                                       # Fenster oder update.py ist weg, niemand hoert mehr zu
             raise
         except (Abbruch, korrekturen.Fehler, OSError) as e:
@@ -1709,9 +1710,12 @@ class Setup:
             if not toolkit_da:
                 self.toolkit_warten()
             k = self.fassung(arten)
+        neu = []
         for n, x in klein.items():
-            if x:
-                self.klein_machen(n, x == 'laden')                   # ohne sie geht alles weiter wie vorher
+            if x and self.klein_machen(n, x == 'laden') and x == 'laden':      # ohne sie geht alles weiter wie vorher
+                neu += KLEIN[n][0].quellen()
+        if neu and not nochmal:                                       # update.py zeigt einen Schritt nur, solange er laeuft. Dieser Satz bleibt stehen
+            self.r.sag('you', 'Loaded with this update, from the author of the original WinMac on GitHub: %s (%s).' % (', '.join(Path(p).name for p, _, _ in neu), groesse(sum(b for _, b, _ in neu))), id='loaded')
         if strahlen:
             try:
                 self.strahlen_bauen(strahlen)

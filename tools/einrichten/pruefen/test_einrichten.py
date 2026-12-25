@@ -2124,6 +2124,7 @@ class Korrekturen(Ausgedacht):
                   mock.patch.object(e.Mac, 'notizen', lambda s: 'eigene')):
             m.start()
             self.addCleanup(m.stop)
+        self.merke(raytracing='yes')
 
     def lauf(self, tun='build', antwort='', **anders):
         """(Meldungen, Fragen, ob die Datei danach die richtige ist). Der Rest von Setup wird immer fertig."""
@@ -2145,13 +2146,14 @@ class Korrekturen(Ausgedacht):
 
     def test_beim_update_ohne_frage(self):
         """Wer schon eingerichtet hat, bekommt sie beim naechsten Update: Der Schritt sagt, was woher kommt, gefragt wird nicht. Das steht auch in der Hilfe"""
-        self.assertIn('An update gets these three without asking again and says so. Whoever once said no to such a download does not get them; "run" asks again.', ' '.join(e.__doc__.split()))
-        for vorher in ({}, dict(raytracing='yes'), dict(raytracing='no', fixes='yes')):
+        self.assertIn('An update gets these three without asking again and says so. Whoever once said no to such a download does not get them; whoever was never asked is asked once.', ' '.join(e.__doc__.split()))
+        for vorher in (dict(raytracing='yes'), dict(raytracing='no', fixes='yes')):
             self.merke(**vorher)
             z, fragen, da = self.lauf()
             self.assertEqual((fragen, da, self.geladen), ([], True, 1), z)
             self.assertEqual([x['text'] for x in z if x.get('schritt') == 'fixes' and x['art'] == 'step'],
                              ['Adding the fixes for water and fog: one file of the original WinMac %s (water.rs, %s), from its author on GitHub' % (korrekturen.MARKE, e.groesse(len(self.QUELLE)))])
+            self.assertEqual([x['text'] for x in z if x['art'] == 'you'], ['Loaded with this update, from the author of the original WinMac on GitHub: water.rs (%s).' % e.groesse(len(self.QUELLE))])      # nur solche Saetze laesst update.py stehen
             self.assertEqual(e.lies_json(self.datei.with_name(e.GEBAUT)), dict(v=1, sha256=korrekturen.ERGEBNIS))      # daran erkennt Setup spaeter, was es selbst gemacht hat
             self.assertEqual((self.zeile()['stand'], self.lauf()[1:], self.geladen), ('ok', ([], True), 0))        # und beim naechsten Mal ist nichts mehr zu tun
             e.shutil.rmtree(self.heim/'nur-lokal')
@@ -2166,6 +2168,14 @@ class Korrekturen(Ausgedacht):
                 ('fixes', 'The %s are missing for now. A file could not be read or written: %s. %s The next update or Setup tries again.' % (name, satz, trost))]), z)
         with mock.patch.object(modul, 'machen', side_effect=BrokenPipeError(32, 'Broken pipe')), self.assertRaises(BrokenPipeError):
             self.lauf()
+
+    def test_wer_nie_gefragt_wurde(self):
+        """M1 und M2 (kein Raytracing) und ein eigener Satz Raytracing: Dann fragt auch das Update, einmal, und ein Nein haelt es nicht auf"""
+        for antwort, soll in (('no\n', 'no'), ('', 'no'), ('yes\n', 'yes')):
+            self.merke()
+            z, fragen, da = self.lauf(antwort=antwort)
+            self.assertEqual((fragen, da, self.geladen, self.gemerkt()), ([('fixes',)], soll == 'yes', int(soll == 'yes'), (None, soll)), z)
+            self.assertEqual(self.lauf()[1:], ([], soll == 'yes'))
 
     def test_wer_nein_gesagt_hat(self):
         """bekommt beim Update nichts geladen und einen Satz dazu. Setup fragt noch einmal, und die Antwort darauf gilt"""
@@ -2354,10 +2364,11 @@ class Notizen(Ausgedacht):
                   mock.patch.object(Notizen, 'rufe', rufe, create=True), mock.patch.object(e.Mac, 'korrekturen', lambda s: 'eigene')):
             m.start()
             self.addCleanup(m.stop)
+        self.merke(raytracing='yes')
 
     def test_beim_update_ohne_frage(self):
         """Wer schon eingerichtet hat, bekommt sie beim naechsten Update. Der Schritt sagt, was woher kommt"""
-        for vorher in ({}, dict(raytracing='yes'), dict(raytracing='no', fixes='yes'), dict(fixes='no', notes='yes')):
+        for vorher in (dict(raytracing='yes'), dict(raytracing='no', fixes='yes'), dict(fixes='no', notes='yes')):
             self.merke(**vorher)
             z, fragen, da = self.lauf()
             self.assertEqual((fragen, da, self.geladen, self.eigene.exists()), ([], True, 2, False), z)
@@ -2427,6 +2438,7 @@ class Notizen(Ausgedacht):
                     self.assertEqual((self.eigene.read_text(), self.zeile('notes')['text']), ('meine', 'Your own are used.'))
                     self.eigene.unlink()
                 (self.heim/'pfade.json').unlink(missing_ok=True)
+        self.merke(raytracing='yes')
         e.schreib_json(self.heim/'pfade.json', dict(v=1, titel=o))                                          # dieser Ort ist weg: Dann hilft die geholte, bis er wieder da ist
         self.assertEqual(self.lauf()[1:], ([], True))
         self.eigene.write_text('meine')                                                                      # kommt die eigene spaeter dazu, bleibt die geholte liegen und schadet nicht

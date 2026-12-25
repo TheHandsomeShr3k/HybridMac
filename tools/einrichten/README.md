@@ -167,9 +167,10 @@ They belong to the same question as the ray tracing programs. With a yes `korrek
 `nur-lokal/korrekturen/korrekturen.txt` from it, and checks that, too. The starter and the shader workshop pass the file on, and the translator
 changes only the programs it names.
 
-If you had HybridMac before these fixes came, the update gets the file. It says so and does not ask again, unless you once said no to such a
-download; then it leaves them out until you run Setup yourself. Without a network everything goes on without them, and the next update or Setup tries
-again. Afterwards **Make native** prepares only the shaders they change.
+If you had HybridMac before these fixes came, and once allowed such a download, the update gets the file. It says so and does not ask again. If you
+said no, it leaves them out until you run Setup yourself. If Setup never asked you, for example on an M1 or M2, where the ray tracing programs do not
+run, the update asks once. Without a network everything goes on without them, and the next update or Setup tries again. Afterwards **Make native**
+prepares only the shaders they change.
 
 `korrekturen.py check FILE` says whether a data file is in order. A file that is wrong in one place is not used at all. A file of your own is never
 replaced.
