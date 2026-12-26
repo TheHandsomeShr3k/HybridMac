@@ -4,7 +4,9 @@
 """Pruefungen fuer die Shader-Werkstatt, ohne Spiel, ohne Wine und ohne Grafikkarte: der ganze Ablauf an einem nachgebauten Wine.
 
   /usr/bin/python3 -I -B tools/shader-werkstatt/pruefen/test_werkstatt.py"""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -728,6 +730,19 @@ class Ablauf(unittest.TestCase):
             self.assertTrue(l.overlap_offen())
             with unittest.mock.patch.object(ueberlappung, 'PROVEN', ()):
                 self.assertFalse(l.overlap_offen())
+
+    def test_ohne_die_liste_ist_all_trotzdem_fertig(self):
+        """Die Liste kommt nach den Shadern. Scheitert nur sie, zum Beispiel an einem vollen Datentraeger, ist `all` kein Fehler: Es sagt, was fehlt"""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        for fehler in (werkstatt.Abbruch('Why it failed.'), OSError(28, 'Why it failed.')):
+            aus = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(sys, 'argv', ['werkstatt.py', 'all', '--json']), \
+                    unittest.mock.patch.multiple(werkstatt.Lauf, los=lambda *_: 1, overlap_offen=lambda _: True, overlap=unittest.mock.Mock(side_effect=fehler)), \
+                    contextlib.redirect_stdout(aus):
+                self.assertEqual(werkstatt.main(), 0)
+            z = json.loads(aus.getvalue().splitlines()[-1])
+            self.assertEqual(z['art'], 'done', z)
+            self.assertRegex(z['text'], r'^Shaders ready(?s:.*)There is no list of programs .*Why it failed\.')
 
     def test_nie_zweimal_und_nie_neben_dem_spiel(self):
         for sperre, text in ((self.speicher/'werkstatt/sperre', 'already running'), (self.o/'zustand/starter.lock', 'game is running')):

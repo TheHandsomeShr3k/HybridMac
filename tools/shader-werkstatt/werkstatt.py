@@ -811,7 +811,7 @@ def main():
             if tun == 'all' and l.overlap_offen():
                 try:
                     extra.append(l.overlap()[0])
-                except Abbruch as e:                                       # die Shader sind fertig, nur eine Ersparnis fehlt
+                except (Abbruch, OSError) as e:                            # die Shader sind fertig, nur eine Ersparnis fehlt
                     extra.append('There is no list of programs the next work need not wait for. %s' % e)
             l.aufraeumen()
             if tun == 'trial':
