@@ -836,6 +836,88 @@ class MitZweiUpdates(Basis):
             return update.von_selbst(self.orte, self.repo)['state']
 
 
+class Angehalten(MitZweiUpdates):
+    """Jemand hielt das Update an, als der Quelltext schon der neue war und nur noch das Fenster und das Umschalten fehlten"""
+    def anhalten(self, n=2, **mehr):
+        self.neue_version(n, **mehr)
+        vorher = self.fassung()
+        with mock.patch.object(update, 'hinstellen', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual(((self.repo/'oben').read_text(), self.fassung(), update.nachsehen(self.repo)['state']), (str(n), vorher, 'current'))
+
+    def fertig(self):
+        """Danach ist alles neu, und niemand spricht mehr davon"""
+        z = self.alles()
+        self.assertEqual((git(self.repo, 'rev-parse', '--short=12', 'HEAD'), z['fenster'] != self.alt['fenster'], z['aus']), (z['fassung'], True, self.alt['aus']))
+        self.assertEqual((self.stand()['unfinished'], update.gesucht(self.orte, self.repo)['text']), ('', 'You have the newest version.'))
+        return z
+
+    def test_es_steht_da_und_update_macht_es_fertig(self):
+        self.anhalten()
+        z = update.gesucht(self.orte, self.repo)
+        self.assertEqual((z['state'], z['text'], z['subjects'], self.stand()['unfinished']), ('new', update.HALB, [], update.HALB))
+        # ohne Netz, und ohne noch einmal zu bauen
+        with mock.patch.object(update, 'holen', side_effect=update.Kein('offline', 'GitHub is not reachable.')), mock.patch.object(update, 'baum', side_effect=AssertionError('built again')):
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertIn('is in use now.', self.sagt[-1]['text'])
+        self.fertig()
+        self.assertEqual(self.zurueck(), self.alt)                       # und der Rueckweg fuehrt dorthin, wo es vorher war
+
+    def test_gleich_wieder_zurueck(self):
+        self.anhalten()
+        self.assertEqual(self.zurueck(), self.alt)
+        self.assertEqual((self.stand()['unfinished'], update.gesucht(self.orte, self.repo)['text']), ('', 'One new change.'))
+
+    def test_inzwischen_gibt_es_noch_etwas_neueres(self):
+        self.anhalten()
+        self.neue_version(3)
+        self.assertEqual((update.gesucht(self.orte, self.repo)['text'], self.stand()['unfinished']), ('One new change.', ''))
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual(self.fertig()['quelltext']['oben'], '3')
+        self.assertEqual(self.zurueck(), self.alt)
+
+    def test_spaeter_gesagt(self):
+        """Vor dem Umschalten fragt es, wenn die Shader neu vorbereitet werden muessen. Nach "Later" ist es genauso halb fertig, und beim naechsten Mal fragt es wieder"""
+        self.neue_version(2, baustoff='gut key2')
+        for ja, code in ((False, 4), (False, 4), (True, 0)):
+            self.assertEqual(update.einbauen(self.orte, ja, self.repo), code, self.sagt)
+            self.assertEqual(self.stand()['unfinished'], update.HALB if code else '')
+        self.fertig()
+
+    def test_nur_was_wirklich_halb_fertig_ist(self):
+        self.assertEqual(self.stand()['unfinished'], '')
+        self.anhalten()
+        p = self.w/'heim/pfade.json'
+        for fassung in (None, git(self.repo, 'rev-parse', '--short=12', 'HEAD')+'-abcdef'):      # Setup ist noch nicht fertig; gebaut mit eigenen Aenderungen aus genau diesem Stand
+            p.write_text(json.dumps(dict(json.loads(p.read_text()), fassung=fassung)))
+            self.assertEqual(self.stand()['unfinished'], '', fassung)
+
+    def test_selbst_eine_andere_genommen(self):
+        """Das neue war schon in Benutzung, und jemand nimmt im Terminal die gebaute Fassung davor: Das ist kein halbes Update"""
+        davor = self.fassung()
+        self.zweites(strahlen=False)
+        self.assertEqual((update.umschalten(self.orte, davor, repo=self.repo), self.fassung(), self.stand()['unfinished']), (0, davor, ''))
+
+    def test_stop(self):
+        """Der ganze Weg, mit dem Zeichen, das die App schickt: Der Bau des Fensters endet mit, und die letzte Meldung sagt, was zu tun ist"""
+        self.neue_version(2, **{'tools/starter/app/build.sh': '#!/bin/zsh\nprint $$ > %s\nexec sleep 30\n' % (self.w/'fenster-pid')})
+        code = ('import re, sys\nfrom pathlib import Path\nsys.path[:0] = %r\nimport update\nupdate.EIGENE_ADRESSE, update.NUR = re.compile(".*"), ("-c", "protocol.file.allow=always")\n'
+                'update.REPO = Path(%r)\nupdate.einbauen.__defaults__ = (False, update.REPO)\nsys.exit(update.main(["--pfade", %r, "--json", "install"]))' %
+                ([str(Path(update.__file__).parent)], str(self.repo), str(self.w/'heim/pfade.json')))
+        p = sp.Popen([sys.executable, '-I', '-B', '-c', code], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+        self.addCleanup(p.kill)
+        marke, ende = self.w/'fenster-pid', time.monotonic()+60
+        while not (marke.exists() and marke.read_text().strip()) and p.poll() is None and time.monotonic() < ende:
+            time.sleep(.05)
+        p.send_signal(signal.SIGTERM)
+        aus = p.communicate(timeout=60)[0]
+        z = json.loads(aus.splitlines()[-1])
+        self.assertEqual((p.returncode, z['art'], z['text']), (3, 'paused', 'Stopped. The version you had stays in use. '+update.HALB), aus)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marke.read_text()), 0)
+        self.assertEqual(self.stand()['unfinished'], update.HALB)
+
+
 class Rueckweg(MitZweiUpdates):
     """Der Knopf "Go back to previous version", und was davor und danach dasteht"""
     def test_ein_klick_und_alles_ist_wie_vorher(self):

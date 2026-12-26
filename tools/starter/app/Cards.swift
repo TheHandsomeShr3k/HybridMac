@@ -433,7 +433,8 @@ struct UpdateCard: View {
     let updates: Status.Updates
 
     var body: some View {
-        let isNew = starter.update?.state == "new", unused = updates.versions.first.flatMap { [updates.version, updates.previous].contains($0.id) ? nil : $0 }
+        let unfinished = updates.unfinished ?? "", isNew = starter.update?.state == "new" || !unfinished.isEmpty
+        let unused = !unfinished.isEmpty ? nil : updates.versions.first.flatMap { [updates.version, updates.previous].contains($0.id) ? nil : $0 }
         Card(title: "HybridMac") {
             HStack(spacing: 0) {
                 if !updates.commit.isEmpty {
@@ -451,7 +452,8 @@ struct UpdateCard: View {
             }
             .frame(minHeight: Look.Card.row)
             if starter.work == .updating { Working().padding(.top, Look.Card.note) } else {
-                if let update = starter.update { Findings(message: update) }
+                if !unfinished.isEmpty { Text(unfinished).lines(.strong) }
+                if let update = starter.update, unfinished.isEmpty || update.state != "new" { Findings(message: update) }
                 if isNew || unused != nil || !updates.previous.isEmpty {
                     Flow {
                         if isNew { Button("Update", action: starter.install).buttonStyle(.push(.main)) }

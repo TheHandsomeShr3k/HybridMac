@@ -364,7 +364,8 @@ network nothing happens, and beside a running game it does not look. To switch t
 **This Mac**, or in Terminal `./Start.command update auto off`. **Check for updates** on the same tab looks whenever you want.
 
 **Update** builds the new version next to the one you have, tests it without the game and only then switches. Your settings, saves and shaders stay. If the
-shaders have to be prepared again, the window says so, and also if it is only a small part of them.
+shaders have to be prepared again, the window says so, and also if it is only a small part of them. If you press **Stop** near the end, the
+window says that the update is not finished; **Update** finishes it then, without loading anything again.
 
 A new version can know more shaders than the one before. After an update click **Make native** once, on the tab **Shaders**; the window reminds you. It
 adds what is new and keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on

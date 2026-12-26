@@ -61,6 +61,7 @@ VORHER = 'refs/hybridmac/before'                        # der Stand vor dem letz
 ABLAGE = 'aus/zurueck'                                   # hier liegt bereit, was beim Rueckweg an seinen Platz kommt. Im Projektordner, also auf derselben Platte
 TEIL = 'tools'                                          # was beim Oeffnen und beim Starten laeuft, liegt alles darin. Es kommt beim Rueckweg zuletzt, in einem Zug
 WEG = '.left'                                           # so endet der Ordner einer Fassung, von der jemand zurueckgegangen ist. Setup nimmt ihn beim Update wieder
+HALB = 'The update is not finished yet. "Update" finishes it, and nothing has to be loaded again.'
 ALS_JSON = False
 
 
@@ -215,6 +216,25 @@ def anschliessen(repo):
     if git('ls-files', '--', ARCHIV, ort=repo):
         git('checkout', '--quiet', 'HEAD', '--', ARCHIV, ort=repo)   # die eine Zeile, die Git selbst beim Verpacken geaendert hat
     melden('note', 'This copy can update itself from now on.')
+
+
+def halb(orte, repo):
+    """Die Fassung zum Quelltext in diesem Ordner, wenn sie gebaut, aber noch nicht in Benutzung ist und es nichts Neueres gibt: Jemand hat das Update angehalten, als nur
+    noch das Fenster und das Umschalten fehlten, oder "Later" gesagt. '' = nein, auch wenn sie es schon war und jemand selbst eine andere genommen hat"""
+    with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
+        hier = aktuelle(orte)
+        andere = [x['id'] for x in fassungen(orte) if hier and x['hybrid'] and '-' not in x['id'] and x['id'] not in (hier, zustand(orte).get('previous'))]
+        kopf = git('rev-parse', 'HEAD', ort=repo) if andere and (repo/'.git').exists() else ''
+        neu = next((k for k in andere if kopf.startswith(k)), '')
+        if neu and not kopf.startswith(hier.split('-')[0]) and git('rev-list', '--count', 'HEAD..'+GEHOLT, ort=repo, ok=(0, 128)) == '0':
+            return neu
+    return ''
+
+
+def gesucht(orte, repo=REPO):
+    """Die Suche auf einen Klick: wie nachsehen(), aber "You have the newest version." sagt sie nur, wenn sie auch in Benutzung ist"""
+    z = nachsehen(repo)
+    return dict(z, state='new', text=HALB) if z['state'] == 'current' and halb(orte, repo) else z
 
 
 def eigene_aenderungen(repo):
@@ -546,7 +566,15 @@ def einbauen(orte, ja=False, repo=REPO):
         if not (repo/'.git').exists():
             anschliessen(repo)
         melden('progress', 'Looking for changes …')
-        z = nachsehen(repo)
+        fertig = halb(orte, repo)
+        try:
+            z = nachsehen(repo)
+        except Kein:                            # was schon da ist, geht auch ohne Netz zu Ende
+            if not fertig:
+                raise
+            z = dict(state='current')
+        if fertig and z['state'] == 'current':
+            return vollenden(orte, repo, fertig, ja)
         if z['state'] != 'new':
             melden('done' if z['state'] == 'current' else 'error', z['text'], state=z['state'])
             return 0 if z['state'] == 'current' else 1
@@ -560,11 +588,17 @@ def einbauen(orte, ja=False, repo=REPO):
             git('update-ref', VORHER, 'HEAD', ort=repo)
         # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
         git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
-        if (repo/'tools/starter/app/applications.sh').is_file():
-            code, letzte = hinstellen(orte, repo)
-            melden('note', ' '.join(['Please quit and reopen HybridMac to see the new window.', *letzte[:-1]]) if code == 0 else
-                   'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
-        return umschalten(orte, kennung, ja, repo)
+        return vollenden(orte, repo, kennung, ja)
+
+
+def vollenden(orte, repo, kennung, ja=False):
+    """Das Ende eines Updates: Fassung und Quelltext sind da, es fehlen das Fenster und das Umschalten. Jeder Schritt darf schon getan sein (siehe halb)"""
+    if (repo/'tools/starter/app/applications.sh').is_file():
+        melden('progress', 'Building the new window …')
+        code, letzte = hinstellen(orte, repo)
+        melden('note', ' '.join(['Please quit and reopen HybridMac to see the new window.', *letzte[:-1]]) if code == 0 else
+               'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
+    return umschalten(orte, kennung, ja, repo)
 
 
 # --- 2. Der Rueckweg ----------------------------------------------------------------------------------------------------
@@ -1003,7 +1037,7 @@ def stand(orte, repo=REPO):
         commit = datum = ''
     alle, hier = fassungen(orte), aktuelle(orte)
     o_, (vorher, satz) = original.stand(orte), hinweis(orte, repo)
-    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorher, note=satz, auto=automatik(orte),
+    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorher, note=satz, auto=automatik(orte), unfinished=HALB*bool(halb(orte, repo)),
                 original=dict(tag=o_.get('tag', ''), commit=o_.get('commit', '')[:12], ready=bool(o_.get('fertig'))))
 
 
@@ -1041,12 +1075,12 @@ def main(argv=None):
             os.execv(sys.executable, [sys.executable, '-I', '-B', '-u', str(HIER/'update.py'), *(sys.argv[1:] if argv is None else argv)])
         if a.tun == 'status':
             z = stand(orte)
-            melden('status', '\n'.join(filter(None, ('This copy: %s (%s), based on the original %s.' % (z['commit'] or 'unknown', z['date'] or 'no date', z['base']), z['note']))), **z)
+            melden('status', '\n'.join(filter(None, ('This copy: %s (%s), based on the original %s.' % (z['commit'] or 'unknown', z['date'] or 'no date', z['base']), z['unfinished'], z['note']))), **z)
         elif a.tun == 'check':
             if a.auto:
                 z = von_selbst(orte)
             else:
-                z = nachsehen()
+                z = gesucht(orte)
                 with contextlib.suppress(OSError):
                     merken(orte, looked=int(time.time()))
             if a.json or z['text']:
@@ -1065,7 +1099,7 @@ def main(argv=None):
             return code
         elif a.tun == 'switch':
             with lauf.allein(orte):
-                return umschalten(orte, a.id, a.yes)
+                return vollenden(orte, REPO, a.id, a.yes) if a.id == halb(orte, REPO) else umschalten(orte, a.id, a.yes)
         elif a.tun == 'back':
             return zurueck(orte)
         elif a.tun == 'original' and a.was == 'check':
@@ -1077,8 +1111,8 @@ def main(argv=None):
             return upstream_pruefen(orte, a.tag)
         return 0
     except KeyboardInterrupt:
-        with contextlib.suppress(OSError):        # das Terminalfenster kann schon weg sein
-            melden('paused', 'Stopped. The version you had stays in use.')
+        with contextlib.suppress(OSError), ungestoert():        # das Terminalfenster kann schon weg sein
+            melden('paused', ' '.join(filter(None, ('Stopped. The version you had stays in use.', HALB*(a.tun in ('install', 'switch') and bool(halb(orte, REPO)))))))
         return 3
     except Kein as err:
         melden('error', str(err), state=err.art)
