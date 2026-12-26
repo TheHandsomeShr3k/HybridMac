@@ -9,12 +9,13 @@ struct GamePage: View {
 
     var body: some View {
         Page { status in
-            let steps = StepsCard.needed(status, starter.shaders), next = steps ? 1 : 0, version = status.option("version").flatMap { $0.values.count > 1 ? $0 : nil }
+            let steps = StepsCard.needed(status, starter.shaders), next = steps ? 1 : 0
+            let version = status.option("version").flatMap { $0.values.count > 1 ? $0 : nil }
             if steps { StepsCard(status: status).column(0, ofThree: 0) }
             if let version { VersionCard(option: version).column(0, ofThree: next) }       // only next to the original WinMac
             GameCard(status: status).column(version == nil ? 0 : 1, ofThree: version == nil ? next : next + 1)
             ProfileCard(status: status).column(1, ofThree: next)
-            PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed).column(1, ofThree: next + 1)
+            PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed, brief: version != nil).column(1, ofThree: next + 1)
             if !steps, !status.notes.isEmpty { NotesCard(notes: status.notes).column(0, ofThree: 2) }        // one thing after the other
         }
         .disabled(starter.busy)

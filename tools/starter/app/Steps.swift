@@ -6,6 +6,7 @@ import SwiftUI
 /// Three steps, one after the other. The card is gone as soon as everything is ready.
 struct StepsCard: View {
     @Environment(Starter.self) private var starter
+    @Environment(\.isLow) private var low
     let status: Status
 
     static func needed(_ status: Status, _ shaders: Shaders?) -> Bool { !status.game.ok || shaders.map { !$0.usable } == true }
@@ -31,7 +32,9 @@ struct StepsCard: View {
                     text: "With the big button at the top.") { EmptyView() }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(Look.Step.inside).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).modifier(Cardboard())
+        .padding(.top, (low ? Look.Card.insideLow : Look.Card.inside).top)             // its title is on one line with those beside it
+        .padding(.horizontal, Look.Step.inside.leading).padding(.bottom, Look.Step.inside.bottom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).modifier(Cardboard())
     }
 }
 

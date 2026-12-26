@@ -17,9 +17,9 @@ extension GuidePage.Kind {
 
 extension Status {
     /// The same Mac with something else about it
-    func but(setup: Setup? = nil, start: Start? = nil, blocked: String? = nil) -> Status {
-        Status(mac: mac, setup: setup ?? self.setup, profile: profile, recommended: recommended, recommendation: recommendation, profiles: profiles, game: game, choice: choice,
-               notes: notes, options: options, size: size, saves: saves, guard: self.guard, start: start ?? self.start, benchmark: benchmark, blocked: blocked ?? self.blocked,
+    func but(mac: Mac? = nil, setup: Setup? = nil, options: [Option]? = nil, saves: Saves? = nil, start: Start? = nil, blocked: String? = nil) -> Status {
+        Status(mac: mac ?? self.mac, setup: setup ?? self.setup, profile: profile, recommended: recommended, recommendation: recommendation, profiles: profiles, game: game, choice: choice,
+               notes: notes, options: options ?? self.options, size: size, saves: saves ?? self.saves, guard: self.guard, start: start ?? self.start, benchmark: benchmark, blocked: blocked ?? self.blocked,
                running: running, logs: logs, keys: keys, updates: updates)
     }
 }
@@ -52,8 +52,15 @@ struct Lines {
         [Lines(GamePage(), starter), Lines(PicturePage(), starter), Lines(ShadersPage(), starter), Lines(PerformancePage(), starter), Lines(MacPage(), starter)]
     }
 
-    var texts: [String] { all.map { $0.title.replacing("\u{A0}", with: " ") } }
-    /// The lines of each menu. One without a title is none, but a view that can lie in two ways.
+    var texts: [String] { Self.texts(root) }
+    /// A line without a title is a view that can lie in several ways (ViewThatFits), with the lines of all of them. Only one is shown, so each text in it counts once.
+    private static func texts(_ menu: NSMenu) -> [String] {
+        menu.items.flatMap { line in
+            let inside = line.submenu.map(texts) ?? []
+            return line.title.isEmpty ? Array(Set(inside)) : [line.title.replacing("\u{A0}", with: " ")] + inside
+        }
+    }
+    /// The lines of each menu, in every way it can lie
     var menus: [[NSMenuItem]] { all.filter { !$0.title.isEmpty }.compactMap { $0.submenu?.items } }
 
     func press(_ title: String) {
@@ -423,7 +430,7 @@ struct Click {
         starter.play()
         await wait("a hang is said") { !starter.busy && starter.notice?.title == "Please restart your Mac" }
         check("the start stays locked", starter.status?.blocked.isEmpty == false && starter.obstacle == "Restart your Mac first." && PageName.allCases.allSatisfy { starter.topic(on: $0) == .blocked })
-        try await everySize(starter.core!, check: check)
+        try await everySize(starter.core!, others: others, check: check)
         starter.deleteLogs()
         await wait("the logs are deleted") { starter.status?.logs.list.isEmpty == true }
         print("everything works")
@@ -433,7 +440,7 @@ struct Click {
 extension Click {
     /// Every page is there completely in every window that can be set, in all the states that are usual, with a message of two lines above it: nobody has
     /// to scroll. A larger window never has smaller type, and one that was dragged looks like one that was that large from the start.
-    @MainActor static func everySize(_ core: Core, check: (String, Bool) -> Void) async throws {
+    @MainActor static func everySize(_ core: Core, others: [Status], check: (String, Bool) -> Void) async throws {
         let sizes = [Fit.least] + [(960, 640), (960, 800), (1100, 760), (1240, 860), (1280, 800), (1512, 860), (1512, 982), (1728, 1080), (2560, 1400)].map { CGSize(width: $0, height: $1) }
         let steps = (0...80).flatMap { w in (0...50).map { h in CGSize(width: 900 + 23 * w, height: 600 + 19 * h) } }
         check("a larger window never has smaller type", steps.allSatisfy { size in
@@ -441,51 +448,75 @@ extension Click {
             return here <= Fit(window: CGSize(width: size.width + 23, height: size.height)).percent && here <= Fit(window: CGSize(width: size.width, height: size.height + 19)).percent
         })
         let screens = [CGSize(width: 1512, height: 884), CGSize(width: 1470, height: 848), CGSize(width: 1440, height: 800), CGSize(width: 1024, height: 560)], first = screens.map(Fit.first)
+        // On one width the head changes once from flat to tall, and the room between the cards goes with it. It does not go back and forth
+        let ways = stride(from: 900.0, through: 2560, by: 20).map { width in stride(from: 600.0, through: 1420, by: 4).map { Fit(window: CGSize(width: width, height: $0)) } }
+        func turns(_ way: [Fit], _ what: (Fit) -> Bool) -> Int { zip(way, way.dropFirst()).count { what($0) != what($1) } }
+        check("while a window is dragged higher the head becomes tall once", ways.allSatisfy { turns($0, \.flat) <= 1 && turns($0, \.low) <= 3 && !$0.last!.flat })
         check("the first window fits on the screen, and there everything has its full size", zip(screens, first).allSatisfy { $1.width <= $0.width && $1.height <= $0.height }
             && first.prefix(3).allSatisfy { Fit(window: $0).percent == 100 } && !Fit(window: first[0]).flat)
 
-        // The states: what the core says about other choices, and about a Mac without the parts of FSR 4, like most after the first setup
+        // The states: what the core says about other choices, about a Mac without the parts of FSR 4, like most after the first setup, and about one without the title notes too
         var parts = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(filePath: core.paths!))) as! [String: Any]
-        parts["fsr4"] = nil
-        let fewer = URL(filePath: core.paths!).deletingLastPathComponent().appending(path: "fewer.json")
-        try JSONSerialization.data(withJSONObject: parts).write(to: fewer)
-        let bare = Core(repo: core.repo, paths: fewer.path), frames = "\"frame_generation\": \"on\", \"frame_generation_cleanup\": \"on\""
+        func less(_ part: String) throws -> Core {
+            parts[part] = nil
+            let fewer = URL(filePath: core.paths!).deletingLastPathComponent().appending(path: "no \(part).json")
+            try JSONSerialization.data(withJSONObject: parts).write(to: fewer)
+            return Core(repo: core.repo, paths: fewer.path)
+        }
+        let bare = try less("fsr4"), empty = try less("titel"), frames = "\"frame_generation\": \"on\", \"frame_generation_cleanup\": \"on\""
         var states: [(String, Status)] = []
         for (name, core, choice) in [("Series X", core, ""), ("Series S", core, "\"console\": \"s\""), ("keyboard", core, "\"controller\": \"keyboard\", \"log\": \"on\""),
                                      ("1440p with frame generation", core, "\"output\": \"1440p\", \"inner\": \"1472x828\", " + frames), ("Series S with frame generation", core, "\"console\": \"s\", " + frames),
-                                     ("Series X without FSR 4", bare, ""), ("Series S without FSR 4", bare, "\"console\": \"s\"")] {
+                                     ("Series X without FSR 4", bare, ""), ("Series S without FSR 4", bare, "\"console\": \"s\""),
+                                     ("Series X without title notes", empty, ""), ("Series X without title notes, with frame generation", empty, frames)] {
             states.append((name, try await core.ask(["state", "--json", "--choice", "{\(choice)}"], as: Status.self).but(start: .init(ok: true, reason: ""), blocked: "")))
         }
+        // An M3 or M4 has one more card on the page for the shaders, and a long one
+        let chip = others.first { $0.option("m5_shaders") != nil }!
+        states.append((chip.mac.line, chip.but(start: .init(ok: true, reason: ""), blocked: "")))
         func shaders(_ done: Bool) throws -> Shaders {
             try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": true, \"done\": \(done), \"small\": false, \"running\": false, \"ready\": 9, \"total\": 12, \"text\": \"Shaders are not prepared for this graphics chip yet.\"}".utf8))
         }
         let due = try shaders(false), done = try shaders(true)
+        // More on the page Game: a save that was found, and the original beside HybridMac
+        let (_, small) = states[1], version = small.option("version")!, both = version.values + [.init(id: "original", name: "Original", text: "WinMac by its author, unchanged.", blocked: "", rule: false)]
+        let fuller = [("Series S and a save in WinMac", small.but(saves: .init(kind: "new", text: "Starts a new game.", original: false, earlier: [], offer: .init(path: "/x", port: "WinMac", label: "24 Dec, 21:40"), note: nil))),
+                      ("Series S beside the original, played once", small.but(options: small.options.map { option in
+                          option.id != "version" ? option : .init(id: option.id, title: option.title, card: option.card, text: option.text, shown: option.shown, badge: option.badge, remark: option.remark, value: option.value,
+                                                                  applies: option.applies, values: both, range: nil, buttons: [], instead: nil)
+                      }, saves: .init(kind: "session", text: "Continues from your last session.", original: false, earlier: [.init(id: "1", label: "24 Dec, 21:40")], offer: nil, note: nil)))]
         let long = Message(text: "The log of the last session is saved.\nmacOS checks for malware at 14:20 at the latest, even in the middle of a game.")
 
         /// The window of the app, but it is never shown
         func window(_ starter: Starter, _ size: CGSize) -> NSWindow {
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true), view = NSHostingView(rootView: MainWindow().look().environment(starter))
             view.sizingOptions = []
+            window.setFrame(CGRect(origin: .zero, size: size), display: false)       // first, or for a moment the view is as high as with a title bar
             window.contentView = view
-            window.setFrame(CGRect(origin: .zero, size: size), display: false)
             view.layoutSubtreeIfNeeded()
             return window
         }
         func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
-        /// What does not fit there
+        /// What does not fit there. Each window has to be gone before the next: SwiftUI has no room for a thousand of them
+        func hidden(_ name: String, _ starter: Starter, _ size: CGSize, _ page: Fit.Page = .tabs) -> [String] {
+            Look.fit = Fit(window: size, page: page)
+            let more = autoreleasepool { scrolls(window(starter, size).contentView!).map { $0.documentView!.frame.height - $0.contentView.bounds.height } }
+            return more.count == (page == .result ? 2 : 1) && more.last! < 0.5 && Look.fit == Fit(window: size, page: page) ? [] : ["\(name) \(Int(size.width))×\(Int(size.height)) at \(Look.fit.percent) %: \(more)"]
+        }
         func hidden(_ page: PageName, _ status: Status, _ shaders: Shaders, _ size: CGSize) -> [String] {
-            Look.fit = Fit(window: size)
             let starter = Starter(status: status, shaders: shaders, messages: [long, long])
             starter.page = page
-            // Each window has to be gone before the next: SwiftUI has no room for a thousand of them
-            let more = autoreleasepool { scrolls(window(starter, size).contentView!).map { $0.documentView!.frame.height - $0.contentView.bounds.height } }
-            return more.count == 1 && more[0] < 0.5 ? [] : ["\(page) \(Int(size.width))×\(Int(size.height)) \(more)"]
+            return hidden("\(page)", starter, size)
         }
         for (name, status) in states {
             let missing = sizes.flatMap { size in
                 PageName.allCases.flatMap { hidden($0, status, due, size) } + hidden(.game, status, done, size) + hidden(.shaders, status, done, size)
             }
             check("\(name): every page fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
+        }
+        for (name, status) in fuller {
+            let missing = sizes.flatMap { hidden(.game, status, due, $0) + hidden(.game, status, done, $0) }
+            check("\(name): the page Game fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
         }
         // And the highest pages into the lowest and narrowest window of every kind, at every tenth percent
         var least: [Fit: CGSize] = [:]
@@ -498,14 +529,56 @@ extension Click {
         let missing = least.values.flatMap { size in [4, 6].flatMap { hidden(.picture, states[$0].1, due, size) } + hidden(.game, states[1].1, due, size) + hidden(.performance, states[2].1, due, size) }
         check("and into \(least.count) more, each just high enough for its kind \(missing.prefix(6).joined(separator: ", "))", missing.isEmpty)
 
-        let frame = states[3].1
-        func picture(_ window: NSWindow) -> Data {
-            RunLoop.main.run(until: .now + 0.2)
-            let view = window.contentView!, picture = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        // The two pages without tabs, also in wide windows that are not high
+        let wide = [(1240, 640), (1400, 700), (1500, 690), (1500, 710), (1700, 620)].map { CGSize(width: $0, height: $1) }, ready = Installer.Step.allCases.filter { ![.setup, .app].contains($0) }
+        let rest = ["Build tools", "Wine for the Hybrid", "HybridMac itself", "Ray tracing programs"].map { Installer.Part(id: $0, text: $0, state: .waiting) }
+        let installers = [("the question", Installer(page: .question)), ("all is to do", Installer(page: .steps, yours: Installer.Step.own, working: [.files])),
+                          ("a step that failed", Installer(page: .steps, done: ready, failed: [.setup: "Wine for the Hybrid did not work. If this Mac was offline, just try again."], parts: rest))]
+        for (name, installer) in installers {
+            let missing = (sizes + wide).flatMap { hidden(name, Starter(status: nil, shaders: nil, installer: installer), $0, .install) }
+            check("installing, \(name): it fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
+        }
+        let result = SessionLog(path: "/x.zip", name: "x", day: "26 Dec", version: "Hybrid", level: "Medium", note: "", summary: "", bytes: 9, seconds: 240, fps: 30, files: [], benchmark: .init(
+            reason: "", builtin: "Series X", result: "30.0 FPS on average, 33.3 ms in the median, slowest 1 % 24.1 FPS", scenes: [],
+            numbers: .init(text: "The graphics chip needs **29.3 ms** for a frame, and the next one is due after 33.3 ms. So it has 4.0 ms to spare.", chip: 29.3, next: 33.3, rows: Array(repeating: [30, 33.3, 88], count: 4))))
+        let cut = (sizes + wide).flatMap { size in
+            let starter = Starter(status: states[0].1, shaders: done)
+            starter.openLog = result
+            return hidden("result", starter, size, .result)
+        }
+        check("the result of the benchmark fits into every window \(cut.prefix(4).joined(separator: ", "))", cut.isEmpty)
+        let opened = Starter(status: states[0].1, shaders: done), low = CGSize(width: 1500, height: 690), under = window(opened, low)
+        for (log, page) in [(result, .result), (nil, .tabs)] as [(SessionLog?, Fit.Page)] {
+            opened.openLog = log
+            try await Task.sleep(for: .milliseconds(200))
+            under.contentView!.layoutSubtreeIfNeeded()
+            check("while it is open the window is filled for it, and then for the tabs again", Look.fit == Fit(window: low, page: page) && Fit(window: low, page: .result) != Fit(window: low))
+        }
+
+        /// `corner`: only that much of the upper right one, as fast as possible
+        func picture(_ window: NSWindow, corner: CGSize? = nil) -> Data {
+            RunLoop.main.run(until: .now + (corner == nil ? 0.2 : 0.01))
+            let view = window.contentView!, part = corner.map { CGRect(x: view.bounds.width - $0.width, y: view.isFlipped ? 0 : view.bounds.height - $0.height, width: $0.width, height: $0.height) } ?? view.bounds
+            let picture = view.bitmapImageRepForCachingDisplay(in: part)!
             view.layoutSubtreeIfNeeded()
-            view.cacheDisplay(in: view.bounds, to: picture)
+            view.cacheDisplay(in: part, to: picture)
             return Data(bytes: picture.bitmapData!, count: picture.bytesPerRow * picture.pixelsHigh)
         }
+        // Whatever this Mac is called, the name and the big button never reach the button on the right
+        let over = stride(from: 900.0, through: 1300, by: 20).flatMap { width in
+            [640.0, 860].compactMap { height in
+                let size = CGSize(width: width, height: height)
+                Look.fit = Fit(window: size)
+                let seen = ["M4", "MacBook Pro · M4 Max · 40 GPU cores · 128 GB · macOS 27.2.1"].map { name in
+                    let status = states[0].1.but(mac: .init(line: name, missing: []), setup: .init(done: false, possible: true, own: ""))
+                    return autoreleasepool { picture(window(Starter(status: status, shaders: done), size), corner: CGSize(width: 96 * Look.zoom, height: 60 * Look.zoom)) }
+                }
+                return seen[0] == seen[1] && Set(seen[0]).count > 9 ? nil : "\(Int(width))×\(Int(height))"
+            }
+        }
+        check("the buttons of the head never lie on each other \(over.prefix(4))", over.isEmpty)
+
+        let frame = states[3].1
         for page in PageName.allCases {
             let starter = Starter(status: frame, shaders: due, messages: [long])
             starter.page = page

@@ -67,7 +67,9 @@ def sag(art, text='', **m): print(json.dumps(dict(m, v=1, art=art, text=text)), 
 log('starter', *sys.argv[1:], *['window']*(os.environ.get('WINMAC_HYBRID_WINDOW') == '1'))
 if sys.argv[1] == 'state':
     stand = {} if (D/'newer').exists() else %r
-    print(json.dumps(dict(stand, setup=dict(done=(D/'finished').exists(), possible=True, hybrid=False, own='')))); sys.exit()
+    popup = dict(id='m5_shaders', title='x', text='x', points=[], advice=None, wait=3, buttons=[dict(id='no', title='Not now', main=False, go='')])
+    da = (D/'finished').exists()
+    print(json.dumps(dict(stand, setup=dict(done=da, possible=True, hybrid=False, own=''), popups=[popup]*da))); sys.exit()
 if sys.argv[1] == 'shaders':
     print(json.dumps(dict(ok=False, done=False, running=False, ready=0, total=0, text=''))); sys.exit()
 try:
@@ -891,20 +893,28 @@ class Erststart(unittest.TestCase):
         self.assertEqual(z['notes'], ['Ray tracing stays off for now.'])
 
     def test_die_gebaute_app_richtet_selbst_ein(self):
-        """Das Projekt und die daraus gebaute App sind da, nur Setup lief noch nie: Alles geschieht in diesem einen Fenster, keine zweite App geht auf"""
+        """Das Projekt und die daraus gebaute App sind da, nur Setup lief noch nie: Alles geschieht in diesem einen Fenster, keine zweite App geht auf. Was dort von
+        selbst aufgehen soll, wartet, bis der letzte Satz von Setup gelesen ist"""
         self.da('tools', 'rosetta', 'homebrew', 'toolkit')
         repo = self.d/'heim/WinMac-Hybrid'
         app = self.gebaut('apps')
         self.spiel(*GANZ, ['you', 'Ray tracing stays off for now.'])
         a = self.app(app)
         self.assertEqual((a.z['page'], a.z['repo']), ('question', str(repo)))
+        bau = repo/'tools/starter/app/applications.sh'
+        bau.write_text('until [ -e "$D/go" ]; do sleep 0.02; done\n'+bau.read_text())
         a.sag('agree')
+        z = a.bis('the build of the app', lambda z: (z['steps']['setup'], z['steps']['app']) == ('done', 'working'))
+        self.assertEqual((z['page'], z['due']), ('steps', ''))
+        (self.d/'go').touch()
         z = a.bis('the window', lambda z: z['page'] == 'none')
-        self.assertEqual((a.p.poll(), z['notice'], self.log('open', 'git')), (None, 'Ray tracing stays off for now.', []))
+        self.assertEqual((a.p.poll(), z['notice'], z['due'], self.log('open', 'git')), (None, 'Ray tracing stays off for now.', '', []))
+        a.sag('read')
+        self.assertEqual((a.z['notice'], a.z['due']), ('', 'm5_shaders'))
         a.tot()
         b = App(self.d, app)                                                      # beim naechsten Mal ist das Fenster gleich da, und der Satz kommt nicht noch einmal
         self.offen.append(b)
-        self.assertEqual((b.z['page'], b.z['notice'], self.log('open', 'git')), ('none', '', []))
+        self.assertEqual((b.z['page'], b.z['notice'], b.z['due'], self.log('open', 'git')), ('none', '', 'm5_shaders', []))
 
     def test_umgezogen(self):
         """Eine App, die noch im Projektordner liegt, zieht nach "Programme". Die dort sagt einmal, wo sie jetzt ist"""

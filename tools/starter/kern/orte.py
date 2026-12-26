@@ -22,8 +22,7 @@ FELDER = ('spiel', 'spiel_exe', 'spielstand', 'laeufe', 'hybrid', 'fsr4', 'msc',
           'sperren', 'neustart_merker', 'speicher', 'fassung')
 FRUEHER = 'klassisch'     # so hiess in pfade.json die Fassung, die bis zum 25.12.2026 ganz unter Rosetta lief. Auf manchem Mac steht nur sie da
 PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR 4 runtime'}
-NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
-HOLEN = ' Setup can get them: run it again and allow the download.'
+NOTIZEN, HOLEN = 'title notes', ' Run Setup and allow the download.'      # steht auf einer Seite mehrmals, also kurz. Was sie sind, sagt der Text zu FSR 4
 AELTER = 'The version in use does not know this yet. Run Setup once.'      # nach "Go back to previous version", oder solange Setup noch nicht wieder lief
 OHNE_LAUFZEIT = "Needs AMD's FSR 4 runtime from a WinMac or a folder: it may not be part of this project. Without it MetalFX is used."
 

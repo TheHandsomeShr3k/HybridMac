@@ -70,7 +70,7 @@ struct Picture {
         }
         starter.page = PageName.allCases.first { words.contains($0.rawValue) } ?? (scene == "preparing" ? .shaders : scene.hasPrefix("updat") ? .mac : .game)
         let behind = words.compactMap { $0.wholeMatch(of: /([0-9]+)x([0-9]+)/) }.first.map { CGSize(width: Int($0.1)!, height: Int($0.2)!) } ?? Fit.first(on: CGSize(width: 1512, height: 884))
-        Look.fit = Fit(window: behind)
+        Look.fit = Fit(window: behind, page: scene == "result" ? .result : install == nil ? .tabs : .install)
         let root: AnyView = switch scene {
         case _ where scene.hasPrefix("import="):
             AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))

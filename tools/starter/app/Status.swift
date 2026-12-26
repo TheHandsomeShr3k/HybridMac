@@ -33,15 +33,10 @@ struct Status: Decodable, Sendable {
     struct Game: Decodable, Sendable { let ok: Bool; let reason, folder, file: String }
     struct Value: Decodable, Sendable, Identifiable, Hashable { let id, name, text, blocked: String; let rule: Bool }
     struct Span: Decodable, Sendable { let low, high, step: Double }
-    /// Something the window can do about an option that is not possible yet. With `folder` it asks for a folder first, with `sets` it changes
-    /// another option.
-    struct Remedy: Decodable, Sendable, Identifiable {
-        struct Change: Decodable, Sendable { let option, value: String }
-        let title: String
-        let folder: Bool
-        let sets: Change?
-        var id: String { title }
-    }
+    /// A button that gets what an option needs (addFSR4 in Starter.swift). With `folder` it asks for a folder first.
+    struct Remedy: Decodable, Sendable, Identifiable { let title: String; let folder: Bool; var id: String { title } }
+    /// A button that changes another option, because this one has nothing to choose
+    struct Instead: Decodable, Sendable { let title, option, value: String }
     struct Option: Decodable, Sendable, Identifiable {
         let id, title, card, text, shown, badge, remark: String
         let value: Setting
@@ -49,6 +44,7 @@ struct Status: Decodable, Sendable {
         let values: [Value]
         let range: Span?
         let buttons: [Remedy]
+        let instead: Instead?
     }
     struct Earlier: Decodable, Sendable, Identifiable { let id, label: String }
     /// The save of another port on this Mac that nobody has taken yet

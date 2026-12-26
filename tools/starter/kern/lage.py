@@ -131,10 +131,8 @@ class Lage:
         will, etwa ein Profil aus 1472x828, faellt darum auf 1080p. Wer 1440p selbst anklickt, bekommt es (optionen.mitziehen)."""
         if self.notizen or wahl['console'] != 'x':
             return ''
-        if (name, wert) == ('fsr4', 'on'):
-            return 'With Series X this needs the %s. Without them the game uses its own upscaler.%s' % (NOTIZEN, HOLEN)
-        if (name, wert) == ('frame_generation', 'on'):
-            return 'With Series X this needs the %s. %s%s' % (NOTIZEN, o.EIGENER_SKALIERER, HOLEN)
+        if (name, wert) in (('fsr4', 'on'), ('frame_generation', 'on')):
+            return 'With Series X this needs the %s.%s' % (NOTIZEN, HOLEN)
         if (name, wert) == ('output', '4k') or name == 'inner' and wert != 'game' and (wahl['output'], wert) != ('1080p', '1280x720'):
             return 'Needs the %s.%s' % (NOTIZEN, HOLEN)
         # Bei 1080p steht innen 1280x720, das heisst noch nicht, dass jemand 1440p daraus will

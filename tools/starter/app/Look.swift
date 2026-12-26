@@ -149,19 +149,37 @@ extension Fit {
     private static let pages: [(columns: Int, width: CGFloat, low: CGFloat, high: CGFloat)] = [
         (3, 1500, 506, 526), (3, 1400, 514, 546), (3, 1240, 544, 566), (2, 960, 684, 740), (3, 1120, 565, 585)]
 
-    /// The best way to fill a window: as large as every page fits into it without scrolling. The tall head comes first. If it has no room at 100
-    /// percent, first everything gets closer together, then the head gets flat, and only then everything gets smaller.
-    init(window: CGSize) {
-        self.init(percent: 0)
-        for (flat, low, head) in [(false, false, Units.Head.high), (false, true, Units.Head.low), (true, false, Units.Head.flat), (true, true, Units.Head.flat)] {
-            for page in Self.pages {
-                let height = head + (low ? page.low : page.high), share = min(window.width / page.width, window.height / height)
-                let percent = min(flat || low ? 100 : Self.largest, Int(share * 100) / Self.step * Self.step)
-                if percent > self.percent { self = Fit(percent: percent, columns: page.columns, flat: flat, low: low, height: height) }
+    /// What stands in the window. The tabs share one size. The two pages without tabs need another height, so theirs can be a little smaller.
+    enum Page: Sendable { case tabs, install, result }
+
+    /// The height one of these two needs at 100 percent, from the upper edge of the window on, with the sky of the flat head. In a window narrower
+    /// than 1120 it is more, but there the tabs need still more.
+    private static func whole(_ page: Page, low: Bool) -> CGFloat {
+        switch page {
+        case .tabs: 0
+        case .install: 748
+        case .result: low ? 719 : 748
+        }
+    }
+
+    /// The best way to fill a window: as large as every page fits into it without scrolling. A narrow window sets a limit to that. The head is tall
+    /// and the cards have more room between them only where that limit is reached with it. Everywhere else both would cost size, or go back and forth
+    /// while the window is dragged larger.
+    init(window: CGSize, page: Page = .tabs) {
+        func best(flat: Bool, low: Bool) -> Fit {
+            let head = flat ? Units.Head.flat : low ? Units.Head.low : Units.Head.high
+            return Self.pages.reduce(into: Fit(percent: 0)) { best, row in
+                let height = max(head + (low ? row.low : row.high), Self.whole(page, low: low) + (flat ? 0 : Units.Page().lower))
+                let percent = min(flat || low ? 100 : Self.largest, Self.stepped(min(window.width / row.width, window.height / height)))
+                if percent > best.percent { best = Fit(percent: percent, columns: row.columns, flat: flat, low: low, height: height) }
             }
         }
+        let limit = Self.pages.map { min(100, Self.stepped(window.width / $0.width)) }.max()!
+        self = [(false, false), (false, true), (true, false)].lazy.map { best(flat: $0, low: $1) }.first { $0.percent >= limit } ?? best(flat: true, low: true)
         percent = max(Self.smallest, percent)
     }
+
+    private static func stepped(_ share: CGFloat) -> Int { Int(share * 100) / step * step }
 }
 
 /// Keeps how the window is filled, and has every view drawn again that has read it.
@@ -265,7 +283,7 @@ extension Lettering {
     static let marker = Lettering(13, .black)
     static let sticker = Lettering(14, .black)                          // and the number of a step
     static let key = Lettering(13, .semibold)                           // what a key does
-    static let code = Lettering(12, .medium, line: 16, design: .monospaced)
+    static let code = Lettering(13, .medium, line: 17, design: .monospaced)
     static let codeInText = Lettering(13, .semibold, design: .monospaced)       // the name of a file or a key in a sentence
 
     /// For symbols, not for words
@@ -284,7 +302,7 @@ extension View {
 /// now: `Look.Card.title` is `Units.Card().title` in points.
 enum Units {
     static let side: CGFloat = 32, gap: CGFloat = 16, gapLow: CGFloat = 13      // beside a page, and between its cards
-    static let end: CGFloat = 16                            // below the last card
+    static let end: CGFloat = 16, endLow: CGFloat = 13      // below the last card
     static let widest: CGFloat = 1680                       // of a page. In a wider window it stands in the middle
 
     /// The sky of the main window. The two buttons on the right, the name and the tabs hang below the upper edge, the others below the name. In a
@@ -316,8 +334,8 @@ enum Units {
         let lines: CGFloat = 11                             // between two lines of buttons
         let part: CGFloat = 4                               // that much more room above and below a line
         let beside: CGFloat = 12, columns: CGFloat = 40     // from a button to the sentence beside it, and between two halves of a wide card
-        let words: CGFloat = 160                            // if that sentence would get less room, the button is below it
-        let list: CGFloat = 140                             // a longer list rolls inside its card
+        let words: CGFloat = 160, reason: CGFloat = 230     // if that sentence, or the reason beside the name of something missing, would get less room, it is below
+        let list: CGFloat = 140, notes: CGFloat = 340       // a longer list rolls inside its card, and that much of the notes is in sight
         let stack: CGFloat = 18                             // that much of the two cards behind it looks out below
         let behind: [(inset: CGFloat, up: CGFloat, paint: Paint)] = [(30, 0, .stackBack), (14, 9, .button)]
     }
@@ -425,6 +443,7 @@ enum Look {
     static var gap: CGFloat { Units.gap.pt }
     static var gapLow: CGFloat { Units.gapLow.pt }
     static var end: CGFloat { Units.end.pt }
+    static var endLow: CGFloat { Units.endLow.pt }
     static var widest: CGFloat { Units.widest.pt }
 
     static var line: CGFloat { 1.5.pt }

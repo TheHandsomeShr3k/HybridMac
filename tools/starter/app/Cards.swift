@@ -32,6 +32,8 @@ struct GameCard: View {
 
 extension Status.Saves {
     var goesBack: Bool { kind == "session" || !earlier.isEmpty }
+    /// The save of another port, as long as nobody has played here
+    var found: Status.Offer? { kind == "session" ? nil : offer }
 }
 
 /// The game always plays on a copy of a save, so there is always a way back.
@@ -40,7 +42,10 @@ struct SavesPart: View {
     let saves: Status.Saves
 
     var body: some View {
+        let offer = saves.found
+        if let offer { Caption("Your \(offer.port) has a save from \(offer.label.unbroken).").padding(.top, Look.Card.after) }
         Flow {
+            if let offer { Button("Use this save") { starter.take(save: offer.path) } }
             if saves.goesBack {
                 Menu("Go back…") {
                     if saves.kind == "session" { Button(saves.original ? "To your original save" : "To a new game") { starter.useSave("original") } }
@@ -55,14 +60,6 @@ struct SavesPart: View {
                 .help("Shows the saves other ports have on this Mac, and opens a ZIP file or a folder with one. It is copied, and the place it comes from is never changed.")
         }
         .frame(minHeight: Look.Card.row).padding(.top, Look.Card.after)
-        if saves.kind != "session", let offer = saves.offer {
-            Line().padding(.vertical, Look.Card.part)
-            HStack(spacing: 0) {
-                Caption("Your \(offer.port) has a save from \(offer.label.unbroken).")
-                Spacer(minLength: Look.Card.gap)
-                Button("Use this save") { starter.take(save: offer.path) }.fixedSize()
-            }
-        }
     }
 }
 
@@ -89,7 +86,8 @@ struct ProfileCard: View {
                 .frame(minHeight: Look.Card.row)
             Caption(status.recommendation)
             if status.profile != status.recommended {
-                if let current { Caption(current.note) }
+                // With a save that was found, or the original beside HybridMac, the page has more on it. Then the recommendation has to be enough
+                if let current, status.saves?.found == nil, status.option("version")?.values.count ?? 1 == 1 { Caption(current.note) }
                 Button("Use the recommended one") { starter.use(profile: status.recommended) }.buttonStyle(.textLink)
             }
         }
@@ -100,21 +98,39 @@ struct PlayCard: View {
     @Environment(Starter.self) private var starter
     let options: [Status.Option]
     let fixed: String
+    let brief: Bool         // beside the original WinMac the page has one more card, and no room for the sentence about the controller
 
     var body: some View {
         Card(title: "Play with") {
-            ForEach(options) { OptionRow(option: $0, note: $0.id == "controller" ? $0.text(of: starter.value($0)) : "") }
+            ForEach(options) { OptionRow(option: $0, note: $0.id == "controller" && !brief ? $0.text(of: starter.value($0)) : "") }
             if !fixed.isEmpty { Caption(fixed) }
         }
     }
 }
 
+/// What is different on this Mac. Of a long list there are as many as fit into a small window, and a link shows all of them.
 struct NotesCard: View {
     let notes: [String]
 
     var body: some View {
         Card(title: "Good to know") {
-            ForEach(notes, id: \.self) { note in
+            Within(height: Look.Card.notes) {
+                ViewThatFits(in: .vertical) {
+                    list(notes.count)
+                    ForEach((1..<max(2, notes.count)).reversed(), id: \.self) { some in
+                        VStack(alignment: .leading, spacing: Look.Card.gap) {
+                            list(some)
+                            NotesLink(title: "Show all", notes: notes).padding(.top, Look.Card.part)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func list(_ first: Int) -> some View {
+        VStack(alignment: .leading, spacing: Look.Card.gap) {
+            ForEach(notes.prefix(first), id: \.self) { note in
                 HStack(alignment: .top, spacing: Look.Card.gap) {
                     Image(systemName: "info.circle").lettering(.symbol(15, .bold)).foregroundStyle(.textSoft).accessibilityHidden(true)
                     Caption(note)
@@ -124,13 +140,14 @@ struct NotesCard: View {
     }
 }
 
-/// The same as long as the first steps need its place.
+/// All of them in a popover. As long as the first steps need the place of the card, this is all there is.
 struct NotesLink: View {
     @Held private var showing = false
+    var title = "Good to know"
     let notes: [String]
 
     var body: some View {
-        Button("Good to know") { showing = true }.buttonStyle(.textLink)
+        Button(title) { showing = true }.buttonStyle(.textLink)
             .popover(isPresented: $showing, arrowEdge: .bottom) { Messages(list: notes.map { Message(text: $0) }) }
     }
 }
@@ -182,9 +199,14 @@ struct SwitchCard<More: View>: View {
     var body: some View {
         let reason = option.values.first { !$0.blocked.isEmpty }?.blocked
         Card(title: option.title) {
-            Badge(option: option)
+            // A long title leaves no room for "untested" in a narrow card. Half of the word would help nobody, and the text below says it too
+            ViewThatFits(in: .horizontal) {
+                Badge(option: option).fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .layoutPriority(1)
             Spacer(minLength: Look.Card.gap)
-            OptionControl(option: option).disabled(!option.applies)
+            OptionControl(option: option).disabled(!option.applies).fixedSize()
         } content: {
             Caption(fixed.isEmpty ? reason ?? option.text : fixed)
             more
@@ -362,11 +384,21 @@ struct MacCard: View {
             } else {
                 Line().padding(.vertical, Look.Card.part)
                 Text("\(missing.count) not available here").lines(.strong)
-                Grid(alignment: .topLeading, horizontalSpacing: Look.gap, verticalSpacing: Look.Card.gap) {
-                    ForEach(missing, id: \.self) { part in
-                        GridRow {
-                            Text(part.name).lettering(.label)
-                            Caption(part.reason).frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .horizontal) {
+                    Grid(alignment: .topLeading, horizontalSpacing: Look.gap, verticalSpacing: Look.Card.gap) {
+                        ForEach(missing, id: \.self) { part in
+                            GridRow {
+                                Text(part.name).lettering(.label)
+                                Caption(part.reason).frame(minWidth: Look.Card.reason, idealWidth: Look.Card.reason, maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Look.Card.gap) {
+                        ForEach(missing, id: \.self) { part in
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(part.name).lettering(.label)
+                                Caption(part.reason)
+                            }
                         }
                     }
                 }

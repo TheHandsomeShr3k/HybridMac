@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Bedient das Fenster ohne Fenster (Click.swift, ClickPopups.swift): jeder Klick mit dem echten Starter, aber an einem kleinen nachgebauten Mac mit
 einem Scheinprogramm statt Wine. Liest auch, was die Seiten und die Menues zeigen, hier und auf anderen Macs. Baut dafuer die Quellen
-der App, braucht also die Command Line Tools und etwa 20 Sekunden.
+der App, braucht also die Command Line Tools und ein paar Minuten: Jede Seite wird in vielen Groessen ausgelegt.
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""
 import itertools
 import json
@@ -162,6 +162,12 @@ class Quellen(unittest.TestCase):
         alles = ''.join(p.read_text(encoding='utf-8') for p in (HIER.parent/'app').glob('*.swift'))
         self.assertEqual((alles.count('.modifier(OpenLog())'), alles.count('$starter.openLog')), (1, 0))
 
+    def test_fenster_gehen_von_selbst_auf(self):
+        """Ohne diese eine Zeile am Hauptfenster ginge nie eines auf, und ohne die zwei Aufrufe (beim Oeffnen, und wenn das Fenster wieder nach vorn kommt) suchte
+        niemand nach Neuem. Alles andere bliebe gruen, denn was dann geschieht, prueft ClickPopups.swift an einem eigenen Fenster."""
+        alles = ''.join(p.read_text(encoding='utf-8') for p in (HIER.parent/'app').glob('*.swift'))
+        self.assertEqual((alles.count('.modifier(OpenPopup())'), len(re.findall(r'(?<!func )\blookForUpdates\(\)', alles))), (1, 2))
+
 
 class Fenster(unittest.TestCase):
     def test_jeder_klick(self):
@@ -194,7 +200,7 @@ class Fenster(unittest.TestCase):
             sp.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', w/'Größe é', w/'Chapter 2.zip'], check=True)      # so packt der Finder
             (w/'macs.jsonl').write_text('\n'.join(andere_macs()))
             r = sp.run([str(w/'Click'), str(w/'repo'), str(pfade), str(spiel), str(w/'falsch.exe'), str(w/'Andere Macs'), str(w/'heim/WinMac'), str(w/'Chapter 2.zip'), str(w/'macs.jsonl')],
-                       capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(w/'heim')))
+                       capture_output=True, text=True, timeout=600, env=dict(os.environ, HOME=str(w/'heim')))
             self.assertEqual(r.returncode, 0, r.stdout[-3000:]+r.stderr[-2000:])
             self.assertIn('everything works', r.stdout)
             self.assertEqual({p.name: p.read_text() for p in (pfade.parent/'nur-lokal').iterdir()}, {'titel.toml': 'hier', 'schattenliste.txt': 'dort'})

@@ -206,7 +206,7 @@ def ohne_eigene(lage):
     Bruecke in own-parts.txt, dazu die Pruefsumme: Nach einem neuen Ordner vom ersten Mac hilft wieder das Einrichten."""
     hier, f = lage.orte.ordner/'nur-lokal/nativ/bridge.patch.gz', lage.orte.hybrid
     if not hier.is_file():
-        return 'Without our hand-written versions of single shaders, they are not in this repo. The picture is the same, it costs a little speed.'
+        return 'Without our hand-written shaders, they are not in this repo. That costs a little speed.'
     try:
         was, summe = (f.bruecke/'own-parts.txt').read_text().split('\n')[:2]
         passt_nicht = was == 'do not fit' and summe == hashlib.sha256(hier.read_bytes()).hexdigest()
@@ -336,7 +336,7 @@ def unterschiede(lage, angaben):
                       'the picture may flicker. "./Start.command alias auto" goes back.')
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
-        saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(
+        saetze.append('Without title notes (numbers from the game, not part of this project) '+(
             'the game uses its own upscaler with Series X, two faults of the game stay, and some speedups are off.' if x else
             'two faults of the game stay, and some speedups are off.')+' Setup can get the most important ones.')
     elif lage.orte.da and lage.orte.geholte_notizen:
@@ -347,7 +347,7 @@ def unterschiede(lage, angaben):
     if lage.orte.da and not angaben['eigene_shader']:
         saetze.append(ohne_eigene(lage))
     if lage.orte.da and not angaben['paket']:
-        saetze.append('Without the packed shader file of our test drives, it is not in this repo. That costs a little memory.')
+        saetze.append('Without the packed shader file of our test drives. That costs a little memory.')
     if lage.orte.da and angaben['jeder_controller'] and lage.einmal('nur_dualsense', lage.orte.hybrid.nur_dualsense):
         saetze.append('With the choice "Controller" the version in use takes a DualSense only. For another one choose "Controller through Wine", or run Setup once.')
     return saetze

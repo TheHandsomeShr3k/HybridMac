@@ -58,6 +58,9 @@ extension Click {
         let strange = try JSONDecoder().decode(Status.Popups.self, from: Data(#"[{"id": 7, "title": "From the future"}]"#.utf8))
         check("a newer one that says it in another way does not stop the window", strange.list.isEmpty)
 
+        await say(Script(popups: [Script.Popup(id: "stuck", buttons: [])], auto: true))
+        check("one without a button could never be closed, so it never opens", starter.status?.popups?.list.count == 1 && starter.due == nil)
+
         // When one opens
         await say(Script(popups: [setting, update], auto: true))
         check("the first one is due", starter.due?.id == "m5_shaders" && starter.popup == nil)
@@ -85,6 +88,12 @@ extension Click {
             turn(mode)
             check("none while \(what) is open", starter.due != nil && starter.popup == nil)
         }
+        let again = Task { await starter.load() }
+        await wait("the window comes back to the front and asks the core") { starter.reading == 1 }
+        starter.showPopup()
+        check("none before it has said whether the game runs", starter.due == nil && starter.popup == nil)
+        await again.value
+        check("but then", starter.due?.id == "m5_shaders")
         await say(Script(popups: [setting], auto: true, running: true))
         starter.lookForUpdates()
         check("none while the game runs that was started in Terminal, and nothing is looked for", starter.due == nil && now().checks == 0)
@@ -99,20 +108,35 @@ extension Click {
         await wait("and it ends") { !starter.busy }
         check("then it is due again", starter.due?.id == "m5_shaders")
 
+        // It opens by itself, when the window comes to the front and nobody reads in a popover
+        let main = Front(contentRect: CGRect(x: 0, y: 0, width: 640, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
+        main.contentView = NSHostingView(rootView: Color.clear.modifier(OpenPopup()).environment(starter))
+        main.contentView!.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .seconds(1))
+        check("none while another window is in front", starter.due != nil && starter.popup == nil)
+        NotificationCenter.default.post(name: NSPopover.willShowNotification, object: nil)
+        main.front = true
+        try await Task.sleep(for: .seconds(1))
+        check("none beside a popover", starter.due != nil && starter.popup == nil)
+        NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: nil)
+        await wait("now it opens by itself") { starter.popup != nil }
+        main.contentView = nil
+
         // Three seconds
         starter.showPopup()
-        check("now it opens, and no second one", starter.popup?.id == "m5_shaders" && starter.due == nil)
+        check("it stays open, and no second one comes", starter.popup?.id == "m5_shaders" && starter.due == nil)
         var window = sheet(), begin = Date.now, tries = 0
+        starter.play()
         while Date.now.timeIntervalSince(begin) < 2.8 {
             check("for three seconds neither Return nor Esc does anything", !enter(in: window) && !esc(in: window) && starter.popup != nil)
             tries += 1
             try await Task.sleep(for: .milliseconds(350))
         }
-        check("that was tried \(tries) times, and the core has not heard anything", tries > 2 && now().answers.isEmpty)
+        check("that was tried \(tries) times, the core has not heard anything, and the game does not start under it", tries > 2 && now().answers.isEmpty && !starter.busy)
         await wait("then Return means the big button") { enter(in: window) }
         check("after \(Date.now.timeIntervalSince(begin)) seconds", Date.now.timeIntervalSince(begin) < 6)
-        check("it closes at once, and none comes before the core has heard the answer", starter.popup == nil && starter.due == nil)
-        await wait("the core has it, and the window shows the shaders") { now().answers == [["m5_shaders", "on"]] && starter.page == .shaders }
+        check("it closes at once, the window shows the shaders, and none comes before the core has heard the answer", starter.popup == nil && starter.page == .shaders && starter.due == nil)
+        await wait("the core has it") { now().answers == [["m5_shaders", "on"]] }
         await wait("the next one is due") { starter.due?.id == "update" }
 
         // Esc is the quiet button. One without a wait can be answered at once, but not by a Return that was meant for "Start game"
@@ -137,8 +161,10 @@ extension Click {
         await say(Script(popups: [update, setting], auto: true))
         starter.answered = [:]
         starter.showPopup()
+        starter.lookForUpdates()
         window = sheet()
         await wait("Return means Update now") { enter(in: window) }
+        check("while it was open nothing newer was looked for", now().checks == 0)
         await wait("a download asks first, as with the button in the card") { starter.work == .updating && starter.question != nil }
         check("none during an update, and the window shows the card of it", starter.due == nil && starter.page == .mac && now().answers == [["update", "now"]])
         starter.answer(false)
@@ -152,15 +178,20 @@ extension Click {
         try await Task.sleep(for: .milliseconds(300))
         check("is not said", starter.notice == nil && starter.update?.state == nil)
         await starter.stopLooking()
-        await say(Script(popups: [], auto: true, found: update))
+        await say(Script(popups: [setting], auto: true))
         starter.answered = [:]
-        starter.lookForUpdates()
-        starter.lookForUpdates()
-        await wait("something new has a popup") { starter.due?.id == "update" }
-        check("it looked once, and the card and its tab know it too", now().checks == 1 && starter.update?.state == "new" && !starter.news(on: .mac).isEmpty)
+        starter.checkForUpdates()
+        await wait("somebody clicks and wants to know") { starter.checking }
+        check("none before that is answered", starter.due == nil)
+        await wait("it is") { !starter.checking && starter.due != nil }
         await say(Script(popups: [], auto: true, found: update))
         starter.checkForUpdates()
-        await wait("and so has something that was found by a click") { starter.due?.id == "update" && starter.update?.subjects?.count == 2 }
+        await wait("something new that a click has found has a popup") { starter.due?.id == "update" && starter.update?.subjects?.count == 2 }
+        await say(Script(popups: [], auto: true, found: update))
+        starter.lookForUpdates()
+        starter.lookForUpdates()
+        await wait("and so it has without a click") { starter.due?.id == "update" }
+        check("it looked once, and the card and its tab know it too", now().checks == 1 && starter.update?.subjects?.count == 1 && !starter.news(on: .mac).isEmpty)
         await say(Script(popups: [], auto: true, slow: true))
         starter.lookForUpdates()
         await wait("it takes long this time") { now().checks == 1 }
@@ -197,6 +228,13 @@ extension Click {
         starter.page = .game
         await starter.load()
     }
+}
+
+/// The window of the app, in front or not. Nobody sees it, nor a sheet on it
+private final class Front: NSWindow {
+    var front = false { didSet { NotificationCenter.default.post(name: front ? NSWindow.didBecomeKeyNotification : NSWindow.didResignKeyNotification, object: self) } }
+    override var isKeyWindow: Bool { front }
+    override func beginSheet(_ sheet: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)? = nil) {}
 }
 
 /// A window with a sheet on it that nobody sees

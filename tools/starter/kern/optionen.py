@@ -53,9 +53,10 @@ PAD, PADWAHL = 'crates/winmac-hle/src/modules/gameinput.rs', 'crates/winmac-hle/
 
 OPTIONEN = (
     Option('version', 'Version', 'game',
-           (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively, only the game and WinMac itself are translated.'),
-            Wert('original', 'Original', 'WinMac by its author, unchanged. It uses its own settings, only generated frames are off.')),
-           'Which build of WinMac runs the game.',
+           (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively.'),
+            Wert('original', 'Original', 'WinMac by its author, unchanged.')),
+           'Which build of WinMac runs the game. With Hybrid only the game and WinMac itself are translated. Original uses its own settings, and generated '
+           'frames are off.',
            (Beleg('', 'tools/starter/kern/orte.py', 'class Fassung'),)),
     Option('console', 'Console', 'game', (Wert('x', 'Series X'), Wert('s', 'Series S')),
            'The console the game believes it runs on. Series S shows less detail, needs less memory and stops at 1080p.',

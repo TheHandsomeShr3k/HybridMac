@@ -34,6 +34,13 @@ struct MainWindow: View {
     @Environment(Starter.self) private var starter
     @Held private var dropping = false
 
+    private var page: Fit.Page {
+        switch starter.installer.page {
+        case .question, .steps: .install
+        case .looking, .none: starter.openLog?.benchmark.builtin.isEmpty == false ? .result : .tabs
+        }
+    }
+
     var body: some View {
         @Bindable var starter = starter
         Group {
@@ -44,7 +51,7 @@ struct MainWindow: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: Fit.self) { Fit(window: $0.size) } action: { Look.fit = $0 }
+        .onGeometryChange(for: Fit.self) { [page] in Fit(window: $0.size, page: page) } action: { Look.fit = $0 }
         .ignoresSafeArea()              // the sky goes up to the edge, behind the three buttons of the window
         .task { await starter.open() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -118,7 +125,8 @@ private struct Head: View {
         let at = Look.Head.self, fit = Look.fit, more = max(0, min(at.grows, spare))
         ZStack(alignment: .top) {
             Sky(stage: (fit.flat ? Seaside.Stage.flat : fit.low ? .low : .tall).grown(by: more / fit.zoom))
-            ZStack(alignment: .topLeading) {
+            // In the flat head everything stands in one row, so the big button and those on the right never lie on each other
+            (fit.flat ? AnyLayout(HStackLayout(alignment: .top, spacing: at.between)) : AnyLayout(ZStackLayout(alignment: .topLeading))) {
                 (fit.flat ? AnyLayout(HStackLayout(alignment: .top, spacing: at.beside)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))) {
                     VStack(alignment: .leading, spacing: at.mac) {
                         Wordmark(text: "HybridMac").frame(height: at.nameHeight).offset(x: at.nameLeft)
@@ -133,10 +141,14 @@ private struct Head: View {
                 .padding(.top, (fit.flat ? at.nameFlat : at.name) + more / 2)
                 HStack(spacing: at.between) {
                     if let status {
-                        Button(status.able, systemImage: status.mac.missing.isEmpty ? "checkmark.circle.fill" : "info.circle.fill") { starter.page = .mac }
-                            .help("What this Mac can do is on the tab This Mac.")
+                        let sign = status.mac.missing.isEmpty ? "checkmark.circle.fill" : "info.circle.fill"
+                        ViewThatFits(in: .horizontal) {
+                            Button(status.able, systemImage: sign) { starter.page = .mac }.fixedSize()
+                            Button { starter.page = .mac } label: { Label(status.able, systemImage: sign).labelStyle(.iconOnly).lettering(Push.Kind.sky.symbol) }.fixedSize()
+                        }
+                        .help("\(status.able). What this Mac can do is on the tab This Mac.")
                     }
-                    GuideButton(title: "Guide")
+                    GuideButton(title: "Guide").fixedSize()
                 }
                 .buttonStyle(.push(.sky)).frame(maxWidth: .infinity, alignment: .trailing).offset(y: at.buttons)
             }
@@ -218,7 +230,7 @@ private struct OpenPage: View {
                 case .mac: MacPage()
                 }
             }
-            .frame(width: width).padding(.top, low ? Look.Head.pageLow : Look.gap).padding(.bottom, Look.end)
+            .frame(width: width).padding(.top, low ? Look.Head.pageLow : Look.gap).padding(.bottom, low ? Look.endLow : Look.end)
             .padding(.leading, left).frame(maxWidth: .infinity, alignment: .leading)        // not in the middle: a scroll bar would push it to the left
         }
         .scrollBounceBehavior(.basedOnSize)

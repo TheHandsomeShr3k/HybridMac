@@ -172,11 +172,11 @@ struct InstallSteps: View {
                 if installer.tools == .missing { Button("Show the window again") { installer.press(.tools) }.buttonStyle(.push(.turn)) }
                 if installer.tools == .old { Button("Open Software Update") { installer.press(.tools) }.buttonStyle(.push(.turn)) }
             }
-            row(.rosetta, "Rosetta", "Lets Macs with Apple's chip run the game. With the button you agree to Apple's licence for it.") {
+            row(.rosetta, "Rosetta", "Runs the game. With the button you agree to Apple's licence.") {
                 Link("Licence", destination: URL(string: Outside.licencePage)!).buttonStyle(.textLink)
                 Button("Agree and install") { installer.press(.rosetta) }.buttonStyle(.push(.turn))
             }
-            row(.homebrew, "Homebrew", "Brings the build tools. Apple's Installer opens and asks for the password of an administrator of this Mac.") {
+            row(.homebrew, "Homebrew", "Brings the build tools. Its installer asks for an administrator's password.") {
                 Button("Open the installer") { installer.press(.homebrew) }.buttonStyle(.push(.turn))
             }
             row(.toolkit, "Apple's Game Porting Toolkit", toolkit) {
@@ -198,7 +198,7 @@ struct InstallSteps: View {
         switch installer.tools {
         case .old: "The ones on this Mac are too old for this. Software Update has the new ones."
         case .licence: "Open Xcode once and agree to its licence. This goes on by itself then."
-        default: "macOS shows a window: click Install, then Agree. Apple loads them, that takes a while."
+        default: "macOS shows a window: click Install, then Agree. That takes a while."
         }
     }
 
@@ -456,7 +456,7 @@ struct LogFileSheet: View {
     var body: some View {
         let text = Self.text(file)
         Sheet(title: "Log", width: 720.pt) {
-            Printout(text: text, height: 372.pt).defaultScrollAnchor(.bottom, for: .initialOffset)
+            Printout(text: text, height: 372.pt).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(.bottom, for: .sizeChanges)
             HStack(spacing: 10.pt) {
                 Button("Copy") {
                     NSPasteboard.general.clearContents()

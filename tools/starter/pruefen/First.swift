@@ -53,7 +53,7 @@ struct First {
                 "parts": installer.parts.map { [$0.id, state($0.state)] }, "tools": "\(installer.tools)", "saying": installer.saying, "hint": installer.hint, "found": installer.found,
                 "loaded": installer.loaded, "downloads": installer.downloads.map(\.id), "space": installer.hasSpace, "stopped": installer.stopped, "working": installer.working,
                 "goesOn": installer.goesOn, "question": installer.question?.text ?? "", "log": installer.log.path, "repo": starter.core?.repo.path ?? "",
-                "notice": starter.notice?.text ?? "", "text": LogFileSheet.text(installer.log),
+                "notice": starter.notice?.text ?? "", "due": starter.due?.id ?? "", "text": LogFileSheet.text(installer.log),
             ]
             print(String(decoding: try JSONSerialization.data(withJSONObject: now, options: .sortedKeys), as: UTF8.self))
         }
@@ -70,6 +70,7 @@ struct First {
             case "answer": installer.answer(rest == "yes")
             case "stop": installer.stop()
             case "go": installer.go()
+            case "read": starter.notice = nil
             case "close":               // what the app does when the user quits it (Closing)
                 installer.stop()
                 await installer.quiet()

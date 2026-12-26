@@ -34,7 +34,7 @@ struct Card<Corner: View, Content: View>: View {
                 Text(title).lettering(.heading).fixedSize().accessibilityAddTraits(.isHeader)
                 corner
             }
-            .frame(minHeight: m.title).frame(height: m.title + (low ? m.belowLow : m.below), alignment: .top)
+            .frame(height: m.title).padding(.bottom, low ? m.belowLow : m.below)       // a switch is a little higher than that, and the titles of two cards stay on one line
             VStack(alignment: .leading, spacing: m.gap) { content }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -92,10 +92,16 @@ struct Marker: View {
     }
 }
 
-/// A quiet sentence. Sizes like "1280 × 720" stay on one line.
+extension String {
+    private static let pairs = [" × ", " GB", " MB", " Hz", " FPS", " ms", " %", "FSR 4", " 4K"]
+    /// A number and its unit stay on one line, and so does "FSR 4".
+    var together: String { Self.pairs.reduce(self) { $0.replacing($1, with: $1.replacing(" ", with: "\u{A0}")) } }
+}
+
+/// A quiet sentence
 struct Caption: View {
     let text: String
-    init(_ text: String) { self.text = text.replacing(" × ", with: "\u{A0}×\u{A0}") }
+    init(_ text: String) { self.text = text.together }
     var body: some View { Text(text).lines(.small).foregroundStyle(.textSoft) }
 }
 
@@ -120,6 +126,19 @@ struct Flow: Layout {
             x += view.width + gap
         }
         return (corners, size)
+    }
+}
+
+/// Offers what is in it this height and no more.
+struct Within: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: height)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
     }
 }
 
@@ -250,7 +269,7 @@ struct Banner<Content: View>: View {
     var body: some View {
         HStack(spacing: Look.Banner.gap) {
             Sign(kind)
-            Text(text).lines(.plain).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text.together).lines(.plain).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Look.Card.gap) { content }.fixedSize()
         }
         .modifier(Strip())

@@ -26,10 +26,11 @@ extension Status {
 }
 
 extension Starter {
-    /// The one to show next, the first of the core. None while something runs or anything else is open. One that was answered stays away for an
-    /// hour, whatever the core says: if it could not write the answer down, nobody is asked again and again.
+    /// The one to show next, the first of the core. None while something runs or anything else is open, and none before the core has answered: the
+    /// game may have been started in Terminal meanwhile. One that was answered stays away for an hour, whatever the core says: if it could not write
+    /// the answer down, nobody is asked again and again.
     var due: Status.Popup? {
-        guard core != nil, popup == nil, !replying, !busy, !checking, status?.running == false, installer.page == .none, openLog == nil, importing == nil, notice == nil,
+        guard core != nil, popup == nil, reading == 0, !replying, !busy, !checking, status?.running == false, installer.page == .none, openLog == nil, importing == nil, notice == nil,
               switchTo == nil, question == nil, !showingKeys else { return nil }
         return status?.popups?.list.first { !$0.buttons.isEmpty && (answered[$0.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true) }
     }
@@ -37,23 +38,18 @@ extension Starter {
     /// Opens it, if really nothing lies over the window: no sheet or question of a single card, no menu and no file dialog.
     func showPopup() {
         let app = NSApplication.shared, mode = RunLoop.main.currentMode
-        guard mode != .eventTracking, mode != .modalPanel, app.modalWindow == nil, app.windows.allSatisfy({ $0.attachedSheet == nil }) else { return }
+        guard let due, mode != .eventTracking, mode != .modalPanel, app.modalWindow == nil, app.windows.allSatisfy({ $0.attachedSheet == nil }) else { return }
         popup = due
     }
 
-    /// The core writes the answer down, does what the button says, and the window goes where that can be seen.
+    /// The window goes at once where the answer can be seen. The core writes it down and does what the button says.
     func answer(_ popup: Status.Popup, with button: Status.Popup.Button) {
         guard self.popup?.id == popup.id else { return }        // Return twice in a row: the second one is not meant for anything
         (self.popup, replying, answered[popup.id]) = (nil, true, .now)
+        if let there = ["shaders": PageName.shaders, "update": .mac][button.go] { page = there }
         Task {
             await load(["--popup", popup.id, "--button", button.id])
-            switch button.go {
-            case "shaders": page = .shaders
-            case "update":
-                page = .mac         // there one can see how far it is
-                install()
-            default: break
-            }
+            if button.go == "update" { install() }
             replying = false
         }
     }

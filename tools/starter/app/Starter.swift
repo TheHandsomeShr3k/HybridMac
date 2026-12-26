@@ -30,6 +30,7 @@ final class Starter {
     var showingKeys = false                         // the popover beside the controller is open
     var popup: Status.Popup?                        // the one that is open. Everything about them is in Popups.swift
     var replying = false                            // the core has not taken in the answer to one yet
+    private(set) var reading = 0                    // so many answers of the core are on their way: whether the game runs is not known until then
     @ObservationIgnored var answered: [String: Date] = [:]
 
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
@@ -138,6 +139,8 @@ final class Starter {
 
     func load(_ more: [String] = []) async {
         guard let core else { return }
+        reading += 1
+        defer { reading -= 1 }
         let before = status?.option("m5_shaders")?.value
         do {
             status = try await core.ask(["state", "--json"] + more, as: Status.self)
@@ -177,6 +180,7 @@ final class Starter {
     func play(benchmark console: String) { start(["--benchmark", console]) }
 
     private func start(_ more: [String]) {
+        guard popup == nil else { return }      // nothing starts under a popup, whatever key got here
         Task {
             saving?.cancel()
             await save()
@@ -281,9 +285,10 @@ final class Starter {
     }
 
     /// The same without a click, and without a word: nothing shows that it looks, or that it could not. Whether it is time for that at all is
-    /// decided by the core. If there is something new it has a popup for it, and the card of the updates shows it too.
+    /// decided by the core. If there is something new it has a popup for it, and the card of the updates shows it too. Not while that popup is
+    /// open: "Later" would put off what nobody has seen yet.
     func lookForUpdates() {
-        guard status?.updates?.auto == true, status?.running == false, !busy, !checking, quiet == nil,
+        guard status?.updates?.auto == true, status?.running == false, !busy, !checking, quiet == nil, popup?.id != "update",
               let (job, lines) = try? core?.run(.update, ["--json", "check", "--auto"]) else { return }
         quiet = (job, Task {
             var found: Message?
@@ -346,11 +351,6 @@ final class Starter {
     }
 
     func use(privateFolder url: URL) { setUp(["private", url.path, "--json"], title: "Private folder") }
-
-    /// A button under an option that is not possible: it changes another one, or gets what is missing.
-    func follow(_ remedy: Status.Remedy) {
-        if let change = remedy.sets { set(change.option, to: .name(change.value)) } else { addFSR4(asking: remedy.folder) }
-    }
 
     /// The FSR 4 runtime: from the WinMac on this Mac, or from a folder the user picks. It is copied, tested and built in.
     func addFSR4(asking: Bool) {

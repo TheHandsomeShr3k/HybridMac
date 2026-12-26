@@ -296,23 +296,24 @@ class Regeln(unittest.TestCase):
 
     def test_series_s_nennt_den_grund_und_den_ausweg(self):
         """Mit Series S ist bei den Groessen nichts zu waehlen. Alle anderen nennen denselben Grund, also steht er im Fenster nur einmal, und unter der Ausgabe
-        stellt ein Knopf auf Series X um. Den gibt es nur, wo dieser Mac das kann, und nie mit Series X. Der Leitfaden sagt es mit denselben Worten"""
-        ausgabe, knopf = o.NACH_ID['output'], dict(title='Use Series X', folder=False, sets=dict(option='console', value='x'))
+        stellt ein Knopf auf Series X um. Den gibt es nur, wo dieser Mac das kann, und nie mit Series X. Der Leitfaden sagt es mit denselben Worten. In
+        `buttons` steht er nicht: Das Fenster der Fassung davor fragt nach einem Update schon diesen Kern, und bei ihm holt jeder Knopf dort FSR 4"""
+        ausgabe, knopf = o.NACH_ID['output'], dict(title='Use Series X', option='console', value='x')
         for name, (_, _, _, gb) in MACS.items():
             for lage in (mac(name), mac(name, privat=False)):
                 for konsole, aus, innen in itertools.product('xs', o.AUSGABE, (*o.INNEN, 'game')):
                     wahl = o.angepasst(dict(o.STANDARD, console=konsole, output=aus, inner=innen), lage)[0]
-                    self.assertEqual(fenster.knoepfe(ausgabe, wahl, lage), [knopf] if konsole == 's' and gb >= RAM_X else [], (name, konsole, aus, innen))
+                    self.assertEqual(fenster.knoepfe(ausgabe, wahl, lage), dict(buttons=[], instead=knopf if konsole == 's' and gb >= RAM_X else None), (name, konsole, aus, innen))
         nur_s = dict(o.STANDARD, console='s')
-        self.assertEqual(fenster.knoepfe(ausgabe, nur_s, mac(pruefung={'series_x': dict(geht='nein', grund='x')})), [])
-        self.assertEqual(fenster.knoepfe(ausgabe, dict(nur_s, version='original'), mac()), [])
+        for wahl, lage in ((nur_s, mac(pruefung={'series_x': dict(geht='nein', grund='x')})), (dict(nur_s, version='original'), mac())):
+            self.assertIsNone(fenster.knoepfe(ausgabe, wahl, lage)['instead'])
 
         def optionen(wahl):
             return {x['id']: x for x in fenster.aufbauen(mac(), wahl)['options']}
         s = optionen(nur_s)
-        self.assertEqual(s['output']['buttons'], [knopf])
-        x = optionen(o.fertig({knopf['sets']['option']: knopf['sets']['value']}, nur_s))
-        self.assertEqual((x['console']['value'], x['output']['buttons'], [w['id'] for w in x['output']['values'] if w['blocked']]), ('x', [], []))
+        self.assertEqual([n for n, z in s.items() if z['instead']], ['output'])
+        x = optionen(o.fertig({knopf['option']: knopf['value']}, nur_s))
+        self.assertEqual((x['console']['value'], x['output']['instead'], [w['id'] for w in x['output']['values'] if w['blocked']]), ('x', None, []))
         leitfaden = dict(re.findall(r'^\| \*\*(.+?)\*\* \| (.+) \|$', (HIER.parents[2]/'GUIDE.md').read_text(encoding='utf-8'), re.M))
         for option, einzige, zeile in (('output', '1080p', 'Console'), ('inner', '1280x720', 'Rendered at')):
             grau = [w for w in s[option]['values'] if w['id'] != einzige]
@@ -332,11 +333,10 @@ class Regeln(unittest.TestCase):
         grund = lambda wahl, lage: o.sperre('frame_generation', 'on', wahl, lage)
         self.assertEqual([grund(dict(o.STANDARD, fsr4=x), voll) for x in ('on', 'off')], ['', ''])
         self.assertIn('needs the title notes', grund(o.STANDARD, allein))
-        self.assertIn('gets no motion', grund(o.STANDARD, allein))
         self.assertEqual(grund(dict(o.STANDARD, console='s', fsr4='off'), allein), '')
         gross = dict(o.STANDARD, output='1440p')
         self.assertEqual(grund(dict(gross, inner='1472x828'), voll), '')
-        self.assertTrue(grund(dict(gross, inner='game'), voll).startswith('Not with the size the game chooses.'))
+        self.assertRegex(grund(dict(gross, inner='game'), voll), r'^Not with the size the game chooses\..* gets no motion')
         self.assertEqual([grund(dict(gross, inner=x), voll) for x in o.INNEN], ['']*len(o.INNEN))
         self.assertTrue(grund(dict(o.STANDARD, output='4k', inner='1920x1080'), voll).startswith('Not at 4K'))
         for rate in ('40', '60', 'max'):

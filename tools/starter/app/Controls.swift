@@ -547,9 +547,10 @@ struct OptionRow: View {
                 if !note.isEmpty { Caption(note) }
             }
             .frame(minWidth: Look.Card.words, idealWidth: Look.Card.words, maxWidth: .infinity, alignment: .leading).padding(.bottom, Look.Card.after)
-            if !option.buttons.isEmpty {
+            let count = option.buttons.count + (option.instead == nil ? 0 : 1)
+            if count > 0 {
                 ViewThatFits(in: .horizontal) {
-                    if option.buttons.count == 1 { HStack(spacing: Look.Card.beside) { words; remedies.fixedSize() } }
+                    if count == 1 { HStack(spacing: Look.Card.beside) { words; remedies.fixedSize() } }
                     VStack(alignment: .leading, spacing: Look.Card.note) { words; HStack(spacing: Look.Card.gap) { remedies }.padding(.vertical, Look.Card.part) }
                     VStack(alignment: .leading, spacing: Look.Card.note) { words; Menu("Add \(option.title)") { remedies }.padding(.vertical, Look.Card.part) }
                 }
@@ -560,7 +561,10 @@ struct OptionRow: View {
     }
 
     /// What can be done about a value that is not possible
-    private var remedies: some View { ForEach(option.buttons) { remedy in Button(remedy.title) { starter.follow(remedy) } } }
+    @ViewBuilder private var remedies: some View {
+        ForEach(option.buttons) { remedy in Button(remedy.title) { starter.addFSR4(asking: remedy.folder) } }
+        if let other = option.instead { Button(other.title) { starter.set(other.option, to: .name(other.value)) } }
+    }
 }
 
 /// The name of an option, "untested" if there is one, and at the right end the control. If that is too much for one line, "untested" goes below the
@@ -581,12 +585,14 @@ private struct OptionLine: Layout {
         let line = name.width + (badge.width > 0 ? between + badge.width : 0), block = max(name.width, badge.width)
         let width = max(proposed ?? line + beside + control.width, block, control.width), free = width - beside - control.width
         let below = block > free, under = !below && line > free         // the control, and "untested"
-        let words = under ? name.height + badge.height : max(name.height, badge.height), first = max(row, words, below ? 0 : control.height)
-        let second = below ? max(row, control.height) : 0
-        func middle(_ height: CGFloat, in line: CGFloat) -> CGFloat { (line - height).rounded() / 2 }        // on a half point, or its lines would blur
-        var corners = [CGPoint(x: 0, y: middle(under ? words : name.height, in: first))]
-        if sizes.count > 2 { corners.append(under ? CGPoint(x: 0, y: corners[0].y + name.height) : CGPoint(x: name.width + between, y: middle(badge.height, in: first))) }
-        corners.append(CGPoint(x: width - control.width, y: below ? first + middle(control.height, in: second) : middle(control.height, in: first)))
+        let words = under ? name.height + badge.height : max(name.height, badge.height), half = max(row, words) / 2
+        // The middle of the control is where it says: the field with the keys has room above it that does not count (Keys.swift)
+        let up = views.last!.dimensions(in: .unspecified)[VerticalAlignment.center], down = control.height - up
+        let middle = below ? half : max(half, up), first = middle + (below ? half : max(half, down)), second = below ? max(row / 2, up) + max(row / 2, down) : 0
+        func top(_ height: CGFloat) -> CGFloat { (2 * middle - height).rounded() / 2 }        // on a half point, or its lines would blur
+        var corners = [CGPoint(x: 0, y: top(under ? words : name.height))]
+        if sizes.count > 2 { corners.append(under ? CGPoint(x: 0, y: corners[0].y + name.height) : CGPoint(x: name.width + between, y: top(badge.height))) }
+        corners.append(CGPoint(x: width - control.width, y: below ? first + max(row / 2, up) - up : ((middle - up) * 2).rounded() / 2))
         return (corners, CGSize(width: width, height: first + second))
     }
 }

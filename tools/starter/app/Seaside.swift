@@ -56,7 +56,7 @@ struct Seaside: View {
         static let flat = Stage(height: 188, sky: [Wave(y: 62, swings: [6, -5, 5, -6, 4, -5, 3], paint: .sky2), Wave(y: 88, swings: [-4, 5, -4, 5, -5, 4], paint: .sky3),
                                                    Wave(y: 108, swings: [3, -4, 4, -3, 4, -2, 3], paint: .sky4)],
                                 sea: [Wave(y: 116, swings: [3, -4, 4, -3, 4, -4, 3, -3], paint: .sea1), Wave(y: 134, swings: [-3, 4, -4, 3, -4, 5, -3], paint: .sea2),
-                                      Wave(y: 156, swings: [4, -3, 3, -5, 4, -2, 1], paint: .ground)], houses: 0.45, free: 640)
+                                      Wave(y: 156, swings: [4, -3, 3, -5, 4, -2, 1], paint: .ground)], houses: 0.45, free: 712)
         /// A page with a title of its own
         static var page: Stage { Look.fit.flat ? wide.grown(by: -Look.Page.units.lower) : wide }
         private static let wide = Stage(height: 218, sky: [Wave(y: 142, swings: [6, -5, 6, -6, 5, -6, 4], paint: .sky2), Wave(y: 160, swings: [4, -5, 5, -6, 5, -5, 3], paint: .sky3, day: 163),
@@ -88,7 +88,8 @@ struct Seaside: View {
             var context = context, size = size
             context.scaleBy(x: zoom, y: zoom)
             size = CGSize(width: size.width / zoom, height: size.height / zoom)
-            let shore = stage.sea[0].y, small = stage.houses ?? 1, taken = max(0, (size.width - Units.widest) / 2) + stage.free
+            let shore = stage.sea[0].y, taken = max(0, (size.width - Units.widest) / 2) + stage.free
+            let small = min(stage.houses ?? 1, max(0.3, (size.width - taken) / Promenade.least))          // never so large that the big button covers the sun
             let promenade = Promenade(width: size.width / small, shore: shore / small, taken: taken / small, sunDown: sunDown)
             var houses = context
             houses.scaleBy(x: small, y: small)
@@ -111,10 +112,11 @@ struct Seaside: View {
 /// narrow window everything moves closer together, in a wide one the row goes on to the left.
 private struct Promenade {
     let width, shore, taken, sunDown: CGFloat       // `taken`: on the left, by the title and the room beside the page
-    private static let length: CGFloat = 372        // of the row that is repeated
+    private static let length: CGFloat = 372, sunny: CGFloat = 154      // of the row that is repeated, and of the sun beside the last one
+    static let least = length + sunny
 
     /// As many as fit beside the title, which stands at the left end of the page, and beside the sun
-    private var rows: Int { max(1, Int((width - taken - 154) / Self.length)) }
+    private var rows: Int { max(1, Int((width - taken - Self.sunny) / Self.length)) }
     private var close: CGFloat { 1 - 0.1 * min(1, max(0, (960 - width) / 100)) }
     private var sun: CGFloat { width - (CGFloat(rows) * Self.length + 80) * close }
 

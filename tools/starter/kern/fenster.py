@@ -14,11 +14,11 @@ def zur_wahl(x, wahl, lage):
 
 
 def knoepfe(x, wahl, lage):
-    """Was das Fenster unter einer Option anbietet, die nicht geht: [{title, folder, sets}]. `sets` stellt eine andere Option um, so wie ein Klick auf sie:
-    Mit Series S ist bei den Groessen nichts zu waehlen, und die Konsole steht auf einer anderen Seite."""
-    if x.id == 'output' and (wahl['console'], wahl['version']) == ('s', 'hybrid') and not o.sperre('console', 'x', wahl, lage):
-        return [dict(title='Use Series X', folder=False, sets=dict(option='console', value='x'))]
-    return lage.fsr4_wege(wahl) if x.id == 'fsr4' else []
+    """Was das Fenster unter einer Option anbietet, die nicht geht. `buttons`: holt, was zu FSR 4 fehlt [{title, folder}]. `instead`: stellt eine andere
+    Option um, so wie ein Klick auf sie {title, option, value}: Mit Series S ist bei den Groessen nichts zu waehlen, und die Konsole steht auf einer anderen
+    Seite. Beides getrennt, denn nach einem Update fragt noch das alte Fenster diesen Kern, und fuer das holt jeder Knopf in `buttons` FSR 4."""
+    s = x.id == 'output' and (wahl['console'], wahl['version']) == ('s', 'hybrid') and not o.sperre('console', 'x', wahl, lage)
+    return dict(buttons=lage.fsr4_wege(wahl) if x.id == 'fsr4' else [], instead=dict(title='Use Series X', option='console', value='x') if s else None)
 
 
 def option(x, wahl, lage):
@@ -33,7 +33,7 @@ def option(x, wahl, lage):
                 applies=o.gilt(x.id, dict(wahl, log='on')),       # ob die Stufe zu sehen ist, entscheidet das Fenster ohne Wartezeit
                 values=[dict(id=w.id, name=o.wertname(x.id, w, wahl), text=statt.get(w.id, w.text), blocked=o.sperre(x.id, w.id, wahl, lage), rule=bool(o.sperre(x.id, w.id, wahl)))
                         for w in zur_wahl(x, wahl, lage)],
-                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, buttons=knoepfe(x, wahl, lage))
+                range=dict(low=r.von, high=r.bis, step=r.schritt) if r else None, **knoepfe(x, wahl, lage))
 
 
 def vorher(name):
@@ -101,7 +101,7 @@ def aufbauen(lage, wunsch, updates=None, neu=None):
             return False, 'Estimate, not tested yet'
         hier = o.angepasst(dict(wunsch, **p['settings']), lage)[0]
         if any(hier[n] != p['settings'][n] for n in o.IM_PROFIL):
-            return False, 'Not tested without the missing parts'
+            return False, 'Parts missing, not tested'
         return (True, 'Tested') if o.stand('fsr4', hier['fsr4'], hier, lage)[0] == o.TESTED else (False, 'Not tested yet with the title notes from Setup')
     return dict(
         v=1, repo=str(REPO), mac=dict(line=lage.zeile(), missing=[dict(name=n, reason=s) for n, s in lage.fehlliste(wahl)]),
