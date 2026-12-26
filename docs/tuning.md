@@ -186,6 +186,7 @@ The title asks for a frame every 33.3 ms. `WINMAC_FRAME_HZ=40`, `60` or `max` le
 | Variable | Default | Effect |
 |---|---|---|
 | `WINMAC_KEYMAP` | `pc` | `legacy` brings back the older keyboard table |
+| `WINMAC_PROMPTS` | off; the starter sets `keyboard` for *Keyboard and mouse* | The title's hints show the keys and mouse buttons of the table in use in place of a controller's buttons: `keyboard` always, `auto` (or `1`) after the last device used. Needs a title profile with `[prompts]` |
 | `WINMAC_MOUSE_PAD` | on | `0` turns mouse look and the mouse buttons off (gas and brake are then only on O and U) |
 | `WINMAC_MOUSE_SENS`, `WINMAC_MOUSE_DEADZONE` | | Mouse look speed and dead zone |
 | `WINMAC_STEER_RAMP` | on | A / D steering ramps to full lock in about 110 ms; `0` is instant |

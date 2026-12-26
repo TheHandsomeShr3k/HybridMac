@@ -458,6 +458,29 @@ pub struct SeriesXTemporal {
     pub to: u32,
 }
 
+/// `[prompts]` (`WINMAC_PROMPTS`, `winmac_hle::prompts`): the pictures of a controller's buttons in the title's UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompts {
+    /// The global through which the UI calls the function that gives a movie's address.
+    pub movie_address_builder: String,
+    /// The function that puts text into a string of the UI's (called), and the one that looks up a class by its name
+    /// (detoured, with its entry).
+    pub string_assign: String,
+    pub class_lookup: String,
+    /// The class name of every icon up to its number, and which controls the icon of each number shows.
+    pub icon_class: String,
+    pub icons: Vec<PromptIcon>,
+}
+
+/// An icon's number and the controls it shows, by the names of `winmac_hle::prompts::PadControl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptIcon {
+    pub number: u32,
+    pub controls: Vec<String>,
+}
+
 /// `[console_sync]` (`WINMAC_RAGE_SYNC_CLEAR_OPT`, `WINMAC_METAL_ENHANCED_BARRIER_OPT`): the flags of the console's
 /// pipeline syncs that only renew caches Apple GPUs keep whole by themselves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

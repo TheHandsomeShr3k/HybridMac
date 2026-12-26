@@ -578,6 +578,9 @@ pub fn run(
     // Two races of the title's own (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`), where the title profile knows them.
     // SAFETY: mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
+    // Keys in place of the title's controller buttons (`WINMAC_PROMPTS`), where the title profile knows its icons.
+    #[cfg(windows)]
+    prompts(&image);
     // mac (`WINMAC_METAL_RT=1`): the title's calls into its ray-tracing structure
     // builder are observed.
     if winmac_hle::bvh::wanted() {
@@ -971,6 +974,33 @@ impl LoaderLock {
         }
         result
     }
+}
+
+/// macOS port (`WINMAC_PROMPTS`): the title's pictures of a controller's buttons become the keys the player presses.
+/// Without the switch, or without the title profile's `[prompts]`, the title keeps its own.
+#[cfg(windows)]
+fn prompts(image: &winmac_loader::LoadedImage) {
+    use winmac_hle::modules::gameinput::prompts as input;
+    use winmac_hle::prompts::{self, hook};
+    if !input::start() {
+        return;
+    }
+    let line = match crate::tables::prompts(None) {
+        None => "left out: no [prompts] in a title profile".to_owned(),
+        Some(Err(why)) => format!("left out: {why}"),
+        Some(Ok((table, offsets))) => {
+            prompts::use_table(table);
+            prompts::use_keys(input::keys());
+            prompts::use_printed_letters(input::printed_letters());
+            // SAFETY: the mapped and bound title image; the profile's BLAKE3 was compared with the executable's, and no
+            // title thread runs yet.
+            match unsafe { hook::install(image, &offsets, Box::new(input::current)) } {
+                Ok(()) => "the keys of the keyboard and the mouse".to_owned(),
+                Err(why) => format!("left out: {why}"),
+            }
+        }
+    };
+    println!("prompts        {line}");
 }
 
 /// mac (`WINMAC_METAL_RT=1`): the title's calls into the console's

@@ -13,6 +13,7 @@ use std::fmt;
 use winmac_core::profile::{self, Profile};
 use winmac_game::profile as sec;
 use winmac_gpu::title_programs::Lists;
+use winmac_hle::prompts;
 use winmac_loader::{map_budget, probe_guard, resolution, stream_budget, time_step};
 
 use crate::title_fixes::{RainFix, RangeFix};
@@ -699,6 +700,34 @@ pub fn series_x_temporal(profile: Option<&Profile>) -> Option<Result<Temporal, S
                 from: s.from,
                 to: s.to,
             })
+        })())
+    })
+}
+
+/// The pictures of a controller's buttons (`WINMAC_PROMPTS`, `winmac_hle::prompts`).
+pub fn prompts(profile: Option<&Profile>) -> Option<Result<(prompts::Table, prompts::HookOffsets), String>> {
+    from_profile(profile, "prompts", |p| {
+        let s = match p.section::<sec::Prompts>("prompts")? {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        Some((|| {
+            let mut icons = Vec::with_capacity(s.icons.len());
+            for icon in &s.icons {
+                let named = |name: &String| prompts::PadControl::from_name(name).ok_or_else(|| format!("no control {name}"));
+                icons.push((icon.number, icon.controls.iter().map(named).collect::<Result<Vec<_>, _>>()?));
+            }
+            let lookup = entry(p, &s.class_lookup)?;
+            if !lookup.rip_relative.is_empty() {
+                return Err(format!("function {} has an entry that cannot be moved", s.class_lookup));
+            }
+            let offsets = prompts::HookOffsets {
+                movie_address_builder: global(p, &s.movie_address_builder)?,
+                string_assign: called(p, &s.string_assign)? as u32,
+                class_lookup: lookup.rva as u32,
+                class_lookup_entry: lookup.entry,
+            };
+            Ok((prompts::Table::new(&s.icon_class, icons)?, offsets))
         })())
     })
 }

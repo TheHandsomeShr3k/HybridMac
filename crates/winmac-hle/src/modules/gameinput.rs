@@ -46,6 +46,9 @@ mod dualsense;
 // macOS port: which way host pads take, native or XInput (`WINMAC_CONTROLLER`).
 #[path = "gameinput_controller.rs"]
 mod controller;
+// macOS port: keys in place of the title's controller buttons (`WINMAC_PROMPTS`).
+#[path = "gameinput_prompts.rs"]
+pub mod prompts;
 
 /// A `WINMAC_KEYS` key: a letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`,
 /// `Up`, `Down`, `Left`, `Right` (the stand-in pad's table maps them to
@@ -283,15 +286,17 @@ pub(crate) fn keys_of_buttons(classic: bool) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// mac: the letters of a US keyboard by the scan codes of their places: each row's first one.
+const LETTER_ROWS: [(u32, &[u8]); 3] = [(0x10, b"QWERTYUIOP"), (0x1E, b"ASDFGHJKL"), (0x2C, b"ZXCVBNM")];
+
 /// mac: the key a US keyboard has where `k` is. The PC layout is about where the fingers rest: on a French keyboard
 /// the letters W, A, S and D are apart, on a German one Y and Z are swapped.
 fn us_key(k: &KeyState) -> u8 {
-    const ROWS: [(u32, &[u8]); 3] = [(0x10, b"QWERTYUIOP"), (0x1E, b"ASDFGHJKL"), (0x2C, b"ZXCVBNM")];
     // Letters, digits and signs only: Wine gives the volume and media keys scan codes of letters.
     if !matches!(k.virtual_key, b'0'..=b'Z' | 0xBA..=0xE2) {
         return k.virtual_key;
     }
-    match ROWS.iter().find_map(|&(first, row)| row.get(k.scan_code.checked_sub(first)? as usize)) {
+    match LETTER_ROWS.iter().find_map(|&(first, row)| row.get(k.scan_code.checked_sub(first)? as usize)) {
         Some(&letter) => letter,
         // A letter where a US keyboard has a sign (the French M): not the letter meant.
         None if (1..0x60).contains(&k.scan_code) => 0,
@@ -848,6 +853,8 @@ struct State {
     told: [bool; 3],
     /// Per-device post-F10 menu release guard.
     menu_release: dualsense::MenuRelease,
+    /// Which device the title's prompts are for.
+    prompts: prompts::Tracker,
 }
 
 pub struct Hub {
@@ -911,6 +918,7 @@ impl Hub {
                 notice: Notice::default(),
                 told: [false; 3],
                 menu_release: dualsense::MenuRelease::default(),
+                prompts: prompts::Tracker::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -1044,6 +1052,7 @@ impl State {
         });
         self.mac.dead_zones(&mut pads);
         self.driving.pad(pads.iter().flatten().any(PadState::pressed));
+        self.prompts.poll(pads, &keys, mouse, script_keys, self.driving.on);
         // The mouse counts where the keys do, not beside a pad that keeps them out.
         let mouse = if one_pad || pads.iter().all(Option::is_none) { self.mouse_on_pad(mouse, now, pc_keymap_enabled()) } else { mouse };
         if one_pad {

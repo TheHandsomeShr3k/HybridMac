@@ -91,24 +91,31 @@ programs and writes parts of them anew, so neither it nor anything out of it is
 in this repository. Setup compares its checksum and makes a data file from it
 (tools/einrichten/korrekturen.py), on the Mac that uses it and only there.
 
-The same goes for three more files of WinMac v0.1.15 (GPL-3.0-or-later):
+The same goes for five more files of WinMac v0.1.15 (GPL-3.0-or-later):
 apps/winmac/src/title_fixes.rs, with the places in the title for two fixes of
 its own faults, crates/winmac-loader/src/upscaler.rs, with the place where
-it chooses its upscaler, and tools/macos/play-main-mac.sh, with the program
-after which it forgets a barrier. The original took the two fixes over from earlier
-GPL-3.0-or-later projects and credits vMohammad24 for the first one, in its
-range allocator (Victory-xmem, pull request 466). All three hold numbers that
-come from the title, so none of the three is in this repository, and no number
-was taken from them. Our own apps/winmac/src/title_fixes.rs has the code of the
-two fixes without the numbers (next section), and our own
-tools/macos/play-main-mac.sh is an older one without that program. Setup compares their checksums and
-makes a title profile from them (tools/einrichten/notizen.py), on the Mac that
-uses it and only there.
+it chooses its upscaler, tools/macos/play-main-mac.sh, with the program
+after which it forgets a barrier, apps/winmac/src/run.rs, with the places where
+it looks up the pictures of a controller's buttons, and
+crates/winmac-game/src/prompts.rs, with their name and numbers. The original
+took the two fixes over from earlier GPL-3.0-or-later projects and credits
+vMohammad24 for the first one, in its range allocator (Victory-xmem, pull
+request 466). All five hold numbers or names that come from the title, so none
+of the five is in this repository, and no number was taken from them. Our own
+apps/winmac/src/title_fixes.rs has the code of the two fixes without the numbers
+(next section), as crates/winmac-hle/src/prompts.rs has that of the pictures,
+and our own tools/macos/play-main-mac.sh is an older one without that program.
+Setup compares their checksums and makes a title profile from them
+(tools/einrichten/notizen.py), on the Mac that uses it and only there.
 
 Parts taken over from later versions
 ------------------------------------
 Parts were taken over from later public versions of WinMac (v0.1.4 to v0.1.15,
-the same licence) and changed: tools/macos/fsr4/, tools/metal/bridge/
+the same licence) and changed: crates/winmac-hle/src/prompts.rs and the folder
+crates/winmac-hle/src/prompts/ (keys in place of a controller's buttons; WinMac
+ported them from earlier GPL-3.0-or-later projects, among them Darner by
+tyr0nsur and a port by prex-xo), crates/winmac-formats/src/abc.rs and gfx.rs,
+which they need, tools/macos/fsr4/, tools/metal/bridge/
 wire-overlay.h with crates/winmac-gpu/src/metal/wire_overlay.rs, and parts of
 apps/winmac/src/title_fixes.rs, crates/winmac-hle/src/modules/
 gameinput_dualsense.rs and sleep_direct.rs. Single changes follow its commits

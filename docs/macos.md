@@ -100,6 +100,8 @@ Click the window to capture the mouse for the camera; F8 or Option+Esc gives the
 
 G switches the driving keys on and off: W is the right trigger (gas), S the left one (brake), E the left stick click (horn), the left mouse button the right shoulder (shooting from a car) and the right one nothing. F, which gets out, ends them, and so does a pad. A notice at the top of the picture says which keys are on. The title gives no sign of its own that the player sits in a car, so nothing switches them on by itself.
 
+With `WINMAC_PROMPTS=keyboard` the title's hints show these keys (`crates/winmac-hle/src/prompts.rs`): the first key or mouse button of each control that does something at that moment, so they change with G and with the control scheme, also in hints already on the screen. With `auto` they show the title's own pictures while a pad was used last. What the title calls these pictures comes from the title profile's `[prompts]`; without it a line at the start says that they were left out.
+
 The title puts its actions on other buttons in its control scheme "Classic". With `control_scheme = classic` (F10, Controls page) Shift is A, Space X, Left Ctrl and C the left stick click and R B, so each key still does the same.
 
 ### Legacy layout (`WINMAC_KEYMAP=legacy`, or no `WINMAC_KEYMAP`)

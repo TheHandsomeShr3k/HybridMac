@@ -16,6 +16,8 @@ mod kerne;
 pub mod modules;
 mod opus;
 pub mod population;
+// Keys in place of the title's controller buttons (`WINMAC_PROMPTS`).
+pub mod prompts;
 mod registry;
 pub mod runtime;
 pub mod settings;
