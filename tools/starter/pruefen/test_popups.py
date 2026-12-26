@@ -7,6 +7,7 @@ import io
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,7 +17,7 @@ sys.path[:0] = [str(HIER), str(HIER.parent), str(HIER.parents[1]/'update')]
 import starter                                              # noqa: E402
 import test_update as tu                                    # noqa: E402
 import update                                               # noqa: E402
-from kern import lauf, popups, wache                        # noqa: E402
+from kern import benchmark, lauf, optionen as o, popups, profile, wache      # noqa: E402
 from kern.lage import Lage                                  # noqa: E402
 from kern.orte import Orte                                  # noqa: E402
 
@@ -40,7 +41,7 @@ def nur(kennung, text, *chips, fuer=(), why='Darum.'):
 class Rat(unittest.TestCase):
     """Was jemand vor dem Knopf erfaehrt: was sich geaendert hat, und ob es seinen Chip angeht"""
     def fenster(self, chip, neu, familie=None):
-        [z] = popups.alle(mac(chip, {**CHIPS, **NEU, **FREMD}.get(chip, familie)), neu)
+        [z] = popups.alle(mac(chip, {**CHIPS, **NEU, **FREMD}.get(chip, familie)), dict(o.STANDARD, m5_shaders='on'), neu)
         self.assertEqual((z['id'], z['title'], z['wait'], [(b['id'], b['title'], b['main'], b['go']) for b in z['buttons']]),
                          ('update', 'There is an update', 0, [('now', 'Update now', True, 'update'), ('later', 'Later', False, '')]))
         return z['points'], z['advice'] and (z['advice']['level'], z['advice']['text'])
@@ -106,21 +107,110 @@ class Rat(unittest.TestCase):
         self.assertEqual(len({x['id'] for x in daten['updates']}), len(daten['updates']))
 
 
+def zustand(lage, *worte):
+    """Was die App auf  starter.py state --json WORTE  bekommt"""
+    with mock.patch.object(starter.Lage, 'lesen', return_value=lage), contextlib.redirect_stdout(io.StringIO()) as aus:
+        assert starter.main(['state', '--json', *worte]) == 0
+    [zeile] = aus.getvalue().splitlines()
+    return json.loads(zeile)
+
+
+class M5Shader(unittest.TestCase):
+    """Der eine Hinweis auf M3 und M4, dass es dort etwas zum Ausprobieren gibt"""
+    JA, NEIN = ('--popup', 'm5_shaders', '--button', 'on'), ('--popup', 'm5_shaders', '--button', 'no')
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name).resolve()
+        p = mock.patch.object(update, 'wartet', return_value=None)
+        self.wartet = p.start()
+        self.addCleanup(p.stop)
+        self.lage = mac('Apple M4 Max', 1009, self.d)
+
+    def ids(self, *worte, lage=None):
+        return [z['id'] for z in zustand(lage or self.lage, *worte)['popups']]
+
+    def auswahl(self):
+        return json.loads((self.d/'auswahl.json').read_text())
+
+    def test_nur_auf_m3_und_m4(self):
+        for chip, familie in {**CHIPS, **NEU, **FREMD, 'Apple M3': 1009, 'Apple M3 Ultra': 1009, 'Apple M4 Pro': 1009}.items():
+            da = popups.alle(mac(chip, familie, self.d), o.STANDARD, None)
+            self.assertEqual([z['title'] for z in da], ['HybridMac may run faster on your %s' % chip[6:]] if familie == 1009 else [], chip)
+        [z] = popups.alle(self.lage, o.STANDARD, None)
+        self.assertEqual((z['id'], z['wait'], z['advice'], [(b['id'], b['title'], b['main'], b['go']) for b in z['buttons']]),
+                         ('m5_shaders', 3, dict(level='yes', text='Recommended for your M4 Max.'), [('on', 'Turn it on', True, 'shaders'), ('no', 'Not now', False, '')]))
+        self.assertEqual((len(z['points']), popups.knapp(z['points'])), (4, z['points']))           # passt ohne Rollen
+        self.assertRegex(z['text']+' '.join(z['points']), 'M5 shader speedups.*We recommend it for M3 and M4.*Nobody has tested it on your chip.*Medium.*screenshot.*restart the Mac.*turns itself off.*6 GB')
+
+    def test_nicht_jetzt(self):
+        """Eine Antwort genuegt fuer immer, und sie stellt nichts ein"""
+        self.assertEqual((self.ids(), self.ids(), [p.name for p in self.d.iterdir()]), (['m5_shaders'],)*2+([],))        # nur ansehen schreibt nichts
+        self.assertEqual((self.ids(*self.NEIN), self.ids(), [p.name for p in self.d.iterdir()]), ([], [], ['m5-gefragt']))
+
+    def test_einschalten(self):
+        """Der Knopf stellt die Option und das Log dazu ein, sonst nichts. Schaltet die Wache sie nach einem Haenger aus, wirbt niemand noch einmal dafuer"""
+        vorher = dict(o.STANDARD, console='s', traffic=1.0, hud='bridge', controller='keyboard')
+        (self.d/'auswahl.json').write_text(json.dumps(vorher))
+        z = zustand(self.lage, *self.JA)
+        soll = dict(vorher, m5_shaders='on', log='on', log_level='medium')
+        self.assertEqual((z['popups'], z['wish'], self.auswahl()), ([], soll, soll))
+        self.assertEqual(profile.profil_von(soll), profile.profil_von(vorher))
+        run = self.d/'run'
+        run.mkdir()
+        (run/'env.json').write_text('{"WINMAC_METAL_BOUNDS": "0"}')
+        self.assertIn('off again', wache.zurueck(self.lage.orte, run))
+        self.assertEqual((self.auswahl()['m5_shaders'], self.ids()), ('off', []))
+
+    def test_wer_sie_schon_kennt(self):
+        """Wer sie selbst eingeschaltet hat, im Fenster oder im Terminal, wird nicht mehr gefragt, auch nicht nach dem Ausschalten"""
+        self.assertEqual(self.ids('--choice', '{"hud": "off"}', '--save'), ['m5_shaders'])
+        self.assertEqual(self.ids('--choice', '{"m5_shaders": "on"}'), [])
+        self.assertEqual(self.ids(), ['m5_shaders'])                                       # das war nur zum Ansehen
+        for wert in ('on', 'off'):
+            self.assertEqual(self.ids('--choice', '{"m5_shaders": "%s"}' % wert, '--save'), [])
+        (self.d/'m5-gefragt').unlink()
+        starter.auswahl_merken(self.lage, dict(o.STANDARD, m5_shaders='on'))               # so merkt es sich auch ein Start aus dem Terminal
+        starter.auswahl_merken(self.lage, o.STANDARD)
+        self.assertEqual(self.ids(), [])
+
+    def test_nur_in_ruhe(self):
+        self.assertEqual(self.ids(lage=mac('Apple M4 Max', 1009, self.d, da=False)), [])          # Setup ist nicht fertig
+        with lauf.allein(self.lage.orte):
+            self.assertEqual(self.ids(), [])
+        with mock.patch.object(wache, 'gesperrt', return_value='The graphics chip hung.'):
+            self.assertEqual(self.ids(), [])
+        self.assertEqual((popups.alle(self.lage, dict(o.STANDARD, version='original'), None), self.ids()), ([], ['m5_shaders']))       # das Original hat sie nicht
+
+    def test_zuerst_dieser(self):
+        """Kommt ein Update dazu, waehrend jemand liest, bleibt das Fenster dasselbe"""
+        self.wartet.return_value = neues(titel=['Neu'])
+        self.assertEqual((self.ids(), self.ids(*self.NEIN)), (['m5_shaders', 'update'], ['update']))
+
+    def test_benchmark_und_profile_bleiben(self):
+        """Der Benchmark hat seine eigenen Einstellungen, und kein Profil schaltet die Option oder das Log ein"""
+        an = dict(o.STANDARD, **popups.STELLT_EIN['m5_shaders', 'on'])
+        for art in benchmark.ART:
+            aus, mit = benchmark.wunsch(art, o.STANDARD), benchmark.wunsch(art, an)
+            self.assertEqual({n for n in aus if aus[n] != mit[n]}, {'m5_shaders'})
+        for p in profile.PROFILE.values():
+            self.assertFalse(set(p['settings']) & {'m5_shaders', 'log', 'log_level'})
+
+
 class Fenster(tu.Basis):
-    """Der ganze Weg, so wie ihn die App geht: suchen, zeigen, antworten"""
+    """Der ganze Weg eines Updates, so wie ihn die App geht: suchen, zeigen, antworten"""
     def setUp(self):
         super().setUp()
         self.lage = mac('Apple M4 Max', 1009, self.w/'heim')
+        popups.gefragt(self.lage.orte).touch()
         for name in ('stand', 'wartet', 'spaeter'):         # sie sehen sonst in diesem Repo nach
             p = mock.patch.object(getattr(update, name), '__defaults__', (self.repo,))
             p.start()
             self.addCleanup(p.stop)
 
     def fenster(self, *worte):
-        with mock.patch.object(starter.Lage, 'lesen', return_value=self.lage), contextlib.redirect_stdout(io.StringIO()) as aus:
-            self.assertEqual(starter.main(['state', '--json', *worte]), 0)
-        [zeile] = aus.getvalue().splitlines()
-        return [z['id'] for z in json.loads(zeile)['popups']]
+        return [z['id'] for z in zustand(self.lage, *worte)['popups']]
 
     def veroeffentlichen(self, kennung, chips='all'):
         self.schreiben(self.w/'fern', tu.liste(tu.eintrag(kennung, kennung, chips=chips)), kennung)

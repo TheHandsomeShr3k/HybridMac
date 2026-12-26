@@ -31,7 +31,7 @@ from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
-from kern import optionen as o, profile, spiel, umgebung, umstieg     # noqa: E402
+from kern import optionen as o, popups, profile, spiel, umgebung, umstieg     # noqa: E402
 from kern.lage import Lage                                    # noqa: E402
 from kern.orte import Orte                                    # noqa: E402
 
@@ -68,6 +68,8 @@ def auswahl_merken(lage, wunsch):
         wunsch = dict(wunsch, controller='xbox')
         schreiben(wunsch)
     os.replace(tmp, ordner/'auswahl.json')
+    if wunsch['m5_shaders'] == 'on':
+        popups.gefragt(lage.orte).touch()
     return wunsch
 
 
@@ -205,16 +207,18 @@ def lage_zeigen(args):
     from kern import fenster, tasten
     sys.path.insert(0, str(UPDATE.parent))
     import update
-    lage = Lage.lesen(args.pfade)
-    klar = json.loads(args.choice or '{}')
+    lage, knopf = Lage.lesen(args.pfade), popups.STELLT_EIN.get((args.popup, args.button), {})
+    klar = dict(json.loads(args.choice or '{}'), **knopf)
     vorher = auswahl_lesen(lage, klar)
     wunsch = o.mitziehen(o.fertig(klar, vorher), klar, lage, vorher)
     if args.profile:
         wunsch = profile.anwenden(args.profile, wunsch)
-    if args.save and (args.choice or args.profile):
+    if knopf or args.save and (args.choice or args.profile):
         wunsch = auswahl_merken(lage, wunsch)
         if klar.get('controller') == 'keyboard':        # im Fenster ausgewaehlt: Es zeigt die Tasten in diesem Augenblick. Ein Profilwechsel zeigt nichts
             tasten.gezeigt(lage.orte).touch()
+    if args.popup == 'm5_shaders':
+        popups.gefragt(lage.orte).touch()
     if args.popup == 'update':          # auch bei "Update now": Bricht es ab, soll das Fenster nicht gleich wieder dastehen
         update.spaeter(lage.orte)
     json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte), update.wartet(lage.orte)))

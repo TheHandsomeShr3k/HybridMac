@@ -29,10 +29,10 @@ extension Click {
             await starter.load()
         }
         let setting = Script.Popup(
-            text: "There is a new setting for M3 and M4: M5 shader speedups. It leaves out a safety check that costs the graphics chip time. Nobody has tested it on your chip yet, so it is off.",
-            points: ["Play with the session log on Medium while you try it.", "If the picture looks wrong, take a screenshot and share it together with the log.",
+            text: "M5 shader speedups leaves out a safety check that costs your graphics chip time. We recommend it for M3 and M4. Nobody has tested it on your chip yet, so please watch the picture.",
+            points: ["Play with the session log on Medium while you try it. \"Turn it on\" sets that too.", "If the picture looks wrong, take a screenshot and share it together with the log.",
                      "If the graphics chip hangs, you have to restart the Mac, and the setting turns itself off.",
-                     "It needs a second set of shaders: up to 6 GB, and about as long as the first time."], wait: 3)
+                     "It needs a second set of shaders: up to 6 GB, and about as long as the first time."], advice: .init(text: "Recommended for your M3 Ultra."), wait: 3)
         let update = Script.Popup(id: "update", title: "There is an update", points: ["One", "Two"], advice: .init(text: "Recommended for your M3 Ultra."),
                                   buttons: [.init(id: "now", title: "Update now", main: true, go: "update"), .init(id: "later", title: "Later")])
         /// A window that is never shown, with the sheet in it
