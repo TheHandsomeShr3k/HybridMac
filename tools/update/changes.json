@@ -1,4 +1,10 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-26-7",
+  "changes": [
+   {"text": "With Keyboard and mouse the game's hints show your keys, not a controller's buttons.", "chips": "all"},
+   {"text": "Press G in a car and the hints change to the driving keys.", "chips": "all"},
+   {"text": "The Wine that Setup builds can draw text now. Setup builds it once more for that.", "chips": "all"}],
+  "recommended": {"chips": "all", "why": "If you play with the keyboard, the game now tells you the right keys."}},
  {"id": "2026-12-26-6",
   "changes": [
    {"text": "\"Go back\" now makes everything as it was before an update.", "chips": "all"},
