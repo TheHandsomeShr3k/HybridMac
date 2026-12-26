@@ -191,6 +191,12 @@
    "why": "the attribution line in HLE files adapted from the public WinMac v0.1.18 for the optional prompt implementation"
   },
   {
+   "rule": "email",
+   "words": ["217193249+MemeLover2007@users.noreply.github.com", "223556219+Copilot@users.noreply.github.com"],
+   "in": "commit",
+   "why": "GitHub noreply identities for the fork author and required Copilot coauthor in commit metadata"
+  },
+  {
    "rule": "program-id",
    "words": ["00000000DEADBEEF"],
    "in": "crates/winmac-hle/src/prompts/hook.rs",
