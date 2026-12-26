@@ -23,7 +23,7 @@ from .nachher import FARBE
 FORMAT = 1
 ZIP_MAX = 25*2**20
 MENGE = 10
-NAME = re.compile(r'winmac-log-\d{8}-\d{6}-[a-z]+-[a-z]+\.zip')
+NAME = re.compile(r'(?:hybridmac|winmac)-log-(\d{8}-\d{6})-[a-z]+-[a-z]+\.zip')      # vor dem 26.12.2026 hiessen sie winmac-log
 LAUF = re.compile(r'\d{8}-\d{6}-\d{6}_[A-Za-z]+_\d+')
 RUCKELER_MS = 50
 HITCH = re.compile(rb'metal hitch: .*? frame=(\d+) ms=(\d+) guard_wait_ms=(\d+) submit_ms=(\d+) gpu_ms=(\d+) upload_ms=(\d+) '
@@ -402,7 +402,7 @@ def packen(run, orte, notiz=''):
     start = json.loads((run/'Start.json').read_text(encoding='utf-8'))
     end = json.loads((run/'Ende.json').read_text(encoding='utf-8')) if (run/'Ende.json').is_file() else {}
     wahl = start['wahl']
-    ziel = ordner/('winmac-log-%s-%s-%s.zip' % (run.name[:15], wahl['version'], wahl['log_level'] if wahl['log'] == 'on' else 'saved'))
+    ziel = ordner/('hybridmac-log-%s-%s-%s.zip' % (run.name[:15], wahl['version'], wahl['log_level'] if wahl['log'] == 'on' else 'saved'))
     tmp = ziel.with_name('.%s.%d' % (ziel.name, os.getpid()))
     text = tmp.with_name(tmp.name+'.log')
     anfang = start.get('monotonic_ns') or 0
@@ -466,10 +466,15 @@ def faeden(run):
                    ([t, name[t], round(ns/1e9, 1), round(100*ns/1e9/dauer, 1), round(spitze[t]/1e7, 1)] for t, ns in summe.most_common()))
 
 
+def wann(p):
+    """Tag und Uhrzeit aus dem Namen eines Logs."""
+    return NAME.fullmatch(p.name)[1]
+
+
 def alle(orte):
     """Die gespeicherten Logs, neuester zuerst."""
     d = orte.ordner/'Session Logs'
-    return sorted((p for p in d.glob('winmac-log-*.zip') if NAME.fullmatch(p.name)), key=lambda p: p.name, reverse=True) if d.is_dir() else []
+    return sorted((p for p in d.glob('*-log-*.zip') if NAME.fullmatch(p.name)), key=lambda p: (wann(p), p.name), reverse=True) if d.is_dir() else []
 
 
 def lesen(p):

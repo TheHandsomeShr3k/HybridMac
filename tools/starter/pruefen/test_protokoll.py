@@ -236,6 +236,14 @@ class Paket(MitLauf):
             protokoll.packen(self.lauf(bilder=5, name='20261225-1000%02d-000001_Hybrid_1' % i), self.orte)
         self.assertEqual(len(protokoll.alle(self.orte)), 10)
         self.assertNotIn(a['name'], [p.name for p in protokoll.alle(self.orte)])
+        # Bis zum 26.12.2026 hiessen sie winmac-log-... Solche bleiben sichtbar, nach der Zeit geordnet und nicht nach dem Namen
+        neu = protokoll.alle(self.orte)[0]
+        self.assertRegex(neu.name, r'^hybridmac-log-\d{8}-\d{6}-hybrid-\w+\.zip$')
+        alt = neu.with_name('winmac-log-20261225-100009-hybrid-saved.zip')
+        alt.write_bytes(neu.read_bytes())
+        self.assertEqual([p.name.split('-log-')[1][:15] for p in protokoll.alle(self.orte)], sorted((p.name.split('-log-')[1][:15] for p in neu.parent.glob('*.zip')), reverse=True))
+        self.assertIn(alt, protokoll.alle(self.orte))
+        alt.unlink()
         self.assertGreater(protokoll.loeschen(self.orte), 0)
         self.assertEqual((protokoll.alle(self.orte), protokoll.unsere_laeufe(self.orte)), ([], []))
 

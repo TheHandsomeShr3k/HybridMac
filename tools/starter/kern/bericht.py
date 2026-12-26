@@ -286,4 +286,4 @@ def machen(p, orte, szene, notiz=''):
     muss(not rest, 'The note still contains private data (%s).' % ', '.join(rest))
     inhalt = text(s, b, szene, notiz)
     return dict(text=inhalt, link=link(s, b, szene, inhalt), issue=meldung(s, b, inhalt, p.name), attach=bool(s.get('benchmark_run')), line=ergebnis(b),
-                name='hybridmac-benchmark-%s.txt' % p.name[len('winmac-log-'):][:15])
+                name='hybridmac-benchmark-%s.txt' % p.name.split('-log-')[1][:15])
