@@ -243,7 +243,7 @@ class Alle(unittest.TestCase):
         es nicht, und wer die danach einschaltet, erfaehrt den Grund. Ein aelteres Programm oder eine aeltere Bruecke wuerde den Schalter still uebergehen"""
         lage = mac()
         self.assertEqual((o.STANDARD['hdr'], [k for k, p in profile.PROFILE.items() if 'hdr' in p['settings']]), ('off', []))
-        an, grund = dict(o.STANDARD, hdr='on'), 'Not with frame generation: '
+        an, grund = dict(o.STANDARD, hdr='on'), 'Not together with frame generation.'
         self.assertEqual((o.fehler(an, lage), o.stand('hdr', 'on', an, lage)[0], profile.profil_von(an)), ([], o.UNTESTED, 'standard'))
         for wahl in (o.STANDARD, profile.anwenden('compact', o.STANDARD), profile.anwenden('max', o.STANDARD)):
             aus, ein = (u.bauen(dict(wahl, hdr=x), lage)[0] for x in ('off', 'on'))

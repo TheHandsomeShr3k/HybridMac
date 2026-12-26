@@ -147,7 +147,7 @@ extension Fit {
     /// of the window on, closer together and not. In a wider window the lines are longer, so there are fewer. Measured over all pages with
     /// everything on them that is usual (pruefen/Click.swift checks it). Of two that come out equally large the first is taken.
     private static let pages: [(columns: Int, width: CGFloat, low: CGFloat, high: CGFloat)] = [
-        (3, 1500, 506, 526), (3, 1400, 514, 546), (3, 1240, 544, 566), (2, 960, 684, 740), (3, 1120, 565, 585)]
+        (3, 1500, 510, 556), (3, 1400, 514, 556), (3, 1240, 546, 592), (2, 960, 724, 784), (3, 1120, 565, 593)]
 
     /// What stands in the window. The tabs share one size. The two pages without tabs need another height, so theirs can be a little smaller.
     enum Page: Sendable { case tabs, install, result }

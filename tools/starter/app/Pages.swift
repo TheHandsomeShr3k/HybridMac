@@ -31,8 +31,8 @@ struct PicturePage: View {
             SizeCard(status: status, options: status.options(on: "picture", but: world + own)).column(0, ofThree: 0)
             WorldCard(options: world.compactMap(status.option), fixed: status.fixed).column(1, ofThree: 1)
             if let rays = status.option("raytracing") { SwitchCard(option: rays, fixed: status.fixed).column(1, ofThree: 1) }
+            if let hdr = status.option("hdr") { SwitchCard(option: hdr, fixed: status.fixed).column(1, ofThree: 1) }
             if let rate = status.option("frame_rate") { ChoiceCard(option: rate, fixed: status.fixed).column(0, ofThree: 2) }
-            if let hdr = status.option("hdr") { SwitchCard(option: hdr, fixed: status.fixed).column(0, ofThree: 2) }
             if let frames = status.option("frame_generation") {
                 SwitchCard(option: frames, fixed: status.fixed) {
                     if starter.value(frames).name == "on", let cleanup = status.option("frame_generation_cleanup") {

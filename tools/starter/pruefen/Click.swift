@@ -270,7 +270,7 @@ struct Click {
         await wait("HDR is on, and it is still Standard") { starter.status?.choice["hdr"] == .name("on") && starter.status?.profile == "standard" }
         starter.set("frame_generation", to: .name("on"))
         await wait("generated frames switch HDR off") { starter.status?.choice["frame_generation"] == .name("on") && starter.status?.choice["hdr"] == .name("off") }
-        check("its card says why", reason("hdr", "on").hasPrefix("Not with frame generation"))
+        check("its card says why", reason("hdr", "on").hasPrefix("Not together with frame generation"))
         starter.use(profile: "standard")
         await wait("without them it goes again") { starter.status?.choice["frame_generation"] == .name("off") && reason("hdr", "on").isEmpty }
         starter.set("log", to: .name("on"))

@@ -110,19 +110,18 @@ OPTIONEN = (
            'only even at 120 Hz.',
            (Beleg('WINMAC_FRAME_HZ', 'crates/winmac-gpu/src/frame.rs', 'WINMAC_FRAME_HZ'),)),
     Option('frame_generation', 'Frame generation', 'picture', AN_AUS,
-           'MetalFX adds a picture between every two real ones. Meant to look smoother, but the game gets no faster: it costs graphics time and a little '
-           'input delay, and fast pans can show streaks. F10 switches it.',
+           'Adds a picture between every two real ones. That costs graphics time, the game gets no faster, and fast pans can show streaks. F10 switches it.',
            (Beleg('WINMAC_METALFX_FG', BRUECKE, 'static void mfx_fg_init_once'),
             Beleg('WINMAC_METALFX_FG_EXPLICIT', 'crates/winmac-hle/src/settings.rs', 'fn launch_pick'))),
     Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS,
            'Less flicker around moving things.',
            (Beleg('WINMAC_METALFX_FG_CLEAN', BRUECKE, 'static int fg_clean_env'),)),
     Option('hdr', 'HDR', 'picture', AN_AUS,
-           'The sun, the sky and lamps shine brighter than white, on a screen that can show HDR. On any other screen the picture looks as before.',
+           'Brighter sun, sky and lamps on an HDR screen.',
            (Beleg('WINMAC_HDR', 'crates/winmac-gpu/src/hdr.rs', 'crate::switch::on("WINMAC_HDR")'),
             Beleg('', 'tools/metal/bridge/hdr.h', 'static int hdr_ask'))),
     Option('raytracing', 'Ray tracing', 'picture', AN_AUS,
-           'Rays on the graphics chip, from M3 on, with the programs that Setup builds on your Mac. Off uses estimated light instead.',
+           'Real light and reflections, from M3 on.',
            (Beleg('WINMAC_METAL_RT', 'crates/winmac-gpu/src/mac_switches.rs', 'pub fn metal_rt_only'),
             Beleg('WINMAC_AMBIENT', 'crates/winmac-gpu/src/ambient.rs', 'WINMAC_AMBIENT=estimate'),
             Beleg('WINMAC_SHADER_REPLACE', 'crates/winmac-gpu/src/shader_replace.rs', 'WINMAC_SHADER_REPLACE'))),
@@ -299,7 +298,7 @@ def sperre(name, wert, wahl, lage=None):
         if wahl['frame_rate'] != '30':
             return 'Only with a frame rate of 30: a higher limit needs the same graphics time for real frames.'
     if (name, wert, wahl['frame_generation']) == ('hdr', 'on', 'on') and not hier:
-        return 'Not with frame generation: its pictures have only 8 bits per colour.'
+        return 'Not together with frame generation.'
     return hier
 
 
