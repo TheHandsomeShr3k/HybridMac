@@ -2666,6 +2666,11 @@ class Strahlen(Ausgedacht):
         self.assertIn('Ray tracing stays off for now. A file could not be read or written: No space left on device (', next(x['text'] for x in z if x['art'] == 'you'))
         self.setup()
         self.assertEqual(len(list(ziel.glob('*.dxil'))), 4)
+        inhalt = {p.name: p.read_bytes() for p in ziel.iterdir()}
+        with mock.patch.object(ersatz, 'bauen', voll), mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'neu'), mock.patch.object(e, 'STRAHLEN', 1):
+            code, z, _ = self.setup()                                                                      # beim Update bleibt der Satz von vorher, und Raytracing bleibt an
+        self.assertEqual((code, {p.name: p.read_bytes() for p in ziel.iterdir()} == inhalt), (0, True), z)
+        self.assertIn('the ones you have stay in use. A file could not be read or written: No space left on device (', next(x['text'] for x in z if x['art'] == 'you'))
 
     def test_zwischenordner_liegen_im_platz_fuer_das_neue(self):
         """Faellt mitten im Bauen oder Laden der Strom aus, findet der naechste Lauf alles unter einem Namen, den er kennt"""

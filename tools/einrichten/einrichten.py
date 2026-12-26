@@ -1811,8 +1811,10 @@ class Setup:
                 self.strahlen_bauen(strahlen)
             except BrokenPipeError:
                 raise
-            except (Abbruch, OSError) as e:                           # das Spiel laeuft auch ohne sie
-                self.r.sag('you', 'Ray tracing stays off for now. %s Run Setup again to retry.' % als_satz(e), id='raytracing')
+            except (Abbruch, OSError) as e:                           # das Spiel laeuft auch ohne sie. Beim Update liegt der Satz von vorher noch da, und der Starter nimmt ihn weiter
+                da = brauchbar(self.heim/'nur-lokal/ersatz') >= STRAHLEN
+                self.r.sag('you', ('The ray tracing programs could not be built again, the ones you have stay in use. %s The next update or Setup tries again.' if da else
+                                   'Ray tracing stays off for now. %s Run Setup again to retry.') % als_satz(e), id='raytracing')
         return k
 
     def plan(self, k, strahlen, klein={}):
