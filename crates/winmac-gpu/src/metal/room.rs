@@ -66,7 +66,6 @@ pub(crate) struct Apart {
 }
 
 impl Apart {
-    #[cfg(test)]
     pub(super) fn room(&self) -> u64 {
         self.room
     }
@@ -138,6 +137,10 @@ pub(super) fn texture(m: &Metal, args: &TextureArgs, dxgi: u32) -> Option<(Objec
         APART[WHOLE].fetch_add(1, Relaxed);
     }
     Some(made)
+}
+
+pub(super) fn plane_needs_room(format: u64) -> bool {
+    level() >= 2 && atomic_room::per_word(format) != 0
 }
 
 /// `super::texture`'s making of a writable plane of a depth texture.

@@ -868,6 +868,11 @@ fn drain_reap_fifo(q: &mut VecDeque<(u64, u64)>, out: &mut Vec<(u64, u64)>) {
     out.extend(q.drain(..));
 }
 
+fn background_reap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_REAP_BACKGROUND"))
+}
+
 fn enqueue_async_reap(frame: u64, last: u64) -> bool {
     type ReaperQueue = (Mutex<VecDeque<(u64, u64)>>, Condvar);
     static REAPER: OnceLock<Option<Arc<ReaperQueue>>> = OnceLock::new();
@@ -878,6 +883,12 @@ fn enqueue_async_reap(frame: u64, last: u64) -> bool {
             .name("winmac-metal-reaper".into())
             .spawn(move || {
                 crate::thread_class::enter(crate::thread_class::Group::Reaper);
+                let background = background_reap();
+                if background {
+                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+                    // SAFETY: changes only this worker.
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                }
                 let (lock, cv) = &*worker;
                 let mut batch = Vec::with_capacity(16);
                 loop {
@@ -886,10 +897,25 @@ fn enqueue_async_reap(frame: u64, last: u64) -> bool {
                         while q.is_empty() {
                             q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                         }
-                        drain_reap_fifo(&mut q, &mut batch);
+                        if background {
+                            batch.clear();
+                            let count = q.len().min(4);
+                            batch.extend(q.drain(..count));
+                        } else {
+                            drain_reap_fifo(&mut q, &mut batch);
+                        }
                     }
+                    let started = background.then(std::time::Instant::now);
                     for &(f, serial) in &batch {
                         super::memory::reap(f, serial);
+                    }
+                    if let Some(started) = started {
+                        static MICROS: AtomicU64 = AtomicU64::new(0);
+                        MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        if batch.iter().any(|(f, _)| f.is_multiple_of(1800)) {
+                            tracing::info!(reap_us = MICROS.swap(0, Ordering::Relaxed), "metal background cleanup");
+                        }
+                        if batch.len() == 4 { std::thread::yield_now(); }
                     }
                 }
             })
@@ -900,9 +926,10 @@ fn enqueue_async_reap(frame: u64, last: u64) -> bool {
     };
     let (lock, cv) = &**shared;
     let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let wake = q.is_empty() || !background_reap();
     push_reap_fifo(&mut q, frame, last);
     drop(q);
-    cv.notify_one();
+    if wake { cv.notify_one(); }
     true
 }
 

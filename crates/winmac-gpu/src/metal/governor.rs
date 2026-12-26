@@ -49,8 +49,8 @@
 //! run that is to behave as a Mac with less memory.
 //! `WINMAC_METAL_RESET_ROOM_MB=<MiB>` is the room a reset needs.
 //!
-//! One line a minute says the budget, the target, the use and what was let
-//! go ([`line`]).
+//! One line a minute separates device allocation, process footprint and
+//! macOS's memory-pressure notification, alongside the budget and reclamation.
 
 use std::ffi::OsStr;
 use std::sync::OnceLock;
@@ -94,7 +94,7 @@ impl Figures {
     /// The bytes the use is past the target by, with `grown` more since
     /// the look; 0 at or under it.
     pub(crate) fn over(&self, grown: u64) -> u64 {
-        (self.used + grown).saturating_sub(self.target())
+        self.used.saturating_add(grown).saturating_sub(self.target())
     }
 
     /// The bytes between the use and the target; 0 at or past it.
@@ -192,6 +192,7 @@ static RESIDENCY_BYTES: AtomicU64 = AtomicU64::new(0);
 static FOOTPRINT_BYTES: AtomicU64 = AtomicU64::new(0);
 static DEVICE_ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 static WORKING_SET_BYTES: AtomicU64 = AtomicU64::new(0);
+static SYSTEM_PRESSURE: AtomicU64 = AtomicU64::new(3);
 
 /// `WINMAC_FOOTPRINT_BRAKE=1` (default OFF): drives lossless `Store::kept`,
 /// staging-chunk, and empty-heap trimming from real `TASK_VM_INFO.phys_footprint`.
@@ -208,7 +209,29 @@ pub(crate) fn footprint_brake_on() -> bool {
     })
 }
 
+// Optional caches share one sampled pressure signal. A half-margin of headroom
+// must return before they can retain resources again.
+static CACHE_PRESSURE: AtomicBool = AtomicBool::new(false);
+static PRESSURE_ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+fn pressure_after(previous: bool, figures: Figures, footprint_level: u8) -> bool {
+    figures.over(0) > 0 || footprint_level >= 2
+        || (previous && (footprint_level != 0 || figures.room() <= (figures.budget - figures.target()) / 2))
+}
+
+pub(super) fn cache_pressure() -> bool { CACHE_PRESSURE.load(Relaxed) }
+
+pub(super) fn pool_allowance() -> u64 {
+    if cache_pressure() { return 0; }
+    let f = Figures::new(working_set_bytes(), device_alloc_bytes(), asked());
+    // Borrow at most a sixteenth of the existing safety margin or remaining headroom.
+    (f.budget - f.target()).min(f.room()) / 16
+}
+
 fn record_pool_heaps(frame: u64, pools: &super::bridge::MemoryArgs) {
+    let f = Figures::new(pools.working_set, pools.allocated, asked());
+    let pressure = pressure_after(cache_pressure(), f, footprint_pressure_level_for(pools.phys_footprint, pools.working_set));
+    if !CACHE_PRESSURE.swap(pressure, Relaxed) && pressure { PRESSURE_ENTRIES.fetch_add(1, Relaxed); }
     TEX_HEAP_BYTES.store(pools.tex, Relaxed);
     TEX_HEAP_USED.store(pools.tex_used, Relaxed);
     BUF_HEAP_BYTES.store(pools.buf, Relaxed);
@@ -217,6 +240,7 @@ fn record_pool_heaps(frame: u64, pools: &super::bridge::MemoryArgs) {
     FOOTPRINT_BYTES.store(pools.phys_footprint, Relaxed);
     DEVICE_ALLOC_BYTES.store(pools.allocated, Relaxed);
     WORKING_SET_BYTES.store(pools.working_set, Relaxed);
+    SYSTEM_PRESSURE.store(pools.system_pressure, Relaxed);
     LAST_HEAP_FRAME.store(frame, Relaxed);
 }
 
@@ -233,6 +257,10 @@ pub(crate) fn device_alloc_bytes() -> u64 {
 /// Latest GPU `recommendedMaxWorkingSetSize` bytes reported by the bridge.
 pub(crate) fn working_set_bytes() -> u64 {
     WORKING_SET_BYTES.load(Relaxed)
+}
+
+pub(crate) fn system_pressure_level() -> u64 {
+    SYSTEM_PRESSURE.load(Relaxed)
 }
 
 pub(crate) fn scale_footprint_threshold(base_bytes: u64, working_set: u64) -> u64 {
@@ -288,7 +316,7 @@ pub(crate) fn buf_heap_slack() -> u64 {
 /// (at most once every 15 frames) when `WINMAC_TEX_HEAPS_RECLAIM=1` is active,
 /// without enabling `WINMAC_METAL_GOVERNOR` or altering `reset_refusal()`.
 pub(crate) fn sample_heaps(frame: u64) {
-    if (!tex_heaps_reclaim_on() && !footprint_brake_on()) || frame == 0 {
+    if frame == 0 || !(tex_heaps_reclaim_on() || footprint_brake_on() || super::texture::depth_pool_on() || super::memory::idle_wraps_on()) {
         return;
     }
     let prev = LAST_HEAP_FRAME.load(Relaxed);
@@ -349,7 +377,8 @@ pub(crate) const TARGETS: usize = 4;
 pub(crate) const TARGET_BYTES: usize = 5;
 const PASSES: usize = 6;
 const REFUSED: usize = 7;
-const COUNTS: usize = 8;
+pub(super) const STAGE_BYTES: usize = 8;
+const COUNTS: usize = 9;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -432,12 +461,19 @@ fn gib(bytes: u64) -> f64 {
 /// bridge gave back).
 fn line(f: Figures, peak: u64, pruned: u64, counts: &[u64; COUNTS], pools: &super::bridge::MemoryArgs) -> String {
     let mib = |b: u64| b >> 20;
+    let system_pressure = match pools.system_pressure {
+        0 => "normal",
+        1 => "warning",
+        2 => "critical",
+        _ => "unknown",
+    };
     format!(
         "metal memory governor: target {:.2} of a budget of {:.2} GiB{}, the use {:.2} GiB, {} it by {} MiB, the highest \
          since the last line {:.2}; since the last line: {} of {} looks over the target, {} eviction passes for it, {} \
          unused textures let go for it ({} MiB), {} render targets released in those passes ({} MiB), {} MiB of empty \
          heaps given back, {} changes that reset refused; heaps now: textures {} MiB ({} used), render targets {} MiB \
-         ({} used), buffers {} MiB ({} used)",
+         ({} used), buffers {} MiB ({} used), {} MiB idle staging trimmed, {} process-footprint pressure entries total; device allocation \
+         {:.2} GiB / {:.2} GiB recommended working set, process phys_footprint {:.2} GiB, macOS memory pressure {}",
         gib(f.target()),
         gib(f.budget),
         if f.budget < f.system { format!(" (WINMAC_METAL_GOVERNOR_GB; the system's {:.2})", gib(f.system)) } else { String::new() },
@@ -460,6 +496,8 @@ fn line(f: Figures, peak: u64, pruned: u64, counts: &[u64; COUNTS], pools: &supe
         mib(pools.rt_used),
         mib(pools.buf),
         mib(pools.buf_used),
+        mib(counts[STAGE_BYTES]), PRESSURE_ENTRIES.load(Relaxed),
+        gib(pools.allocated), gib(pools.working_set), gib(pools.phys_footprint), system_pressure,
     )
 }
 
@@ -501,6 +539,18 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn cache_pressure_requires_headroom_to_resume_retention() {
+        let mut f = Figures::new(16 * GIB, 16 * GIB, 0);
+        assert!(pressure_after(false, f, 0));
+        f.used = f.target() - MIB;
+        assert!(pressure_after(true, f, 0));
+        assert!(!pressure_after(false, f, 0));
+        f.used -= GIB;
+        assert!(!pressure_after(true, f, 0));
+        assert!(pressure_after(false, f, 2));
+    }
 
     #[test]
     fn the_target_is_the_budget_less_a_sixteenth_and_at_least_256_mib() {
@@ -574,11 +624,20 @@ mod tests {
         counts[TEXTURE_BYTES] = 96 * MIB;
         counts[REFUSED] = 1;
         let pools = crate::metal::bridge::MemoryArgs { tex: 2560 * MIB, tex_used: 2400 * MIB, ..Default::default() };
-        let line = line(f, 17_000 * MIB, 48 * MIB, &counts, &pools);
-        assert!(line.contains("target 16.30 of a budget of 17.38 GiB, the use 16.50 GiB, over it by 212 MiB"), "{line}");
-        assert!(line.contains("40 of 1500 looks over the target, 8 eviction passes for it, 12 unused textures let go for it (96 MiB)"), "{line}");
-        assert!(line.contains("48 MiB of empty heaps given back, 1 changes that reset refused"), "{line}");
-        assert!(line.contains("textures 2560 MiB (2400 used)"), "{line}");
+        let report = line(f, 17_000 * MIB, 48 * MIB, &counts, &pools);
+        assert!(report.contains("target 16.30 of a budget of 17.38 GiB, the use 16.50 GiB, over it by 212 MiB"), "{report}");
+        assert!(report.contains("40 of 1500 looks over the target, 8 eviction passes for it, 12 unused textures let go for it (96 MiB)"), "{report}");
+        assert!(report.contains("48 MiB of empty heaps given back, 1 changes that reset refused"), "{report}");
+        assert!(report.contains("textures 2560 MiB (2400 used)"), "{report}");
+        assert!(report.contains("device allocation 0.00 GiB / 0.00 GiB recommended working set, process phys_footprint 0.00 GiB, macOS memory pressure unknown"), "{report}");
+        let pressured = crate::metal::bridge::MemoryArgs {
+            allocated: 15 * GIB,
+            working_set: 16 * GIB,
+            phys_footprint: 14 * GIB,
+            system_pressure: 2,
+            ..Default::default()
+        };
+        assert!(line(f, 0, 0, &[0; COUNTS], &pressured).contains("device allocation 15.00 GiB / 16.00 GiB recommended working set, process phys_footprint 14.00 GiB, macOS memory pressure critical"));
         let named = Figures::new(17_800 * MIB, 10 * GIB, 12 * GIB);
         assert!(super::line(named, 0, 0, &[0; COUNTS], &pools).contains("of a budget of 12.00 GiB (WINMAC_METAL_GOVERNOR_GB; the system's 17.38)"));
     }

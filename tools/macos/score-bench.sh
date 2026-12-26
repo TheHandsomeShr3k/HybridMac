@@ -11,9 +11,15 @@ for log in "$@"; do
       n = NR; if (!n) { print name ": no data"; exit }
       for (i = 1; i <= n; i++) s[i] = f[i]
       for (i = 2; i <= n; i++) { v = s[i]; j = i - 1; while (j > 0 && s[j] > v) { s[j + 1] = s[j]; j-- } s[j + 1] = v }
+      for (i = 1; i <= n; i++) ms[i] = fm[i]
+      for (i = 2; i <= n; i++) { v = ms[i]; j = i - 1; while (j > 0 && ms[j] > v) { ms[j + 1] = ms[j]; j-- } ms[j + 1] = v }
       for (i = 1; i <= n; i++) { if (f[i] >= 20) a++; if (f[i] >= 25) b++; if (f[i] >= 30) c++ }
       med = (n % 2) ? s[(n + 1) / 2] : (s[n / 2] + s[n / 2 + 1]) / 2
-      printf "%s: n=%d min=%.1f p5=%.1f p10=%.1f med=%.1f mean=%.1f >=20:%.0f%% >=25:%.0f%% >=30:%.0f%%\n", name, n, s[1], s[int(n * .05) + 1], s[int(n * .1) + 1], med, sum / n, 100 * a / n, 100 * b / n, 100 * c / n
+      i95 = int((n * 95 + 99) / 100)
+      i99 = int((n * 99 + 99) / 100)
+      p95 = ms[i95]
+      p99 = ms[i99]
+      printf "%s: n=%d min=%.1f p5=%.1f p10=%.1f med=%.1f mean=%.1f p95_window_frame=%.1f ms p99_window_frame=%.1f ms worst_window_frame=%.1f ms >=20:%.0f%% >=25:%.0f%% >=30:%.0f%%\n", name, n, s[1], s[int(n * .05) + 1], s[int(n * .1) + 1], med, sum / n, p95, p99, ms[n], 100 * a / n, 100 * b / n, 100 * c / n
       if (detail) for (i = 1; i <= n; i++) printf "%d s  %.2f fps  frame %.1f ms  gpu %.1f ms\n", i * 5, f[i], fm[i], g[i]
     }'
 done

@@ -69,6 +69,7 @@ dualsense_src="$(cd "$(dirname "$0")" && pwd)/dualsense.m"
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <dispatch/dispatch.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -119,11 +120,13 @@ static void wm_x86_order(void)
 #endif
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 3501
+#define ABI 3502
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLSharedEvent> event;
+static dispatch_source_t memory_pressure_source;
+static _Atomic u64 system_memory_pressure = 3;
 // Every resource is untracked, so Metal orders nothing by itself: every
 // encoder waits for this fence when it starts and updates it when it ends,
 // which keeps all work on the queue in order (to be relaxed later).
@@ -19844,9 +19847,31 @@ static id<MTLTexture> alloc_private_texture(MTLTextureDescriptor *d)
 // metal/governor.rs): what is allocated now and the working set macOS recommends. `target` (in) is what the caller
 // aims to stay under, 0 for none: above it the empty heaps of every pool are given back here and at every release.
 // With `detail` set the pools' sizes and what is used of them are counted too (a walk of every heap: the caller
-// asks for it once a minute). `pruned` is the bytes of empty heaps given back since the start.
-struct memory_args { u64 target, detail, allocated, working_set, pruned, tex, tex_used, rt, rt_used, buf, buf_used, residency, phys_footprint; };
-_Static_assert(sizeof(struct memory_args) == 104, "memory_args size");
+// asks for it once a minute). `pruned` is the bytes of empty heaps given back since the start. `system_pressure` is
+// the macOS dispatch memory-pressure event level (0 normal, 1 warning, 2 critical, 3 unknown), not GPU allocation
+// or this process's phys_footprint.
+struct memory_args { u64 target, detail, allocated, working_set, pruned, tex, tex_used, rt, rt_used, buf, buf_used, residency, phys_footprint, system_pressure; };
+_Static_assert(sizeof(struct memory_args) == 112, "memory_args size");
+static void monitor_system_memory_pressure(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_source_t source = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+            DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        if (!source) return;
+        memory_pressure_source = source;
+        dispatch_source_set_event_handler(source, ^{
+            const unsigned long level = dispatch_source_get_data(memory_pressure_source);
+            const u64 pressure = (level & DISPATCH_MEMORYPRESSURE_CRITICAL) ? 2 :
+                                 (level & DISPATCH_MEMORYPRESSURE_WARN) ? 1 :
+                                 (level & DISPATCH_MEMORYPRESSURE_NORMAL) ? 0 : 3;
+            atomic_store_explicit(&system_memory_pressure, pressure, memory_order_relaxed);
+        });
+        dispatch_resume(source);
+    });
+}
 static void pool_bytes_locked(NSMutableArray<id<MTLHeap>> *pool, u64 *size, u64 *used)
 {
     u64 t = 0, u = 0;
@@ -19859,12 +19884,14 @@ static NTSTATUS memory(void *p)
     struct memory_args *a = p;
     @autoreleasepool {
         if (!device) return 0;
+        monitor_system_memory_pressure();
         atomic_store(&governor_target, a->target);
         a->allocated = device.currentAllocatedSize;
         a->working_set = device.recommendedMaxWorkingSetSize;
         u64 fp = (a->detail || footprint_brake_on() || footprint_empty_heaps_on()) ? task_phys_footprint_bytes() : 0;
         if (fp) atomic_store_explicit(&last_phys_footprint, fp, memory_order_relaxed);
         a->phys_footprint = fp;
+        a->system_pressure = atomic_load_explicit(&system_memory_pressure, memory_order_relaxed);
         if (a->target && a->allocated > a->target) prune_empty_tex_heaps();
         else if (a->detail && footprint_empty_heaps_on() && bridge_footprint_pressure_any(fp, a->working_set) >= 1) prune_empty_tex_heaps();
         else if (a->detail) prune_empty_buf_and_as_heaps();

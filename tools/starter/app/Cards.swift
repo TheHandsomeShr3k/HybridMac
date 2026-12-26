@@ -102,9 +102,43 @@ struct PlayCard: View {
 
     var body: some View {
         Card(title: "Play with") {
-            ForEach(options) { OptionRow(option: $0, note: $0.id == "controller" && !brief ? $0.text(of: starter.value($0)) : "") }
+            ForEach(options) { option in
+                if option.id == "controller", let layout = options.first(where: { $0.id == "button_layout" }) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: Look.Card.beside) {
+                            compact(option)
+                            compact(layout)
+                        }
+                        VStack(alignment: .leading, spacing: Look.Card.note) {
+                            OptionRow(option: option, note: note(for: option))
+                            OptionRow(option: layout)
+                        }
+                    }
+                } else if option.id != "button_layout" {
+                    OptionRow(option: option, note: note(for: option))
+                }
+            }
             if !fixed.isEmpty { Caption(fixed) }
         }
+    }
+
+    private func compact(_ option: Status.Option) -> some View {
+        let note = note(for: option)
+        return VStack(alignment: .leading, spacing: Look.Card.after) {
+            HStack(spacing: Look.Card.gap) {
+                Text(option.title).lettering(.label).foregroundStyle(option.applies ? .text : .field)
+                Badge(option: option)
+            }
+            OptionControl(option: option)
+            if !note.isEmpty { Caption(note) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(!option.applies)
+        .help(option.text)
+    }
+
+    private func note(for option: Status.Option) -> String {
+        option.id == "controller" && !brief ? option.text(of: starter.value(option)) : ""
     }
 }
 
