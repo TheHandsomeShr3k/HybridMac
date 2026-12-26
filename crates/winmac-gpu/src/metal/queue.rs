@@ -1295,6 +1295,8 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
         let mut any_commands = false;
         let mut pending_barrier = false;
         let mut open = super::answers::Open::default();
+        // `WINMAC_M4_VIS_ALIAS=2`: since when what is said of the barriers in `batch_words` is right.
+        let mut narrow_since: Option<u64> = None;
         // Hold `BUILDING.read()` across `move_epoch` / address resolution AND
         // `enqueue_submit` so any concurrent `unwrap_deferred` (which takes
         // `BUILDING.write()` before sampling `pending_token()`) is guaranteed to
@@ -1362,6 +1364,7 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
                 any_commands = true;
             }
             open.place(&segment.stream, &mut batch_words, from, crate::list::metal::named_bytes);
+            narrow_since = narrow_since.into_iter().chain(segment.stream.narrow_since()).min();
             // `WINMAC_WIRE_OVERLAY`: the wires kept so far, drawn over the output of the upscale this segment
             // ends with.
             if let Some(target) = segment.wire_replay
@@ -1386,6 +1389,12 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
                 any_commands = true;
             }
             o.segments.push(segment);
+        }
+        // Every address in the words has been looked up by now. If that, or a list recorded meanwhile, gave some memory a second
+        // one, what was found before does not count.
+        if narrow_since.is_some_and(|since| since != super::one_address::changed()) {
+            super::one_address::widen(&mut batch_words);
+            super::one_address::count_widened();
         }
         if !o.writes.is_empty() {
             let pid = record_pending(o.writes.clone(), Vec::new());

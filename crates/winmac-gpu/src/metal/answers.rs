@@ -135,7 +135,9 @@ impl Open {
 fn mark(words: &mut Vec<u64>, at: usize) {
     const KIND: u64 = 0xffff_ffff;
     match words.get_mut(at) {
-        Some(word) if *word & KIND == Stream::BARRIER_WORD => *word = (*word & !Stream::BARRIER_PARTIAL) | Stream::BARRIER_FREES,
+        Some(word) if *word & KIND == Stream::BARRIER_WORD => {
+            *word = (*word & !(Stream::BARRIER_PARTIAL | Stream::BARRIER_NARROW)) | Stream::BARRIER_FREES;
+        }
         _ => words.insert(at, between()),
     }
 }
@@ -204,6 +206,15 @@ mod tests {
         drop(off);
         let _on = Forced::new(true);
         assert_eq!(between(), FREE);
+    }
+
+    #[test]
+    fn a_barrier_that_is_marked_holds_for_memory_with_two_addresses_too() {
+        for bits in [0, Stream::BARRIER_NARROW, Stream::BARRIER_NARROW | Stream::BARRIER_PARTIAL] {
+            let mut words = vec![7, Stream::BARRIER_WORD | bits];
+            mark(&mut words, 1);
+            assert_eq!(words, [7, FREE]);
+        }
     }
 
     #[test]

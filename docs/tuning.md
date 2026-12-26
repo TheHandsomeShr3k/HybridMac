@@ -218,6 +218,40 @@ If memory is tight or textures turn to coloured noise:
 
 ---
 
+### Memory with two addresses (`WINMAC_M4_VIS_ALIAS`)
+
+Some of the game's memory has two addresses on the graphics chip. What is written through one address must be read the same through the other. Metal does
+that when a barrier asks for it (`MTL4VisibilityOptionResourceAlias`), and then the chip empties its caches at that barrier.
+
+| Value | Which barriers ask for it |
+|---|---|
+| `0` | None. For a test only: parts of the picture, above all with ray tracing, may use old data |
+| `1` | All of them. This is what every Mac had until now, and what M1, M2, M5 and newer chips still get |
+| `2` | Only those where memory with two addresses may be involved. Whatever is not known keeps it. M3 and M4 get this |
+
+No barrier is left out with `2`, and none is moved. Only the request is missing where it is not needed. `0` also takes away the barriers that `1` and `2` add at the
+start of every pass.
+
+**Why M3 and M4 get `2`:** on an M3 Max and on M4 Max Macs the graphics chip stood still for about half a second after some minutes, and macOS ended the work in
+flight. Another project reported the same message on M3 and M4 chips, and no more of them with this request off, but two other settings had changed along with
+it. So the request is **suspected, not proven**. We have no M3 or M4 here: nobody has measured yet whether `2` helps there. On our M5 Pro we never had this
+hang, not with `1` either.
+
+If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. Please try `0` then, and `1` to compare. Each
+command holds from the next start on, also for the app, and changes no file in this folder:
+
+```bash
+./Start.command alias 0        # or 1, or 2
+./Start.command alias          # says which value the next start uses
+./Start.command alias auto     # back to what this Mac gets
+```
+
+Shaders stay valid. The session log has a line a minute, `winmac_metal: barriers with ResourceAlias in 60 s`, with how many asked for it and how many did not. If
+you report a hang, please say which value was set.
+
+Without the launcher, the variable is not set and nothing asks for it. `WINMAC_M4_VIS_ALIAS_ALT=<seconds>:<beat>` is for measuring in one run: the value for that
+many seconds, then in turn with the value below it, `beat` seconds each. `tools/macos/tests/resource-alias.sh` checks `1` and `2` on this Mac without the game.
+
 ## 6. Picture and speed
 
 | Variable | Default | Effect |
@@ -289,6 +323,7 @@ A value the option does not take is reported in the log and ignored. Keys from o
 | Skin or other surfaces in one flat colour, `BCPack requests fail` in the log | The BCPack tables did not load: unset `WINMAC_BCPACK_TABLES`, or check the file it names (section 6) |
 | Very slow first minutes | Shaders are being translated; watch the counter's `Shaders N left` |
 | Black window | `WINMAC_METAL_RETINA=0` |
+| On an M3 or M4 the picture stops for half a second and the game ends or goes black, `Metal 4 frame failed` in the log | `./Start.command alias`, section 5 |
 | Runs slow down after hours of play | App Nap or the wire limit: see [SLOW-RUNS.md](SLOW-RUNS.md) |
 | A pad is not seen | [macos.md](macos.md), game controllers |
 

@@ -16,6 +16,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
   starter.py fsr4 [FOLDER]             take over the FSR 4 runtime of a WinMac on this Mac, or of the folder you name, and build it in
   starter.py setup   [options]         build what is missing here, for example the Hybrid. Asks once, before it downloads anything
+  starter.py alias   [0|1|2|auto]      for a test when the graphics chip hangs: how memory with two addresses is kept the same (docs/tuning.md)
   starter.py env --json                only the switches of the game (for tools/shader-werkstatt)
 
 Without options the last settings count. --profile NAME takes one of the profiles in profiles.json."""
@@ -236,6 +237,20 @@ def spiel_waehlen(args):
     return 1 if grund else 0
 
 
+def alias_waehlen(args):
+    """Für jemanden, der einen Hänger der Karte eingrenzt: gilt ab dem nächsten Start, auch aus dem Fenster, bis `auto`."""
+    lage = Lage.lesen(args.pfade)
+    datei = umgebung.alias_datei(lage.orte)
+    if args.value == 'auto':
+        datei.unlink(missing_ok=True)
+    elif args.value:
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        datei.write_text(args.value+'\n', encoding='utf-8')
+    wert = umgebung.bauen(auswahl_lesen(lage), lage)[0]['WINMAC_M4_VIS_ALIAS']
+    sagen('The next start uses WINMAC_M4_VIS_ALIAS=%s, %s.' % (wert, 'as you chose' if umgebung.alias_gewaehlt(lage.orte) else 'the value for this Mac'))
+    return 0
+
+
 def shader(args):
     from kern import werkstatt
     orte = Orte.lesen(args.pfade)
@@ -386,6 +401,9 @@ def parser():
     q = u.add_parser('game', help='show or choose your copy of the game')
     q.add_argument('path', nargs='?')
     q.set_defaults(los=spiel_waehlen)
+    q = u.add_parser('alias', help='for a test when the graphics chip hangs: 0 off, 1 everywhere, 2 only where it is needed, auto what this Mac gets')
+    q.add_argument('value', choices=('0', '1', '2', 'auto'), nargs='?')
+    q.set_defaults(los=alias_waehlen)
     q = u.add_parser('shaders', help='shaders for this graphics chip')
     q.add_argument('what', choices=('status', 'all', 'warm'))
     q.set_defaults(los=shader)

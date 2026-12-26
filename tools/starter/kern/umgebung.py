@@ -202,6 +202,22 @@ def ohne_eigene(lage):
             'again, then run Setup.' if passt_nicht else 'Your hand-written programs (nur-lokal/nativ) are not built in yet. Run Setup, it adds them.')
 
 
+ALIAS = ('0', '1', '2')      # was WINMAC_M4_VIS_ALIAS kann (metal-bridge.sh, m4_vis_alias_now; docs/tuning.md)
+
+
+def alias_datei(orte):
+    """Gibt es sie, steht darin, was jemand mit `starter.py alias` selbst gewaehlt hat. Sonst entscheidet der Chip."""
+    return orte.ordner/'vis-alias'
+
+
+def alias_gewaehlt(orte):
+    try:
+        wert = alias_datei(orte).read_text(encoding='utf-8').strip()
+    except (OSError, ValueError):
+        return None
+    return wert if wert in ALIAS else None
+
+
 def bauen(wahl, lage, lauf=None):
     """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig."""
     wahl = o.fertig(wahl)
@@ -244,6 +260,11 @@ def bauen(wahl, lage, lauf=None):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
         if familie(lage) < 1010:            # Apple 7 bis 9 behalten die Grenzpruefung in den Shadern. Auf M3 und M4 darf man sie herausnehmen
             e['WINMAC_METAL_BOUNDS'] = '0' if wahl['m5_shaders'] == 'on' else '1'
+        if familie(lage) == 1009:
+            # M3 und M4 leeren die Zwischenspeicher der Karte nur noch, wo Speicher zwei Adressen haben kann. Auf M3 Max und M4 Max stand die Karte nach ein paar
+            # Minuten still, auf dem M5 haben wir das nie gesehen. Dass es daran liegt, ist ein Verdacht und nicht bewiesen, darum bleiben alle anderen Chips bei 1
+            e['WINMAC_M4_VIS_ALIAS'] = '2'
+    e['WINMAC_M4_VIS_ALIAS'] = alias_gewaehlt(lage.orte) or e['WINMAC_M4_VIS_ALIAS']
     orte_eintragen(e, wahl, lage, lauf, bruecke)
     e.update(zwischenbilder(wahl))
     e.update(SCHUTZ)
@@ -283,6 +304,8 @@ def befehl(wahl, orte, konsole):
 def unterschiede(lage, angaben):
     """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
+    if alias_gewaehlt(lage.orte):
+        saetze.append('You have set WINMAC_M4_VIS_ALIAS to %s yourself. "./Start.command alias auto" goes back to what this Mac gets.' % alias_gewaehlt(lage.orte))
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(

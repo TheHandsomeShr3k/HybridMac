@@ -133,6 +133,7 @@ class Alle(unittest.TestCase):
         self.assertTrue(wahl['raytracing'] == 'off' or lage.familie >= M3)
         self.assertEqual('WINMAC_FULLSCREEN' in e, wahl['display'] != 'window')
         self.assertEqual(e.get('WINMAC_METAL_BOUNDS'), '1' if lage.familie < M5 else None)
+        self.assertEqual(e['WINMAC_M4_VIS_ALIAS'], '2' if lage.familie == M3 else '1')
         self.assertEqual(e.get('WINMAC_METAL_FRAME_LEVELS') == '1', wahl['log'] == 'on' and wahl['log_level'] == 'high')
         self.assertEqual(float(e['WINMAC_CROWD_DENSITY']), wahl['pedestrians'])
         self.assertEqual(e.get('WINMAC_METAL_BUDGET_GB'), {24: '12', 16: '7.2', 48: None}[lage.geraet['ram_gib']])
@@ -772,6 +773,32 @@ class Werkstatt(unittest.TestCase):
             # Groesse und Bildrate aendern keinen Shader. Waehlt sie jemand, gilt sein Speicher weiter.
             neu = dict(WINMAC_RENDER_AT='1920x1080', WINMAC_FRAME_HZ='60', WINMAC_FRAME_HZ_NOW='1')
             self.assertEqual(kennung(dict(WINMAC_GPU='metal', WINMAC_X='1')), kennung(dict(WINMAC_GPU='metal', WINMAC_X='1', **neu)))
+            # Ebenso wenig, welche Schranken das Alias-Bit tragen: gleich, was der Chip bekommt oder jemand mit "alias" waehlt
+            self.assertEqual(len({json.dumps(kennung(dict(WINMAC_GPU='metal', WINMAC_M4_VIS_ALIAS=x)), sort_keys=True) for x in '012'}), 1)
+
+    def test_alias(self):
+        """Nur M3 und M4 bekommen die 2. Mit "alias" stellt ein Tester um, ohne eine Datei im Repo zu aendern; der naechste Start gilt, "auto" nimmt es zurueck."""
+        for name, (_, familie, _, _) in MACS.items():
+            self.assertEqual(u.bauen(o.STANDARD if familie == M5 else dict(o.STANDARD, raytracing='off', fsr4='off'), mac(name))[0]['WINMAC_M4_VIS_ALIAS'], '2' if familie == M3 else '1', name)
+        with tempfile.TemporaryDirectory() as d:
+            pfade, lage = Path(d)/'neu/pfade.json', Lage(Orte({}, Path(d)/'neu'), dict(geraet=geraet('M4 16'), optionen={}))
+            wahl = dict(o.STANDARD, raytracing='off', fsr4='off')
+            def stelle(*wert):
+                aus = io.StringIO()
+                with mock.patch.object(starter.Lage, 'lesen', lambda *a, **k: lage), contextlib.redirect_stdout(aus):
+                    self.assertEqual(starter.main(['--pfade', str(pfade), 'alias', *wert]), 0)
+                e, a = u.bauen(wahl, lage)
+                return e['WINMAC_M4_VIS_ALIAS'], 'VIS_ALIAS=%s,' % e['WINMAC_M4_VIS_ALIAS'] in aus.getvalue(), 'you chose' in aus.getvalue(), any('alias auto' in s for s in u.unterschiede(lage, a))
+            self.assertEqual(stelle(), ('2', True, False, False))
+            for wert in '012':
+                self.assertEqual(stelle(wert), (wert, True, True, True))
+                self.assertEqual(stelle(), (wert, True, True, True))
+            self.assertEqual(stelle('auto'), ('2', True, False, False))
+            self.assertEqual(stelle('auto'), ('2', True, False, False))
+            u.alias_datei(lage.orte).write_text('7')
+            self.assertEqual(stelle(), ('2', True, False, False))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                stelle('3')
 
     def test_was_eine_neuere_fassung_schrieb(self):
         """Geht jemand zu einem aelteren Stand zurueck, kennt der eine neue Option nicht. Alle anderen Einstellungen bleiben."""

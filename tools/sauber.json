@@ -70,6 +70,10 @@
    "sum": "eac3890bfb5c 4492d3784e50 b1bbde7d0da4",
    "why": "helper programs of the layer itself: the small notice, the overlay, clears, clamps, the present step, indices and positions for ray tracing"
   },
+  "tools/macos/tests/resource-alias.sh": {
+   "sum": "3bda704f2143",
+   "why": "our own programs of the check of memory with two addresses: they write numbers and count the wrong ones"
+  },
   "tools/macos/fsr4/build.sh": {
    "sum": "819d30b82bea",
    "why": "a colour copy of the layer around the FSR 4 runtime (winmac_color), from the public WinMac v0.1.4 and later"

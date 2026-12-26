@@ -323,6 +323,8 @@ pub(crate) struct Stream {
     notes: Vec<Note>,
     /// Where the render pass begins that is open at its end.
     open_pass: Option<usize>,
+    /// What [`super::one_address::changed`] said before the first of its barriers with [`Self::BARRIER_NARROW`] was looked up.
+    narrow_since: Option<u64>,
 }
 
 impl Stream {
@@ -338,9 +340,11 @@ impl Stream {
     pub(crate) const BARRIER_PARTIAL: u64 = 1u64 << 32 | 1u64 << 34;
     /// Optional diagnostic metadata bits (`36..=63`) on a 1-word `Kind::Barrier` header word,
     /// emitted ONLY when `WINMAC_M4_CLAMP_HOIST_DIAG=1` (0 when off -> bit-identical to B15.2a).
-    /// Bit 32 = `BARRIER_FRAG_WORD`, bit 34 = reserved `same_pass_safe`, bit 35 = reserved B-GPU-1.
+    /// Bit 32 = `BARRIER_FRAG_WORD`, bit 34 = reserved `same_pass_safe`, bit 35 = `BARRIER_NARROW`.
     pub(crate) const BARRIER_DIAG_SHIFT: u32 = 36;
     pub(crate) const BARRIER_DIAG_MASK: u64 = !0u64 << Self::BARRIER_DIAG_SHIFT;
+    /// `WINMAC_M4_VIS_ALIAS=2`: all that a barrier of the title's is about has one GPU address ([`super::one_address`]).
+    pub(crate) const BARRIER_NARROW: u64 = 1u64 << 35;
     /// Flag bit set on operand 10 (`threads[2]` = `tz`, always `1..=1024`) of `Kind::Dispatch`
     /// when `WINMAC_M4_EARLY_COMPUTE_OPT >= 1` tags a whitelisted early-compute dispatch as
     /// safe to omit Metal 4's synthetic `cur_cpipe != o[0]` `bar_auto` between consecutive
@@ -741,7 +745,7 @@ impl Stream {
         let diag_bits = (diag_tag << Self::BARRIER_DIAG_SHIFT) & Self::BARRIER_DIAG_MASK;
         if self.last_barrier {
             if let Some(last) = self.words.last_mut() {
-                let base = *last & !Self::BARRIER_DIAG_MASK;
+                let base = *last & !Self::BARRIER_DIAG_MASK & !Self::BARRIER_NARROW;
                 let merged_diag = if diag_bits != 0 || (*last & Self::BARRIER_DIAG_MASK) != 0 {
                     Self::merge_barrier_diag(*last, diag_bits)
                 } else {
@@ -766,6 +770,24 @@ impl Stream {
 
     pub(crate) fn barrier(&mut self) {
         self.barrier_with_diag(false, 0);
+    }
+
+    /// [`Self::barrier_with_diag`] for a barrier all of whose resources have one GPU address ([`Self::BARRIER_NARROW`]);
+    /// `since`: [`super::one_address::changed`], asked before they were looked up. Two barriers that become one have the bit
+    /// only if both had it.
+    pub(crate) fn barrier_narrow(&mut self, frag_only: bool, diag_tag: u64, since: u64) {
+        self.flush_epoch_dispatches();
+        let narrow = !self.last_barrier || self.words.last().is_some_and(|w| w & Self::BARRIER_NARROW != 0);
+        self.barrier_with_diag(frag_only, diag_tag);
+        if narrow && let Some(last) = self.words.last_mut() {
+            *last |= Self::BARRIER_NARROW;
+            self.narrow_since = Some(self.narrow_since.map_or(since, |s| s.min(since)));
+        }
+    }
+
+    /// Since when its barriers with [`Self::BARRIER_NARROW`] are known to be right; none: it has none.
+    pub(crate) fn narrow_since(&self) -> Option<u64> {
+        self.narrow_since
     }
 
     /// Emits a fragment-only barrier (`BARRIER_FRAG_WORD`, bit 32 = 1) when D3D12
@@ -1046,7 +1068,7 @@ impl Stream {
         self.last_op = other.last_op + w;
         self.last_kept = other.last_kept + u;
         self.last_barrier = other.last_barrier;
-
+        self.narrow_since = self.narrow_since.into_iter().chain(other.narrow_since).min();
     }
 
     /// The last command writes an answer to title address `at` ([`super::answers`]).
@@ -1900,6 +1922,44 @@ mod tests {
         s.barrier_with_diag(true, 0);
         assert_eq!(s.words(), &[Stream::BARRIER_WORD]);
         assert_eq!(s.commands(), 1);
+    }
+
+    #[test]
+    fn two_barriers_are_narrow_together_only_if_both_are() {
+        let (wide, narrow, frag) = (Stream::BARRIER_WORD, Stream::BARRIER_NARROW, Stream::BARRIER_FRAG_WORD);
+        // Each barrier: narrow (since when), for fragments only.
+        let word = |barriers: &[(Option<u64>, bool)]| {
+            let mut s = Stream::default();
+            for &(since, frag_only) in barriers {
+                match since {
+                    Some(since) => s.barrier_narrow(frag_only, 0, since),
+                    None => s.barrier_with_diag(frag_only, 0),
+                }
+            }
+            assert_eq!((s.commands(), s.words().len()), (1, 1));
+            (s.words()[0], s.narrow_since())
+        };
+        assert_eq!(word(&[(None, false)]), (wide, None));
+        assert_eq!(word(&[(Some(5), false)]), (wide | narrow, Some(5)));
+        assert_eq!(word(&[(Some(5), true)]), (frag | narrow, Some(5)));
+        assert_eq!(word(&[(Some(5), true), (Some(4), false)]), (wide | narrow, Some(4)));
+        assert_eq!(word(&[(Some(4), false), (Some(5), true)]), (wide | narrow, Some(4)));
+        assert_eq!(word(&[(None, false), (Some(5), false)]), (wide, None));
+        assert_eq!(word(&[(Some(5), false), (None, false)]).0, wide);
+        assert_eq!(word(&[(Some(5), false), (None, false), (Some(5), false)]).0, wide);
+        // With a tag of the diagnostics each keeps its own bits; a command between them ends it.
+        let mut s = Stream::default();
+        s.barrier_narrow(false, 1 << 4, 9);
+        assert_eq!(s.words(), &[wide | narrow | 1 << 4 << Stream::BARRIER_DIAG_SHIFT]);
+        s.copy((3, 0), (4, 0), 64);
+        s.barrier();
+        s.copy((3, 0), (4, 0), 64);
+        s.barrier_narrow(false, 0, 7);
+        let mut all = Stream::default();
+        all.append(&s);
+        assert_eq!(all.narrow_since(), Some(7));
+        let barriers: Vec<u64> = all.words().iter().step_by(7).map(|w| w & narrow).collect();
+        assert_eq!(barriers, [narrow, 0, narrow]);
     }
 
     #[test]

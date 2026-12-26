@@ -34,6 +34,7 @@ use crate::hold::ValueWait;
 use crate::metal::answers::{self, Freed};
 use crate::metal::stream::{Attachment, RenderStage};
 use crate::metal::texture::{MetalTexture, PoolHeapSpan};
+use crate::metal::one_address;
 use crate::metal::{Handle, Stream, format};
 use crate::object::This;
 use crate::queue::Written;
@@ -4343,6 +4344,7 @@ fn record_barriers(this: This, count: u32, barriers: *const super::Barrier) {
         &[],
         &[],
         diag_tag,
+        None,
     );
 }
 
@@ -4351,7 +4353,8 @@ fn record_barriers(this: This, count: u32, barriers: *const super::Barrier) {
 /// clear waiting for the next pass on one of `touched` goes on waiting (except any resource in `clear_flush`,
 /// which is transitioning out of render-target/depth-write access and must execute before this barrier).
 /// `frag_only`: under `WINMAC_METAL4_TBDR_OVERLAP=1`, emits `BARRIER_FRAG_WORD` so the next `K_PASS` waits at
-/// `MTLStageFragment` instead of `M4_RENDER_ALL`. `discards`: texture ranges discarded by this barrier.
+/// `MTLStageFragment` instead of `M4_RENDER_ALL`. `discards`: texture ranges discarded by this barrier. `narrow`: all it is
+/// about has one GPU address ([`crate::metal::Stream::barrier_narrow`]).
 #[allow(clippy::too_many_arguments)]
 fn barrier_apply(
     this: This,
@@ -4366,6 +4369,7 @@ fn barrier_apply(
     uav_discards: &[DiscardRange],
     clear_flush: &[This],
     diag_tag: u64,
+    narrow: Option<u64>,
 ) {
     with_state(this, |r| {
         if let Some(why) = global {
@@ -4417,7 +4421,9 @@ fn barrier_apply(
         }
         if need_barrier {
             let emit_frag = frag_only && syncs.is_empty() && tbdr_overlap_opt();
-            if diag_tag != 0 {
+            if let Some(since) = narrow.filter(|_| syncs.is_empty() && global.is_none()) {
+                r.current.stream.barrier_narrow(emit_frag, diag_tag, since);
+            } else if diag_tag != 0 {
                 r.current.stream.barrier_with_diag(emit_frag, diag_tag);
             } else if emit_frag {
                 r.current.stream.barrier_frag_only();
@@ -5097,6 +5103,51 @@ unsafe fn analyze_barrier_groups_full(
     Ok(plan)
 }
 
+/// `WINMAC_M4_VIS_ALIAS=2`: what the barrier of a call needs `MTL4VisibilityOptionResourceAlias` for, as bits of
+/// [`one_address::why`]; 0: nothing, all it names has one GPU address.
+///
+/// # Safety
+/// Each group's `records` is null or points to `count` valid records of its declared kind.
+unsafe fn needs_alias(groups: &[BarrierGroup]) -> u32 {
+    use one_address::why;
+    let mut needs = 0;
+    for g in groups.iter().filter(|g| g.count != 0) {
+        let (len, at) = match g.kind {
+            GROUP_TEXTURE => TEXTURE_RECORD,
+            GROUP_BUFFER => BUFFER_RECORD,
+            _ => return needs | why::GLOBAL,
+        };
+        if g.records.is_null() || g.count > RECORDS_READ {
+            return needs | why::GLOBAL;
+        }
+        for i in 0..g.count as usize {
+            // SAFETY: `g.count` records of `len` bytes.
+            let rec = unsafe { g.records.add(i * len) };
+            // SAFETY: the offsets asked for lie in the record.
+            let read_u32 = |off: usize| unsafe { rec.add(off).cast::<u32>().read_unaligned() };
+            needs |= one_address::record([read_u32(0), read_u32(4)], [read_u32(8), read_u32(12)]);
+            // SAFETY: the resource's pointer lies `at` bytes in.
+            let resource = unsafe { rec.add(at).cast::<This>().read_unaligned() };
+            if resource.is_null() {
+                return needs | why::GLOBAL;
+            }
+            if g.kind == GROUP_TEXTURE {
+                // A texture has memory of its own or a place in a heap of the layer's, never the title's memory; what had
+                // the same place before is told by its contents being given up.
+                if read_u32(TEXTURE_FLAGS_OFFSET) & TEXTURE_BARRIER_FLAG_DISCARD != 0
+                    || read_u32(16) == BARRIER_LAYOUT_UNDEFINED
+                {
+                    needs |= why::DISCARD;
+                }
+            } else if needs & why::TWICE == 0 {
+                needs |= crate::resource::buffer_bytes(resource)
+                    .map_or(why::UNKNOWN, |(at, bytes)| one_address::buffer(at as u64, bytes));
+            }
+        }
+    }
+    needs
+}
+
 /// Since the last call: barrier group calls, those read, and their texture and buffer records.
 pub(crate) fn barrier_group_counts() -> [u64; 4] {
     std::array::from_fn(|i| GROUP_COUNTS[i].swap(0, Ordering::Relaxed))
@@ -5164,7 +5215,7 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
             return;
         }
         if count > GROUPS_READ || groups.is_null() {
-            barrier_apply(this, Some("barrier group: not read"), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag);
+            barrier_apply(this, Some("barrier group: not read"), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag, None);
             return;
         }
         // SAFETY: the title passes `count` valid `D3D12_BARRIER_GROUP` entries.
@@ -5179,7 +5230,7 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
             )
         };
         match analyzed {
-            Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag),
+            Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag, None),
             Ok(plan) => {
                 GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
                 GROUP_COUNTS[2].fetch_add(plan.records[0], Ordering::Relaxed);
@@ -5233,6 +5284,15 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
                     return;
                 }
                 let global_why = plan.global.or_else(|| plan.clear_flush_all.then_some("barrier group: global"));
+                // Before the list is locked: it looks at the title's memory.
+                let narrow = one_address::on().then(one_address::changed).filter(|_| {
+                    // SAFETY: the groups just read.
+                    let needs = unsafe {
+                        needs_alias(std::slice::from_raw_parts(groups.cast::<BarrierGroup>(), count as usize))
+                    } | if plan.syncs.is_empty() { 0 } else { one_address::why::DISCARD };
+                    one_address::count(needs);
+                    needs == 0
+                });
                 barrier_apply(
                     this,
                     global_why,
@@ -5246,6 +5306,7 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
                     &plan.uav_discards,
                     &plan.clear_flush,
                     plan.diag_tag,
+                    narrow,
                 );
             }
         }
@@ -5263,7 +5324,7 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
         ))
     };
     match read {
-        Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag),
+        Err(why) => barrier_apply(this, Some(why), true, &[], Vec::new(), false, false, false, &[], &[], &[], unread_diag, None),
         Ok((textures, records)) => {
             GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
             GROUP_COUNTS[2].fetch_add(records[0], Ordering::Relaxed);
@@ -5273,7 +5334,7 @@ fn record_barrier_groups(this: This, count: u32, groups: *const u8) {
             // is open while one waits (a clear ends it): whatever reads the target runs the clear first, a
             // pass that opens, a dispatch, a copy, the segment's end. A barrier reads nothing, so a clear of
             // a texture it names goes on waiting.
-            barrier_apply(this, None, true, &textures, Vec::new(), true, true, false, &[], &[], &[], unread_diag);
+            barrier_apply(this, None, true, &textures, Vec::new(), true, true, false, &[], &[], &[], unread_diag, None);
         }
     }
 }
@@ -7842,6 +7903,47 @@ mod tests {
             below += u32::from(f64::from(f32::from(k) / 65535.0) * 65535.0 < f64::from(k));
         }
         assert!(below > 0, "k / 65535 itself lies below k for {below}");
+    }
+
+    #[test]
+    fn a_barrier_needs_the_alias_option_unless_all_it_names_is_known_to_have_one_address() {
+        use one_address::why;
+        // Sync, access and layout before and after, the flags, and whether it names a resource (which is not looked at).
+        let texture = |sync: [u32; 2], access: [u32; 2], layout: [u32; 2], flags: u32, named: bool| {
+            let mut b = [0u8; 64];
+            for (at, v) in [(0, sync[0]), (4, sync[1]), (8, access[0]), (12, access[1]), (16, layout[0]), (20, layout[1]), (TEXTURE_FLAGS_OFFSET, flags)] {
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[24..32].copy_from_slice(&(if named { 0x1000usize } else { 0 }).to_le_bytes());
+            b
+        };
+        let ask = |kind: u32, count: u32, records: &[u8]| {
+            // SAFETY: at least one record of the kind on the stack; a larger count is refused before one is read.
+            unsafe { needs_alias(&[BarrierGroup { kind, count, records: records.as_ptr() }]) }
+        };
+        let good = texture([0x80, 0x2000], [0x10, 0x80], [1, 1], 0, true);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &good), 0);
+        assert_eq!(ask(GROUP_TEXTURE, 0, &good), 0);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &texture([0x80, 0x2000], [0x10, 0x80], [1, 1], 0, false)), why::GLOBAL);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &texture([0x80, 1], [0x10, 0x80], [1, 1], 0, true)), why::SYNC);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &texture([0x80, 0x80], [0x8000_0000, 0x80], [1, 1], 0, true)), why::ACCESS);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &texture([0x80, 0x80], [0x10, 0x80], [BARRIER_LAYOUT_UNDEFINED, 1], 0, true)), why::DISCARD);
+        assert_eq!(ask(GROUP_TEXTURE, 1, &texture([0x80, 0x80], [0x10, 0x80], [1, 1], TEXTURE_BARRIER_FLAG_DISCARD, true)), why::DISCARD);
+        assert_eq!(ask(GROUP_GLOBAL, 1, &good), why::GLOBAL);
+        assert_eq!(ask(7, 1, &good), why::GLOBAL);
+        assert_eq!(ask(GROUP_TEXTURE, RECORDS_READ + 1, &good), why::GLOBAL);
+        // A buffer without a resource, and one wrap that nobody knows.
+        assert_eq!(ask(GROUP_BUFFER, 1, &texture([0x80, 0x80], [0x10, 0x80], [0, 0], 0, false)), why::GLOBAL);
+        assert_eq!(crate::metal::memory::second_address(0x10_0000, 64), why::UNKNOWN);
+        assert_eq!(crate::metal::memory::second_address(0, 64), why::UNKNOWN);
+        // SAFETY: two groups of one record each.
+        let both = unsafe {
+            needs_alias(&[
+                BarrierGroup { kind: GROUP_TEXTURE, count: 1, records: good.as_ptr() },
+                BarrierGroup { kind: GROUP_GLOBAL, count: 1, records: good.as_ptr() },
+            ])
+        };
+        assert_eq!(both, why::GLOBAL);
     }
 
     #[test]

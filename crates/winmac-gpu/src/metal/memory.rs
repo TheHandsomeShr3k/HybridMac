@@ -1100,6 +1100,55 @@ pub(crate) fn has_owned_span(va: u64, len: u64) -> bool {
         .any(|(&(s, l), w)| w.owned && s.saturating_add(l) > start)
 }
 
+/// mac (`WINMAC_M4_VIS_ALIAS=2`): what speaks against the GPU having one address for the title memory `[va, va + len)`, as
+/// bits of [`super::one_address::why`]; 0 if nothing does. It has one if the wraps over it follow each other in one Metal
+/// buffer, as a span over them that has no buffer of its own does, and if no span that has one shows any of its pages,
+/// here or wherever else the title sees them.
+pub(crate) fn second_address(va: u64, len: u64) -> u32 {
+    use super::one_address::{is_shown_twice, why};
+    /// More wraps than this are not followed.
+    const MOST: usize = 1024;
+    let start = va as usize;
+    let Some(end) = start.checked_add(len as usize).filter(|_| va != 0 && len != 0) else { return why::UNKNOWN };
+    if has_owned_span(va, len) {
+        return why::TWICE;
+    }
+    let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let Some((&first, mut w)) = map.range(..=start).next_back().filter(|&(&at, w)| at + w.len > start) else {
+        return why::UNKNOWN;
+    };
+    let (mut at, mut follows) = (first, None);
+    for _ in 0..MOST {
+        // One whose buffer is made late is known once it is; a late slice of a section never.
+        let handle = match &w.backing {
+            None => w.handle,
+            Some(_) if w.owned => w.current_handle().unwrap_or(0),
+            Some(_) => 0,
+        };
+        if handle == 0 || follows.is_some_and(|next| next != (handle, w.base_offset)) {
+            return why::UNKNOWN;
+        }
+        if is_shown_twice(handle, w.base_offset + (start.max(at) - at), w.base_offset + (end.min(at + w.len) - at)) {
+            return why::TWICE;
+        }
+        follows = Some((handle, w.base_offset + w.len));
+        at += w.len;
+        if at >= end {
+            return 0;
+        }
+        match map.get(&at) {
+            Some(next) => w = next,
+            None => return why::UNKNOWN,
+        }
+    }
+    why::UNKNOWN
+}
+
+/// What a span over the wraps in `[start, end)` shows: of each its buffer, its place there and its bytes.
+fn pieces(map: &BTreeMap<usize, Wrap>, start: usize, end: usize) -> impl Iterator<Item = (Handle, usize, usize)> + '_ {
+    map.range(start..end).map(|(_, w)| (w.current_handle().unwrap_or(0), w.base_offset, w.len))
+}
+
 /// `[indirect_count, blas_build_input, blas_refit_input, indirect_records]`
 /// hit counters and first-32 log limiter for `WINMAC_DUAL_VA_DIAG=1`.
 static DUAL_VA_DIAG_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -1647,6 +1696,9 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
             wrap.id = super::pages::add_pair(wrap.gpu, run_len as u64);
             SPAN_MAX.fetch_max(run_len as u64, Ordering::Relaxed);
             let p = place_of(run_start, &wrap);
+            if wrap.owned {
+                super::one_address::shown_twice(wrap.wrap_id, pieces(map, run_start, run_start + run_len));
+            }
             spans.insert((run_start, run_len), wrap);
             SPAN_EPOCH.fetch_add(1, Ordering::Release);
             return Some(p);
@@ -2183,6 +2235,9 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
             })
         } else {
             SPAN_MAX.fetch_max(run_len as u64, Ordering::Relaxed);
+            if wrap.owned {
+                super::one_address::shown_twice(wrap.wrap_id, pieces(map, first, first + run_len));
+            }
             spans.insert((first, run_len), wrap);
             SPAN_EPOCH.fetch_add(1, Ordering::Release);
             None
@@ -2296,6 +2351,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
         }
         WRAPS_MADE[4][0].fetch_add(1, Ordering::Relaxed);
         WRAPS_MADE[4][1].fetch_add(len as u64, Ordering::Relaxed);
+        super::one_address::placed(handle, base_offset, len);
         drop(map);
         drop(_building);
         crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
@@ -2530,6 +2586,11 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
                     LAZY[3].fetch_add(len as u64, Ordering::Relaxed);
                 }
                 let id = super::pages::added(at as u64, len as u64, w.gpu, lazy.then_some(w.handle));
+                let wrap_id = next_wrap_id();
+                if who == 1 {
+                    // A view of pages the title may see elsewhere too, each view with a buffer of its own.
+                    super::one_address::shown_twice(wrap_id, std::iter::once((w.handle, 0, len)));
+                }
                 map.insert(
                     at,
                     Wrap {
@@ -2538,7 +2599,7 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
                         base_offset: 0,
                         gpu: w.gpu,
                         id,
-                        wrap_id: next_wrap_id(),
+                        wrap_id,
                         owned: true,
                         touched: AtomicBool::new(false),
                         lazy: AtomicBool::new(lazy),
@@ -3772,6 +3833,7 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                     }
                     removed.views.extend(crate::descriptor::metal::wrap_gone(w.wrap_id));
                     if w.owned {
+                        super::one_address::shown_once(w.wrap_id);
                         removed.wraps.push(w);
                     }
                 }
@@ -3806,6 +3868,7 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                 let w_len = w.len;
                 let w_wid = w.wrap_id;
                 if w.owned {
+                    super::one_address::shown_once(w_wid);
                     removed.wraps.push(w);
                 }
                 if cold_reap_on() {
@@ -4373,6 +4436,63 @@ mod tests {
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
             VirtualFree(dst as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    /// Two pages of a section that do not follow each other in it, seen side by side: a span over them is a buffer of its own,
+    /// so both pages have a second address then, also where the title sees one of them alone. A third page never has.
+    #[test]
+    fn a_page_under_a_span_of_its_own_has_two_addresses_wherever_the_title_sees_it() {
+        use super::super::one_address::{changed, on, why};
+        let name = "a_page_under_a_span_of_its_own_has_two_addresses_wherever_the_title_sees_it";
+        if super::super::metal().is_none() || !crate::watch::rosetta() {
+            println!("SKIPPED {name}: no Metal bridge, or no Rosetta mach_vm_remap");
+            return;
+        }
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        const PAGE: usize = 64 << 10;
+        let heap = crate::alias::MetalPhysicalHeap::new(4 * PAGE).expect("MetalPhysicalHeap");
+        // SAFETY: fresh pages to remap onto `heap`.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        let show = |view: usize, page: usize| {
+            // SAFETY: `base + view * PAGE` is our committed view, `heap` outlives it.
+            assert!(unsafe { heap.alias_view(base + view * PAGE, page * PAGE, PAGE) }, "alias_view page {page}");
+            let (handle, off, gpu) = heap.slice(page * PAGE);
+            wrap_slice(base + view * PAGE, PAGE, handle, off, gpu);
+        };
+        // Side by side: pages 0 and 2, then a gap, pages 2 and 3, a gap, and page 1.
+        for (view, page) in [(0, 0), (1, 2), (3, 2), (4, 3), (6, 1)] {
+            show(view, page);
+        }
+        let ask = |view: usize, pages: usize| second_address((base + view * PAGE) as u64 + 16, (pages * PAGE) as u64 - 32);
+        assert_eq!([ask(0, 1), ask(1, 1), ask(3, 1), ask(3, 2), ask(6, 1)], [0; 5]);
+        assert_eq!([ask(0, 2), ask(6, 2), ask(2, 1), ask(1, 2)], [why::UNKNOWN; 4]);
+        // Pages 2 and 3 follow each other in the section: their span is no buffer of its own.
+        translate((base + 3 * PAGE) as u64, 2 * PAGE as u64).expect("a span of the section");
+        assert_eq!(ask(3, 2), 0);
+        let before = changed();
+        translate(base as u64, 2 * PAGE as u64).expect("a span with a buffer of its own");
+        assert_eq!([ask(0, 1), ask(1, 1), ask(0, 2)], [why::TWICE; 3]);
+        assert_eq!(ask(6, 1), 0);
+        // The other windows are looked after only with the switch.
+        let elsewhere = if on() { why::TWICE } else { 0 };
+        assert_eq!([ask(3, 1), ask(3, 2)], [elsewhere; 2]);
+        assert_eq!(ask(4, 1), 0);
+        let made = changed();
+        assert!(!on() || made > before);
+        // Page 0 is seen at one more place. (Other tests may do the same beside this one, so the count is only a lower bound.)
+        show(7, 0);
+        assert_eq!(ask(7, 1), elsewhere);
+        assert!(!on() || changed() > made);
+        // The span goes with one of its pages; page 2 has one address again.
+        let made = changed();
+        unwrap(base, PAGE);
+        assert_eq!([ask(1, 1), ask(3, 1), ask(3, 2), ask(7, 1)], [0; 4]);
+        assert!(!on() || changed() > made);
+        unwrap(base, 8 * PAGE);
+        drop(heap);
+        // SAFETY: ours, no longer used.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
     }
 
     #[test]
