@@ -141,10 +141,10 @@ OPTIONEN = (
             Beleg('', 'tools/starter/kern/lauf.py', 'def bereiten'))),
     # Nimmt die Grenzpruefung aus den Shadern. Erst ohne sie wirken WINMAC_M5_WIDE_WINDOW, _ADDR_WIDE_V2, _RAW_COALESCE_V2 und _GATHER_OPT ganz
     Option('m5_shaders', 'M3/M4 Experimental Shader Speedup', 'shaders', AN_AUS,
-           'Recommended for M3 and M4, but not tested there yet. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. '
+           'Recommended for M3 and M4, but tested only once, on an M4 Max. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. '
            'The picture can be wrong, and the game can close. At worst the graphics chip hangs and the Mac has to be restarted. Then this turns itself off. '
-           'While you try it, set the session log to Medium and take a screenshot of anything that looks wrong. '
-           'Click "Make native" once after you turn it on. You can go back at any time.',
+           'Set the session log to Medium and take a screenshot of anything that looks wrong. '
+           'Click "Make native" once after you turn it on.',
            (Beleg('WINMAC_METAL_BOUNDS', BRUECKE, 'getenv("WINMAC_METAL_BOUNDS")'),
             Beleg('WINMAC_METAL_BOUNDS', 'crates/winmac-gpu/src/mac_switches.rs', 'fn metal_bounds_off_for_family'))),
     Option('hud', 'Performance display', 'footer', (Wert('off', 'Off'), Wert('apple', 'macOS'), Wert('bridge', 'WinMac')),
