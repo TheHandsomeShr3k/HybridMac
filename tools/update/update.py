@@ -530,10 +530,11 @@ def umschalten(orte, kennung, ja=False, repo=REPO, fenster=''):
         melden('confirm', 'After the switch the shaders have to be prepared again%s. The version in use stays until you say yes.' %
                (', about %d minutes on this Mac' % n if n else ''), id=kennung, minutes=n)
         return 4
-    einrichten(repo, orte, 'umschalten', kennung)
-    merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
-    melden('done', 'Version %s is in use now.%s%s' % (alle[kennung]['commit'], fenster, ' Please prepare the shaders again.' if neu_bereiten else ''),
-           id=kennung, shaders_again=neu_bereiten)
+    with ungestoert():          # das Letzte. Wer jetzt noch "Stop" klickt, liest danach, dass es schon fertig ist
+        einrichten(repo, orte, 'umschalten', kennung)
+        merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
+        melden('done', 'Version %s is in use now.%s%s' % (alle[kennung]['commit'], fenster, ' Please prepare the shaders again.' if neu_bereiten else ''),
+               id=kennung, shaders_again=neu_bereiten)
     return 0
 
 
@@ -561,6 +562,17 @@ def hinstellen(orte, repo, *worte):
     return rufen(['/bin/zsh', str(repo/'tools/starter/app/applications.sh'), *worte], ort=repo, zeit=600, **({'WINMAC_HYBRID_PFADE': woanders} if woanders else {}))
 
 
+@contextlib.contextmanager
+def in_einem_zug():
+    """Strg+C, "Stop" und ein Terminalfenster, das zugeht, zaehlen erst danach. Auch fuer git, es erbt das: Hielte es mitten im Schreiben an, laegen hier halb alte und halb
+    neue Dateien, und das naechste Update hielte sie fuer eigene Aenderungen"""
+    vorher = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, vorher)
+
+
 def einbauen(orte, ja=False, repo=REPO):
     """Laden, in einen neuen Ordner bauen, pruefen, erst dann umschalten. Bricht etwas ab, bleibt alles beim Alten."""
     with lauf.allein(orte):
@@ -585,10 +597,11 @@ def einbauen(orte, ja=False, repo=REPO):
             kennung = str(fertig.get('id') or fertig.get('kennung') or z['commit'][:12])
             melden('progress', 'Testing it without the game …')
             selbsttest(ort, orte, kennung)
-        with contextlib.suppress(Kein):         # nur fuer den Rueckweg. Daran haelt kein Update an
-            git('update-ref', VORHER, 'HEAD', ort=repo)
-        # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
-        git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
+        with in_einem_zug():
+            with contextlib.suppress(Kein):     # nur fuer den Rueckweg. Daran haelt kein Update an
+                git('update-ref', VORHER, 'HEAD', ort=repo)
+            # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
+            git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
         return vollenden(orte, repo, kennung, ja)
 
 

@@ -947,6 +947,32 @@ class Angehalten(MitZweiUpdates):
             os.kill(int(marke.read_text()), 0)
         self.assertEqual(self.stand()['unfinished'], update.HALB)
 
+    def test_stop_waehrend_git_schreibt(self):
+        """Dann zaehlt es erst danach: Der Quelltext ist ganz der neue, und "Update" macht den Rest"""
+        self.neue_version(2)
+        with mock.patch.object(update, 'git', self.mit_stop(update.git, 'merge')), self.assertRaises(KeyboardInterrupt):
+            update.einbauen(self.orte, repo=self.repo)
+        self.assertEqual(((self.repo/'oben').read_text(), update.eigene_aenderungen(self.repo), self.stand()['unfinished']), ('2', False, update.HALB))
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.fertig()
+
+    def test_stop_ganz_am_ende(self):
+        """Das Umschalten dauert keine Sekunde. "Stop" haelt es nicht mehr an, und niemand sagt, die alte Version sei noch in Benutzung"""
+        self.neue_version(2)
+        with mock.patch.object(update, 'einrichten', self.mit_stop(update.einrichten, 'umschalten')), mock.patch.object(update, 'merken', self.mit_stop(update.merken)):
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertIn('is in use now.', self.sagt[-1]['text'])
+        self.assertEqual(update.zustand(self.orte)['current'], self.fertig()['fassung'])
+
+    @staticmethod
+    def mit_stop(echt, wort=None):
+        """Dasselbe, aber genau davor kommt das Zeichen von "Stop" """
+        def tun(*worte, **mehr):
+            if wort in (None, *worte):
+                os.kill(os.getpid(), signal.SIGINT)
+            return echt(*worte, **mehr)
+        return tun
+
 
 class Rueckweg(MitZweiUpdates):
     """Der Knopf "Go back to previous version", und was davor und danach dasteht"""
