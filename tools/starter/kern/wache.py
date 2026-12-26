@@ -431,8 +431,10 @@ class Wache(threading.Thread):
         self.join(20)
         if not self.haenger and code == NOTBREMSE:
             self.haenger = 'emergency stop (code 97)'
+        zuletzt = False
         if not self.haenger and self.offen:     # zu Ende, bevor die Brücke etwas dazu sagen konnte
             self.haenger = self.offen[1]
+            zuletzt = bool(self.nachsicht) and (code == 0 or abbruch) and not self.verdacht      # der Mensch war schneller. Ob es ein Hänger war, sagt der Blick auf die Karte
         if not self.haenger and self.verdacht and mitten:
             self.haenger = '%s while the graphics chip hung: %s' % (wie, self.verdacht)
         if not self.haenger and mitten and self.regel.flug and self.voll >= 90:     # auch wenn es ausging, bevor Notbremse und Wache dran waren
@@ -452,15 +454,17 @@ class Wache(threading.Thread):
             code, self.bilder, self.regel.n, self.pause))
         self.buch.close()
         return dict(haenger=self.haenger, fehler=bool(self.haenger) and self.fehler(), nur_bericht=nur_bericht, berichte=berichte, weiter=self.weiter, zurueck=self.zurueck,
-                    ohne_strahlen=self.ohne_strahlen, bilder=self.bilder,
+                    ohne_strahlen=self.ohne_strahlen, zuletzt=zuletzt, bilder=self.bilder,
                     auftraege=self.regel.n, laengste_pause_s=round(self.pause, 1), schutz_gemeldet=self.regel.schreiber)
 
 
 def ausgesetzt(end):
     """Was man nach einem Spiel wissen soll, in dem die Karte ausgesetzt hat und es weiterging. Der Benchmark hat einen eigenen Spielstand"""
     n, zurueck = end['wache']['weiter'], end['wache'].get('zurueck', '')
-    return 'It dropped out %s in this session, and the game went on by itself.%s%s%s%s' % (
-        'once' if n == 1 else '%d times' % n, '' if 'benchmark' in end else ' Your progress is saved.',
+    danach = (', %sright before you quit the game. The chip is free again, so you can start the game again right away.' % ('the last time ' if n > 1 else '')
+              if end['wache'].get('zuletzt') else ', and the game went on by itself.')
+    return 'It dropped out %s in this session%s%s%s%s%s' % (
+        'once' if n == 1 else '%d times' % n, danach, '' if 'benchmark' in end else ' Your progress is saved.',
         ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else '', zurueck,
         '' if 'share the session log' in zurueck else '\n\nIf this happens often, please send us the session log. It helps to find the reason.')
 
@@ -473,6 +477,7 @@ def schlusswort(run, end):
             kartenberichte(run, (run/'Start.json').stat().st_mtime)     # mancher Bericht kommt ein paar Sekunden später
         sichern(run)
         was = ('The graphics chip had an error. macOS reported it.' if wache.get('nur_bericht') else
+               'The graphics chip dropped out right before you quit the game, and it is still busy.' if wache.get('zuletzt') else
                'The graphics chip %s. The game was closed right away so that the Mac does not freeze with it.' % ('had an error' if wache.get('fehler') else 'hung'))
         if wache.get('gesperrt', True):
             sagen('\n'+was+wache.get('zurueck', '')+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '

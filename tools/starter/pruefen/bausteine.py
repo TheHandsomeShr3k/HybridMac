@@ -70,6 +70,7 @@ case "$art" in
   absturz) echo "Fehler im Spiel"; exit 5 ;;
   bremse) echo "WINMAC-NOTBREMSE: Seit 6.0 s ist kein Auftrag fertig geworden"; sleep 0.5; exit 97 ;;
   karte) echo "winmac_metal: Metal 4 frame failed: code 3, Hang"; exec sleep 60 ;;
+  zuletzt) echo "winmac_metal: MTL4 command buffer 7 failed: code 1, Lost"; exec sleep 60 ;;
   weiter|strahlen|weiter_absturz) echo "winmac_metal: MTL4 command buffer 7 failed: code 1, Lost"; echo "GPUCLOCK 4 1 1000000 2000000 3000000 4000000 0"; sleep 1
     echo "@WEITER@ (submission 7, code 1, 1 lost; number 1 of this session): 1.0 s later it is 369 orders further"
     [ "$art" != strahlen ] || { sleep 1; echo "winmac_metal: MTL4 command buffer 0 failed: code 1, Lost"; echo "@OHNE_STRAHLEN@, until the game is started again"; sleep 1

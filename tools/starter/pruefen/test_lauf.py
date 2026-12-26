@@ -543,6 +543,32 @@ class Weiter(Basis):
         self.assertEqual((w['weiter'], w['ohne_strahlen'], w['haenger']), (2, True, None))
         self.assertIn('Dropouts   2 of the graphics chip, the game went on, from one on without ray tracing', json.loads(self.rufen('logs', 'pack', '--json')[1])['summary'])
 
+    def test_beendet_bevor_die_bruecke_urteilt(self):
+        """Der Mensch beendet das Spiel in der ersten Sekunde nach einem Aussetzer: Dann hat nicht der Schutz es geschlossen, und das steht auch nicht da. Gesperrt bleibt es
+        nur, wenn die Karte danach nicht frei wird"""
+        def nach(p):
+            while '"running"' not in p.stdout.readline():
+                pass
+            while not self.runs() or b'failed: code' not in (self.runs()[-1]/'Spiel.log').read_bytes():
+                time.sleep(.02)
+            os.killpg(p.pid, signal.SIGINT)
+        code, zeilen, run = self.starten(art='zuletzt', nach=nach)
+        self.assertEqual((self.art(zeilen, 'end'), self.art(zeilen, 'hang')), (['The game has ended.'], []), zeilen)
+        satz, = self.art(zeilen, 'dropout')
+        self.assertTrue(satz.startswith('It dropped out once in this session, right before you quit the game. The chip is free again, so you can start the game again right away. '
+                                        'Your progress is saved.'), satz)
+        self.assertNotRegex(str(zeilen), 'closed right away|had an error')
+        w = json.loads((run/'Ende.json').read_text())['wache']
+        self.assertEqual((w['haenger'], w['weiter'], w['zuletzt'], wache.gesperrt(self.lage.orte)), (None, 1, True, ''))
+        self.assertIn('The graphics chip dropped out in this session. You can still save its log', self.art(zeilen, 'log')[-1])
+        self.assertIn('Dropouts   1 of the graphics chip, the last one right before the game was quit\n', json.loads(self.rufen('logs', 'pack', '--json')[1])['summary']+'\n')
+        self.karte('100')
+        code, zeilen, run = self.starten(art='zuletzt', nach=nach)
+        satz, = self.art(zeilen, 'hang')
+        self.assertTrue(satz.startswith('The graphics chip dropped out right before you quit the game, and it is still busy.'), satz)
+        self.assertIn('Please restart your Mac', satz)
+        self.assertEqual((self.art(zeilen, 'dropout'), self.starten()[0]), ([], wache.GESPERRT))
+
     def test_beendet_aber_die_karte_ist_wieder_frei(self):
         for art in ('bremse', 'karte'):         # die Bruecke beendet es selbst; sie sagt gar nichts mehr, dann tut es die Wache
             with self.subTest(art=art):
@@ -1268,8 +1294,10 @@ class Wachen(Basis):
 
     def test_zu_ende_bevor_die_bruecke_antwortet(self):
         ende, u, gesperrt = self.nachsichtig(self.FEHLER+'exit 0')
-        self.assertEqual((ende, gesperrt), (0, True))       # ob es gesperrt bleibt, sagt erst der Blick auf die Karte
+        self.assertEqual((ende, gesperrt, u['zuletzt']), (0, True, True))       # ob es gesperrt bleibt, sagt erst der Blick auf die Karte
         self.assertIn('graphics error', u['haenger'])
+        for skript, code, abbruch, urteilt in (('exit 0', 5, False, True), ('exit 0', None, False, False)):      # abgestuerzt; eine Bruecke, die nicht urteilt
+            self.assertFalse(self.nachsichtig(self.FEHLER+skript, code, abbruch=abbruch, urteilt=urteilt)[1]['zuletzt'])
 
     def test_ein_bericht_von_macos_allein_sperrt_dann_nicht(self):
         gut = self.FEHLER+self.WEITER

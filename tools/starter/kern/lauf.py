@@ -267,6 +267,9 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
             end['wache']['gesperrt'] = blick['gesperrt']
             if not blick['gesperrt']:
                 wache.merkdatei(orte).unlink(missing_ok=True)
+                if end['wache'].get('zuletzt'):         # beendet hat es der Mensch, und die Karte ist frei: ein Aussetzer wie jeder andere
+                    end['wache'].update(haenger=None, fehler=False, weiter=end['wache']['weiter']+1)
+                    schreiben(run/'Ende.json', dict(end))
             elif w_.nachsicht:
                 wache.merken(orte, run.name, haenger)       # erst jetzt steht fest, dass es auch die anderen Pakete angeht
     return end
@@ -316,7 +319,7 @@ def abschluss(run, wahl, end):
 
 
 def ueberstanden(end):
-    """Die Grafikkarte hat ausgesetzt, und danach ging es bis zum Schluss weiter (wache.py)."""
+    """Die Grafikkarte hat ausgesetzt, und danach arbeitete sie weiter (wache.py)."""
     w = end.get('wache') or {}
     return bool(w.get('weiter')) and not w.get('haenger')
 
@@ -380,7 +383,7 @@ def aufheben(run, orte, wahl, meta, end):
         (run/'fertig').touch()
         if wahl['log'] == 'off':
             wache.sagen('%s You can still save its log%s.' % (
-                'The graphics chip dropped out in this session, and the game went on.' if ueberstanden(end) else 'This session did not end cleanly.',
+                'The graphics chip dropped out in this session%s.' % (', and the game went on'*(not end['wache'].get('zuletzt'))) if ueberstanden(end) else 'This session did not end cleanly.',
                 '' if wache.FUER_APP else ': starter.py logs pack'), 'log', offer=str(run))
 
 
