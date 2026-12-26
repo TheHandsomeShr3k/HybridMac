@@ -26,8 +26,10 @@ for z in mac(E['WINMAC_CODE_FIXES']).read_text().splitlines() if E.get('WINMAC_C
 
 
 def ergebnis(k):
-    """Was aus einer Pipeline wird. Mit einer Korrektur kommt etwas anderes heraus, je nach ihrem Inhalt"""
-    return k+SATZ+('+'+hashlib.md5('\n'.join(FIXES[k[:16]]).encode()).hexdigest() if k[:16] in FIXES else '')
+    """Was aus einer Pipeline wird. Mit einer Korrektur oder einem Ersatzprogramm kommt etwas anderes heraus, je nach dem Inhalt"""
+    ersatz = mac(E['WINMAC_SHADER_REPLACE_DIR'])/(k[:16]+'.compute.dxil') if 'WINMAC_SHADER_REPLACE_DIR' in E else None
+    anders = FIXES.get(k[:16], [])+([ersatz.read_text()] if ersatz and ersatz.is_file() else [])
+    return k+SATZ+('+'+hashlib.md5('\n'.join(anders).encode()).hexdigest() if anders else '')
 
 
 def aufruf(was):

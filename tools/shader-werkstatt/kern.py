@@ -28,6 +28,8 @@ REPO = HIER.parents[1]
 GERAET = REPO/'tools/einrichten/geraet.py'
 STARTER = REPO/'tools/starter/starter.py'
 KORREKTUREN = REPO/'tools/einrichten/korrekturen.py'
+GEBAUT = 'gebaut.json'                                                # die Marke von Setup neben den Raytracing-Programmen, die es gebaut hat (einrichten.py)
+SATZ = ('.dxil', '.views', '.interface')                              # die Dateien, die zu einem dieser Programme gehoeren
 LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 
@@ -108,6 +110,33 @@ def frei_gb(ordner):
     while not p.exists():
         p = p.parent
     return shutil.disk_usage(p).free/1e9
+
+
+def inhalt(p, alle=False):
+    """Kennung einer Datei oder eines Ordners nach dem Inhalt, nicht nach dem Ort. Versteckte Dateien in einem Ordner zaehlen nur mit `alle`"""
+    h = hashlib.sha256()
+    for q in sorted(x for x in p.iterdir() if alle or not x.name.startswith('.')) if p.is_dir() else [p]:
+        if q.is_file():
+            h.update(q.name.encode()+b'\0'+hashlib.sha256(q.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def satz(o):
+    """{Name: Pruefsumme} der Raytracing-Programme in diesem Ordner"""
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(o.glob('*')) if p.suffix in SATZ and p.is_file()}
+
+
+def satz_basis(o):
+    """Der Satz, den Setup hier frueher gebaut hat und zu dem die vorbereiteten Shader dieses Macs gehoeren: {kennung, alle, dateien}. Er steht in der
+    Marke des neuen, wenn Setup einen anderen daraus gemacht hat. None = es gibt keinen, dann zaehlt der Ordner selbst."""
+    marke = lies_json(o/GEBAUT)
+    b = marke.get('basis') if isinstance(marke, dict) else None
+    return b if isinstance(b, dict) and isinstance(b.get('kennung'), str) and isinstance(b.get('dateien'), dict) else None
+
+
+def basis_fuer(o):
+    """Was in die Marke des naechsten Satzes gehoert, wenn er den in diesem Ordner abloest: Womit alles anfing, bleibt stehen, auch nach vielen Updates"""
+    return satz_basis(o) or (dict(kennung=inhalt(o), alle=inhalt(o, True), dateien=satz(o)) if o.is_dir() and satz(o) else None)
 
 
 def geraet():
@@ -218,7 +247,8 @@ class Werkstatt:
 
     def schalter_kennung(self, alle=False, **anders):
         """Dieselben Schalter als Kennung: Bei Dateien und Ordnern zaehlt der Inhalt, nicht der Ort. Programm, Spiel, Umwandler und Korrekturen haben
-        ihre eigene. Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader."""
+        ihre eigene. Versteckte Dateien in einem Ordner zaehlen nur mit `alle`: Legt der Finder eine .DS_Store dazu, aendert das keinen Shader. Hat Setup
+        die Raytracing-Programme neu gebaut, steht hier weiter der Satz von vorher: Was seitdem anders ist, zaehlt einzeln (raytracing)."""
         aus = {}
         alles = {**self.schalter(), **WIE_FRUEHER}
         if 'WINMAC_METAL_SERIAL_COMPUTE' in alles and 'WINMAC_TITLE_PROFILE' not in alles:
@@ -228,18 +258,27 @@ class Werkstatt:
                 continue
             p = mac_pfad(v)
             if p.is_absolute() and p.exists():
-                h = hashlib.sha256()
-                for q in sorted(x for x in p.iterdir() if alle or not x.name.startswith('.')) if p.is_dir() else [p]:
-                    if q.is_file():
-                        h.update(q.name.encode()+b'\0'+hashlib.sha256(q.read_bytes()).digest())
-                v = h.hexdigest()
+                b = satz_basis(p) if n == 'WINMAC_SHADER_REPLACE_DIR' else None
+                v = inhalt(p, alle) if not b else b.get('alle') or b['kennung'] if alle else b['kennung']
             aus[n] = v
         return aus
 
-    def korrekturen(self):
+    def raytracing(self, schalter=None):
+        """{Programm: Kennung} der Raytracing-Programme, die anders sind als in dem Satz, zu dem die vorbereiteten Shader gehoeren (satz_basis), {} = keine. In
+        unserem Programm steht der Inhalt jedes solchen Programms im Schluessel seiner Uebersetzung (winmac-gpu, shader_replace.rs, cache_key), und nur dort:
+        Alles andere bleibt gueltig. Verglichen wird, was wirklich im Ordner liegt."""
+        v = (self.schalter() if schalter is None else schalter).get('WINMAC_SHADER_REPLACE_DIR')
+        b = satz_basis(mac_pfad(v)) if v else None
+        if not b:
+            return {}
+        da, war = satz(mac_pfad(v)), b['dateien']
+        neu = {n.split('.')[0] for n in da.keys() | war.keys() if da.get(n) != war.get(n)}
+        return {p: hashlib.sha256(json.dumps(sorted(x for x in da.items() if x[0].split('.')[0] == p)).encode()).hexdigest()[:16] for p in neu}
+
+    def korrekturen(self, schalter=None):
         """{Programm: seine Korrektur} aus der Datei, die der Starter dem Spiel mitgibt (WINMAC_CODE_FIXES), {} = keine. Wie in unserem Programm
         (winmac-gpu, corrections.rs) zaehlt jede nur fuer ihr Programm: Alles andere bleibt gueltig. Eine Datei, die es nicht nimmt, gilt auch hier nicht."""
-        p = self.schalter().get('WINMAC_CODE_FIXES') or '0'
+        p = (self.schalter() if schalter is None else schalter).get('WINMAC_CODE_FIXES') or '0'
         if p == '0':
             return {}
         s = importlib.util.spec_from_file_location('korrekturen', KORREKTUREN)

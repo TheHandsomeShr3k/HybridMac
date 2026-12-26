@@ -9,6 +9,7 @@ import difflib
 import fcntl
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -2521,6 +2522,39 @@ class Strahlen(Ausgedacht):
                 e.shutil.rmtree(ziel)                                                                      # legt der Mensch den Ordner weg, gilt der naechste gleich
                 self.assertEqual((gebaut(self.setup()[1]), e.Mac({}).strahlen()), (True, 'gebaut'))
 
+    def test_neubau_mit_anderem_ergebnis(self):
+        """Kommt etwas anderes heraus, merkt sich die neue Marke den Satz, zu dem die vorbereiteten Shader dieses Macs gehoeren. Die Kennung aller uebrigen
+        bleibt damit, wie sie war, auch nach mehreren Updates. Gezaehlt wird wie in der Werkstatt"""
+        ziel, self.ergebnis = self.bauen_lassen(), 'eins'
+        self.setup()
+        s = importlib.util.spec_from_file_location('werkstatt_kern', e.REPO/'tools/shader-werkstatt/kern.py')
+        kern = importlib.util.module_from_spec(s)
+        s.loader.exec_module(kern)
+
+        class Schein(kern.Werkstatt):
+            def __init__(self):
+                self.fest = dict(WINMAC_SHADER_REPLACE_DIR=kern.fensterpfad(ziel))
+        zaehlt, erste = lambda: Schein().schalter_kennung()['WINMAC_SHADER_REPLACE_DIR'], e.satz(ziel)
+        self.assertNotIn('basis', e.lies_json(ziel/e.GEBAUT))
+        kennung = zaehlt()
+        self.assertEqual((kennung, Schein().raytracing()), (kern.inhalt(ziel), {}))
+        anders = {}
+        for ergebnis in ('zwei', 'drei'):
+            self.ergebnis = ergebnis
+            with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: ergebnis):
+                self.assertEqual(self.setup()[0], 0)
+                self.assertEqual(e.Mac({}).strahlen(), 'gebaut')
+            marke = e.lies_json(ziel/e.GEBAUT)
+            self.assertEqual((marke['basis']['kennung'], marke['basis']['dateien'], marke['dateien']), (kennung, erste, e.satz(ziel)))
+            self.assertEqual((zaehlt(), sorted(Schein().raytracing())), (kennung, [self.A[:16], self.B[:16]]))
+            anders[ergebnis] = Schein().raytracing()
+        self.assertNotEqual(anders['zwei'], anders['drei'])
+        for p in ziel.glob(self.A+'*'):                                                                    # ist ein Programm wieder wie am Anfang, zaehlt es nicht mehr einzeln
+            p.write_bytes(next(o/p.name for o in sorted(ziel.parent.glob('ersatz.before-*')) if e.summe(o/p.name) == erste[p.name]).read_bytes())
+        self.assertEqual((zaehlt(), list(Schein().raytracing())), (kennung, [self.B[:16]]))
+        self.lege(ziel, 64)                                                                                # ein eigener Satz darueber: Setup laesst ihn liegen, und jede Datei darin zaehlt
+        self.assertEqual((e.Mac({}).strahlen(), len(Schein().raytracing())), ('eigene', 65))
+
     def test_volle_platte(self):
         """Auch dann wird alles andere fertig, und nichts Halbes bleibt liegen"""
         ziel = self.bauen_lassen()
@@ -2851,6 +2885,10 @@ class Korrekturen(Ausgedacht):
         klein = json.dumps(dict(v=1, art='status', text='Only a small part is missing.', klein=True))
         self.assertEqual(sage(klein), ([('you', 'shaders', 'Only a small part is missing.')], ['werkstatt.py']))
         self.assertEqual(sage(klein, da=False), ([], []))
+        for marke, soll in ((dict(v=2), []), (dict(v=2, basis=dict(kennung='x', dateien={})), ['werkstatt.py'])):      # auch ohne Korrekturen, wenn Setup die Raytracing-Programme neu gebaut hat
+            e.schreib_json(self.heim/'nur-lokal/ersatz'/e.GEBAUT, marke)
+            self.assertEqual(sage(klein, da=False)[1], soll)
+        e.shutil.rmtree(self.heim/'nur-lokal/ersatz')
         for aus in (json.dumps(dict(v=1, text='x', klein=False)), json.dumps(dict(v=1, text='x')), '', 'kein JSON', '[1]'):
             self.assertEqual(sage(aus)[0], [], aus)
 

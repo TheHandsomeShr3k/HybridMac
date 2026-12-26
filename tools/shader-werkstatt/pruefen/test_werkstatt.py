@@ -117,7 +117,7 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.lage(), (True, False, 90, 90))
         vorher, _ = self.gemerkt()
         self.korrigiert(c3=1, g7=1)
-        self.assertEqual((self.lage(), self.stand()['text'], self.aufrufe()), ((False, True, 88, 90), werkstatt.KLEIN, []))
+        self.assertEqual((self.lage(), self.stand()['text'], self.aufrufe()), ((False, True, 88, 90), werkstatt.KLEIN % werkstatt.EINZELN['korrekturen'], []))
         self.assertIn('rest_s', self.stand())                         # aus den Zeiten, die sie hier selbst gemessen hat
         zeiten = (self.speicher/'tempo.json').read_text()
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
@@ -149,14 +149,14 @@ class Ablauf(unittest.TestCase):
         self.bau('k1', 'c2')
         self.korrigiert(c3=1, g7=1)
         s = self.stand()                                               # die neue Fassung kennt vielleicht noch mehr Pipelines: wie lange es dauert, weiss sie nicht
-        self.assertEqual((self.lage(), s['text'], s['ungelesen'], 'rest_s' in s), ((False, True, None, 90), werkstatt.KLEIN_NEU, True, False))
+        self.assertEqual((self.lage(), s['text'], s['ungelesen'], 'rest_s' in s), ((False, True, None, 90), werkstatt.KLEIN_NEU % werkstatt.EINZELN['korrekturen'], True, False))
         r = sp.run([sys.executable, '-I', '-B', '-S', str(WERK/'werkstatt.py'), 'status'], env=self.env, capture_output=True, text=True)
         self.assertIn('All but a few of 90 pipelines ready.', r.stdout)
         self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
         (w/'programme.tsv').unlink()                                   # fehlt die Liste der Programme, liest sie das Paket noch einmal, auch wenn sonst alles beim Alten ist
         self.korrigiert(c3=2, g7=1)
         s = self.stand()
-        self.assertEqual((s['text'], s['ungelesen']), (werkstatt.KLEIN, False))
+        self.assertEqual((s['text'], s['ungelesen']), (werkstatt.KLEIN % werkstatt.EINZELN['korrekturen'], False))
         self.assertGreaterEqual(s['rest_s'], 0)
         self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, None, 90), 0, ['index', 'shaders 0/256', 'convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
         (w/'programme.tsv').write_text('# eine aeltere Liste\n')         # gehoert nicht zu den Pipelines von heute: Sie sagt nicht, dass es hier nichts zu korrigieren gibt
@@ -453,6 +453,103 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.ruf('all')[0], 0)
         ds.unlink()
         self.assertTrue(self.stand()['bereit'])
+
+    def satz(self, marke=True, **wer):
+        """Ein Satz Raytracing-Programme im Ordner ersatz: {Pipeline des Schein-Pakets: ihr Inhalt}. Mit `marke` baut ihn Setup und schreibt seine Marke dazu, wie
+        einrichten.py (strahlen_bauen). Rueckgabe: der Ordner"""
+        o, neu = self.o/'ersatz', self.o/'ersatz.neu'
+        neu.mkdir()
+        for n, x in wer.items():
+            for ende in ('dxil', 'm5opt.dxil', 'views'):
+                (neu/('%s.compute.%s' % (hashlib.md5(n.encode()).hexdigest()[:16], ende))).write_text('%s %s' % (x, ende) if ende != 'views' else '0 0 0\n')
+        if marke:
+            basis = kern.basis_fuer(o)
+            kern.schreib_json(neu/kern.GEBAUT, dict(v=2, stand=str(sorted(wer.items())), dateien=kern.satz(neu), **(dict(basis=basis) if basis else {})))
+        shutil.rmtree(self.o/'ersatz.alt', ignore_errors=True)
+        if o.exists():
+            o.rename(self.o/'ersatz.alt')
+        neu.rename(o)
+        p = self.o/'schalter.json'
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_SHADER_REPLACE_DIR=kern.fensterpfad(o))))
+        return o
+
+    def test_raytracing_neu_gebaut(self):
+        """Alles ist vorbereitet, dann baut ein Update die Raytracing-Programme neu. Zwei von dreien sind anders: Es fehlen genau ihre Pipelines, das steht da, und
+        alle uebrigen gelten weiter. Auch nach weiteren Updates, zurueck zum Satz von vorher und mit einer Korrektur dazu"""
+        o, raytracing = self.satz(c1='a', c2='a', c3='a'), werkstatt.KLEIN % werkstatt.EINZELN['raytracing']
+        self.assertEqual(self.ruf('all')[0], 0)
+        self.aufrufe()
+        self.assertEqual(self.lage(), (True, False, 90, 90))
+        vorher, _ = self.gemerkt()
+        self.satz(c1='a', c2='b', c3='b')
+        self.assertEqual((self.lage(), self.stand()['text'], self.aufrufe()), ((False, True, 88, 90), raytracing, []))
+        self.assertGreater(self.stand()['rest_s'], 0)
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.assertEqual((self.gemerkt(), self.ruf('all')[0], self.aufrufe()), ((vorher, vorher), 0, []))
+        self.bau('k1', 'c2')                                           # eine neue Fassung liest nur die Liste neu
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, ['index', 'shaders 0/256']))
+        self.satz(c1='a', c2='b', c3='c')                              # das naechste Update aendert nur eines
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe(), self.lage()), ((False, True, 89, 90), 0, ['convert 1', 'warm 1', 'warm 1'], (True, False, 90, 90)))
+        self.korrigiert(c3=1, g7=1)                                    # eine Korrektur fuer eines davon und fuer ein anderes Programm
+        self.assertEqual(self.lage(), (False, True, 88, 90))
+        self.assertEqual(self.stand()['text'], werkstatt.KLEIN % ' and '.join(werkstatt.EINZELN.values()))
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['convert 2', 'warm 2', 'warm 2'], (True, False, 90, 90)))
+        self.korrigiert()
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+        self.satz(c1='a', c2='a', c3='a')                              # wieder derselbe Inhalt wie ganz am Anfang
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+        shutil.rmtree(o)                                               # und der Ordner von damals, Datei fuer Datei: So sieht ihn eine Version, die das hier noch nicht kennt
+        self.satz(c1='a', c2='a', c3='a')
+        self.assertNotIn('basis', kern.lies_json(o/kern.GEBAUT))
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((True, False, 90, 90), 0, []))
+
+    def test_raytracing_neu_gebaut_vor_dem_vorbereiten(self):
+        """Wer vorher noch nichts vorbereitet hatte, bereitet einmal alles vor. Und wer seinen eigenen Satz hinlegt, bei dem zaehlt jede Datei darin"""
+        self.satz(c1='a', c2='a')
+        self.satz(c1='a', c2='b')
+        self.assertEqual(self.lage(), (False, False, 0, 0))
+        self.assertEqual((self.ruf('all')[0], self.aufrufe(), self.lage()), (0, ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'], (True, False, 90, 90)))
+        o = self.satz(c1='a', c2='c')
+        self.assertEqual((self.lage(), self.ruf('all')[0], self.aufrufe()), ((False, True, 89, 90), 0, ['convert 1', 'warm 1', 'warm 1']))
+        next(o.glob('*.m5opt.dxil')).write_text('von Hand')            # neben unserer Marke zaehlt, was wirklich da liegt
+        self.assertEqual(self.lage(), (False, True, 89, 90))
+        self.satz(marke=False, c1='mein', c2='mein')
+        self.assertEqual(self.lage()[:2], (False, False))
+        self.assertEqual((self.ruf('all')[0], self.lage()), (0, (True, False, 90, 90)))
+        self.satz(marke=False, c1='mein', c2='anders')                 # wie bisher: Bei einem eigenen Satz zaehlt der ganze Ordner
+        self.assertEqual(self.lage()[:2], (False, False))
+
+    def test_raytracing_neu_gebaut_mit_zwei_saetzen(self):
+        """Beide Saetze ("M5 shader speedups" an und aus) sind fertig, dann baut ein Update die Raytracing-Programme neu: Jedem fehlen nur diese"""
+        self.satz(c1='a', c2='a')
+        for wert in '10':
+            self.um(wert)
+            self.assertEqual(self.ruf('all')[0], 0)
+        self.assertEqual((self.um('1'), self.um('0')), ((True, False, 90, 90),)*2)
+        self.satz(c1='b', c2='a')
+        for wert in '01':
+            self.assertEqual((self.um(wert)[:2], self.stand()['text']), ((False, True), werkstatt.KLEIN % werkstatt.EINZELN['raytracing']), wert)
+        for wert in '01':
+            self.um(wert)
+            self.assertEqual((self.ruf('all')[0], self.lage()), (0, (True, False, 90, 90)), wert)
+        self.assertEqual((self.um('0'), self.um('1')), ((True, False, 90, 90),)*2)
+        w = self.speicher/'Warmcache'
+        self.assertEqual((len(list(w.glob('shaders/*/*.dxil'))), len(list(w.glob('metal-cache-v1-f*/ir/*.ir')))), (2*700, 2*91))
+
+    def test_raytracing_neu_gebaut_mit_datei_des_finders(self):
+        """Vorbereitet, als eine .DS_Store im Ordner noch mitzaehlte. Der neue Ordner hat keine, und trotzdem fehlen nur die neuen Programme"""
+        (self.satz(c1='a', c2='a')/'.DS_Store').write_text('x')
+        self.assertEqual(self.ruf('all')[0], 0)
+        echt = kern.Werkstatt.schalter_kennung
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(kern.Werkstatt, 'schalter_kennung', lambda w, alle=True, **anders: echt(w, True, **anders)):
+            l = werkstatt.Lauf(True)
+            k, p = l.kennungen(), l.w.fertig/'WERKSTATT.json'
+            l.w.merke(schritte={n: dict(s, kennung=k[n]) for n, s in l.w.stand()['schritte'].items()})
+            kern.schreib_json(p, dict(self.wie_frueher(kern.lies_json(p)), kennung=k['publish']))
+        self.aufrufe()
+        self.assertTrue(self.stand()['bereit'])
+        self.satz(c1='a', c2='b')
+        self.assertEqual(self.lage()[:2], (False, True))
 
     def test_die_maus_zaehlt_nicht(self):
         """Der Schalter der Maus aendert keinen Shader: Was mit ihm auf 0 vorbereitet wurde, gilt mit 1 weiter und umgekehrt. Auch was eine Fassung

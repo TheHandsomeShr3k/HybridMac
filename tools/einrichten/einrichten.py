@@ -45,6 +45,7 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -441,6 +442,14 @@ def nur_lokal(p):
 def satz(o):
     """{Name: Pruefsumme} der Raytracing-Programme in diesem Ordner"""
     return {p.name: summe(p) for p in sorted(o.glob('*')) if p.suffix in SATZ and p.is_file()}
+
+
+def satz_basis(o):
+    """Zu welchem Satz die vorbereiteten Shader dieses Macs gehoeren, wenn ein neuer den in diesem Ordner abloest. Wie er zaehlt, weiss die Werkstatt"""
+    s = importlib.util.spec_from_file_location('werkstatt_kern', REPO/'tools/shader-werkstatt/kern.py')
+    kern = importlib.util.module_from_spec(s)
+    s.loader.exec_module(kern)
+    return kern.basis_fuer(o)
 
 
 def brauchbar(o):
@@ -1299,7 +1308,9 @@ class Setup:
                     schreib_json(self.heim/'einrichten.json', dict(lies_json(self.heim/'einrichten.json', {}) or {}, raytracing_gleich={stand: marke.get('stand')}))
                     self.r.sag('note', 'the result is the same as before, so the ones you have stay')
                     return
-                schreib_json(neu/GEBAUT, dict(v=2, stand=stand, dateien=satz(neu)))
+                # `basis`: Wer alle Shader mit dem Satz von vorher vorbereitet hat, behaelt sie. Neu vorzubereiten sind nur die Programme, die jetzt anders sind
+                basis = satz_basis(ziel)
+                schreib_json(neu/GEBAUT, dict(v=2, stand=stand, dateien=satz(neu), **(dict(basis=basis) if basis else {})))
                 self.weglegen(ziel)
                 os.replace(neu, ziel)
         try:
@@ -1586,9 +1597,10 @@ class Setup:
         return bool(alt and neu and alt != neu)
 
     def kleiner_rest(self):
-        """Sagt es, wenn nur ein kleiner Teil der Shader fehlt: die Programme mit Korrekturen. Den Stand kennt allein die Werkstatt."""
-        p = REPO/'tools/shader-werkstatt/werkstatt.py'
-        if self.m.korrekturen_datei.is_file() and p.is_file():
+        """Sagt es, wenn nur ein kleiner Teil der Shader fehlt: die Programme mit Korrekturen und die Raytracing-Programme, die Setup neu gebaut hat. Den
+        Stand kennt allein die Werkstatt."""
+        p, marke = REPO/'tools/shader-werkstatt/werkstatt.py', lies_json(self.heim/'nur-lokal/ersatz'/GEBAUT)
+        if (self.m.korrekturen_datei.is_file() or isinstance(marke, dict) and marke.get('basis')) and p.is_file():
             r = lauf(sys.executable, '-I', '-B', p, 'status', '--json', env=dict(os.environ, WINMAC_HYBRID_PFADE=str(self.heim/'pfade.json')), timeout=120)
             with contextlib.suppress(ValueError, IndexError, AttributeError):
                 z = json.loads(r.stdout.strip().splitlines()[-1])

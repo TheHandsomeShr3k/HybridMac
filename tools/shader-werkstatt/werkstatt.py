@@ -43,9 +43,9 @@ UMWANDELN_BLOCK, WAERMEN_BLOCK, PRUEFEN_BLOCK = 4096, 2048, 8192      # Pipeline
 AUSLASSEN_MAX = 20                                                    # so viele Pipelines duerfen das Programm zum Abbruch bringen, mehr ist ein Fehler
 PLATZ_NEU, PLATZ_WEITER = 15, 8                                       # GB
 FENSTER = 45                                                          # Sekunden, aus denen die Restzeit gerechnet wird
-KLEIN = 'Only a small part is missing: the few shaders that the fixes for water and fog change. Everything else is ready. "Make native" does just this part.'
-KLEIN_NEU = ('Only what is new is missing: the few shaders that the fixes for water and fog change, and any that only this version of HybridMac knows. '
-             '"Make native" adds just these.')
+KLEIN = 'Only a small part is missing: %s. Everything else is ready. "Make native" does just this part.'
+KLEIN_NEU = 'Only what is new is missing: %s, and any that only this version of HybridMac knows. "Make native" adds just these.'
+EINZELN = dict(korrekturen='the few shaders that the fixes for water and fog change', raytracing='the ray tracing programs that Setup built again')      # was nur fuer sein Programm zaehlt
 FERTIG = 'Shaders ready for this graphics chip.'
 FERTIG_NEU = FERTIG+' This version of HybridMac may know more of them than the one before. Click "Make native" once: it adds just these.'
 SCHLUESSEL = re.compile(r'[0-9a-f]{32}')
@@ -162,7 +162,7 @@ class Lauf:
         ram = self.w.geraet.get('ram_gib') or 16
         self.faeden = max(2, min(kerne(), 16, int(ram/1.5)))
         self.liste, self.programme = self.w.werk/'pipelines.tsv', self.w.werk/'programme.tsv'
-        self.schritt, self.basis, self.varianten = '', {}, {}
+        self.schritt, self.basis, self.varianten, self.arten, self.warum, self.fehlt = '', {}, {}, {}, {}, []
 
     # ---- Kennungen ------------------------------------------------------------------------------------------------
     def kennungen(self):
@@ -188,22 +188,31 @@ class Lauf:
         k['convert'] = kurz(k['umgewandelt'], self.alle_pipelines())
         k['improve'] = k['native'] = kurz(k['convert'], k['optik'])
         k['warm'] = k['check'] = k['publish'] = kurz(k['improve'], k['archiv'])
-        self.k, self.basis, fixes = k, dict(k), w.korrekturen()
-        self.varianten = self.mit_korrekturen(fixes)
+        self.k, self.basis, einzeln = k, dict(k), self.einzeln()
+        self.varianten = self.mit_korrekturen(einzeln)
         if self.varianten != {}:                                       # nur diese Pipelines sind andere; `basis` sagt, woran alle uebrigen haengen
-            k['convert'] = kurz(k['convert'], fixes if self.varianten is None else self.varianten)
+            k['convert'] = kurz(k['convert'], einzeln if self.varianten is None else self.varianten)
             k['improve'] = k['native'] = kurz(k['convert'], k['optik'])
             k['warm'] = k['check'] = k['publish'] = kurz(k['improve'], k['archiv'])
         return k
 
+    def einzeln(self):
+        """{Programm: was nur fuer dieses Programm zaehlt}: seine Korrektur und, wenn Setup es neu gebaut hat, das Raytracing-Programm. Fuer den Rest des
+        Pakets aendert beides nichts. `arten` merkt sich, was es ist, fuer den Satz im Fenster. Eine Korrektur allein steht hier wie frueher."""
+        s = self.w.schalter()
+        fixes, neu = self.w.korrekturen(s), self.w.raytracing(s)
+        self.arten = {p: {a for a, x in (('korrekturen', fixes), ('raytracing', neu)) if p in x} for p in {*fixes, *neu}}
+        return {**fixes, **{p: [fixes.get(p), x] for p, x in neu.items()}}
+
     def mit_korrekturen(self, fixes):
-        """{Pipeline: Kennung} fuer jede, in der ein Programm mit einer Korrektur vorkommt. None = noch nicht bekannt: Die Liste des Pakets nennt die
+        """{Pipeline: Kennung} fuer jede, in der ein Programm vorkommt, das einzeln zaehlt. None = noch nicht bekannt: Die Liste des Pakets nennt die
         Programme erst, wenn diese Fassung der Werkstatt es gelesen hat."""
         z = zeilen(self.programme) if fixes else ()
         if not fixes or not z or z[0] != next(iter(zeilen(self.liste)), ''):
             return None if fixes else {}
-        je = ((x, {p: fixes[p] for p in ps if p in fixes}) for x, *ps in map(str.split, z[1:]))
-        return {x: kurz(ihre) for x, ihre in je if ihre}
+        je = {x: {p: fixes[p] for p in ps if p in fixes} for x, *ps in map(str.split, z[1:])}
+        self.warum = {x: set().union(*(self.arten.get(p, ()) for p in ihre)) for x, ihre in je.items() if ihre}
+        return {x: kurz(ihre) for x, ihre in je.items() if ihre}
 
     def marke(self, x):
         """So steht eine Pipeline in den Listen des Erledigten. Mit einer Korrektur ist sie dort eine andere: Beide Fassungen bleiben fertig, und wer
@@ -579,9 +588,15 @@ class Lauf:
         fertig = next((x for x in (fertig, *(fertig.get('auch') or ())) if gilt_fuer(x) == self.basis['publish']), None)
         if fertig is None:
             return False, False
-        v, ohne = self.varianten, set(fertig.get('ohne') or ())
-        ganz = v is not None and ohne <= set(v) and {self.marke(x) for x in v} <= set(fertig.get('mit') or ())
+        v, ohne, mit = self.varianten, set(fertig.get('ohne') or ()), set(fertig.get('mit') or ())
+        self.fehlt = [x for x in v or () if self.marke(x) not in mit]
+        ganz = v is not None and ohne <= set(v) and not self.fehlt
         return ganz, not ganz and set(self.offen()) <= ohne | set(v or ())
+
+    def was_fehlt(self):
+        """Der kleine Rest in Worten (EINZELN). Weiss sie noch nicht, welche Pipelines es sind, nennt sie alles, was in Frage kommt"""
+        da = set().union(*([self.warum[x] for x in self.fehlt] or self.arten.values()))
+        return ' and '.join(t for a, t in EINZELN.items() if a in da) or EINZELN['korrekturen']
 
     def gelerntes(self, neu):
         """Was das Spiel bei frueheren Laeufen selbst dazugelernt hat (der Starter hebt es auf), bleibt erhalten."""
@@ -690,7 +705,7 @@ def status(l):
         if aktuell:
             text = FERTIG_NEU if aus['ungelesen'] else FERTIG
         elif aus['klein']:
-            text = KLEIN_NEU if aus['ungelesen'] else KLEIN
+            text = (KLEIN_NEU if aus['ungelesen'] else KLEIN) % l.was_fehlt()
         elif fertig_da and fertig_da.get('build') != w.geraet.get('build'):
             text = 'macOS was updated. The pipelines have to be prepared again.'
         elif fertig_da and not warm:

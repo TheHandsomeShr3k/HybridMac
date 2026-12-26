@@ -39,6 +39,10 @@ starter say that this version may know more.
 those without the fix stay beside them. So on a Mac that is ready only these few are made, `status` says that a small part is missing, and
 **Go back** to a version that does not know the file still finds everything. If one of the fixes changes later, only its program is made again.
 
+**Ray tracing programs that Setup built again.** The same goes for them. A new version can build these programs differently. Setup then notes in the
+new set (`gebaut.json`) which set the prepared shaders belong to. The workshop compares the two file by file, and only the programs that differ are
+prepared again. A set of your own has no such note: if you change a file in it, every shader counts as changed, as before.
+
 ## How long it takes
 
 Measured on one MacBook Pro with M5 Pro (15 processor cores, 16 graphics cores, macOS 27.2.1), at low priority and with other work running
@@ -55,6 +59,7 @@ beside it:
 
 Together about 27 minutes. The finished store takes about 4 GB, with the intermediate files about 6 GB. No other Mac was measured.
 Where everything is ready but the programs with fixes for water and fog, the rest took 1 min 24 s, measured once with nothing running beside it.
+For the ray tracing programs alone it was not measured yet.
 
 The list had 26,903 pipelines then, now it has 31,161. A new setup should take about one and a half to two minutes longer for that (calculated). It
 should not need more space: pipelines that share a program now lie in one archive, which made a block of 2,048 pipelines 40 percent smaller (measured
