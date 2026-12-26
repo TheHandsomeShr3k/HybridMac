@@ -997,7 +997,8 @@ class Rueckweg(MitZweiUpdates):
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 4)
         z = self.stand()
         self.assertEqual((z['version'], z['previous'], z['versions'][0]['id'] == git(self.repo, 'rev-parse', '--short=12', 'HEAD')), (self.alt['fassung'],)*2+(True,))
-        self.assertEqual(self.zurueck(), self.alt)
+        with mock.patch.object(update, 'einrichten', side_effect=AssertionError('einrichten')):      # sie laeuft ja schon. Setup setzte beim Umschalten ein, was erst zur neuen gehoert
+            self.assertEqual(self.zurueck(), self.alt)
         self.neue_version(3)
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
         self.assertEqual(self.zurueck(), self.alt)
@@ -1200,15 +1201,16 @@ class PlatteVoll(MitZweiUpdates):
             update.zurueck(self.orte, self.repo)
 
 
-ALTE = '0ea09ef', 'e831103', '8ed66eb', 'd853e39'        # von diesen kommen die ersten, die zurueckgehen koennen. Keine davon kennt den ganzen Rueckweg schon
-
-
 def bekannt(commit):
     """Fehlt in einem Ordner ohne Git-Daten oder ohne die ganze Geschichte"""
     return sp.run(['/usr/bin/git', '-C', str(update.REPO), 'cat-file', '-e', commit+'^{commit}'], capture_output=True).returncode == 0
 
 
-@unittest.skipUnless(all(map(bekannt, ALTE)), 'this copy does not have the versions of before in its history')
+# Von diesen kommen die ersten, die zurueckgehen koennen. Keine davon kennt den ganzen Rueckweg schon. Die neueste zuerst; sie sucht schon selbst nach Updates
+ALTE = [v for v in ('8ee2ec4', '0ea09ef', 'e831103', '8ed66eb', 'd853e39') if bekannt(v)]
+
+
+@unittest.skipUnless(ALTE, 'this copy does not have the versions of before in its history')
 class MitAlten(unittest.TestCase):
     """Die echten Versionen von damals mit dem Zustandsordner, den die heutige beschrieben hat: der echte Klick, das echte Setup, der echte Starter. Nur Wine, das
     Fenster und der Bau sind nachgemacht"""
@@ -1299,7 +1301,8 @@ class MitAlten(unittest.TestCase):
         self.assertNotIn('note', z['updates'])                              # so antwortet nur die alte
         self.assertEqual((z['setup']['done'], z['start'], z['choice']['traffic'], z['choice']['console'], z['choice']['controller']), (True, dict(ok=True, reason=''), 0.7, 'x', 'xbox'))
         self.assertEqual((z['updates']['version'], z['updates']['previous'], [v['id'] for v in z['updates']['versions']]), (alt, '', [alt]))
-        self.assertFalse((self.heim/'nur-lokal/ersatz/gebaut.json').exists())
+        versteht = 'def satz_basis(' in (self.repo/'tools/shader-werkstatt/kern.py').read_text()                   # dann bleibt der neue Satz Raytracing-Programme liegen
+        self.assertEqual((self.heim/'nur-lokal/ersatz/gebaut.json').exists(), versteht)
         self.assertIn('This copy: '+alt[:7], self.ruf(self.repo/'tools/update/update.py', '--pfade', self.pfade, 'status'))
         self.assertIn('* '+alt, self.ruf(self.repo/'tools/einrichten/einrichten.py', 'versions', WINMAC_HYBRID_PFADE=str(self.pfade)))
         self.assertEqual((self.repo/'aus/HybridMac.app/Contents/Resources/version').read_text(), '%d\n' % len('alt'))
@@ -1315,8 +1318,8 @@ class AlteVersionen(MitAlten):
                 alt, neu = self.aufbauen(version)
                 self.neue_version(alt, neu)
                 z = json.loads(self.starter('state', '--json'))['updates']
-                # Hier sind die Shader mit "M5 shader speedups" vorbereitet, und diesen Schalter hat von ihnen erst die neueste
-                self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, version != '0ea09ef'))
+                kennt_ihn = "'m5_shaders'" in git(update.REPO, 'show', version+':tools/starter/kern/optionen.py')      # "M5 shader speedups", hier an. Die ersten haben ihn noch nicht
+                self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, not kennt_ihn))
                 aus = self.starter('back', skript='tools/update/update.py')
                 self.assertIn('You are back on version '+alt[:7], aus)
                 self.heil(alt)
