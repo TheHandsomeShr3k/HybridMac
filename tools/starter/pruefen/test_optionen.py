@@ -154,6 +154,7 @@ class Alle(unittest.TestCase):
             self.assertEqual((e['WINMAC_HOST_KEYS'], e['WINMAC_MOUSE_PAD'], e['WINMAC_KEYMAP']), ('1', '1', 'pc'), wahl)
             self.assertEqual(e['WINMAC_HOST_PADS'], '0' if wahl == 'keyboard' else '1')
             self.assertEqual((e.get('WINMAC_ONE_PAD'), e.get('WINMAC_PAD_RESCUE')), ('leaves', '1' if wahl == 'xbox' else None), wahl)
+            self.assertEqual(e.get('WINMAC_PROMPTS'), 'keyboard' if wahl == 'keyboard' else None, wahl)      # mit einem Controller bleiben dessen Knoepfe
             # Der direkte Weg nimmt jeden Controller, den macOS kennt, und ist voreingestellt. Die Namen der Werte in auswahl.json bleiben die alten
             self.assertEqual((e['WINMAC_CONTROLLER'], e.get('WINMAC_NATIVE_PADS')), ('dualsense', 'any') if wahl == 'dualsense' else ('xbox', None), wahl)
         repo = HIER.parents[2]

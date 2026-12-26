@@ -42,7 +42,8 @@ CONTROLLER = {
     'dualsense': dict(SDL_AUS, WINMAC_CONTROLLER='dualsense', WINMAC_NATIVE_PADS='any', WINMAC_DUALSENSE='1', WINMAC_DUALSENSE_LIGHT='0,0,0.25',
                       WINMAC_HOST_PADS='1'),
     'xbox': dict(WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='1', WINMAC_PAD_RESCUE='1'),
-    'keyboard': dict(SDL_AUS, WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='0')}
+    # Hier gibt es keinen Controller: Die Hinweise im Spiel zeigen die Tasten
+    'keyboard': dict(SDL_AUS, WINMAC_CONTROLLER='xbox', WINMAC_DUALSENSE='0', WINMAC_HOST_PADS='0', WINMAC_PROMPTS='keyboard')}
 # Ohne Strahlen: das geschaetzte Umgebungslicht, so wie play-main-mac.sh es ohne RAYS einstellt
 OHNE_STRAHLEN = {'WINMAC_AMBIENT': 'estimate', 'WINMAC_METAL_AMBIENT_RECIP': '1', 'WINMAC_METAL_AMBIENT_SHADE': '1',
                  'WINMAC_METAL_AMBIENT_LARGE_GROUPS': '1', 'WINMAC_METAL_AMBIENT_UNROLL': '1', 'WINMAC_ALPHA_LIGHT': '0',

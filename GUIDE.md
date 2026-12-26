@@ -238,7 +238,10 @@ When you choose **Keyboard and mouse** for the first time, HybridMac shows the m
 The letters stand for the places on a US keyboard. On a French keyboard you walk with Z Q S D, which are in the same places. On a German one look behind
 is the key with Y on it.
 
-The game only knows controllers, so its hints show the buttons in the middle column. The right column is for the game's own control scheme **Default**,
+The game only knows controllers. With **Controller** on *Keyboard and mouse* HybridMac puts the keys of this table into its hints, in place of the
+buttons in the middle column, and those of the driving keys once you have pressed **G**. Only the left stick up or down keeps its picture then, because no
+key does that while you drive. HybridMac needs the title notes for this, which Setup can get. Without them, and with every other choice, the hints show
+the buttons of a controller. The right column is for the game's own control scheme **Default**,
 which it starts with. Did you choose **Classic** in the game (Pause, Settings, Control Scheme)? Then set **Control scheme in the game** to `classic` on
 the Controls page of HybridMac's menu (**F10**), and Shift, Space, Control, C and R do the same as before: on foot at once, in a car when you have
 pressed **G** (below). There is no such setting for Left-Handed.

@@ -75,7 +75,8 @@ OPTIONEN = (
             Beleg('WINMAC_ONE_PAD', 'crates/winmac-hle/src/modules/gameinput_mac.rs', 'fn one_pad_from_env'),
             Beleg('WINMAC_PAD_RESCUE', PADWAHL, 'fn rescue_on'),
             Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'),
-            Beleg('WINMAC_MOUSE_PAD', PAD, 'WINMAC_MOUSE_PAD'))),
+            Beleg('WINMAC_MOUSE_PAD', PAD, 'WINMAC_MOUSE_PAD'),
+            Beleg('WINMAC_PROMPTS', 'crates/winmac-hle/src/modules/gameinput_prompts.rs', 'fn asked'))),
     Option('display', 'Screen', 'game',
            (Wert('gamemode', 'Full screen, Game Mode'), Wert('fullscreen', 'Full screen'), Wert('window', 'Window')),
            'macOS turns Game Mode on by itself when the game starts from an app, fills the screen and is in front. '
