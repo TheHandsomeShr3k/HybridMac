@@ -27,7 +27,7 @@ struct ResultPage<Corner: View, Session: View>: View {
 
     var body: some View {
         GeometryReader { window in
-            let m = Look.Result.self, low = window.size.height < Look.low
+            let m = Look.Result.self, low = Look.fit.low, lower = Look.fit.flat ? Look.Page.lower : 0
             ZStack(alignment: .top) {
                 Seaside(stage: .page) { context, width, shore in
                     context.sun(width - 250, shore - 24, radius: 50)
@@ -47,7 +47,7 @@ struct ResultPage<Corner: View, Session: View>: View {
                 }
                 .scrollClipDisabled()       // the road goes on below a scroll bar
                 .mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: m.fade); Color.black } }
-                .padding(.top, m.top)
+                .padding(.top, m.top - lower)
                 PageHead(title: title, text: more) { corner }.frame(maxWidth: Look.widest)
             }
             .environment(\.isLow, low)
@@ -116,7 +116,7 @@ private struct Minutes: View {
         func draw(layout: Text.Layout, in context: inout GraphicsContext) {
             for line in layout {
                 for run in line where run[Marked.self] != nil {
-                    let box = run.typographicBounds.rect, m = Look.Result.marked
+                    let box = run.typographicBounds.rect, m = Look.marked
                     context.box(box.minX, box.minY + box.height * m.lowerBound, box.width, box.height * (m.upperBound - m.lowerBound), .marker)
                 }
                 context.draw(line)
@@ -137,14 +137,22 @@ struct FrameRoad: View, Animatable {
         set { way = newValue }
     }
 
-    private var road: CGFloat { low ? Look.Road.low : Look.Road.height }
+    private let measures = Look.Road.units
+    private var road: CGFloat { low ? measures.low : measures.height }
 
     var body: some View {
-        Canvas { context, size in draw(in: context, width: size.width) }.frame(height: road + Look.Road.scale).accessibilityHidden(true)
+        let zoom = Look.zoom
+        Canvas { context, size in
+            var context = context
+            context.scaleBy(x: zoom, y: zoom)
+            draw(in: context, width: size.width / zoom)
+        }
+        .frame(height: road.pt + Look.Road.scale).accessibilityHidden(true)
     }
 
+    /// Everything but the letters is written down for a zoom of 1.
     private func draw(in context: GraphicsContext, width: CGFloat) {
-        let top: CGFloat = 2, start = max(0, (width - Look.widest) / 2) + Look.Road.side, end = width - start, lane = top + road - 20, words = top + (low ? 25 : 27)
+        let top: CGFloat = 2, start = max(0, (width - Units.widest) / 2) + measures.side, end = width - start, lane = top + road - 20, words = top + (low ? 25 : 27)
         func place(_ ms: Double) -> CGFloat { start + (end - start) * CGFloat(min(1, ms / next)) }
         let first = start + 118, nose = first + max(0, place(chip) - first) * CGFloat(way)      // the car never stands behind the first line
         context.fill(Path(CGRect(x: 0, y: top, width: width, height: road)), .road)
@@ -183,11 +191,13 @@ private extension GraphicsContext {
         stroke(Path { $0.addLines([from, to]) }, with: .style(paint), style: StrokeStyle(lineWidth: width, lineCap: .round, dash: dash))
     }
 
-    /// One line of text that stands on `y` and begins, ends or has its middle at `x`.
+    /// One line of text that stands on `y` and begins, ends or has its middle at `x`. Its type is zoomed already, so the drawing around it must not zoom it again.
     func write(_ text: Text, _ x: CGFloat, _ y: CGFloat, _ side: HorizontalAlignment = .leading) {
-        let line = resolve(text), size = line.measure(in: CGSize(width: 1000, height: 100))
-        let left = side == .leading ? x : side == .trailing ? x - size.width : x - size.width / 2
-        draw(line, at: CGPoint(x: left, y: y - line.firstBaseline(in: size)), anchor: .topLeading)
+        var c = self
+        c.translateBy(x: x, y: y)
+        c.scaleBy(x: 1 / Look.zoom, y: 1 / Look.zoom)
+        let line = c.resolve(text), size = line.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
+        c.draw(line, at: CGPoint(x: side == .leading ? 0 : side == .trailing ? -size.width : -size.width / 2, y: -line.firstBaseline(in: size)), anchor: .topLeading)
     }
 
     /// (x, y) is its upper left corner. Without `scale` it is 100 long and 32 high. It drives to the right.

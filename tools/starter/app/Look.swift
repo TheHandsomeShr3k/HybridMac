@@ -3,7 +3,9 @@
 // How the app looks: every colour, every kind of type and every measure. The views only use the names from here, so a new look
 // is a change of this one file. What the drawn place at the top of the window is made of stands in Seaside.swift, its colours here.
 import AppKit
+import Observation
 import SwiftUI
+import Synchronization
 
 // MARK: Colours
 
@@ -122,32 +124,125 @@ extension ShapeStyle where Self == Paint {
     static var rim: Paint { Paint(0xCDB9E8, 0xCDB9E8) }
 }
 
-// MARK: Type
+// MARK: Size
 
-/// One kind of type: the rounded system font in a size and weight, with the space between letters and lines that belongs to it.
-struct Lettering {
-    let font: Font, tracking: CGFloat, spacing: CGFloat
+/// How a window is filled: how large everything in it is drawn, and how it is laid out. Only the size of the window counts, not the tab that
+/// is open: the type never jumps from page to page.
+struct Fit: Hashable, Sendable {
+    var percent = 100                       // 100 is the size the look was drawn in
+    var columns = 2                         // of cards on a page
+    var flat = false                        // the big button stands beside the name, and the sky is lower
+    var low = false                         // everything is a little closer together
+    var height: CGFloat = 0                 // of a window that is just high enough for it, at 100 percent
+    var zoom: CGFloat { CGFloat(percent) / 100 }
 }
 
-extension Lettering {
+extension Fit {
+    static let smallest = 80, largest = 160, step = 2       // percent. The steps are too small to be seen while the window is dragged larger
+    static let least = CGSize(width: 900, height: 600)      // the smallest window: every page still fits
+    /// The window somebody gets who has never had one: everything at 100 percent, but never more than the screen has room for.
+    static func first(on screen: CGSize) -> CGSize { CGSize(width: min(1240, screen.width), height: min(860, screen.height)) }
+
+    /// The room a page needs at 100 percent below the tabs, with a message of two lines above its cards: for so many columns and from this width
+    /// of the window on, closer together and not. In a wider window the lines are longer, so there are fewer. Measured over all pages with
+    /// everything on them that is usual (pruefen/Click.swift checks it). Of two that come out equally large the first is taken.
+    private static let pages: [(columns: Int, width: CGFloat, low: CGFloat, high: CGFloat)] = [
+        (3, 1500, 506, 526), (3, 1400, 514, 546), (3, 1240, 544, 566), (2, 960, 684, 740), (3, 1120, 565, 585)]
+
+    /// The best way to fill a window: as large as every page fits into it without scrolling. The tall head comes first. If it has no room at 100
+    /// percent, first everything gets closer together, then the head gets flat, and only then everything gets smaller.
+    init(window: CGSize) {
+        self.init(percent: 0)
+        for (flat, low, head) in [(false, false, Units.Head.high), (false, true, Units.Head.low), (true, false, Units.Head.flat), (true, true, Units.Head.flat)] {
+            for page in Self.pages {
+                let height = head + (low ? page.low : page.high), share = min(window.width / page.width, window.height / height)
+                let percent = min(flat || low ? 100 : Self.largest, Int(share * 100) / Self.step * Self.step)
+                if percent > self.percent { self = Fit(percent: percent, columns: page.columns, flat: flat, low: low, height: height) }
+            }
+        }
+        percent = max(Self.smallest, percent)
+    }
+}
+
+/// Keeps how the window is filled, and has every view drawn again that has read it.
+private final class Filling: Observable, Sendable {
+    static let shared = Filling()
+    private let kept = Mutex(Fit()), watched = ObservationRegistrar()
+
+    var fit: Fit {
+        get {
+            watched.access(self, keyPath: \.fit)
+            return kept.withLock { $0 }
+        }
+        set {
+            if newValue != kept.withLock({ $0 }) { watched.withMutation(of: self, keyPath: \.fit) { kept.withLock { $0 = newValue } } }
+        }
+    }
+}
+
+extension Look {
+    /// One for all windows of the app, so two sizes never stand side by side. What is read here while a view says what is in it is always
+    /// up to date. A closure that draws or lays out runs later and is not asked again: it needs its measures from the view around it.
+    static var fit: Fit {
+        get { Filling.shared.fit }
+        set { Filling.shared.fit = newValue }
+    }
+    static var zoom: CGFloat { fit.zoom }
+}
+
+/// Something that is written down for a zoom of 1. `pt`: how much that is in the window now, on whole and half points, or thin lines would blur.
+protocol Measure { var pt: Self { get } }
+
+extension CGFloat: Measure {
+    var pt: CGFloat {
+        let zoom = Look.zoom
+        return zoom == 1 ? self : (self * zoom * 2).rounded() / 2
+    }
+}
+extension Int { var pt: CGFloat { CGFloat(self).pt } }
+extension Double { var pt: CGFloat { CGFloat(self).pt } }
+extension CGSize: Measure { var pt: CGSize { CGSize(width: width.pt, height: height.pt) } }
+extension EdgeInsets: Measure { var pt: EdgeInsets { EdgeInsets(top: top.pt, leading: leading.pt, bottom: bottom.pt, trailing: trailing.pt) } }
+extension ClosedRange<CGFloat>: Measure { var pt: ClosedRange<CGFloat> { lowerBound.pt...upperBound.pt } }
+extension Lettering: Measure { var pt: Lettering { self } }                 // a text zooms its type itself
+
+/// A group of measures, each as large as it is in the window now. `units`: as they are written down, for a drawing that is zoomed as a whole.
+@dynamicMemberLookup
+struct Zoomed<Units: Sendable>: Sendable {
+    let units: Units
+    init(_ units: Units) { self.units = units }
+    subscript<Kind: Measure>(dynamicMember measure: KeyPath<Units, Kind>) -> Kind { units[keyPath: measure].pt }
+}
+
+// MARK: Type
+
+/// One kind of type: the rounded system font in a size and weight, with the space between letters and lines that belongs to it. Its numbers
+/// are written down for a zoom of 1, and it becomes larger or smaller where a text is set in it.
+struct Lettering {
+    private let size, line, wide: CGFloat, weight: Font.Weight, design: Font.Design
+
     init(_ size: CGFloat, _ weight: Font.Weight, line: CGFloat = 0, tracking: CGFloat = 0, design: Font.Design = .rounded) {
-        self.init(font: Self.drawn(size, weight) ?? .system(size: size, weight: weight, design: design), tracking: tracking * size,
-                  spacing: max(0, line - size * 1.193))                 // a line of the system font is that much higher than its size
+        (self.size, self.line, self.wide, self.weight, self.design) = (size, line, tracking, weight, design)
     }
 
     /// The look was drawn with the strengths 800 and 900 of the rounded font. What macOS calls heavy and black is 858 and 1000, and wider.
-    private static func drawn(_ size: CGFloat, _ weight: Font.Weight) -> Font? {
-        guard let strength = [Font.Weight.heavy: 800, .black: 900][weight],
-              let rounded = NSFont.systemFont(ofSize: size, weight: weight == .black ? .black : .heavy).fontDescriptor.withDesign(.rounded) else { return nil }
+    var font: Font {
+        let size = size * Look.zoom, plain = Font.system(size: size, weight: weight, design: design)
+        guard design == .rounded, let strength = [Font.Weight.heavy: 800, .black: 900][weight],
+              let rounded = NSFont.systemFont(ofSize: size, weight: weight == .black ? .black : .heavy).fontDescriptor.withDesign(.rounded) else { return plain }
         let axis = 0x7767_6874                                          // "wght", the name of the strength inside the font
-        return NSFont(descriptor: rounded.addingAttributes([.variation: [axis: strength]]), size: size).map { Font($0 as CTFont) }
+        return NSFont(descriptor: rounded.addingAttributes([.variation: [axis: strength]]), size: size).map { Font($0 as CTFont) } ?? plain
     }
 
+    var tracking: CGFloat { wide * size * Look.zoom }
+    var spacing: CGFloat { max(0, line - size * 1.193) * Look.zoom }    // a line of the system font is that much higher than its size
+}
+
+extension Lettering {
     static let brand = Lettering(58, .black, tracking: -0.025)          // the name of the app on the big sky
     static let page = Lettering(46, .black, tracking: -0.025)           // the title of a page with the small sky
     static let sheet = Lettering(27, .black, tracking: -0.02)           // the title of a sheet
-    static let below = Lettering(14, .bold, line: 19)                   // the line below such a title,
-    static let belowSmall = Lettering(13, .bold, line: 18)              // and in a narrow window
+    static let below = Lettering(14, .bold, line: 19)                   // the line below such a title
     static let start = Lettering(23, .black, tracking: -0.01)
     static let startSmall = Lettering(13, .bold)
     static let heading = Lettering(19, .black, tracking: -0.015)        // the title of a card
@@ -174,7 +269,7 @@ extension Lettering {
     static let codeInText = Lettering(13, .semibold, design: .monospaced)       // the name of a file or a key in a sentence
 
     /// For symbols, not for words
-    static func symbol(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Lettering { Lettering(font: .system(size: size, weight: weight), tracking: 0, spacing: 0) }
+    static func symbol(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Lettering { Lettering(size, weight, design: .default) }
 }
 
 extension View {
@@ -185,137 +280,168 @@ extension View {
 
 // MARK: Measures
 
-enum Look {
+/// All measures as they are written down, for a zoom of 1. The views take them from `Look`, where they are as large as they are in the window
+/// now: `Look.Card.title` is `Units.Card().title` in points.
+enum Units {
     static let side: CGFloat = 32, gap: CGFloat = 16, gapLow: CGFloat = 13      // beside a page, and between its cards
-    static let end: CGFloat = 20                            // below the last card
-    static let low: CGFloat = 790                           // below this height of the window everything is a little tighter
-    static let narrow: CGFloat = 920                        // below this width the line under the name is smaller
-    static let widest: CGFloat = 1120                       // of a page. In a wider window it stands in the middle
+    static let end: CGFloat = 16                            // below the last card
+    static let widest: CGFloat = 1680                       // of a page. In a wider window it stands in the middle
 
-    static let line: CGFloat = 1.5, chosenLine: CGFloat = 2, focusLine: CGFloat = 2.5
-    static let faded = 0.45                                 // switches and sliders that are not available
-    static let quick = Animation.easeOut(duration: 0.12), slide = Animation.easeOut(duration: 0.16), turnPage = Animation.easeInOut(duration: 0.18), light = Animation.easeOut(duration: 0.3)
-
-    /// The sky of the main window. Its things hang at a height below the upper edge, in a low window some of them a little higher.
-    enum Head {
-        static let buttons: CGFloat = 16, between: CGFloat = 10
-        static let name: CGFloat = 50, nameHeight: CGFloat = 60, nameLeft: CGFloat = -2     // a big letter begins right of its place
-        static let mac: CGFloat = 112, macHeight: CGFloat = 19, macLeft: CGFloat = 1, houses: CGFloat = 376     // that much of a page is theirs
-        static let start: CGFloat = 158, startLow: CGFloat = 146, startLine: CGFloat = 24, startSmall: CGFloat = 16, ring: CGFloat = 24
-        static let tabs: CGFloat = 274, tabsLow: CGFloat = 256
-        static let pageLow: CGFloat = 10, fade: CGFloat = 12        // above the first card in a low window, and how much of a card fades below the tabs
-        static let waiting: CGFloat = 106, waitingGap: CGFloat = 14
-        static let sunDown: CGFloat = 60                    // how low the sun stands before the shaders are ready
+    /// The sky of the main window. The two buttons on the right, the name and the tabs hang below the upper edge, the others below the name. In a
+    /// low window some of them hang a little higher, and in the flat head the big button stands beside the name.
+    struct Head {
+        let buttons: CGFloat = 16, between: CGFloat = 10
+        let name: CGFloat = 50, nameFlat: CGFloat = 27, nameHeight: CGFloat = 60, nameLeft: CGFloat = -2       // a big letter begins right of its place
+        let mac: CGFloat = 2, macHeight: CGFloat = 19, macLeft: CGFloat = 1, houses: CGFloat = 376             // that much of a page is theirs
+        let start: CGFloat = 27, startLow: CGFloat = 15, startFlat: CGFloat = 11, beside: CGFloat = 30, startLine: CGFloat = 24, startSmall: CGFloat = 16, ring: CGFloat = 24
+        let tabs: CGFloat = 274, tabsLow: CGFloat = 256, tabsFlat: CGFloat = 128
+        static let high: CGFloat = 330, low: CGFloat = 312, flat: CGFloat = 184         // to the lower edge of the tabs
+        let grows: CGFloat = 128                            // so much higher the sky gets in a window with room to spare
+        let pageLow: CGFloat = 10, fade: CGFloat = 12       // above the first card in a low window, and how much of a card fades below the tabs
+        let waiting: CGFloat = 106, waitingGap: CGFloat = 14
+        let sunDown: CGFloat = 60                           // how low the sun stands before the shaders are ready
     }
 
-    enum Popover { static let width: CGFloat = 440, height: CGFloat = 360, gap: CGFloat = 9, inside = EdgeInsets(top: 14, leading: 18, bottom: 14, trailing: 18) }
-    enum Drop { static let radius: CGFloat = 14, line: CGFloat = 3, inside: CGFloat = 5 }      // the frame while a file is held over the window
+    struct Popover { let width: CGFloat = 440, height: CGFloat = 360, gap: CGFloat = 9, inside = EdgeInsets(top: 14, leading: 18, bottom: 14, trailing: 18) }
+    struct Drop { let radius: CGFloat = 14, line: CGFloat = 3, inside: CGFloat = 5 }        // the frame while a file is held over the window
 
-    enum Card {
-        static let radius: CGFloat = 24, edge: CGFloat = 3
-        static let inside = EdgeInsets(top: 17.5, leading: 21.5, bottom: 19.5, trailing: 21.5)
-        static let insideLow = EdgeInsets(top: 14.5, leading: 19.5, bottom: 15.5, trailing: 19.5)
-        static let title: CGFloat = 26, below: CGFloat = 10, belowLow: CGFloat = 7
-        static let row: CGFloat = 36, gap: CGFloat = 8      // rows with and without a button are equally high
-        static let fact: CGFloat = 44                       // a row with two lines
-        static let note: CGFloat = 6, after: CGFloat = 2    // from a row to the sentence about it, and that much more before the next row
-        static let lines: CGFloat = 11                      // between two lines of buttons
-        static let part: CGFloat = 4                        // that much more room above and below a line
-        static let beside: CGFloat = 12, columns: CGFloat = 40      // from a button to the sentence beside it, and between two halves of a wide card
-        static let list: CGFloat = 140                      // a longer list rolls inside its card
-        static let stack: CGFloat = 18                      // that much of the two cards behind it looks out below
-        static let behind: [(inset: CGFloat, up: CGFloat, paint: Paint)] = [(30, 0, .stackBack), (14, 9, .button)]
+    struct Card {
+        let radius: CGFloat = 24, edge: CGFloat = 3
+        let inside = EdgeInsets(top: 17.5, leading: 21.5, bottom: 19.5, trailing: 21.5)
+        let insideLow = EdgeInsets(top: 14.5, leading: 19.5, bottom: 15.5, trailing: 19.5)
+        let title: CGFloat = 26, below: CGFloat = 10, belowLow: CGFloat = 7
+        let row: CGFloat = 36, gap: CGFloat = 8             // rows with and without a button are equally high
+        let fact: CGFloat = 44                              // a row with two lines
+        let note: CGFloat = 6, after: CGFloat = 2           // from a row to the sentence about it, and that much more before the next row
+        let lines: CGFloat = 11                             // between two lines of buttons
+        let part: CGFloat = 4                               // that much more room above and below a line
+        let beside: CGFloat = 12, columns: CGFloat = 40     // from a button to the sentence beside it, and between two halves of a wide card
+        let words: CGFloat = 160                            // if that sentence would get less room, the button is below it
+        let list: CGFloat = 140                             // a longer list rolls inside its card
+        let stack: CGFloat = 18                             // that much of the two cards behind it looks out below
+        let behind: [(inset: CGFloat, up: CGFloat, paint: Paint)] = [(30, 0, .stackBack), (14, 9, .button)]
     }
 
-    enum Banner {
-        static let radius: CGFloat = 18, height: CGFloat = 52, gap: CGFloat = 12, line: CGFloat = 6
-        static let inside = EdgeInsets(top: 11.5, leading: 15.5, bottom: 12.5, trailing: 15.5)
+    struct Banner {
+        let radius: CGFloat = 18, height: CGFloat = 52, gap: CGFloat = 12, line: CGFloat = 6
+        let inside = EdgeInsets(top: 11.5, leading: 15.5, bottom: 12.5, trailing: 15.5)
     }
 
     /// A card with one step per row. It is tighter than other cards, so that every step is in sight.
-    enum Step {
-        static let inside = EdgeInsets(top: 15.5, leading: 21.5, bottom: 12.5, trailing: 21.5), belowTitle: CGFloat = 3
-        static let sign: CGFloat = 26, tick: CGFloat = 21, gap: CGFloat = 12, height: CGFloat = 28
-        static let around: CGFloat = 7.5, after: CGFloat = 4        // above and below the next step, and below the line that ends it
+    struct Step {
+        let inside = EdgeInsets(top: 15.5, leading: 21.5, bottom: 12.5, trailing: 21.5), belowTitle: CGFloat = 3
+        let sign: CGFloat = 26, tick = Lettering.symbol(21, .bold), gap: CGFloat = 12, height: CGFloat = 28
+        let around: CGFloat = 7.5, after: CGFloat = 4       // above and below the next step, and below the line that ends it
+        let words: CGFloat = 230                            // if a sentence beside a button would get less room, the button is below it
     }
 
-    enum Tabs { static let height: CGFloat = 56, inside: CGFloat = 7.5, side: CGFloat = 18, gap: CGFloat = 8, between: CGFloat = 2, symbol: CGFloat = 15, dot: CGFloat = 9 }
+    struct Tabs { let height: CGFloat = 56, inside: CGFloat = 7.5, side: CGFloat = 18, gap: CGFloat = 8, between: CGFloat = 2, symbol = Lettering.symbol(15, .bold), dot: CGFloat = 9 }
 
-    enum Pill { static let height: CGFloat = 34, side: CGFloat = 14.5, gap: CGFloat = 6, sign: CGFloat = 11 }
+    struct Pill { let height: CGFloat = 34, side: CGFloat = 14.5, gap: CGFloat = 6, sign = Lettering.symbol(11) }
 
-    enum Tile {
-        static let radius: CGFloat = 18, between: CGFloat = 8, ring: CGFloat = 22, sign: CGFloat = 10, text: CGFloat = 34
-        static let inside = EdgeInsets(top: 10.5, leading: 13.5, bottom: 11.5, trailing: 15.5)
+    struct Tile {
+        let radius: CGFloat = 18, between: CGFloat = 8, ring: CGFloat = 22, sign = Lettering.symbol(10), text: CGFloat = 34
+        let inside = EdgeInsets(top: 10.5, leading: 13.5, bottom: 11.5, trailing: 15.5)
     }
 
-    enum Switch { static let width: CGFloat = 50, height: CGFloat = 30, inset: CGFloat = 3, knob: CGFloat = 24, pressed: CGFloat = 28, sign: CGFloat = 11 }
-    enum Check { static let size: CGFloat = 22, radius: CGFloat = 8, sign: CGFloat = 12 }
-    enum Slider { static let width: CGFloat = 168, knob: CGFloat = 26, pressed: CGFloat = 28, track: CGFloat = 10, mark = CGSize(width: 2.5, height: 24), number: CGFloat = 46 }
-    enum Bar { static let height: CGFloat = 12, thick: CGFloat = 18 }
-    enum Bullet { static let size: CGFloat = 5, down: CGFloat = 7, between: CGFloat = 3 }
-    enum Fold { static let gap: CGFloat = 8, arrow: CGFloat = 12, inside: CGFloat = 20 }      // `inside`: as far to the right as its title
-    enum Field { static let height: CGFloat = 36, radius: CGFloat = 12, side: CGFloat = 13.5, above: CGFloat = 7, roomy: CGFloat = 11.5 }       // `roomy`: with several lines
-    enum Sign { static let disc: CGFloat = 28, symbol: CGFloat = 14, small: CGFloat = 13, ring: CGFloat = 20, stroke: CGFloat = 4, middle: CGFloat = 12 }     // middle: of the first line beside it
+    struct Switch { let width: CGFloat = 50, height: CGFloat = 30, inset: CGFloat = 3, knob: CGFloat = 24, pressed: CGFloat = 28, sign = Lettering.symbol(11) }
+    struct Check { let size: CGFloat = 22, radius: CGFloat = 8, sign = Lettering.symbol(12) }
+    struct Slider { let width: CGFloat = 168, knob: CGFloat = 26, pressed: CGFloat = 28, track: CGFloat = 10, mark = CGSize(width: 2.5, height: 24), number: CGFloat = 46 }
+    struct Bar { let height: CGFloat = 12, thick: CGFloat = 18 }
+    struct Bullet { let size: CGFloat = 5, down: CGFloat = 7, between: CGFloat = 3 }
+    struct Fold { let gap: CGFloat = 8, arrow: CGFloat = 12, inside: CGFloat = 20 }     // `inside`: as far to the right as its title
+    struct Field { let height: CGFloat = 36, radius: CGFloat = 12, side: CGFloat = 13.5, above: CGFloat = 7, roomy: CGFloat = 11.5 }        // `roomy`: with several lines
+    struct Sign {
+        let disc: CGFloat = 28, symbol = Lettering.symbol(14), small = Lettering.symbol(13), plain = Lettering.symbol(20, .bold)
+        let ring: CGFloat = 20, stroke: CGFloat = 4, middle: CGFloat = 12       // middle: of the first line beside it
+    }
 
-    enum Sheet {
-        static let width: CGFloat = 560, side: CGFloat = 24, gap: CGFloat = 14, title: CGFloat = 15, top: CGFloat = 8
-        static let between: CGFloat = 10                    // between two buttons or fields, and between two steps
-        static let list: CGFloat = 240, log: CGFloat = 196  // a longer list of saves rolls inside the sheet, and the text of a log
-        static let steps = EdgeInsets(top: 14, leading: 17.5, bottom: 14, trailing: 17.5)
+    struct Sheet {
+        let width: CGFloat = 560, side: CGFloat = 24, gap: CGFloat = 14, title: CGFloat = 15, top: CGFloat = 8
+        let between: CGFloat = 10                           // between two buttons or fields, and between two steps
+        let list: CGFloat = 240, log: CGFloat = 196         // a longer list of saves rolls inside the sheet, and the text of a log
+        let steps = EdgeInsets(top: 14, leading: 17.5, bottom: 14, trailing: 17.5)
     }
 
     /// One save in the list: from its mark to its text, from where it comes from to its place, and the height of a line with one slot
-    enum Save { static let gap: CGFloat = 12, place: CGFloat = 9, slot: CGFloat = 20 }
+    struct Save { let gap: CGFloat = 12, place: CGFloat = 9, slot: CGFloat = 20 }
 
     /// The result of the benchmark, below that sky: where what is scrolled begins, and from there to the road and to a page without one
-    enum Result {
-        static let top: CGFloat = 212, fade: CGFloat = 10, road: CGFloat = 16, roadLow: CGFloat = 12, noRoad: CGFloat = 24, gap: CGFloat = 14, end: CGFloat = 20
-        static let row: CGFloat = 28, names: CGFloat = 22, column: CGFloat = 91         // of the table with the minutes
-        static let marked: ClosedRange<CGFloat> = 0.56...0.94                           // the part of a line that is behind a marked number
+    struct Result {
+        let top: CGFloat = 212, fade: CGFloat = 10, road: CGFloat = 16, roadLow: CGFloat = 12, noRoad: CGFloat = 24, gap: CGFloat = 14, end: CGFloat = 20
+        let row: CGFloat = 28, names: CGFloat = 22, column: CGFloat = 91        // of the table with the minutes
     }
 
     /// One frame as a road: its height, the way it begins and ends beside the page, and the room for the scale below it
-    enum Road { static let height: CGFloat = 78, low: CGFloat = 72, side: CGFloat = 40, scale: CGFloat = 41 }
+    struct Road { let height: CGFloat = 78, low: CGFloat = 72, side: CGFloat = 40, scale: CGFloat = 41 }
 
-    /// The small sky of a page: how far below the upper edge its title, the sentence under it and its button are, and how much room that sentence leaves
-    enum Page { static let title: CGFloat = 42, titleHeight: CGFloat = 50, text: CGFloat = 95, corner: CGFloat = 16, free: CGFloat = 400, freeNarrow: CGFloat = 360 }
+    /// The small sky of a page: how far below the upper edge its title, the sentence under it and its button are, and how much room that sentence
+    /// leaves. In a window that gets the flat head the words are that much higher `up`, and the sky is that much `lower`.
+    struct Page { let title: CGFloat = 42, titleHeight: CGFloat = 50, text: CGFloat = 95, corner: CGFloat = 16, free: CGFloat = 400, up: CGFloat = 14, lower: CGFloat = 32 }
 
     /// The first start: a column with cards, and to the right of it the house with a floor for every step
-    enum Setup {
-        static let top: CGFloat = 221, gap: CGFloat = 13                        // of the cards
-        static let sky: CGFloat = 196, fade: CGFloat = 11, foot: CGFloat = 64, fadeFoot: CGFloat = 14, below: CGFloat = 15      // what is scrolled fades out below the sky and above the buttons
-        static let house: CGFloat = 236, left: CGFloat = 34, right: CGFloat = 46, ground: CGFloat = 30                          // the house and the room around it
-        static let floor: ClosedRange<CGFloat> = 40...96, windows: CGFloat = 62 // how high a floor can be, and from where on it has windows
-        static let scroller: CGFloat = 17                                       // a scroll bar has its place beside the cards
-        static let need: CGFloat = 25, symbol: CGFloat = 15, column: CGFloat = 22, line: CGFloat = 3, between: CGFloat = 18, above: CGFloat = 7       // the rows of the question
-        static let row: CGFloat = 7, words: CGFloat = 190                       // around a step with a sentence. If that would get less room, its buttons are below it
+    struct Setup {
+        let top: CGFloat = 221, gap: CGFloat = 13                       // of the cards
+        let sky: CGFloat = 196, fade: CGFloat = 11, foot: CGFloat = 64, fadeFoot: CGFloat = 14, below: CGFloat = 15     // what is scrolled fades out below the sky and above the buttons
+        let house: CGFloat = 236, left: CGFloat = 34, right: CGFloat = 46, ground: CGFloat = 30                         // the house and the room around it
+        let floor: ClosedRange<CGFloat> = 40...96, windows: CGFloat = 62        // how high a floor can be, and from where on it has windows
+        let scroller: CGFloat = 17                                      // a scroll bar has its place beside the cards
+        /// The rows of the question
+        let need: CGFloat = 25, symbol = Lettering.symbol(15, .semibold), column: CGFloat = 22, line: CGFloat = 3, between: CGFloat = 18, above: CGFloat = 7
+        let row: CGFloat = 7, words: CGFloat = 190                      // around a step with a sentence. If that would get less room, its buttons are below it
     }
 
     /// The window of the guide: on the left its parts, on the right the text
-    enum Guide {
-        static let title: CGFloat = 12, left: CGFloat = 92, corner: CGFloat = 13             // the title stands beside the window buttons
-        static let top: CGFloat = 120, side: CGFloat = 14, list: CGFloat = 238, gap: CGFloat = 10, right: CGFloat = 20
-        static let entry: CGFloat = 32, entryRadius: CGFloat = 11, entrySide: CGFloat = 12, between: CGFloat = 2
-        static let above: CGFloat = 22, inside: CGFloat = 28, widest: CGFloat = 720            // a longer line is hard to read
-        static let block: CGFloat = 12, row: CGFloat = 6, cell: CGFloat = 7, number: CGFloat = 18, first: CGFloat = 176, firstLong: CGFloat = 250
-        static let radius: CGFloat = 14, copy: CGFloat = 28, missing: CGFloat = 156
+    struct Guide {
+        let title: CGFloat = 12, corner: CGFloat = 13
+        let top: CGFloat = 120, side: CGFloat = 14, list: CGFloat = 238, gap: CGFloat = 10, right: CGFloat = 20
+        let entry: CGFloat = 32, entryRadius: CGFloat = 11, entrySide: CGFloat = 12, between: CGFloat = 2
+        let above: CGFloat = 22, inside: CGFloat = 28, widest: CGFloat = 720    // a longer line is hard to read
+        let block: CGFloat = 12, row: CGFloat = 6, cell: CGFloat = 7, number: CGFloat = 18, first: CGFloat = 176, firstLong: CGFloat = 250
+        let radius: CGFloat = 14, copy: CGFloat = 28, missing: CGFloat = 156
     }
 
     /// The popover with the keys, a drawn key, and the question mark that opens the popover
-    enum Keys {
-        static let width: CGFloat = 440, inside = EdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 20)
-        static let below: CGFloat = 5, line: CGFloat = 11, foot: CGFloat = 13, note: CGFloat = 150
-        static let between: CGFloat = 14, left: CGFloat = 201, leftKeys: CGFloat = 97, right: CGFloat = 185, rightKeys: CGFloat = 76
-        static let title: CGFloat = 18, groups: CGFloat = 10, rows: CGFloat = 3, text: CGFloat = 9
-        static let height: CGFloat = 23, letter: CGFloat = 22, side: CGFloat = 7.5, radius: CGFloat = 6, depth: CGFloat = 2, next: CGFloat = 3
-        static let letters: CGFloat = 13, arrow: CGFloat = 11
-        static let mark: CGFloat = 22, click: CGFloat = 28, pressed: CGFloat = 0.92, room: CGFloat = 6
+    struct Keys {
+        let width: CGFloat = 440, inside = EdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 20)
+        let below: CGFloat = 5, line: CGFloat = 11, foot: CGFloat = 13, note: CGFloat = 150
+        let between: CGFloat = 14, left: CGFloat = 201, leftKeys: CGFloat = 97, right: CGFloat = 185, rightKeys: CGFloat = 76
+        let title: CGFloat = 18, groups: CGFloat = 10, rows: CGFloat = 3, text: CGFloat = 9
+        let height: CGFloat = 23, letter: CGFloat = 22, side: CGFloat = 7.5, radius: CGFloat = 6, depth: CGFloat = 2, next: CGFloat = 3
+        let letters = Lettering.symbol(13), arrow = Lettering.symbol(11)
+        let mark: CGFloat = 22, click: CGFloat = 28, room: CGFloat = 6
     }
+}
+
+/// The look as it is in the window now.
+enum Look {
+    static let Head = Zoomed(Units.Head()), Popover = Zoomed(Units.Popover()), Drop = Zoomed(Units.Drop()), Card = Zoomed(Units.Card()), Banner = Zoomed(Units.Banner())
+    static let Step = Zoomed(Units.Step()), Tabs = Zoomed(Units.Tabs()), Pill = Zoomed(Units.Pill()), Tile = Zoomed(Units.Tile()), Switch = Zoomed(Units.Switch())
+    static let Check = Zoomed(Units.Check()), Slider = Zoomed(Units.Slider()), Bar = Zoomed(Units.Bar()), Bullet = Zoomed(Units.Bullet()), Fold = Zoomed(Units.Fold())
+    static let Field = Zoomed(Units.Field()), Sign = Zoomed(Units.Sign()), Sheet = Zoomed(Units.Sheet()), Save = Zoomed(Units.Save()), Result = Zoomed(Units.Result())
+    static let Road = Zoomed(Units.Road()), Page = Zoomed(Units.Page()), Setup = Zoomed(Units.Setup()), Guide = Zoomed(Units.Guide()), Keys = Zoomed(Units.Keys())
+
+    static var side: CGFloat { Units.side.pt }
+    static var gap: CGFloat { Units.gap.pt }
+    static var gapLow: CGFloat { Units.gapLow.pt }
+    static var end: CGFloat { Units.end.pt }
+    static var widest: CGFloat { Units.widest.pt }
+
+    static var line: CGFloat { 1.5.pt }
+    static var chosenLine: CGFloat { 2.pt }
+    static var focusLine: CGFloat { 2.5.pt }
+
+    static let faded = 0.45                                 // switches and sliders that are not available
+    static let pressed = 0.92                               // how small a round sign is while it is pressed
+    static let marked = 0.56...0.94                         // the part of a line that is behind a marked number
+    static let quick = Animation.easeOut(duration: 0.12), slide = Animation.easeOut(duration: 0.16), turnPage = Animation.easeInOut(duration: 0.18), light = Animation.easeOut(duration: 0.3)
 
     /// A plain quarter circle, and half a circle at each end. Without `style` SwiftUI draws a longer, softer curve.
     static func corner(_ radius: CGFloat) -> RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .circular) }
     static let pill = Capsule(style: .circular)
 
+    /// The three buttons of a window are always the same size. In the guide the title stands beside them.
+    static let titleLeft: CGFloat = 92
     /// macOS adds this to the height a window asks for, also where the content goes up to the edge.
     @MainActor static let titleBar = NSWindow.frameRect(forContentRect: .zero, styleMask: .titled).height
 }

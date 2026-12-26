@@ -422,8 +422,99 @@ struct Click {
         starter.play()
         await wait("a hang is said") { !starter.busy && starter.notice?.title == "Please restart your Mac" }
         check("the start stays locked", starter.status?.blocked.isEmpty == false && starter.obstacle == "Restart your Mac first." && PageName.allCases.allSatisfy { starter.topic(on: $0) == .blocked })
+        try await everySize(starter.core!, check: check)
         starter.deleteLogs()
         await wait("the logs are deleted") { starter.status?.logs.list.isEmpty == true }
         print("everything works")
+    }
+}
+
+extension Click {
+    /// Every page is there completely in every window that can be set, in all the states that are usual, with a message of two lines above it: nobody has
+    /// to scroll. A larger window never has smaller type, and one that was dragged looks like one that was that large from the start.
+    @MainActor static func everySize(_ core: Core, check: (String, Bool) -> Void) async throws {
+        let sizes = [Fit.least] + [(960, 640), (960, 800), (1100, 760), (1240, 860), (1280, 800), (1512, 860), (1512, 982), (1728, 1080), (2560, 1400)].map { CGSize(width: $0, height: $1) }
+        let steps = (0...80).flatMap { w in (0...50).map { h in CGSize(width: 900 + 23 * w, height: 600 + 19 * h) } }
+        check("a larger window never has smaller type", steps.allSatisfy { size in
+            let here = Fit(window: size).percent
+            return here <= Fit(window: CGSize(width: size.width + 23, height: size.height)).percent && here <= Fit(window: CGSize(width: size.width, height: size.height + 19)).percent
+        })
+        let screens = [CGSize(width: 1512, height: 884), CGSize(width: 1470, height: 848), CGSize(width: 1440, height: 800), CGSize(width: 1024, height: 560)], first = screens.map(Fit.first)
+        check("the first window fits on the screen, and there everything has its full size", zip(screens, first).allSatisfy { $1.width <= $0.width && $1.height <= $0.height }
+            && first.prefix(3).allSatisfy { Fit(window: $0).percent == 100 } && !Fit(window: first[0]).flat)
+
+        // The states: what the core says about other choices, and about a Mac without the parts of FSR 4, like most after the first setup
+        var parts = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(filePath: core.paths!))) as! [String: Any]
+        parts["fsr4"] = nil
+        let fewer = URL(filePath: core.paths!).deletingLastPathComponent().appending(path: "fewer.json")
+        try JSONSerialization.data(withJSONObject: parts).write(to: fewer)
+        let bare = Core(repo: core.repo, paths: fewer.path), frames = "\"frame_generation\": \"on\", \"frame_generation_cleanup\": \"on\""
+        var states: [(String, Status)] = []
+        for (name, core, choice) in [("Series X", core, ""), ("Series S", core, "\"console\": \"s\""), ("keyboard", core, "\"controller\": \"keyboard\", \"log\": \"on\""),
+                                     ("1440p with frame generation", core, "\"output\": \"1440p\", \"inner\": \"1472x828\", " + frames), ("Series S with frame generation", core, "\"console\": \"s\", " + frames),
+                                     ("Series X without FSR 4", bare, ""), ("Series S without FSR 4", bare, "\"console\": \"s\"")] {
+            states.append((name, try await core.ask(["state", "--json", "--choice", "{\(choice)}"], as: Status.self).but(start: .init(ok: true, reason: ""), blocked: "")))
+        }
+        func shaders(_ done: Bool) throws -> Shaders {
+            try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": true, \"done\": \(done), \"small\": false, \"running\": false, \"ready\": 9, \"total\": 12, \"text\": \"Shaders are not prepared for this graphics chip yet.\"}".utf8))
+        }
+        let due = try shaders(false), done = try shaders(true)
+        let long = Message(text: "The log of the last session is saved.\nmacOS checks for malware at 14:20 at the latest, even in the middle of a game.")
+
+        /// The window of the app, but it is never shown
+        func window(_ starter: Starter, _ size: CGSize) -> NSWindow {
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true), view = NSHostingView(rootView: MainWindow().look().environment(starter))
+            view.sizingOptions = []
+            window.contentView = view
+            window.setFrame(CGRect(origin: .zero, size: size), display: false)
+            view.layoutSubtreeIfNeeded()
+            return window
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+        /// What does not fit there
+        func hidden(_ page: PageName, _ status: Status, _ shaders: Shaders, _ size: CGSize) -> [String] {
+            Look.fit = Fit(window: size)
+            let starter = Starter(status: status, shaders: shaders, messages: [long, long])
+            starter.page = page
+            // Each window has to be gone before the next: SwiftUI has no room for a thousand of them
+            let more = autoreleasepool { scrolls(window(starter, size).contentView!).map { $0.documentView!.frame.height - $0.contentView.bounds.height } }
+            return more.count == 1 && more[0] < 0.5 ? [] : ["\(page) \(Int(size.width))×\(Int(size.height)) \(more)"]
+        }
+        for (name, status) in states {
+            let missing = sizes.flatMap { size in
+                PageName.allCases.flatMap { hidden($0, status, due, size) } + hidden(.game, status, done, size) + hidden(.shaders, status, done, size)
+            }
+            check("\(name): every page fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
+        }
+        // And the highest pages into the lowest and narrowest window of every kind, at every tenth percent
+        var least: [Fit: CGSize] = [:]
+        for width in stride(from: 900.0, through: 2560, by: 10) {
+            for height in stride(from: 600.0, through: 1420, by: 5) {
+                let size = CGSize(width: width, height: height), fit = Fit(window: size)
+                if fit.percent % 10 == 0, (least[fit]?.height ?? .infinity) > height { least[fit] = size }
+            }
+        }
+        let missing = least.values.flatMap { size in [4, 6].flatMap { hidden(.picture, states[$0].1, due, size) } + hidden(.game, states[1].1, due, size) + hidden(.performance, states[2].1, due, size) }
+        check("and into \(least.count) more, each just high enough for its kind \(missing.prefix(6).joined(separator: ", "))", missing.isEmpty)
+
+        let frame = states[3].1
+        func picture(_ window: NSWindow) -> Data {
+            RunLoop.main.run(until: .now + 0.2)
+            let view = window.contentView!, picture = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.layoutSubtreeIfNeeded()
+            view.cacheDisplay(in: view.bounds, to: picture)
+            return Data(bytes: picture.bitmapData!, count: picture.bytesPerRow * picture.pixelsHigh)
+        }
+        for page in PageName.allCases {
+            let starter = Starter(status: frame, shaders: due, messages: [long])
+            starter.page = page
+            let dragged = window(starter, CGSize(width: 1512, height: 982))
+            _ = picture(dragged)
+            check("the window itself says how large it is", Look.fit == Fit(window: CGSize(width: 1512, height: 982)))
+            dragged.setFrame(CGRect(origin: .zero, size: Fit.least), display: false)
+            let smaller = picture(dragged)
+            check("\(page): after dragging nothing is left of the old size", Look.fit == Fit(window: Fit.least) && smaller == picture(window(starter, Fit.least)))
+        }
+        Look.fit = Fit()
     }
 }

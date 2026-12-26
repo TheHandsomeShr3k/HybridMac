@@ -44,6 +44,7 @@ struct MainWindow: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Fit.self) { Fit(window: $0.size) } action: { Look.fit = $0 }
         .ignoresSafeArea()              // the sky goes up to the edge, behind the three buttons of the window
         .task { await starter.open() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -72,7 +73,7 @@ struct MainWindow: View {
     }
 }
 
-/// The sky and the tabs stay where they are, only the page below them scrolls.
+/// The sky and the tabs stay where they are. A page scrolls only if something on it is unusually long (Fit).
 private struct Home: View {
     @Environment(Starter.self) private var starter
     @Environment(\.accessibilityReduceMotion) private var still
@@ -82,7 +83,7 @@ private struct Home: View {
         GeometryReader { window in
             let width = min(Look.widest, window.size.width - 2 * Look.side), left = (window.size.width - width) / 2
             VStack(spacing: 0) {
-                Head(status: status, width: width, narrow: window.size.width < Look.narrow)
+                Head(status: status, width: width, spare: window.size.height - Look.fit.height * Look.zoom)
                 if let status {
                     ZStack { OpenPage(page: starter.page, status: status, width: width, left: left).id(starter.page).transition(.opacity) }
                         .animation(still ? nil : Look.turnPage, value: starter.page)
@@ -95,7 +96,7 @@ private struct Home: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .environment(\.isLow, window.size.height < Look.low)
+            .environment(\.isLow, Look.fit.low)
         }
     }
 }
@@ -104,21 +105,26 @@ private struct Home: View {
 
 private struct Head: View {
     @Environment(Starter.self) private var starter
-    @Environment(\.isLow) private var low
     let status: Status?
-    let width: CGFloat, narrow: Bool
+    let width, spare: CGFloat               // `spare`: how much higher the window is than any page needs. The sky gets it
 
     var body: some View {
-        let at = Look.Head.self
+        let at = Look.Head.self, fit = Look.fit, more = max(0, min(at.grows, spare))
         ZStack(alignment: .top) {
-            Sky(stage: low ? .low : .tall)
+            Sky(stage: (fit.flat ? Seaside.Stage.flat : fit.low ? .low : .tall).grown(by: more / fit.zoom))
             ZStack(alignment: .topLeading) {
-                Wordmark(text: "HybridMac").frame(height: at.nameHeight).offset(x: at.nameLeft, y: at.name).allowsHitTesting(false)
-                if let status {
-                    Text(status.mac.line).lettering(narrow ? .belowSmall : .below).lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(maxWidth: width - at.houses, minHeight: at.macHeight, alignment: .leading).offset(x: at.macLeft, y: at.mac).allowsHitTesting(false)
-                    PlayButton().offset(y: low ? at.startLow : at.start)
+                (fit.flat ? AnyLayout(HStackLayout(alignment: .top, spacing: at.beside)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))) {
+                    VStack(alignment: .leading, spacing: at.mac) {
+                        Wordmark(text: "HybridMac").frame(height: at.nameHeight).offset(x: at.nameLeft)
+                        if let status {
+                            Text(status.mac.line).lettering(.below).lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth: width - at.houses, minHeight: at.macHeight, alignment: .leading).offset(x: at.macLeft)
+                        }
+                    }
+                    .fixedSize(horizontal: fit.flat, vertical: true).allowsHitTesting(false)
+                    if status != nil { PlayButton().padding(.top, fit.flat ? at.startFlat : fit.low ? at.startLow : at.start) }
                 }
+                .padding(.top, (fit.flat ? at.nameFlat : at.name) + more / 2)
                 HStack(spacing: at.between) {
                     if let status {
                         Button(status.able, systemImage: status.mac.missing.isEmpty ? "checkmark.circle.fill" : "info.circle.fill") { starter.page = .mac }
@@ -133,7 +139,7 @@ private struct Head: View {
                 Tabs(pages: PageName.allCases.map { Tabs.Page(id: $0.rawValue, title: $0.title, symbol: $0.symbol, news: starter.news(on: $0)) }, selected: starter.page.rawValue) {
                     starter.page = PageName(rawValue: $0) ?? .game
                 }
-                .offset(y: low ? at.tabsLow : at.tabs)
+                .offset(y: (fit.flat ? at.tabsFlat : fit.low ? at.tabsLow : at.tabs) + more)
             }
         }
     }
@@ -147,7 +153,7 @@ private struct Sky: View {
 
     var body: some View {
         let left = starter.work == .shaders && !still ? 1 - (starter.share ?? 0) : 0
-        Seaside(stage: stage, sunDown: (left * Look.Head.sunDown).rounded())
+        Seaside(stage: stage, sunDown: (left * Look.Head.units.sunDown).rounded())
             .background { Color.clear.contentShape(.rect).gesture(WindowDragGesture()).allowsWindowActivationEvents() }
     }
 }
@@ -188,7 +194,6 @@ struct PlayButton: View {
 
 /// Every visit begins at the top of a page, and nothing half done waits on the others.
 private struct OpenPage: View {
-    @Environment(Starter.self) private var starter
     @Environment(\.isLow) private var low
     @Held private var scrolled = false
     let page: PageName
@@ -196,11 +201,9 @@ private struct OpenPage: View {
     let width, left: CGFloat
 
     var body: some View {
-        let gap = low ? Look.gapLow : Look.gap
         ScrollView {
-            VStack(spacing: gap) {
+            VStack(spacing: low ? Look.gapLow : Look.gap) {
                 StatusStrip(page: page, status: status)
-                if page == .game, StepsCard.needed(status, starter.shaders) { StepsCard(status: status).disabled(starter.busy) }
                 switch page {
                 case .game: GamePage()
                 case .picture: PicturePage()
@@ -212,6 +215,7 @@ private struct OpenPage: View {
             .frame(width: width).padding(.top, low ? Look.Head.pageLow : Look.gap).padding(.bottom, Look.end)
             .padding(.leading, left).frame(maxWidth: .infinity, alignment: .leading)        // not in the middle: a scroll bar would push it to the left
         }
+        .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 0 } action: { scrolled = $1 }
         .overlay(alignment: .top) {
             if scrolled {               // the cards go under the tabs. At the top of a page nothing covers the sticker that looks out there
@@ -267,7 +271,7 @@ private struct StatusStrip: View {
     var body: some View {
         switch starter.topic(on: page) {
         case .blocked:
-            Banner(.trouble, status.blocked)
+            Banner(.trouble, status.blocked.replacing("\n\n", with: "\n"))
             if starter.works(awayFrom: page) { WorkStrip() }        // whoever starts Setup all the same can stop it
         case .working: WorkStrip()
         case .locked:

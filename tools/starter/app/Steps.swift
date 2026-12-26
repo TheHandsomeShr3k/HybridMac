@@ -13,7 +13,11 @@ struct StepsCard: View {
     var body: some View {
         let native = starter.shaders?.usable == true
         VStack(alignment: .leading, spacing: 0) {
-            Text("Getting started").lettering(.heading).frame(height: Look.Card.title).padding(.bottom, Look.Step.belowTitle).accessibilityAddTraits(.isHeader)
+            HStack(spacing: Look.Card.gap) {
+                Text("Getting started").lettering(.heading).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                if !status.notes.isEmpty { NotesLink(notes: status.notes) }
+            }
+            .frame(height: Look.Card.title).padding(.bottom, Look.Step.belowTitle)
             StepRow(number: 1, title: "Choose your copy of the game", done: status.game.ok, next: !status.game.ok,
                     text: "Pick the .exe in its folder. Nothing in there is changed.") {
                 Button("Choose game…", action: starter.chooseGame)
@@ -24,9 +28,10 @@ struct StepsCard: View {
                 Button("Make native") { starter.prepareShaders(all: true) }.disabled(starter.shaders?.ok != true)
             }
             StepRow(number: 3, title: "Start the game", done: false, next: status.game.ok && native,
-                    text: "With the big button at the top left.") { EmptyView() }
+                    text: "With the big button at the top.") { EmptyView() }
         }
-        .padding(Look.Step.inside).modifier(Cardboard())
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Look.Step.inside).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).modifier(Cardboard())
     }
 }
 
@@ -42,27 +47,37 @@ struct StepRow<Action: View>: View {
         let m = Look.Step.self
         VStack(spacing: 0) {
             if next, number > 1 { Line() }
-            HStack(spacing: m.gap) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: m.gap) {
-                    sign.frame(width: m.sign, height: m.sign)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(title).lettering(next ? .step : .stepQuiet).foregroundStyle(done || next ? .text : .textSoft)
-                        if next { Caption(text) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    words
+                    if next { action.buttonStyle(.push(.main)) }
                 }
-                .accessibilityElement(children: .combine)
-                if next { action.buttonStyle(.push(.main)) }
+                VStack(alignment: .trailing, spacing: Look.Card.gap) {
+                    words
+                    if next { action.buttonStyle(.push(.main)) }
+                }
             }
             .frame(minHeight: m.height).padding(.vertical, next ? m.around : 0)
             if next, number < 3 { Line().padding(.bottom, m.after) }
         }
     }
 
+    private var words: some View {
+        HStack(alignment: next ? .top : .center, spacing: Look.Step.gap) {
+            sign.frame(width: Look.Step.sign, height: Look.Step.sign)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).lines(next ? .step : .stepQuiet).foregroundStyle(done || next ? .text : .textSoft)
+                if next { Caption(text) }
+            }
+            .frame(minWidth: Look.Step.words, idealWidth: Look.Step.words, maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private var sign: some View {
         ZStack {
             if done {
-                Image(systemName: "checkmark.circle.fill").lettering(.symbol(Look.Step.tick, .bold)).foregroundStyle(.good)
+                Image(systemName: "checkmark.circle.fill").lettering(Look.Step.tick).foregroundStyle(.good)
             } else {
                 Text("\(number)").lettering(.marker).foregroundStyle(next ? .text : .textSoft)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

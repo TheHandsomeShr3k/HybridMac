@@ -23,8 +23,7 @@ PRIVAT = {'titel': 'title notes', 'ersatz': 'ray tracing programs', 'fsr4': 'FSR
 NOTIZEN = 'title notes: numbers from the game, which may not be part of this project'
 HOLEN = ' Setup can get them: run it again and allow the download.'
 AELTER = 'The version in use does not know this yet. Run Setup once.'      # nach "Go back to previous version", oder solange Setup noch nicht wieder lief
-OHNE_LAUFZEIT = ("Needs AMD's FSR 4 runtime, which may not be part of this project. It can come from a WinMac on this Mac that has FSR 4, or from a "
-                 'folder you choose. Without it MetalFX is used.')
+OHNE_LAUFZEIT = "Needs AMD's FSR 4 runtime from a WinMac or a folder: it may not be part of this project. Without it MetalFX is used."
 
 
 def kennt(datei, *namen):

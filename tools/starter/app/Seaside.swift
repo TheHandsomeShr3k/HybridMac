@@ -4,13 +4,21 @@
 // Everything is drawn from plain shapes, once: nothing in here moves, so it costs nothing while the game runs.
 import SwiftUI
 
-/// The drawn top of a window, a page or a sheet. It is decoration: VoiceOver does not see it, and clicks go through it.
+/// The drawn top of a window, a page or a sheet. It is decoration: VoiceOver does not see it, and clicks go through it. Everything in here is
+/// written down for a zoom of 1, and the whole drawing is zoomed at once.
 struct Seaside: View {
     /// A wave across the whole width, and everything below it. `swings`: how far it is off at points spread evenly over `width`.
     struct Wave {
-        let y: CGFloat, swings: [CGFloat], paint: Paint
+        var y: CGFloat, swings: [CGFloat], paint: Paint
         var width: CGFloat = 960
         var day: CGFloat?           // its `y` by day, if that is another one
+
+        func moved(down: CGFloat) -> Wave {
+            var wave = self
+            wave.y += down
+            wave.day = day.map { $0 + down }
+            return wave
+        }
 
         /// Laid out from the right edge, where the houses stand. In a wider window it goes on to the left, there and back again.
         func path(in size: CGSize, _ scheme: ColorScheme = .dark) -> Path {
@@ -34,12 +42,24 @@ struct Seaside: View {
     /// The waves of the sky, and in front of them those of the sea. The last one is the ground everything else stands on.
     struct Stage {
         let height: CGFloat, sky, sea: [Wave]
-        var houses = false
+        var houses: CGFloat?        // how large they are drawn, if there are any
+        var free: CGFloat = 386     // that much of the page stays free of them and of the sun, for the name and the big button
 
-        /// The Game tab. In a low window everything moves up a little.
+        /// The same place with a higher sky. Its bands share the room, and what is far away comes closer.
+        func grown(by more: CGFloat) -> Stage {
+            Stage(height: height + more, sky: sky.enumerated().map { $1.moved(down: more * CGFloat($0 + 1) / CGFloat(sky.count + 1)) },
+                  sea: sea.map { $0.moved(down: more) }, houses: houses.map { min(1, $0 + more / 230) }, free: free)
+        }
+
+        /// The main window. In a low one everything moves up a little, and with the big button beside the name the houses are farther away.
         static let tall = big(334, 208, 228, 248, 274, 302), low = big(318, 200, 216, 230, 254, 284)
+        static let flat = Stage(height: 188, sky: [Wave(y: 62, swings: [6, -5, 5, -6, 4, -5, 3], paint: .sky2), Wave(y: 88, swings: [-4, 5, -4, 5, -5, 4], paint: .sky3),
+                                                   Wave(y: 108, swings: [3, -4, 4, -3, 4, -2, 3], paint: .sky4)],
+                                sea: [Wave(y: 116, swings: [3, -4, 4, -3, 4, -4, 3, -3], paint: .sea1), Wave(y: 134, swings: [-3, 4, -4, 3, -4, 5, -3], paint: .sea2),
+                                      Wave(y: 156, swings: [4, -3, 3, -5, 4, -2, 1], paint: .ground)], houses: 0.45, free: 640)
         /// A page with a title of its own
-        static let page = Stage(height: 218, sky: [Wave(y: 142, swings: [6, -5, 6, -6, 5, -6, 4], paint: .sky2), Wave(y: 160, swings: [4, -5, 5, -6, 5, -5, 3], paint: .sky3, day: 163),
+        static var page: Stage { Look.fit.flat ? wide.grown(by: -Look.Page.units.lower) : wide }
+        private static let wide = Stage(height: 218, sky: [Wave(y: 142, swings: [6, -5, 6, -6, 5, -6, 4], paint: .sky2), Wave(y: 160, swings: [4, -5, 5, -6, 5, -5, 3], paint: .sky3, day: 163),
                                                    Wave(y: 175, swings: [4, -5, 5, -5, 5, -5, 3], paint: .sky4)],
                                 sea: [Wave(y: 190, swings: [3, -5, 5, -4, 4, -5, 3], paint: .sea1), Wave(y: 206, swings: [4, -4, 4, -5, 4, -3, 1], paint: .ground)])
         static let sheet = Stage(height: 96, sky: [Wave(y: 62, swings: [4, -3, 4, -4, 3], paint: .sky2, width: 560), Wave(y: 72, swings: [-2, 4, -4, 3, -3], paint: .sky3, width: 560)],
@@ -53,7 +73,7 @@ struct Seaside: View {
             Stage(height: height, sky: [Wave(y: 146, swings: [8, -6, 7, -9, 5, -7, 4], paint: .sky2), Wave(y: sky3, swings: [-5, 7, -6, 6, -8, 5], paint: .sky3),
                                         Wave(y: sky4, swings: [4, -5, 5, -4, 6, -3, 4], paint: .sky4)],
                   sea: [Wave(y: sea1, swings: [3, -4, 4, -3, 4, -4, 3, -3], paint: .sea1), Wave(y: sea2, swings: [-4, 5, -5, 4, -5, 6, -4], paint: .sea2),
-                        Wave(y: beach, swings: [5, -4, 4, -6, 5, -3, 1], paint: .ground)], houses: true)
+                        Wave(y: beach, swings: [5, -4, 4, -6, 5, -3, 1], paint: .ground)], houses: 1)
         }
     }
 
@@ -63,18 +83,25 @@ struct Seaside: View {
     var motif: (GraphicsContext, CGFloat, CGFloat) -> Void = { _, _, _ in }
 
     var body: some View {
+        let zoom = Look.zoom
         Canvas { context, size in
-            let shore = stage.sea[0].y, promenade = Promenade(width: size.width, shore: shore, sunDown: sunDown)
+            var context = context, size = size
+            context.scaleBy(x: zoom, y: zoom)
+            size = CGSize(width: size.width / zoom, height: size.height / zoom)
+            let shore = stage.sea[0].y, small = stage.houses ?? 1, taken = max(0, (size.width - Units.widest) / 2) + stage.free
+            let promenade = Promenade(width: size.width / small, shore: shore / small, taken: taken / small, sunDown: sunDown)
+            var houses = context
+            houses.scaleBy(x: small, y: small)
             context.fill(Path(CGRect(origin: .zero, size: size)), .sky1)
             for wave in stage.sky { context.fill(wave.path(in: size, context.environment.colorScheme), wave.paint) }
-            if stage.houses { promenade.draw(in: context) }
+            if stage.houses != nil { promenade.draw(in: houses) }
             motif(context, size.width, shore)
             for (i, wave) in stage.sea.enumerated() {
                 context.fill(wave.path(in: size), wave.paint)
-                if stage.houses { promenade.shine(in: context, on: i) }
+                if stage.houses != nil { promenade.shine(in: houses, on: i) }
             }
         }
-        .frame(height: stage.height)
+        .frame(height: stage.height.pt)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
@@ -83,11 +110,11 @@ struct Seaside: View {
 /// The sun and the row of hotels with palms, counted from the right edge. The title and the start button on the left stay free: in a
 /// narrow window everything moves closer together, in a wide one the row goes on to the left.
 private struct Promenade {
-    let width, shore, sunDown: CGFloat
+    let width, shore, taken, sunDown: CGFloat       // `taken`: on the left, by the title and the room beside the page
     private static let length: CGFloat = 372        // of the row that is repeated
 
-    /// As many as fit beside the title, which stands at the left end of the page
-    private var rows: Int { max(1, Int((width - max(0, (width - Look.widest) / 2) - 540) / Self.length)) }
+    /// As many as fit beside the title, which stands at the left end of the page, and beside the sun
+    private var rows: Int { max(1, Int((width - taken - 154) / Self.length)) }
     private var close: CGFloat { 1 - 0.1 * min(1, max(0, (960 - width) / 100)) }
     private var sun: CGFloat { width - (CGFloat(rows) * Self.length + 80) * close }
 

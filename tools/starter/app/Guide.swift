@@ -17,20 +17,8 @@ struct GuidePage: Sendable {
 
     init(_ markdown: String, beside file: URL) {
         func inline(_ text: String) -> AttributedString {
-            var words = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
-                                               baseURL: file.deletingLastPathComponent())) ?? AttributedString(text)
-            for run in words.runs {
-                let kind = run.inlinePresentationIntent ?? []
-                words[run.range].inlinePresentationIntent = nil
-                if kind.contains(.code) {
-                    words[run.range].font = Lettering.codeInText.font
-                    words[run.range].swiftUI.backgroundColor = Color(.ground)
-                } else if kind.contains(.stronglyEmphasized) || run.link != nil {
-                    words[run.range].font = Lettering.label.font
-                }
-                if run.link != nil { words[run.range].underlineStyle = .single }
-            }
-            return words
+            (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
+                                   baseURL: file.deletingLastPathComponent())) ?? AttributedString(text)
         }
         var count = 0, part = Part(id: 0, title: ""), all: [Part] = []
         func add(_ kind: Kind) {
@@ -100,6 +88,26 @@ struct GuidePage: Sendable {
     }
 }
 
+private extension AttributedString {
+    /// With the type of this app for what Markdown makes bold or code, and for links. Only where a text is shown: type is as large as the window
+    /// allows, and the guide is read once.
+    var lettered: AttributedString {
+        var words = self
+        for run in runs {
+            let kind = run.inlinePresentationIntent ?? []
+            words[run.range].inlinePresentationIntent = nil
+            if kind.contains(.code) {
+                words[run.range].font = Lettering.codeInText.font
+                words[run.range].swiftUI.backgroundColor = Color(.ground)
+            } else if kind.contains(.stronglyEmphasized) || run.link != nil {
+                words[run.range].font = Lettering.label.font
+            }
+            if run.link != nil { words[run.range].underlineStyle = .single }
+        }
+        return words
+    }
+}
+
 /// Where the guide opens. It has one window, whoever opens it, so there is one of these.
 @MainActor @Observable
 final class GuidePlace {
@@ -139,11 +147,11 @@ struct GuideWindow: View {
         let m = Look.Guide.self
         VStack(spacing: 0) {
             HStack(alignment: .top) {
-                Text(page?.title ?? "Guide").lettering(.sheet).lineLimit(1).frame(height: 34).padding(.top, m.title).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 12)
+                Text(page?.title ?? "Guide").lettering(.sheet).lineLimit(1).frame(height: 34.pt).padding(.top, m.title).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 12.pt)
                 if file != nil { Button("Back to the guide", systemImage: "chevron.backward") { file = nil }.buttonStyle(.push(.sky)).padding(.top, m.corner) }
             }
-            .padding(.leading, m.left).padding(.trailing, Look.side).frame(height: Seaside.Stage.guide.height, alignment: .top)
+            .padding(.leading, Look.titleLeft).padding(.trailing, Look.side).frame(height: Seaside.Stage.guide.height.pt, alignment: .top)
             .background { Seaside(stage: .guide) }
             if let page {
                 HStack(spacing: m.gap) {
@@ -152,7 +160,7 @@ struct GuideWindow: View {
                 }
                 .padding(.leading, m.side).padding(.trailing, m.right)
             } else {
-                VStack(spacing: 10) {
+                VStack(spacing: 10.pt) {
                     Image(systemName: "book.closed").lettering(.symbol(38, .bold)).foregroundStyle(.textSoft).accessibilityHidden(true)
                     Text("The guide was not found").lettering(.lead)
                     Text("It is GUIDE.md in the folder you cloned.").foregroundStyle(.textSoft)
@@ -190,7 +198,7 @@ private struct GuideParts: View {
             Choices(title: "Parts of this text", values: parts.map { Status.Value("\($0.id)", $0.title) }, selected: here.map { "\($0.id)" } ?? "", layout: AnyLayout(VStackLayout(spacing: m.between))) { id in
                 withAnimation(still ? nil : .default) { part = Int(id) }
             } style: { Entry(chosen: $0.id == here.map { "\($0.id)" }) } face: { Text($0.name) }
-            .padding(.vertical, m.top - Seaside.Stage.guide.height)
+            .padding(.vertical, m.top - Seaside.Stage.guide.height.pt)
         }
         .scrollIndicators(.never)
         .frame(width: m.list)
@@ -249,7 +257,7 @@ struct GuideText: View {
         }
         .background(.card, in: sheet).clipShape(sheet)
         .overlay { sheet.strokeBorder(.line, lineWidth: Look.line).padding(.bottom, -Look.Card.radius).clipped() }
-        .padding(.top, m.top - Seaside.Stage.guide.height)
+        .padding(.top, m.top - Seaside.Stage.guide.height.pt)
     }
 }
 
@@ -258,8 +266,8 @@ struct GuideBlock: View {
 
     var body: some View {
         switch kind {
-        case .heading(let text): Text(text).lines(.lead).accessibilityAddTraits(.isHeader)
-        case .text(let text): Text(text).lines(.reading)
+        case .heading(let text): Text(text.lettered).lines(.lead).accessibilityAddTraits(.isHeader)
+        case .text(let text): Text(text.lettered).lines(.reading)
         case .points(let entries): GuideList(entries: entries, numbered: false)
         case .steps(let entries): GuideList(entries: entries, numbered: true)
         case .table(let rows): GuideTable(rows: rows)
@@ -277,7 +285,7 @@ struct GuideList: View {
             ForEach(Array(entries.enumerated()), id: \.offset) { entry in
                 HStack(alignment: .firstTextBaseline, spacing: Look.Card.gap) {
                     Text(numbered ? "\(entry.offset + 1)." : "•").lettering(.label).foregroundStyle(.textSoft).monospacedDigit().fixedSize().frame(minWidth: Look.Guide.number, alignment: .trailing)
-                    Text(entry.element).lines(.reading)
+                    Text(entry.element.lettered).lines(.reading)
                 }
             }
         }
@@ -295,14 +303,14 @@ struct GuideTable: View {
                 if row.offset > 0 { Line() }
                 HStack(alignment: .firstTextBaseline, spacing: m.radius) {
                     ForEach(Array(row.element.enumerated()), id: \.offset) { cell in
-                        Text(cell.element).font(row.offset == 0 ? Lettering.label.font : Lettering.plain.font).lines(.plain)
+                        Text(cell.element.lettered).font(row.offset == 0 ? Lettering.label.font : Lettering.plain.font).lines(.plain)
                             .frame(maxWidth: cell.offset > 0 ? .infinity : sentences ? m.firstLong : m.first, alignment: .leading)
                     }
                 }
                 .padding(.vertical, m.cell)
             }
         }
-        .padding(.horizontal, m.radius).padding(.top, 4).padding(.bottom, 6)
+        .padding(.horizontal, m.radius).padding(.top, 4.pt).padding(.bottom, 6.pt)
         .background(.ground, in: shape).overlay { shape.strokeBorder(.line, lineWidth: Look.line) }
     }
 }
@@ -315,8 +323,8 @@ struct GuideCommand: View {
         let m = Look.Guide.self, shape = Look.corner(Look.Field.radius)
         HStack(alignment: .top) {
             // Never broken into two lines: macOS would split a long address with a hyphen that is not part of it.
-            ScrollView(.horizontal) { Text(text).lettering(.code).fixedSize().padding(.vertical, 9.5) }.scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
+            ScrollView(.horizontal) { Text(text).lettering(.code).fixedSize().padding(.vertical, 9.5.pt) }.scrollIndicators(.never).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12.pt)
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
@@ -330,7 +338,7 @@ struct GuideCommand: View {
                 copied = false
             }
         }
-        .padding(.leading, Look.Field.side).padding(.trailing, 6).padding(.vertical, 2)
+        .padding(.leading, Look.Field.side).padding(.trailing, 6.pt).padding(.vertical, 2.pt)
         .background(.ground, in: shape).overlay { shape.strokeBorder(.line, lineWidth: Look.line) }
     }
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // Draws the window into a PNG file without showing it. Only for looking at it after a change, see bilder.sh.
-//   Picture STATUS.json SHADERS.json OUT.png [SCENE] [TAB] [dark] [small|wide]
+//   Picture STATUS.json SHADERS.json OUT.png [SCENE] [TAB] [dark] [SIZE]
+//   SIZE of the window, for example 900x600. Without one it is the first window of a new user. A sheet is as large as it is over such a window.
 //   TAB: game, picture, shaders, performance or mac. A scene without one is on the tab where it happens.
 //   SCENE of the window: idle, loading, starting, playing, preparing (the shaders), paused, setup, updating, update (one was found), result
 //   SCENE for a sheet or another window: benchmark, log, share, inside, messages, keys, guide=REPO, import=FOUND.json, install=NAME
@@ -67,25 +68,26 @@ struct Picture {
         default: Starter(status: status, shaders: shaders)
         }
         starter.page = PageName.allCases.first { words.contains($0.rawValue) } ?? (scene == "preparing" ? .shaders : scene.hasPrefix("updat") ? .mac : .game)
-        let size = ["log", "inside", "share", "benchmark", "messages"].contains(scene) ? CGSize(width: 560, height: 620) : install?.hasPrefix("log=") == true ? CGSize(width: 720, height: 520)
-            : scene == "keys" ? CGSize(width: Look.Keys.width, height: 575) : words.contains("small") ? CGSize(width: 860, height: 560) : words.contains("wide") ? CGSize(width: 1400, height: 1000) : CGSize(width: 960, height: 880)
+        let behind = words.compactMap { $0.wholeMatch(of: /([0-9]+)x([0-9]+)/) }.first.map { CGSize(width: Int($0.1)!, height: Int($0.2)!) } ?? Fit.first(on: CGSize(width: 1512, height: 884))
+        Look.fit = Fit(window: behind)
         let root: AnyView = switch scene {
         case _ where scene.hasPrefix("import="):
             AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))
         case "keys": AnyView(KeysPanel(title: "Keyboard and mouse", keys: status!.keys!))
         case "log": AnyView(LogSheet(log: status!.logs.list[0]))
         case "result": AnyView(LogSheet(log: status!.logs.list.first { !$0.benchmark.result.isEmpty } ?? status!.logs.list[0]))      // of a benchmark
-        case "inside": AnyView(Contents(log: status!.logs.list[0]).padding())
+        case "inside": AnyView(Contents(log: status!.logs.list[0]).padding().frame(width: Look.Sheet.width))
         case "benchmark": AnyView(BenchmarkSheet(benchmark: status!.benchmark))
-        case "share": AnyView(BenchmarkPart(log: status!.logs.list[0]).padding())
+        case "share": AnyView(BenchmarkPart(log: status!.logs.list[0]).padding().frame(width: Look.Sheet.width))
         case "messages": AnyView(Messages(list: said).fixedSize())
         case _ where scene.hasPrefix("install=log="): AnyView(LogFileSheet(file: URL(filePath: String(scene.dropFirst(12)))))
         case _ where scene.hasPrefix("guide="): AnyView(GuideWindow(repo: URL(filePath: String(scene.dropFirst(6)))))
         default: AnyView(MainWindow())
         }
-        let sheet = ["log", "inside", "share", "benchmark", "messages", "import=", "install=log="].contains { scene.hasPrefix($0) }
-        let view = NSHostingView(rootView: root.look().environment(starter).environment(\.controlActiveState, .key)
-            .frame(width: size.width, height: size.height - (sheet ? 0 : Look.titleBar), alignment: .top))
+        let sheet = ["log", "inside", "share", "benchmark", "messages", "import=", "install=log="].contains { scene.hasPrefix($0) }, looks = root.look().environment(starter).environment(\.controlActiveState, .key)
+        var size = scene.hasPrefix("guide=") ? CGSize(width: 980.pt, height: 820.pt) : behind
+        if sheet || scene == "keys" { size = NSHostingView(rootView: looks.fixedSize()).fittingSize }
+        let view = NSHostingView(rootView: looks.frame(width: size.width, height: size.height - (sheet || scene == "keys" ? 0 : Look.titleBar), alignment: .top))
         // Like the window of the app: what is in it goes up to the edge, behind the three buttons
         let window = KeyWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: sheet ? [.titled] : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                backing: .buffered, defer: false)
@@ -99,5 +101,8 @@ struct Picture {
         guard let picture = whole.bitmapImageRepForCachingDisplay(in: whole.bounds) else { throw Trouble(text: "no picture") }
         whole.cacheDisplay(in: whole.bounds, to: picture)
         try picture.representation(using: .png, properties: [:])!.write(to: URL(filePath: words[3]))
+        func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+        let hidden = scrolls(whole).map { Int((($0.documentView?.frame.height ?? 0) - $0.contentView.bounds.height).rounded(.up)) }.filter { $0 > 0 }
+        print("\(Int(size.width)) × \(Int(size.height)), \(Look.fit.percent) %, \(Look.fit.columns) columns" + (hidden.isEmpty ? "" : ", to scroll: \(hidden)"))
     }
 }

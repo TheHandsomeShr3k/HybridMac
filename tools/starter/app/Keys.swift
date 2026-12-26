@@ -25,7 +25,7 @@ private struct KeysHelp: ViewModifier {
                     Button { starter.showingKeys = true } label: { Text("?") }
                         .buttonStyle(Single(style: QuestionMark())).environment(\.isEnabled, true)     // while the game runs too, when everything around it is off
                         .help("Show the keys").accessibilityLabel("Show the keys")
-                        .offset(x: Look.Keys.click / 2 + 1, y: -Look.Keys.click / 2)
+                        .offset(x: Look.Keys.click / 2 + 1.pt, y: -Look.Keys.click / 2)
                 }
             }
             .frame(minHeight: Look.Card.row).padding(.top, room)
@@ -50,7 +50,7 @@ struct QuestionMark: ButtonStyle {
                 .background(strong ? .text : .chosen, in: .circle)
                 .background { Circle().fill(.card).padding(-Look.chosenLine) }              // parts it from the field
                 .modifier(FocusRing(radius: m.mark / 2))
-                .scaleEffect(down && !still ? m.pressed : 1)
+                .scaleEffect(down && !still ? Look.pressed : 1)
                 .frame(width: m.click, height: m.click).contentShape(.circle)
                 .onHover { over = $0 }
                 .animation(Look.quick, value: strong)
@@ -145,7 +145,7 @@ private struct Key: View {
     var body: some View {
         let m = Look.Keys.self
         Group {
-            if name == "↑" { Image(systemName: "arrow.up").lettering(.symbol(m.arrow)) } else { Text(name).lettering(.symbol(m.letters)).fixedSize() }
+            if name == "↑" { Image(systemName: "arrow.up").lettering(m.arrow) } else { Text(name).lettering(m.letters).fixedSize() }
         }
         .padding(.horizontal, name.count == 1 ? 0 : m.side).frame(minWidth: m.letter)
         .padding(.bottom, m.depth).frame(height: m.height)

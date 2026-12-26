@@ -37,16 +37,17 @@ struct Card<Corner: View, Content: View>: View {
             .frame(minHeight: m.title).frame(height: m.title + (low ? m.belowLow : m.below), alignment: .top)
             VStack(alignment: .leading, spacing: m.gap) { content }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(low ? m.insideLow : m.inside)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .modifier(Cardboard())
-        .overlay(alignment: .topTrailing) { sticker.padding(.leading, 120).offset(x: -19.5, y: -8.5) }         // a long one breaks before it reaches the title
+        .overlay(alignment: .topTrailing) { sticker.padding(.leading, 120.pt).offset(x: -19.5.pt, y: -8.5.pt) }         // a long one breaks before it reaches the title
         .padding(.bottom, stacked ? m.stack : 0)
         .background(alignment: .bottom) {
             if stacked {
                 ZStack(alignment: .bottom) {
-                    ForEach(m.behind, id: \.inset) { sheet in
-                        Color.clear.frame(height: 60).modifier(Cardboard(edge: 2, paint: sheet.paint)).padding(.horizontal, sheet.inset).padding(.bottom, sheet.up)
+                    ForEach(m.units.behind, id: \.inset) { sheet in
+                        Color.clear.frame(height: 60.pt).modifier(Cardboard(edge: 2.pt, paint: sheet.paint)).padding(.horizontal, sheet.inset.pt).padding(.bottom, sheet.up.pt)
                     }
                 }
             }
@@ -68,13 +69,13 @@ struct Sticker: View {
     var turn = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 6.pt) {
             Image(systemName: turn ? "hand.point.up.left.fill" : symbol).lettering(.symbol(turn ? 13 : 14, .bold)).accessibilityHidden(true)
             Text(text).lettering(.sticker).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(turn ? .ink : .onSticker)
-        .padding(.horizontal, 12).padding(.vertical, turn ? 6 : 8).frame(minHeight: 30)
-        .background(turn ? .turn : .sticker, in: Look.corner(12))
+        .padding(.horizontal, 12.pt).padding(.vertical, turn ? 6.pt : 8.pt).frame(minHeight: 30.pt)
+        .background(turn ? .turn : .sticker, in: Look.corner(12.pt))
         .rotationEffect(.degrees(5), anchor: .leading)       // about its middle a long one rose out of the page
     }
 }
@@ -85,8 +86,8 @@ struct Marker: View {
 
     var body: some View {
         Text(text).lettering(.marker).foregroundStyle(.ink).fixedSize()
-            .padding(.horizontal, 10).frame(height: 25)
-            .background(.turn, in: Look.corner(10))
+            .padding(.horizontal, 10.pt).frame(height: 25.pt)
+            .background(.turn, in: Look.corner(10.pt))
             .rotationEffect(.degrees(3))
     }
 }
@@ -100,6 +101,8 @@ struct Caption: View {
 
 /// Buttons side by side. What does not fit any more goes into the next line.
 struct Flow: Layout {
+    var gap = Look.Card.gap, lines = Look.Card.lines
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { places(subviews, in: proposal.width ?? .infinity).size }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -111,10 +114,10 @@ struct Flow: Layout {
     private func places(_ views: Subviews, in width: CGFloat) -> (corners: [CGPoint], size: CGSize) {
         var corners: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, size = CGSize.zero
         for view in views.map({ $0.sizeThatFits(.unspecified) }) {
-            if x > 0, x + view.width > width { (x, y) = (0, size.height + Look.Card.lines) }
+            if x > 0, x + view.width > width { (x, y) = (0, size.height + lines) }
             corners.append(CGPoint(x: x, y: y))
             size = CGSize(width: max(size.width, x + view.width), height: max(size.height, y + view.height))
-            x += view.width + Look.Card.gap
+            x += view.width + gap
         }
         return (corners, size)
     }
@@ -134,7 +137,7 @@ struct Printout: View {
         let shape = Look.corner(Look.Field.radius)
         ScrollView {
             Text(verbatim: text).lettering(.code).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Look.Field.side).padding(.vertical, 11.5)
+                .padding(.horizontal, Look.Field.side).padding(.vertical, Look.Field.roomy)
         }
         .frame(height: height).background(.ground, in: shape).clipShape(shape)
         .overlay { shape.strokeBorder(.line, lineWidth: Look.line) }
@@ -156,7 +159,7 @@ struct Sign: View {
         case .note: disc("info", .text, on: .chosen)
         case .attention: disc("exclamationmark", .ink, on: .turn)
         case .full: disc("externaldrive.badge.exclamationmark", .ink, on: .turn)
-        case .done where small: Image(systemName: "checkmark.circle.fill").lettering(.symbol(Look.Step.tick, .bold)).foregroundStyle(.good)
+        case .done where small: Image(systemName: "checkmark.circle.fill").lettering(Look.Step.tick).foregroundStyle(.good)
         case .trouble: disc("exclamationmark.triangle.fill", .onDanger, on: .danger)
         case .done: disc("checkmark", .card, on: .good)
         case .yours: disc("hand.point.up.left.fill", .ink, on: .turn)
@@ -172,11 +175,11 @@ struct Sign: View {
     }
 
     private func plain(_ symbol: String, _ paint: Paint) -> some View {
-        Image(systemName: symbol).lettering(.symbol(Look.Sign.ring, .bold)).foregroundStyle(paint)
+        Image(systemName: symbol).lettering(Look.Sign.plain).foregroundStyle(paint)
     }
 
     private func disc(_ symbol: String, _ paint: Paint, on ground: Paint) -> some View {
-        Image(systemName: symbol).lettering(.symbol(small ? Look.Sign.small : Look.Sign.symbol)).foregroundStyle(paint).modifier(Disc(paint: ground, size: small ? Look.Step.sign : Look.Sign.disc))
+        Image(systemName: symbol).lettering(small ? Look.Sign.small : Look.Sign.symbol).foregroundStyle(paint).modifier(Disc(paint: ground, size: small ? Look.Step.sign : Look.Sign.disc))
     }
 
     private struct Disc: ViewModifier {
@@ -272,9 +275,9 @@ struct Wordmark: View {
     var small = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: small ? 2.1 : 2.6) {
+        HStack(alignment: .firstTextBaseline, spacing: small ? 2.1.pt : 2.6.pt) {
             Text(text).lettering(small ? .page : .brand).lineLimit(1)
-            Circle().fill(.dot).frame(width: small ? 9.5 : 12, height: small ? 9.5 : 12).accessibilityHidden(true)
+            Circle().fill(.dot).frame(width: small ? 9.5.pt : 12.pt, height: small ? 9.5.pt : 12.pt).accessibilityHidden(true)
         }
         .fixedSize()
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
@@ -287,14 +290,13 @@ struct PageHead<Corner: View>: View {
     @ViewBuilder let corner: Corner
 
     var body: some View {
-        let m = Look.Page.self
-        GeometryReader { page in
-            let narrow = page.size.width < Look.narrow
+        let m = Look.Page.self, up = Look.fit.flat ? m.up : 0
+        GeometryReader { _ in
             ZStack(alignment: .topLeading) {
-                Wordmark(text: title, small: true).frame(height: m.titleHeight).padding(.leading, -2).padding(.top, m.title)       // a big letter begins right of its place
-                Balanced { Text(text).lettering(narrow ? .belowSmall : .below).fixedSize(horizontal: false, vertical: true) }
-                    .padding(.leading, 1).padding(.trailing, (narrow ? m.freeNarrow : m.free) - 2 * Look.side).padding(.top, m.text)
-                HStack(spacing: 10) { corner }.frame(maxWidth: .infinity, alignment: .trailing).padding(.top, m.corner)
+                Wordmark(text: title, small: true).frame(height: m.titleHeight).padding(.leading, -2.pt).padding(.top, m.title - up)  // a big letter begins right of its place
+                Balanced { Text(text).lettering(.below).fixedSize(horizontal: false, vertical: true) }
+                    .padding(.leading, 1.pt).padding(.trailing, m.free - 2 * Look.side).padding(.top, m.text - up)
+                HStack(spacing: 10.pt) { corner }.frame(maxWidth: .infinity, alignment: .trailing).padding(.top, m.corner)
             }
             .padding(.horizontal, Look.side)
         }
@@ -335,7 +337,7 @@ struct Tabs: View {
         } face: { value in
             let page = pages.first { $0.id == value.id }!
             HStack(spacing: Look.Tabs.gap) {
-                Image(systemName: page.symbol).lettering(.symbol(Look.Tabs.symbol, .bold))
+                Image(systemName: page.symbol).lettering(Look.Tabs.symbol)
                     .overlay(alignment: .topTrailing) { if !page.news.isEmpty { Dot(ground: page.id == selected ? .main : .card) } }
                     .accessibilityHidden(true)
                 Text(page.title).lettering(.step)
@@ -351,7 +353,7 @@ struct Tabs: View {
 
     private struct Dot: View {
         let ground: Paint
-        var body: some View { Circle().fill(.dot).frame(width: Look.Tabs.dot, height: Look.Tabs.dot).padding(2).background(ground, in: .circle).offset(x: 6.5, y: -6.5) }
+        var body: some View { Circle().fill(.dot).frame(width: Look.Tabs.dot, height: Look.Tabs.dot).padding(2.pt).background(ground, in: .circle).offset(x: 6.5.pt, y: -6.5.pt) }
     }
 
     private struct Tab: ButtonStyle {
@@ -390,13 +392,13 @@ struct Sheet<Corner: View, Content: View>: View {
     var body: some View {
         WholePoints {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 10.pt) {
                     Text(title).lettering(.sheet).lineLimit(1).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 12)
+                    Spacer(minLength: 12.pt)
                     corner
                 }
-                .frame(height: 34).padding(.top, Look.Sheet.title).padding(.horizontal, Look.Sheet.side)
-                .frame(height: Seaside.Stage.sheet.height, alignment: .top)
+                .frame(height: 34.pt).padding(.top, Look.Sheet.title).padding(.horizontal, Look.Sheet.side)
+                .frame(height: Seaside.Stage.sheet.height.pt, alignment: .top)
                 .background { Seaside(stage: .sheet) }
                 VStack(alignment: .leading, spacing: Look.Sheet.gap) { content }.padding([.horizontal, .bottom], Look.Sheet.side).padding(.top, Look.Sheet.top)
             }

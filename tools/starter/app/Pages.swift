@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-// The five pages of the window: which card lies where. The bar with the tabs, the message above a page and the room around it belong
-// to Window.swift. While something is running only the button that stops it can be used.
+// The five pages of the window: which card lies where, in a window with room for two columns and in one with three. The bar with the tabs,
+// the message above a page and the room around it belong to Window.swift. While something is running only the button that stops it can be used.
 import SwiftUI
 
 struct GamePage: View {
@@ -9,14 +9,13 @@ struct GamePage: View {
 
     var body: some View {
         Page { status in
-            Columns {
-                GameCard(status: status)
-                if let version = status.option("version"), version.values.count > 1 { VersionCard(option: version) }      // only next to the original WinMac
-            } right: {
-                ProfileCard(status: status)
-                PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed)
-            }
-            if !status.notes.isEmpty { NotesCard(notes: status.notes) }
+            let steps = StepsCard.needed(status, starter.shaders), next = steps ? 1 : 0, version = status.option("version").flatMap { $0.values.count > 1 ? $0 : nil }
+            if steps { StepsCard(status: status).column(0, ofThree: 0) }
+            if let version { VersionCard(option: version).column(0, ofThree: next) }       // only next to the original WinMac
+            GameCard(status: status).column(version == nil ? 0 : 1, ofThree: version == nil ? next : next + 1)
+            ProfileCard(status: status).column(1, ofThree: next)
+            PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed).column(1, ofThree: next + 1)
+            if !steps, !status.notes.isEmpty { NotesCard(notes: status.notes).column(0, ofThree: 2) }        // one thing after the other
         }
         .disabled(starter.busy)
     }
@@ -28,20 +27,18 @@ struct PicturePage: View {
 
     var body: some View {
         Page { status in
-            Columns {
-                SizeCard(status: status, options: status.options(on: "picture", but: world + own))
-                if let rays = status.option("raytracing") { SwitchCard(option: rays, fixed: status.fixed) }
-            } right: {
-                WorldCard(options: world.compactMap(status.option), fixed: status.fixed)
-                if let rate = status.option("frame_rate") { ChoiceCard(option: rate, fixed: status.fixed) }
-                if let frames = status.option("frame_generation") {
-                    SwitchCard(option: frames, fixed: status.fixed) {
-                        if starter.value(frames).name == "on", let cleanup = status.option("frame_generation_cleanup") {
-                            Line().padding(.vertical, Look.Card.part)
-                            OptionRow(option: cleanup, note: cleanup.text)
-                        }
+            SizeCard(status: status, options: status.options(on: "picture", but: world + own)).column(0, ofThree: 0)
+            WorldCard(options: world.compactMap(status.option), fixed: status.fixed).column(1, ofThree: 1)
+            if let rays = status.option("raytracing") { SwitchCard(option: rays, fixed: status.fixed).column(1, ofThree: 1) }
+            if let rate = status.option("frame_rate") { ChoiceCard(option: rate, fixed: status.fixed).column(0, ofThree: 2) }
+            if let frames = status.option("frame_generation") {
+                SwitchCard(option: frames, fixed: status.fixed) {
+                    if starter.value(frames).name == "on", let cleanup = status.option("frame_generation_cleanup") {
+                        Line()
+                        OptionRow(option: cleanup, note: cleanup.text)
                     }
                 }
+                .column(1, ofThree: 2)
             }
         }
         .disabled(starter.busy)
@@ -53,8 +50,8 @@ struct ShadersPage: View {
 
     var body: some View {
         Page { status in
-            ShaderCard()
-            ForEach(status.options(on: "shaders")) { SwitchCard(option: $0, fixed: status.fixed) }.disabled(starter.busy)
+            ShaderCard().columns(0...1, ofThree: 0...1)
+            ForEach(status.options(on: "shaders")) { SwitchCard(option: $0, fixed: status.fixed).disabled(starter.busy).columns(0...1, ofThree: 2...2) }
         }
     }
 }
@@ -64,13 +61,10 @@ struct PerformancePage: View {
 
     var body: some View {
         Page { status in
-            Columns {
-                BenchmarkCard(benchmark: status.benchmark).disabled(status.running || !status.blocked.isEmpty)
-                if let display = status.option("hud") { DisplayCard(option: display, fixed: status.fixed) }
-            } right: {
-                if let log = status.option("log") { LogCard(log: log, options: status.options(on: "log", but: ["log"]), logs: status.logs) }
-                GuardCard(hangs: status.guard)
-            }
+            BenchmarkCard(benchmark: status.benchmark).disabled(status.running || !status.blocked.isEmpty).column(0, ofThree: 0)
+            if let display = status.option("hud") { DisplayCard(option: display, fixed: status.fixed).column(0, ofThree: 1) }
+            if let log = status.option("log") { LogCard(log: log, options: status.options(on: "log", but: ["log"]), logs: status.logs).column(1, ofThree: 2) }
+            GuardCard(hangs: status.guard).columns(1...1, ofThree: 0...2)
         }
         .disabled(starter.busy)
     }
@@ -81,12 +75,9 @@ struct MacPage: View {
 
     var body: some View {
         Page { status in
-            Columns {
-                MacCard(mac: status.mac, ready: status.setup.done)
-                SetupCard(setup: status.setup).disabled(starter.busy)
-            } right: {
-                if let updates = status.updates { UpdateCard(updates: updates) }
-            }
+            MacCard(mac: status.mac, ready: status.setup.done).column(0, ofThree: 0)
+            SetupCard(setup: status.setup).disabled(starter.busy).column(0, ofThree: 1)
+            if let updates = status.updates { UpdateCard(updates: updates).column(1, ofThree: 2) }
         }
     }
 }
@@ -96,29 +87,57 @@ private extension Status {
     func options(on card: String, but placed: [String]) -> [Option] { options(on: card).filter { !placed.contains($0.id) } }
 }
 
-/// Cards below each other, as soon as the core has answered
+/// The cards on their board, as soon as the core has answered
 private struct Page<Content: View>: View {
     @Environment(Starter.self) private var starter
+    @Environment(\.isLow) private var low
     @ViewBuilder let content: (Status) -> Content
 
-    var body: some View { if let status = starter.status { Pile { content(status) } } }
+    var body: some View { if let status = starter.status { Board(columns: Look.fit.columns, gap: low ? Look.gapLow : Look.gap) { content(status) } } }
 }
 
-private struct Pile<Content: View>: View {
-    @Environment(\.isLow) private var low
-    @ViewBuilder let content: Content
-
-    var body: some View { VStack(spacing: low ? Look.gapLow : Look.gap) { content }.frame(maxWidth: .infinity) }
+private extension View {
+    /// Which column a card stands in: in a window with two of them, and in one with three. That is fixed, so none wanders about when a switch
+    /// brings a new row somewhere.
+    func column(_ two: Int, ofThree three: Int) -> some View { columns(two...two, ofThree: three...three) }
+    /// The same for a card that is wider than one column.
+    func columns(_ two: ClosedRange<Int>, ofThree three: ClosedRange<Int>) -> some View { layoutValue(key: Board.Place.self, value: Board.Place(two: two, three: three)) }
 }
 
-private struct Columns<Left: View, Right: View>: View {
-    @ViewBuilder let left: Left
-    @ViewBuilder let right: Right
+/// Cards in columns of the same width. All of them end on one line: what is left of a column goes to its last card.
+private struct Board: Layout {
+    struct Place: LayoutValueKey {
+        static let defaultValue = Place(two: 0...0, three: 0...0)
+        let two, three: ClosedRange<Int>
+    }
 
-    var body: some View {
-        HStack(alignment: .top, spacing: Look.gap) {
-            Pile { left }
-            Pile { right }
+    let columns: Int
+    let gap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        return CGSize(width: width, height: places(of: subviews, in: width).map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        for (card, place) in zip(subviews, places(of: subviews, in: bounds.width)) {
+            card.place(at: CGPoint(x: bounds.minX + place.minX, y: bounds.minY + place.minY), proposal: ProposedViewSize(place.size))
+        }
+    }
+
+    private func places(of cards: Subviews, in width: CGFloat) -> [CGRect] {
+        let wide = (width - CGFloat(columns - 1) * gap) / CGFloat(columns), over = cards.map { columns == 2 ? $0[Place.self].two : $0[Place.self].three }
+        var ends = Array(repeating: CGFloat(0), count: columns), places: [CGRect] = []
+        for (card, over) in zip(cards, over) {
+            let left = CGFloat(over.lowerBound) * (wide + gap), size = CGSize(width: CGFloat(over.count) * (wide + gap) - gap, height: 0)
+            let top = ends[over].max()!, height = card.sizeThatFits(ProposedViewSize(width: size.width, height: nil)).height
+            places.append(CGRect(x: left, y: top, width: size.width, height: height))
+            for column in over { ends[column] = top + height + gap }
+        }
+        let end = places.map(\.maxY).max() ?? 0
+        return zip(places.indices, places).map { i, place in
+            let below = places.indices.filter { $0 > i && over[$0].overlaps(over[i]) }.map { places[$0].minY - gap }.min() ?? end
+            return CGRect(x: place.minX, y: place.minY, width: place.width, height: below - place.minY)
         }
     }
 }

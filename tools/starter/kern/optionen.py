@@ -54,7 +54,7 @@ PAD, PADWAHL = 'crates/winmac-hle/src/modules/gameinput.rs', 'crates/winmac-hle/
 OPTIONEN = (
     Option('version', 'Version', 'game',
            (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively, only the game and WinMac itself are translated.'),
-            Wert('original', 'Original', 'The unchanged WinMac by its author, installed next to this one. It uses its own settings, only generated frames are off.')),
+            Wert('original', 'Original', 'WinMac by its author, unchanged. It uses its own settings, only generated frames are off.')),
            'Which build of WinMac runs the game.',
            (Beleg('', 'tools/starter/kern/orte.py', 'class Fassung'),)),
     Option('console', 'Console', 'game', (Wert('x', 'Series X'), Wert('s', 'Series S')),
@@ -105,20 +105,19 @@ OPTIONEN = (
            'Sharpening after upscaling, with FSR 4 and with MetalFX. Any value above 0 adds a pass over the whole picture.',
            (Beleg('WINMAC_METALFX_SHARPNESS', BRUECKE, 'WINMAC_METALFX_SHARPNESS'),), Regler(0, 100, 5)),
     Option('frame_rate', 'Frame rate', 'picture', (Wert('30', '30'), Wert('40', '40'), Wert('60', '60'), Wert('max', 'No limit')),
-           'The game itself asks for 30 frames per second. A higher limit makes nothing faster: how many you get depends on your Mac, and you never see more '
-           'than your screen shows. Menus and the first minute in the world stay at 30. 40 is only even on a 120 Hz screen.',
+           'The game asks for 30. A higher limit makes nothing faster, that depends on your Mac. Menus and the first minute in the world stay at 30. 40 is '
+           'only even at 120 Hz.',
            (Beleg('WINMAC_FRAME_HZ', 'crates/winmac-gpu/src/frame.rs', 'WINMAC_FRAME_HZ'),)),
     Option('frame_generation', 'Frame generation', 'picture', AN_AUS,
-           'MetalFX makes one picture between every two real ones. It is meant to look smoother, but the game gets no faster: it costs graphics time and a little '
-           'input delay, and fast pans can show streaks. F10 switches it in the game.',
+           'MetalFX adds a picture between every two real ones. Meant to look smoother, but the game gets no faster: it costs graphics time and a little '
+           'input delay, and fast pans can show streaks. F10 switches it.',
            (Beleg('WINMAC_METALFX_FG', BRUECKE, 'static void mfx_fg_init_once'),
             Beleg('WINMAC_METALFX_FG_EXPLICIT', 'crates/winmac-hle/src/settings.rs', 'fn launch_pick'))),
     Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS,
-           'Only with frame generation. Mends the motion the game hands over, for less flicker around moving things.',
+           'Less flicker around moving things.',
            (Beleg('WINMAC_METALFX_FG_CLEAN', BRUECKE, 'static int fg_clean_env'),)),
     Option('raytracing', 'Ray tracing', 'picture', AN_AUS,
-           'Rays on the graphics chip, from M3 on. It needs the ray tracing programs that Setup builds on your Mac. '
-           'Off uses estimated light instead.',
+           'Rays on the graphics chip, from M3 on, with the programs that Setup builds on your Mac. Off uses estimated light instead.',
            (Beleg('WINMAC_METAL_RT', 'crates/winmac-gpu/src/mac_switches.rs', 'pub fn metal_rt_only'),
             Beleg('WINMAC_AMBIENT', 'crates/winmac-gpu/src/ambient.rs', 'WINMAC_AMBIENT=estimate'),
             Beleg('WINMAC_SHADER_REPLACE', 'crates/winmac-gpu/src/shader_replace.rs', 'WINMAC_SHADER_REPLACE'))),
@@ -278,10 +277,10 @@ def sperre(name, wert, wahl, lage=None):
     """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
     s, aus = wahl['console'] == 's', AUSGABE[wahl['output']]
     if name == 'output' and wert != '1080p' and s:
-        return 'Series S stops at 1080p: the game has no room for more there. Series X goes up to 4K.'
+        return 'Series S stops at 1080p: the game has no room for more. Series X goes up to 4K.'
     if name == 'inner':
         if s and wert != '1280x720':
-            return 'Series S always renders at 1280 × 720. Series X has the other sizes.'
+            return 'Series S always renders at 1280 × 720.'
         if wert == 'game' and wahl['output'] == '1080p':
             return 'At 1080p the game chooses 1280 × 720 anyway.'
         if wert != 'game' and not paar(aus, INNEN[wert]):

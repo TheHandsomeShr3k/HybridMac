@@ -10,8 +10,14 @@ typealias Held<Value> = State<Value>
 
 extension View {
     /// For the content of a window, a sheet or a popover: everything in it gets the type, the colours and the controls of this app.
-    func look(on ground: Paint = .ground) -> some View {
-        lettering(.plain).foregroundStyle(.text).tint(Paint.on)
+    func look(on ground: Paint = .ground) -> some View { modifier(Dress(ground: ground)) }
+}
+
+private struct Dress: ViewModifier {
+    let ground: Paint
+
+    func body(content: Content) -> some View {
+        content.lettering(.plain).foregroundStyle(.text).tint(Paint.on)
             .buttonStyle(.push).menuStyle(Unfolding()).toggleStyle(Check()).disclosureGroupStyle(Fold()).progressViewStyle(Still())
             .focusEffectDisabled()          // everything here has its own ring, see FocusRing
             .background(ground)
@@ -69,18 +75,18 @@ struct Push: ButtonStyle {
         let configuration: Configuration
 
         var body: some View {
-            let shape = Look.corner(kind.radius), down = configuration.isPressed
-            HStack(spacing: kind.gap + 1) {
+            let m = Zoomed(kind), shape = Look.corner(m.radius), down = configuration.isPressed
+            HStack(spacing: m.gap + 1.pt) {
                 configuration.label.labelStyle(Titled(kind: kind))
                 if let arrow { Image(systemName: arrow).lettering(.symbol(9)).opacity(0.75).accessibilityHidden(true) }
             }
             .lettering(kind.lettering).lineLimit(1).foregroundStyle(enabled ? kind.title : .field)
-            .padding(.leading, kind.left).padding(.trailing, kind.right).frame(minHeight: kind.height)
+            .padding(.leading, m.left).padding(.trailing, m.right).frame(minHeight: m.height)
             .background(!enabled ? .track : down || over ? kind.hover : kind.face, in: shape)
             .overlay { if contrast == .increased { shape.strokeBorder(enabled ? kind.title : .field, lineWidth: Look.line) } }
-            .offset(y: down && !still ? kind.depth : 0)
-            .background { if enabled { shape.fill(kind.edge).offset(y: kind.depth) } }
-            .modifier(FocusRing(radius: kind.radius))
+            .offset(y: down && !still ? m.depth : 0)
+            .background { if enabled { shape.fill(kind.edge).offset(y: m.depth) } }
+            .modifier(FocusRing(radius: m.radius))
             .contentShape(shape)
             .onHover { over = $0 }
             .animation(Look.quick, value: over)
@@ -92,7 +98,7 @@ struct Push: ButtonStyle {
         let kind: Kind
 
         func makeBody(configuration: Configuration) -> some View {
-            HStack(spacing: kind.gap) {
+            HStack(spacing: kind.gap.pt) {
                 configuration.icon.lettering(kind.symbol)
                 configuration.title
             }
@@ -120,7 +126,7 @@ struct TextLink: ButtonStyle {
         var body: some View {
             configuration.label.lettering(.label).underline(underlined)
                 .foregroundStyle(!enabled ? .field : over || configuration.isPressed ? .textSoft : .text)
-                .modifier(FocusRing(radius: 4))
+                .modifier(FocusRing(radius: 4.pt))
                 .contentShape(.rect)
                 .onHover { over = $0 }
         }
@@ -146,13 +152,13 @@ struct Unfolding: MenuStyle {
 /// Something to fold out. The whole title is the button.
 struct Fold: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6.pt) {
             Button { configuration.isExpanded.toggle() } label: {
                 HStack(spacing: Look.Fold.gap) {
                     Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right").lettering(.symbol(10)).frame(width: Look.Fold.arrow).accessibilityHidden(true)
                     configuration.label
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: 28.pt)
             }
             .buttonStyle(.textLink(underlined: false))
             .accessibilityValue(configuration.isExpanded ? "Open" : "Closed")
@@ -184,10 +190,10 @@ struct Switch: ToggleStyle {
         var body: some View {
             let m = Look.Switch.self, knob = down ? m.pressed : m.knob
             Look.pill.fill(on ? .on : .off)
-                .overlay(alignment: .leading) { if on { Image(systemName: "checkmark").lettering(.symbol(m.sign)).foregroundStyle(.onMark).padding(.leading, 9) } }
+                .overlay(alignment: .leading) { if on { Image(systemName: "checkmark").lettering(m.sign).foregroundStyle(.onMark).padding(.leading, 9.pt) } }
                 .overlay(alignment: on ? .trailing : .leading) {
                     Look.pill.fill(.knob).frame(width: knob, height: m.knob)
-                        .background { Look.pill.fill(.ink.opacity(0.22)).offset(y: 2) }
+                        .background { Look.pill.fill(.ink.opacity(0.22)).offset(y: 2.pt) }
                         .padding(.horizontal, m.inset)
                 }
                 .frame(width: m.width, height: m.height)
@@ -222,7 +228,7 @@ struct Check: ToggleStyle {
             HStack(spacing: Look.Card.gap) {
                 shape.fill(on ? .on : .card)
                     .overlay { if !on { shape.strokeBorder(.field, lineWidth: Look.chosenLine) } }
-                    .overlay { if on { Image(systemName: "checkmark").lettering(.symbol(m.sign)).foregroundStyle(.onMark) } }
+                    .overlay { if on { Image(systemName: "checkmark").lettering(m.sign).foregroundStyle(.onMark) } }
                     .frame(width: m.size, height: m.size)
                     .compositingGroup().opacity(enabled ? 1 : Look.faded)
                     .modifier(FocusRing(radius: m.radius))
@@ -298,10 +304,10 @@ struct Segments: View {
 
         func makeBody(configuration: Configuration) -> some View {
             HStack(spacing: Look.Pill.gap) {
-                if chosen { Image(systemName: "checkmark").lettering(.symbol(Look.Pill.sign)).accessibilityHidden(true) }
+                if chosen { Image(systemName: "checkmark").lettering(Look.Pill.sign).accessibilityHidden(true) }
                 configuration.label.lettering(.label).lineLimit(1)
             }
-            .padding(.leading, Look.Pill.side - (chosen ? 2.5 : 0)).padding(.trailing, Look.Pill.side - (chosen ? 0.5 : 0)).frame(height: Look.Pill.height)
+            .padding(.leading, Look.Pill.side - (chosen ? 2.5.pt : 0)).padding(.trailing, Look.Pill.side - (chosen ? 0.5.pt : 0)).frame(height: Look.Pill.height)
             .modifier(Frame(chosen: chosen, down: configuration.isPressed, radius: Look.Pill.height / 2, quiet: .card))
         }
     }
@@ -320,9 +326,9 @@ struct Tiles: View {
             Tile(chosen: $0.id == selected)
         } face: { value in
             let chosen = value.id == selected, possible = enabled && value.blocked.isEmpty, text = value.blocked.isEmpty ? value.text : value.blocked
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 10) {
-                    Mark(chosen: chosen, possible: possible).frame(width: Look.Tile.text - 10)
+            VStack(alignment: .leading, spacing: 2.pt) {
+                HStack(spacing: 10.pt) {
+                    Mark(chosen: chosen, possible: possible).frame(width: Look.Tile.text - 10.pt)
                     Text(value.name).lettering(.choice).foregroundStyle(possible ? .text : .field)
                 }
                 if !text.isEmpty { Text(text).lines(.smallInside).foregroundStyle(chosen && possible ? .text : .textSoft).padding(.leading, Look.Tile.text) }
@@ -350,7 +356,7 @@ struct Mark: View {
     var body: some View {
         let ink: Paint = possible ? .text : .field
         Circle().strokeBorder(chosen ? ink : possible ? .ring : .off, lineWidth: Look.chosenLine)
-            .overlay { if chosen { Image(systemName: "checkmark").lettering(.symbol(Look.Tile.sign)).foregroundStyle(.card).padding(5).background(ink, in: .circle) } }
+            .overlay { if chosen { Image(systemName: "checkmark").lettering(Look.Tile.sign).foregroundStyle(.card).padding(5.pt).background(ink, in: .circle) } }
             .frame(width: Look.Tile.ring, height: Look.Tile.ring).accessibilityHidden(true)
     }
 }
@@ -418,27 +424,28 @@ struct Slide: View {
     var mark: Double?
     let text: String                        // the value as VoiceOver says it
 
-    private let way = Look.Slider.width - Look.Slider.knob
-    private func place(_ value: Double) -> CGFloat { way * (min(range.upperBound, max(range.lowerBound, value)) - range.lowerBound) / (range.upperBound - range.lowerBound) }
-
     private func set(_ new: Double) {
         let near = min(range.upperBound, max(range.lowerBound, (new / step).rounded() * step))
         if near != value { value = near }
     }
 
-    var body: some View {
-        let m = Look.Slider.self, x = place(value), knob = held ? m.pressed : m.knob
-        ZStack(alignment: .leading) {
+    var body: some View { GeometryReader { track(as: $0.size.width) }.frame(height: Look.Slider.knob) }
+
+    private func track(as wide: CGFloat) -> some View {
+        let m = Look.Slider.self, way = max(1, wide - m.knob), knob = held ? m.pressed : m.knob
+        func place(_ value: Double) -> CGFloat { way * (min(range.upperBound, max(range.lowerBound, value)) - range.lowerBound) / (range.upperBound - range.lowerBound) }
+        let x = place(value)
+        return ZStack(alignment: .leading) {
             Look.pill.fill(.track).frame(height: m.track)
             if let mark { Look.pill.fill(.ring).frame(width: m.mark.width, height: m.mark.height).offset(x: place(mark) + (m.knob - m.mark.width) / 2) }
             Look.pill.fill(.on).frame(width: x + m.knob / 2, height: m.track)
             Circle().fill(held || over ? .button : .card).overlay { Circle().strokeBorder(.text, lineWidth: Look.chosenLine) }
-                .background { Circle().fill(.edge).offset(y: 2) }
+                .background { Circle().fill(.edge).offset(y: 2.pt) }
                 .frame(width: knob, height: knob)
                 .modifier(FocusRing(radius: knob / 2)).environment(\.hasKeyboard, focused)
                 .offset(x: x - (knob - m.knob) / 2)
         }
-        .frame(width: m.width, height: m.knob)
+        .frame(width: wide, height: m.knob)
         .compositingGroup().opacity(enabled ? 1 : Look.faded)
         .contentShape(.rect)
         .onHover { over = $0 }
@@ -479,7 +486,7 @@ struct Entry: View {
     var above = Look.Field.above
 
     var body: some View {
-        TextField(title, text: $text, prompt: Text(title).foregroundStyle(.textSoft), axis: lines.upperBound > 1 ? .vertical : .horizontal)
+        TextField(title, text: $text, prompt: Text(title).font(Lettering.plain.font).foregroundStyle(.textSoft), axis: lines.upperBound > 1 ? .vertical : .horizontal)
             .lineLimit(lines).accessibilityLabel(title).modifier(Field(above: above))
     }
 }
@@ -525,43 +532,63 @@ struct OptionRow: View {
     private struct Blocked: Hashable { var names: String; let reason: String }
 
     var body: some View {
+        let blocked = blocked
         VStack(alignment: .leading, spacing: Look.Card.note) {
             VStack(alignment: .trailing, spacing: Look.Card.after) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        name
-                        Spacer(minLength: Look.Card.beside)
-                        control
-                    }
-                    VStack(alignment: .leading, spacing: 0) {       // too long for one line
-                        name
-                        control.frame(maxWidth: .infinity, alignment: .trailing)
-                    }
+                OptionLine {
+                    Text(option.title).lettering(.label).foregroundStyle(option.applies ? .text : .field)
+                    Badge(option: option)
+                    OptionControl(option: option).fixedSize()
                 }
                 if !option.values.isEmpty { Percent(option: option) }
             }
-            Group {
+            let words = VStack(alignment: .leading, spacing: Look.Card.note) {
                 ForEach(blocked, id: \.self) { Caption($0.names.isEmpty ? $0.reason : "\($0.names): \($0.reason)") }
                 if !note.isEmpty { Caption(note) }
             }
-            .padding(.bottom, Look.Card.after)
+            .frame(minWidth: Look.Card.words, idealWidth: Look.Card.words, maxWidth: .infinity, alignment: .leading).padding(.bottom, Look.Card.after)
             if !option.buttons.isEmpty {
-                Flow { ForEach(option.buttons) { remedy in Button(remedy.title) { starter.follow(remedy) } } }.padding(.vertical, Look.Card.part)
-            }
+                ViewThatFits(in: .horizontal) {
+                    if option.buttons.count == 1 { HStack(spacing: Look.Card.beside) { words; remedies.fixedSize() } }
+                    VStack(alignment: .leading, spacing: Look.Card.note) { words; HStack(spacing: Look.Card.gap) { remedies }.padding(.vertical, Look.Card.part) }
+                    VStack(alignment: .leading, spacing: Look.Card.note) { words; Menu("Add \(option.title)") { remedies }.padding(.vertical, Look.Card.part) }
+                }
+            } else if !blocked.isEmpty || !note.isEmpty { words }
         }
         .help(option.text)
         .disabled(!option.applies)
     }
 
-    private var name: some View {
-        HStack(spacing: 7) {
-            Text(option.title).lettering(.label).foregroundStyle(option.applies ? .text : .field)
-            Badge(option: option)
+    /// What can be done about a value that is not possible
+    private var remedies: some View { ForEach(option.buttons) { remedy in Button(remedy.title) { starter.follow(remedy) } } }
+}
+
+/// The name of an option, "untested" if there is one, and at the right end the control. If that is too much for one line, "untested" goes below the
+/// name, and if it still is, the control goes below both. It stays the same control all the time, so the keyboard stays on it.
+private struct OptionLine: Layout {
+    private let row = Look.Card.row, beside = Look.Card.beside, between = 7.pt
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize { places(subviews, in: proposal.width).size }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        for (view, corner) in zip(subviews, places(subviews, in: bounds.width).corners) {
+            view.place(at: CGPoint(x: bounds.minX + corner.x, y: bounds.minY + corner.y), proposal: .unspecified)
         }
-        .fixedSize().frame(minHeight: Look.Card.row)
     }
 
-    private var control: some View { OptionControl(option: option).fixedSize().frame(minHeight: Look.Card.row) }
+    private func places(_ views: Subviews, in proposed: CGFloat?) -> (corners: [CGPoint], size: CGSize) {
+        let sizes = views.map { $0.sizeThatFits(.unspecified) }, name = sizes.first!, control = sizes.last!, badge = sizes.count > 2 ? sizes[1] : .zero
+        let line = name.width + (badge.width > 0 ? between + badge.width : 0), block = max(name.width, badge.width)
+        let width = max(proposed ?? line + beside + control.width, block, control.width), free = width - beside - control.width
+        let below = block > free, under = !below && line > free         // the control, and "untested"
+        let words = under ? name.height + badge.height : max(name.height, badge.height), first = max(row, words, below ? 0 : control.height)
+        let second = below ? max(row, control.height) : 0
+        func middle(_ height: CGFloat, in line: CGFloat) -> CGFloat { (line - height).rounded() / 2 }        // on a half point, or its lines would blur
+        var corners = [CGPoint(x: 0, y: middle(under ? words : name.height, in: first))]
+        if sizes.count > 2 { corners.append(under ? CGPoint(x: 0, y: corners[0].y + name.height) : CGPoint(x: name.width + between, y: middle(badge.height, in: first))) }
+        corners.append(CGPoint(x: width - control.width, y: below ? first + middle(control.height, in: second) : middle(control.height, in: first)))
+        return (corners, CGSize(width: width, height: first + second))
+    }
 }
 
 /// "untested" in small letters where that is true, with the reason when the pointer rests on it.
@@ -604,6 +631,7 @@ struct Percent: View {
     @Environment(Starter.self) private var starter
     @Environment(\.isEnabled) private var enabled
     let option: Status.Option
+    var longest = Look.Slider.width
 
     var body: some View {
         if let range = option.range, let number = starter.value(option).number {
@@ -611,6 +639,7 @@ struct Percent: View {
             HStack(spacing: Look.Card.gap) {
                 Slide(title: option.title, value: Binding { number } set: { starter.set(option.id, to: .number($0)) },
                       range: range.low...range.high, step: range.step, mark: range.high * share > 100 ? 100 / share : nil, text: text)
+                    .frame(idealWidth: Look.Slider.width, maxWidth: longest)
                 Text(text).lettering(.label).monospacedDigit().foregroundStyle(enabled ? .text : .field).fixedSize().frame(width: Look.Slider.number, alignment: .trailing).accessibilityHidden(true)
             }
             .frame(minHeight: Look.Card.row)
@@ -620,6 +649,8 @@ struct Percent: View {
 
 extension Status.Option {
     var isSwitch: Bool { values.map(\.id) == ["on", "off"] }
+    /// Nothing is left to choose. Its row says why.
+    var isFixed: Bool { values.count > 1 && values.filter(\.blocked.isEmpty).count < 2 }
 
     /// What the core says about one of the values
     func text(of value: Setting) -> String { values.first { $0.id == value.name }?.text ?? "" }

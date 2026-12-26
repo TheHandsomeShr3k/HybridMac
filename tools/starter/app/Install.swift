@@ -10,10 +10,10 @@ struct InstallPage: View {
 
     var body: some View {
         @Bindable var installer = starter.installer
-        let m = Look.Setup.self, right = m.left + m.house + m.right
+        let m = Look.Setup.self, right = m.left + m.house + m.right, zoom = Look.zoom, sky = m.sky - (Look.fit.flat ? Look.Page.lower : 0)
         GeometryReader { window in
             let size = window.size, margin = max(0, (size.width - Look.widest) / 2), column = size.width - 2 * margin - Look.side - right
-            Seaside(stage: .page) { context, width, shore in context.sun(width - margin - (width < Look.narrow ? 262 : right), shore - 22, radius: 52) }
+            Seaside(stage: .page) { context, width, shore in context.sun(width - (margin + right) / zoom, shore - 22, radius: 52) }
             PageHead(title: installer.page == .question ? "Install HybridMac" : "Installing HybridMac", text: installer.summary) {
                 Link(destination: URL(string: Outside.guidePage)!) { Label("Guide", systemImage: "book") }.buttonStyle(.push(.sky))
             }
@@ -23,7 +23,7 @@ struct InstallPage: View {
                     VStack(alignment: .leading, spacing: m.gap) {
                         if installer.page == .question { InstallQuestion(installer: installer) } else { InstallSteps(installer: installer) }
                     }
-                    .frame(width: column).padding(.top, m.top - m.sky).padding(.bottom, 10).frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(width: column).padding(.top, m.top - m.sky).padding(.bottom, 10.pt).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .mask {
                     VStack(spacing: 0) {
@@ -32,10 +32,10 @@ struct InstallPage: View {
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: m.fadeFoot)
                     }
                 }
-                InstallFoot(installer: installer).padding(.bottom, m.below).frame(height: m.foot, alignment: .bottom).padding(.trailing, m.scroller + 4)
+                InstallFoot(installer: installer).padding(.bottom, m.below).frame(height: m.foot, alignment: .bottom).padding(.trailing, m.scroller + 4.pt)
             }
-            .frame(width: column + m.scroller).padding(.top, m.sky).padding(.leading, margin + Look.side)
-            Hotel(installer: installer, floor: min(m.floor.upperBound, max(m.floor.lowerBound, (size.height - 282) / 7)), beside: margin + m.right)
+            .frame(width: column + m.scroller).padding(.top, sky).padding(.leading, margin + Look.side)
+            Hotel(installer: installer, floor: min(m.floor.upperBound, max(m.floor.lowerBound, (size.height - sky - 86.pt) / 7)), beside: margin + m.right)
                 .padding(.trailing, margin + m.right).padding(.bottom, m.ground)
                 .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
         }
@@ -50,14 +50,14 @@ private struct InstallFoot: View {
     let installer: Installer
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 10.pt) {
             if installer.page == .question {
                 Button("Not now") { installer.outside.quit() }
-                Spacer(minLength: 12)
+                Spacer(minLength: 12.pt)
                 Button("Install", action: installer.agree).buttonStyle(.push(.large)).keyboardShortcut(.defaultAction).disabled(!installer.hasSpace || !installer.newEnough)
             } else {
                 Button("Show log") { installer.openLog = LogFile(url: installer.log) }.buttonStyle(.textLink)
-                Spacer(minLength: 12)
+                Spacer(minLength: 12.pt)
                 if installer.stopped {
                     Caption(installer.working ? "Stopping…" : "What is finished stays.")
                     Button("Continue", action: installer.go).buttonStyle(.push(.main)).disabled(installer.working)
@@ -96,7 +96,7 @@ private struct StepCard<Corner: View, Content: View>: View {
         }
         .padding(m.inside).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Cardboard())
-        .overlay(alignment: .topTrailing) { if turn { Sticker(text: "Your turn", turn: true).offset(x: -19.5, y: -8.5) } }
+        .overlay(alignment: .topTrailing) { if turn { Sticker(text: "Your turn", turn: true).offset(x: -19.5.pt, y: -8.5.pt) } }
     }
 }
 
@@ -137,7 +137,7 @@ struct InstallQuestion: View {
             need("gamecontroller", "Your own copy of the game.")
         }
         StepCard(title: "This is downloaded") {
-            Text("Together at most").lettering(.label).frame(height: 30)
+            Text("Together at most").lettering(.label).frame(height: 30.pt)
             Text(Int(downloads.map(\.mb).reduce(0, +) * 1e6).asSize).lettering(.lead).monospacedDigit()
         } content: {
             Grid(alignment: .topLeading, horizontalSpacing: m.between, verticalSpacing: m.line) {
@@ -155,8 +155,8 @@ struct InstallQuestion: View {
     }
 
     private func need(_ symbol: String, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).lettering(.symbol(Look.Setup.symbol, .semibold)).frame(width: Look.Setup.column).accessibilityHidden(true)
+        HStack(alignment: .firstTextBaseline, spacing: 10.pt) {
+            Image(systemName: symbol).lettering(Look.Setup.symbol).frame(width: Look.Setup.column).accessibilityHidden(true)
             Text(text).lines(.plain)
         }
         .frame(minHeight: Look.Setup.need)
@@ -287,7 +287,7 @@ struct InstallRow<Action: View>: View {
         case .waiting: Caption("Not started").accessibilityHidden(true)
         case .done: Caption("Done").accessibilityHidden(true)
         case .working(let since): Text(since, style: .timer).lettering(.time).monospacedDigit().fixedSize()
-        case .yours, .failed: HStack(spacing: 10) { action }.fixedSize()
+        case .yours, .failed: HStack(spacing: 10.pt) { action }.fixedSize()
         }
     }
 }
@@ -335,29 +335,29 @@ private struct Hotel: View {
         .frame(width: width)
         .background {
             ZStack(alignment: .top) {
-                Look.corner(7).fill(.house).frame(width: 0.4 * width, height: 60).offset(y: -34)
-                Look.corner(7).fill(.house).frame(width: 0.72 * width, height: 44).offset(y: -17)
-                Look.corner(8).fill(.house)
+                Look.corner(7.pt).fill(.house).frame(width: 0.4 * width, height: 60.pt).offset(y: -34.pt)
+                Look.corner(7.pt).fill(.house).frame(width: 0.72 * width, height: 44.pt).offset(y: -17.pt)
+                Look.corner(8.pt).fill(.house)
             }
         }
-        .background(alignment: .bottomLeading) { Palm(height: 52, lean: -3, scale: 0.8).offset(x: -59, y: 2) }
-        .overlay(alignment: .bottomTrailing) { Palm(height: 96, lean: 9, scale: 0.9).offset(x: 116, y: 3) }
-        .overlay(alignment: .bottomLeading) { Capsule().fill(.edge).frame(width: width + beside + 30, height: 3).offset(x: -21.5, y: 3) }
+        .background(alignment: .bottomLeading) { Palm(height: 52, lean: -3, scale: 0.8).offset(x: -59.pt, y: 2.pt) }
+        .overlay(alignment: .bottomTrailing) { Palm(height: 96, lean: 9, scale: 0.9).offset(x: 116.pt, y: 3.pt) }
+        .overlay(alignment: .bottomLeading) { Capsule().fill(.edge).frame(width: width + beside + 30.pt, height: 3.pt).offset(x: -21.5.pt, y: 3.pt) }
         .accessibilityHidden(true).allowsHitTesting(false)
     }
 
     private var entrance: some View {
         ZStack(alignment: .bottom) {
             HStack {
-                Look.corner(4).fill(.housePane).frame(width: 46, height: 18)
+                Look.corner(4.pt).fill(.housePane).frame(width: 46.pt, height: 18.pt)
                 Spacer()
-                Look.corner(4).fill(.housePane).frame(width: 46, height: 18)
+                Look.corner(4.pt).fill(.housePane).frame(width: 46.pt, height: 18.pt)
             }
-            .padding(.horizontal, 22).padding(.bottom, 12)
-            Look.corner(4).fill(.paneLit).overlay { Rectangle().fill(.house).frame(width: 3) }.frame(width: 40, height: 32)
-            Capsule().fill(.neonA).frame(width: 68, height: 9).padding(.bottom, 31)
+            .padding(.horizontal, 22.pt).padding(.bottom, 12.pt)
+            Look.corner(4.pt).fill(.paneLit).overlay { Rectangle().fill(.house).frame(width: 3.pt) }.frame(width: 40.pt, height: 32.pt)
+            Capsule().fill(.neonA).frame(width: 68.pt, height: 9.pt).padding(.bottom, 31.pt)
         }
-        .frame(height: 50, alignment: .bottom)
+        .frame(height: 50.pt, alignment: .bottom)
         .overlay(alignment: .top) { Ledge(paint: .houseLine) }
     }
 
@@ -375,20 +375,20 @@ private struct Hotel: View {
 
         var body: some View {
             let lit = state == .done ? 5 : state.isWorking ? 3 : 0
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 7.pt) {
                 HStack {
                     Text(name)
                     Spacer(minLength: 0)
                     if let sign { Image(systemName: sign).lettering(.symbol(15, .bold)) } else if state.isWorking { Text(note).monospacedDigit() }
                 }
-                .lettering(.floor).frame(height: 16)
+                .lettering(.floor).frame(height: 16.pt)
                 if height >= Look.Setup.windows {
-                    HStack(spacing: 9) {
-                        ForEach(0..<5) { i in Look.corner(4).fill(i < lit ? .housePaneLit : .housePane).overlay { Rectangle().fill(.house).frame(width: 2.5) } }
+                    HStack(spacing: 9.pt) {
+                        ForEach(0..<5) { i in Look.corner(4.pt).fill(i < lit ? .housePaneLit : .housePane).overlay { Rectangle().fill(.house).frame(width: 2.5.pt) } }
                     }
                 }
             }
-            .padding(.top, 12).padding(.bottom, 11).padding(.horizontal, 17).frame(height: height, alignment: .top)
+            .padding(.top, 12.pt).padding(.bottom, 11.pt).padding(.horizontal, 17.pt).frame(height: height, alignment: .top)
             .overlay(alignment: .top) {
                 switch state {
                 case .done, .working: Ledge(paint: neon, on: true)
@@ -407,8 +407,8 @@ private struct Hotel: View {
         var on = false
 
         var body: some View {
-            Capsule().fill(paint).background { if on, scheme == .dark { Capsule().fill(paint.opacity(0.28)).padding(-4.8) } }
-                .frame(height: 4).padding(.horizontal, -7).offset(y: 1)
+            Capsule().fill(paint).background { if on, scheme == .dark { Capsule().fill(paint.opacity(0.28)).padding(-4.8.pt) } }
+                .frame(height: 4.pt).padding(.horizontal, -7.pt).offset(y: 1.pt)
         }
     }
 
@@ -417,7 +417,13 @@ private struct Hotel: View {
         let height, lean, scale: CGFloat
 
         var body: some View {
-            Canvas { context, size in context.palm(size.width / 2, size.height, height: height, lean: lean, scale: scale) }.frame(width: 2 * height, height: 1.5 * height)
+            let zoom = Look.zoom
+            Canvas { context, size in
+                var context = context
+                context.scaleBy(x: zoom, y: zoom)
+                context.palm(size.width / zoom / 2, size.height / zoom, height: height, lean: lean, scale: scale)
+            }
+            .frame(width: (2 * height).pt, height: (1.5 * height).pt)
         }
     }
 }
@@ -449,9 +455,9 @@ struct LogFileSheet: View {
 
     var body: some View {
         let text = Self.text(file)
-        Sheet(title: "Log", width: 720) {
-            Printout(text: text, height: 372).defaultScrollAnchor(.bottom, for: .initialOffset)
-            HStack(spacing: 10) {
+        Sheet(title: "Log", width: 720.pt) {
+            Printout(text: text, height: 372.pt).defaultScrollAnchor(.bottom, for: .initialOffset)
+            HStack(spacing: 10.pt) {
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)

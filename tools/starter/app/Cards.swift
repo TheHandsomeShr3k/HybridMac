@@ -124,6 +124,17 @@ struct NotesCard: View {
     }
 }
 
+/// The same as long as the first steps need its place.
+struct NotesLink: View {
+    @Held private var showing = false
+    let notes: [String]
+
+    var body: some View {
+        Button("Good to know") { showing = true }.buttonStyle(.textLink)
+            .popover(isPresented: $showing, arrowEdge: .bottom) { Messages(list: notes.map { Message(text: $0) }) }
+    }
+}
+
 // MARK: Picture
 
 struct SizeCard: View {
@@ -134,7 +145,7 @@ struct SizeCard: View {
     var body: some View {
         Card(title: "Size and sharpness") {
             if !status.fixed.isEmpty { Caption(status.fixed) }
-            ForEach(options) { OptionRow(option: $0, note: $0.id == "inner" ? status.size : $0.text(of: starter.value($0))) }
+            ForEach(options) { OptionRow(option: $0, note: $0.id == "inner" ? $0.isFixed ? "" : status.size : $0.text(of: starter.value($0))) }
         }
     }
 }
@@ -145,8 +156,19 @@ struct WorldCard: View {
 
     var body: some View {
         Card(title: "World") {
-            ForEach(options) { OptionRow(option: $0) }
-            Caption(fixed.isEmpty ? "The mark is 100 %, the game's own setting. Pedestrians and traffic cost CPU time above all." : fixed)
+            Grid(alignment: .leading, horizontalSpacing: Look.Card.beside, verticalSpacing: Look.Card.gap) {
+                ForEach(options) { option in
+                    GridRow {
+                        // "untested" hangs below the name: beside it, the slider would get shorter while it is dragged
+                        Text(option.title).lettering(.label).foregroundStyle(option.applies ? .text : .field).fixedSize()
+                            .overlay(alignment: .bottomLeading) { Badge(option: option).fixedSize().alignmentGuide(.bottom) { $0[.top] } }
+                        Percent(option: option, longest: .infinity)
+                    }
+                    .help(option.text).disabled(!option.applies)
+                }
+            }
+            Caption(fixed.isEmpty ? "The mark is the game's value. Crowds and cars cost CPU time." : fixed)
+                .padding(.top, options.last?.badge.isEmpty == false ? Look.Card.part : 0)        // or "untested" would read like its first word
         }
     }
 }
@@ -382,7 +404,16 @@ struct UpdateCard: View {
         let isNew = starter.update?.state == "new", unused = updates.versions.first.flatMap { [updates.version, updates.previous].contains($0.id) ? nil : $0 }
         Card(title: "HybridMac") {
             HStack(spacing: 0) {
-                if !updates.commit.isEmpty { Text("\(updates.commit) · \(updates.date.asDay)").lettering(.lead).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8) }
+                if !updates.commit.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(updates.commit) · \(updates.date.asDay)").lettering(.lead)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(updates.commit).lettering(.lead)
+                            Caption(updates.date.asDay)
+                        }
+                    }
+                    .monospacedDigit().lineLimit(1)
+                }
                 Spacer(minLength: Look.Card.gap)
                 Button("Check for updates", action: starter.checkForUpdates).fixedSize().disabled(starter.busy)
             }

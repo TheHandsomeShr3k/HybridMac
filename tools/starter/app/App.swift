@@ -6,11 +6,14 @@ import SwiftUI
 struct HybridMac: App {
     @NSApplicationDelegateAdaptor private var closing: Closing
     @Held private var starter = Starter(core: .find())
+    /// How large the first window is. macOS remembers how it was left.
+    private static let first = Fit.first(on: NSScreen.main?.visibleFrame.size ?? Fit.least)
 
     var body: some Scene {
         Window("HybridMac", id: "main") {
             MainWindow().look().environment(starter)
-                .frame(minWidth: 860, idealWidth: 960, minHeight: 560 - Look.titleBar, idealHeight: 800 - Look.titleBar)
+                .frame(minWidth: min(Fit.least.width, Self.first.width), idealWidth: Self.first.width,
+                       minHeight: min(Fit.least.height, Self.first.height) - Look.titleBar, idealHeight: Self.first.height - Look.titleBar)
                 .onAppear { closing.installer = starter.installer }
         }
         .windowStyle(.hiddenTitleBar)
@@ -32,6 +35,6 @@ struct HybridMac: App {
             CommandGroup(replacing: .help) { GuideButton(title: "HybridMac Guide").keyboardShortcut("?").disabled(starter.core == nil) }
         }
         Window("Guide", id: "guide") { GuideWindow(repo: starter.core?.repo) }
-            .defaultSize(width: 980, height: 820)
+            .defaultSize(width: 980.pt, height: 820.pt)       // as large as everything else
     }
 }

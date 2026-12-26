@@ -120,7 +120,7 @@ struct ImportSheet: View {
                         Text("No save found in the usual places. HybridMac does not look in Desktop, Documents or Downloads by itself. If your port is there, choose its folder.")
                             .fontWeight(.bold).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity).padding(.top, 30).padding(.bottom, 26)
+                    .frame(maxWidth: .infinity).padding(.top, 30.pt).padding(.bottom, 26.pt)
                 } else {        // as high as what is in it, but the sheet has to fit on a small screen
                     let ring = 2 * Look.focusLine           // room for the ring around what the keyboard is on
                     ScrollViewReader { list in
@@ -131,13 +131,13 @@ struct ImportSheet: View {
                     }
                 }
             } else {
-                ProgressView("Looking for saves on this Mac…").frame(minHeight: 60)
+                ProgressView("Looking for saves on this Mac…").frame(minHeight: 60.pt)
             }
             if !model.trouble.isEmpty { Banner(.attention, model.trouble) }
             if model.uses.count > 1, model.chosen != nil {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6.pt) {
                     Text("What should happen with it?").lettering(.label).accessibilityHidden(true)
-                    Choices(title: "What should happen with it?", values: model.answers, selected: model.use.rawValue, layout: AnyLayout(VStackLayout(alignment: .leading, spacing: 6))) {
+                    Choices(title: "What should happen with it?", values: model.answers, selected: model.use.rawValue, layout: AnyLayout(VStackLayout(alignment: .leading, spacing: 6.pt))) {
                         model.use = SaveImport.Use(rawValue: $0)!
                     } style: { _ in TextLink(underlined: false) } face: { answer in
                         HStack(spacing: Look.Sheet.between) {
@@ -145,10 +145,10 @@ struct ImportSheet: View {
                             Text(answer.name).fontWeight(.bold)
                         }
                     }
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 3.pt)
                 }
             }
-            if !model.meaning.isEmpty { Caption(model.meaning).padding(.top, -4) }
+            if !model.meaning.isEmpty { Caption(model.meaning).padding(.top, -4.pt) }
             HStack(spacing: Look.Sheet.between) {
                 Button("Choose a file or folder…", action: pick).disabled(model.working)
                 if model.working, model.saves != nil { ProgressView() }
@@ -185,7 +185,7 @@ struct ImportRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: Look.Save.gap) {
             Mark(chosen: chosen)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1.pt) {
                 HStack(alignment: .firstTextBaseline, spacing: Look.Save.place) {
                     Text(save.port).lettering(.choice).foregroundStyle(.text)
                     Text(save.place).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
@@ -207,15 +207,15 @@ struct ImportRow: View {
                     Text(verbatim: "\(save.slots.count == 1 ? "1 slot" : "\(save.slots.count) slots"): \(save.slots.map(\.name).joined(separator: ", "))").lineLimit(1)
                 }
                 if save.damaged > 0 {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6.pt) {
                         Image(systemName: "exclamationmark.triangle.fill").lettering(.symbol(12, .bold)).accessibilityHidden(true)
                         Text(save.damaged == 1 ? "One part of it is damaged and will be left out." : "\(save.damaged) parts of it are damaged and will be left out.")
                     }
-                    .foregroundStyle(.danger).padding(.top, 2)
+                    .foregroundStyle(.danger).padding(.top, 2.pt)
                 }
             }
             .lettering(.small).foregroundStyle(chosen ? .text : .textSoft).multilineTextAlignment(.leading)
         }
-        .padding(.vertical, 1)
+        .padding(.vertical, 1.pt)
     }
 }

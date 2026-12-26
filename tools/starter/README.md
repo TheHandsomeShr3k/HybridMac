@@ -136,7 +136,7 @@ original WinMac, if installed).
 | `kern/benchmark.py`, `benchmark/save.zip` | the built-in benchmark, and the one save it plays on |
 | `app/` | the window (SwiftUI). `build.sh` builds it, `applications.sh` puts it into Applications, `package.sh` packs it into a `.dmg` |
 | `app/Window.swift`, `app/Pages.swift`, `app/Cards.swift`, `app/Steps.swift` | the frame, the tabs **Game**, **Picture**, **Shaders**, **Performance** and **This Mac**, the cards on them, the first steps |
-| `app/Look.swift`, `app/Seaside.swift` | how the window looks: every colour, font and measure, and the drawn place at the top |
+| `app/Look.swift`, `app/Seaside.swift` | how the window looks: every colour, font and measure, how large all of it is in a window of any size, and the drawn place at the top |
 | `app/Panels.swift`, `app/Controls.swift` | the parts all pages are made of, from the card to the switch |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 
@@ -150,8 +150,9 @@ for t in test_*.py; do /usr/bin/python3 -I -B $t; done
 ```
 
 `test_lauf.py` plays whole sessions with a stand-in for Wine: a clean end, a crash, a hang, a full emergency stop, the app closed in the middle.
-`test_fenster.py` clicks through the window without showing it, with the same stand-in, and reads what its pages and menus say. `test_erststart.py` does the
-same with the first start, on a Mac made of stand-ins: every step missing, the network or the power gone, a wrong signature, no room. `test_paket.py` packs
-the `.dmg` from the last commit and looks into it. `test_belege.py` looks up every switch in the source of this repo. `test_optionen.py` calculates every
-allowed combination. `bilder.sh` builds a small tool that draws the window into a picture file: every tab, sheet and page, light or dark. `Picture.swift`
-names them all.
+`test_fenster.py` clicks through the window without showing it, with the same stand-in, reads what its pages and menus say, and looks whether every page
+fits into every size of it. `test_erststart.py` does the same with the first start, on a Mac made of stand-ins: every step missing, the network or the
+power gone, a wrong signature, no room. `test_paket.py` packs the `.dmg` from the last commit and looks into it. `test_belege.py` looks up every switch in
+the source of this repo. `test_optionen.py` calculates every allowed combination. `bilder.sh` builds a small tool that draws the window into a picture
+file: every tab, sheet and page, light or dark, in any size. `Picture.swift` names them all. A change that makes a page higher needs a look at the table
+in `Fit` (`app/Look.swift`): `test_fenster.py` says so if a page no longer fits.

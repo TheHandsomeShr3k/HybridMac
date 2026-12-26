@@ -29,7 +29,7 @@ struct BenchmarkSheet: View {
                 ForEach(Array(benchmark.steps.enumerated()), id: \.offset) { number, step in
                     HStack(alignment: .top, spacing: Look.Banner.gap) {
                         Sign(.number(number + 1))
-                        Text(step).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                        Text(step).fixedSize(horizontal: false, vertical: true).padding(.top, 4.pt)
                     }
                 }
             }
@@ -81,11 +81,11 @@ struct LogSheet: View {
 
     private var asSheet: some View {
         Sheet(title: "Session log ready") {
-            Text(log.line).fontWeight(.bold).monospacedDigit().padding(.top, -2)
+            Text(log.line).fontWeight(.bold).monospacedDigit().padding(.top, -2.pt)
             field(above: Look.Field.roomy)
             VStack(alignment: .leading, spacing: 0) {
                 DisclosureGroup("What's inside", isExpanded: $inside) { Contents(log: log) }
-                DisclosureGroup("Share the frame rate", isExpanded: $sharing) { BenchmarkPart(log: log).padding(.leading, Look.Fold.inside).padding(.bottom, 6) }
+                DisclosureGroup("Share the frame rate", isExpanded: $sharing) { BenchmarkPart(log: log).padding(.leading, Look.Fold.inside).padding(.bottom, 6.pt) }
             }
             replaced
             if let sent { Worked(sent) }
@@ -110,11 +110,11 @@ struct LogSheet: View {
                 field(above: Look.Field.above)
                 Flow {
                     ways
-                    if working { ProgressView().frame(minHeight: Push.Kind.normal.height) }
+                    if working { ProgressView().frame(minHeight: Push.Kind.normal.height.pt) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).disabled(working)
             }
-            HStack(spacing: 18) {
+            HStack(spacing: 18.pt) {
                 DisclosureGroup("What's inside", isExpanded: $inside) {}.fixedSize()
                 replaced
             }
@@ -161,7 +161,7 @@ struct Worked: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 5.pt) {
             Image(systemName: "checkmark.circle.fill").lettering(.symbol(16, .bold)).accessibilityHidden(true)
             Text(text).lettering(.label).fixedSize(horizontal: false, vertical: true)
         }
@@ -206,7 +206,7 @@ struct BenchmarkPart: View {
                         }
                     }
                     Button("Save text…") { make(save) }
-                    if let done { Worked(done).frame(minHeight: Push.Kind.normal.height) }
+                    if let done { Worked(done).frame(minHeight: Push.Kind.normal.height.pt) }
                 }
                 .disabled(log.benchmark.builtin.isEmpty && scene.isEmpty)
                 Caption("“Send to HybridMac…” opens a message in your browser, filled in"
@@ -246,7 +246,7 @@ struct Contents: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.Card.gap) {
-            Grid(alignment: .leading, horizontalSpacing: Look.Sheet.side, verticalSpacing: 4) {
+            Grid(alignment: .leading, horizontalSpacing: Look.Sheet.side, verticalSpacing: 4.pt) {
                 ForEach(log.files) { file in
                     GridRow {
                         Text(file.name)

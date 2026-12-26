@@ -348,6 +348,7 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 | The game is slow or has faults | On the tab **Performance** switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
 | You want the version before | **Go back to previous version** on the tab **This Mac**. |
 | You cannot find a button | The window has five tabs. The benchmark and the session log are on **Performance**, **Make native** is on **Shaders**, and **Run Setup**, **Private folder…** and the updates are on **This Mac**. |
+| The words in the window are too small | Make the window larger: everything in it grows with it. |
 
 ## Updates
 
