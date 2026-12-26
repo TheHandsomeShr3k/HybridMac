@@ -1,4 +1,14 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-26-6",
+  "changes": [
+   {"text": "\"Go back\" now makes everything as it was before an update.", "chips": "all"},
+   {"text": "M3 and M4: after a second hang the next start is more careful.", "chips": ["M3", "M4"]},
+   {"text": "M5 shader speedups is called M3/M4 Experimental Shader Speedup now.", "chips": ["M3", "M4"]},
+   {"text": "M3 and M4: \"Make native\" leaves out a step nobody needs there.", "chips": ["M3", "M4"]},
+   {"text": "A dropout the game survived no longer counts as a hang.", "chips": "all"},
+   {"text": "The session log notes battery or power adapter, and heat.", "chips": "all"},
+   {"text": "\"Stop\" never leaves half an update behind.", "chips": "all"}],
+  "recommended": {"chips": "all", "why": "From now on you can take back every update with one click."}},
  {"id": "2026-12-26-5",
   "changes": [
    {"text": "The window fits itself to its size. No tab has to be scrolled any more.", "chips": "all"},
