@@ -34,6 +34,7 @@ HIER = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HIER))
 import ueberlappung                                                   # noqa: E402
+import ueberlappung_chips                                             # noqa: E402
 from kern import (Abbruch, Anzeige, METAL_ORDNER, Pause, STILLE, SYSENV, Werkstatt, allein, datei_klonen, dauer, fensterpfad,  # noqa: E402
                   frei_gb, gesperrt, kerne, klon, lies_json, schreib_json, zahl)
 
@@ -666,8 +667,9 @@ class Lauf:
         return time.monotonic()-t0
 
     def overlap_offen(self):
-        """Fehlt eine Liste, die das Spiel nehmen koennte? Nie, solange noch niemand eine angesehen hat"""
-        return bool(ueberlappung.PROVEN) and self.w.stand().get('overlap') != kurz(self.k['translate'], datei_kennung(HIER/'ueberlappung.py'))
+        """Fehlt eine Liste, die das Spiel nehmen koennte? Nie, solange noch niemand eine angesehen hat, und nie auf einem Chip, auf dem der Starter sie nicht
+        nimmt. Vermerkt wird davon nichts: Nimmt er sie nach einem Update auch dort, macht das naechste `all` sie"""
+        return bool(ueberlappung.PROVEN) and ueberlappung_chips.used(self.w.familie) and self.w.stand().get('overlap') != kurz(self.k['translate'], datei_kennung(HIER/'ueberlappung.py'))
 
     def overlap(self):
         """Die Liste fuer WINMAC_M4_SHADOW_LISTEN (ueberlappung.py). Uebersetzt ist schon alles, unser Programm sagt nur noch einmal, welche Datei zu welchem
@@ -697,8 +699,9 @@ class Lauf:
         summe, kaputt = ueberlappung.write(self.w.ordner/ueberlappung.NAME, liste), sum(any((a or '').startswith('error') for a in x) for x in arten.values())
         self.w.merke(overlap=kurz(k, datei_kennung(HIER/'ueberlappung.py')))
         return '%s of %s programs are listed as ones the next work need not wait for%s. %s' % (
-            zahl(len(liste)), zahl(len(dateien)), ', %s could not be read' % zahl(kaputt) if kaputt else '', 'Somebody has looked at this list, so the game can use it.'
-            if summe in ueberlappung.PROVEN else 'Nobody has looked at this list yet, so the game does not use it.'), summe
+            zahl(len(liste)), zahl(len(dateien)), ', %s could not be read' % zahl(kaputt) if kaputt else '', 'Nobody has looked at this list yet, so the game does not use it.'
+            if summe not in ueberlappung.PROVEN else 'Somebody has looked at this list, so the game can use it.' if ueberlappung_chips.used(self.w.familie) else
+            'Somebody has looked at this list, but the game does not use it on this graphics chip yet.'), summe
 
     def aufraeumen(self):
         """Nur Eigenes: Wine-Profil, Zwischenspeicher von Apple mit unserem Namen."""

@@ -30,6 +30,7 @@ import bitstrom                                                      # noqa: E40
 import kern                                                          # noqa: E402
 import korrekturen                                                   # noqa: E402
 import ueberlappung                                                  # noqa: E402
+import ueberlappung_chips                                            # noqa: E402
 import werkstatt                                                     # noqa: E402
 
 
@@ -698,11 +699,12 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.ruf('overlap')[1][-1]['text'], 'The shaders are not translated yet. Please run "all" first.')
         code, z = self.ruf('all')
         self.assertEqual(code, 0)
+        macht = bool(ueberlappung.PROVEN) and ueberlappung_chips.used(self.g['familie'])       # wo sie niemand nimmt, macht `all` keine
         # Sie dauert laenger als mancher Schritt davor. Ohne eine Zeile dazu stuende im Fenster so lange, der Schritt davor sei fertig
-        self.assertEqual(('Last step' in [x for x in z if x['art'] == 'progress'][-1]['text'], z[-1]['art']), (bool(ueberlappung.PROVEN), 'done'), z[-3:])
+        self.assertEqual(('Last step' in [x for x in z if x['art'] == 'progress'][-1]['text'], z[-1]['art']), (macht, 'done'), z[-3:])
         self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
         p, programme = self.speicher/'overlap.txt', self.speicher/'werkstatt/cache/shaders/0123456789abcdef'
-        self.assertEqual(p.exists(), bool(ueberlappung.PROVEN))        # solange niemand eine angesehen hat, macht `all` keine
+        self.assertEqual(p.exists(), macht)
         for i, inhalt in ((3, erfunden(5, ['storeOutput.f32', 'rawBufferLoad.f32'], farben=1)), (4, erfunden(5, ['textureStore.f32'], farben=1)),
                           (5, erfunden(7, WAEHLT)), (6, erfunden(5, ['sample.f32']))):
             (programme/('%016x.dxil' % i)).write_bytes(inhalt)
@@ -726,6 +728,7 @@ class Ablauf(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(ueberlappung, 'PROVEN', ('x',)):
             l = werkstatt.Lauf(True)
             l.kennungen()
+            l.w.familie = 1010
             self.assertTrue(l.overlap_offen())
             l.w.merke(overlap=werkstatt.kurz(l.k['translate'], werkstatt.datei_kennung(WERK/'ueberlappung.py')))
             self.assertFalse(l.overlap_offen())
@@ -733,6 +736,28 @@ class Ablauf(unittest.TestCase):
             self.assertTrue(l.overlap_offen())
             with unittest.mock.patch.object(ueberlappung, 'PROVEN', ()):
                 self.assertFalse(l.overlap_offen())
+
+    def test_auf_m3_und_m4_wartet_niemand_auf_die_liste(self):
+        """Der Starter nimmt sie dort nicht, also macht `all` sie nicht. Nimmt eine spaetere Fassung sie dort, holt das naechste `all` sie nach, auch wenn sonst alles
+        fertig ist. Wer sie selbst verlangt, bekommt sie und liest, dass das Spiel sie nicht nimmt"""
+        def alles(nicht):
+            aus = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(sys, 'argv', ['werkstatt.py', 'all', '--json']), contextlib.redirect_stdout(aus), \
+                    unittest.mock.patch.object(ueberlappung, 'PROVEN', ('x',)), unittest.mock.patch.object(ueberlappung_chips, 'NOT_YET', nicht):
+                self.assertEqual(werkstatt.main(), 0, aus.getvalue())
+            return self.aufrufe(liste=True)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        hier = self.g['familie']
+        self.assertNotIn('list', alles((hier,)))
+        self.assertFalse((self.speicher/'overlap.txt').exists())
+        self.assertEqual((alles((hier,)), alles(()), alles(())), ([], ['list'], []))
+        self.assertTrue((self.speicher/'overlap.txt').is_file())
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.object(ueberlappung_chips, 'NOT_YET', (hier,)), contextlib.redirect_stdout(io.StringIO()):
+            l = werkstatt.Lauf(True)
+            summe = ueberlappung.checksum((self.speicher/'overlap.txt').read_text())
+            with unittest.mock.patch.object(ueberlappung, 'PROVEN', (summe,)):
+                self.assertRegex(l.overlap()[0], 'the game does not use it on this graphics chip yet')
+        self.assertEqual([ueberlappung_chips.used(f) for f in (1007, 1008, 1009, 1010)], [True, True, False, True])
 
     def test_ohne_die_liste_ist_all_trotzdem_fertig(self):
         """Die Liste kommt nach den Shadern. Scheitert nur sie, zum Beispiel an einem vollen Datentraeger, ist `all` kein Fehler: Es sagt, was fehlt"""

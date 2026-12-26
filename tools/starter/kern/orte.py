@@ -226,9 +226,10 @@ class Orte:
         p = self.titel/name if self.titel else None
         return p if p and p.is_file() else None
 
-    def ueberlappung(self):
+    def ueberlappung(self, familie):
         """Hinter welchen Programmen darf die naechste Arbeit frueher anfangen (WINMAC_M4_SHADOW_LISTEN)? Die eigene Liste, sonst die der Werkstatt fuer
-        diese Grafikkarte, wenn jemand genau sie angesehen hat. None = keine, dann wartet alles wie immer."""
+        diese Grafikkarte, wenn jemand genau sie angesehen hat und sie auf diesem Chip gilt (ueberlappung_chips.py: noch nicht auf M3 und M4). None = keine, dann
+        wartet alles wie immer."""
         eigene, warm = self.titel_datei('schattenliste.txt'), self.hybrid.warmcache
         liste = warm and warm.parent/'overlap.txt'
         if eigene or not liste or not liste.is_file():
@@ -236,7 +237,8 @@ class Orte:
         if str(WERKSTATT) not in sys.path:
             sys.path.append(str(WERKSTATT))
         import ueberlappung
-        return liste if ueberlappung.proven(liste) else None
+        import ueberlappung_chips
+        return liste if ueberlappung_chips.used(familie) and ueberlappung.proven(liste) else None
 
     @property
     def geholte_notizen(self):

@@ -65,10 +65,8 @@ def familie(lage):
 
 
 def schattenliste(lage):
-    """Die Liste fuer WINMAC_M4_SHADOW_LISTEN (orte.ueberlappung). Auf M3 und M4 nur eine eigene: Dort haengt die Grafikkarte auf manchem Mac, und mit der Liste
-    der Werkstatt ist dort noch niemand gefahren."""
-    liste = lage.orte.ueberlappung()
-    return liste if familie(lage) != 1009 or liste == lage.orte.titel_datei('schattenliste.txt') else None
+    """Die Liste fuer WINMAC_M4_SHADOW_LISTEN (orte.ueberlappung)"""
+    return lage.orte.ueberlappung(familie(lage))
 
 
 def bild(wahl):

@@ -48,7 +48,8 @@ writes memory (`WINMAC_M4_SHADOW_OVERLAP`). `werkstatt.py overlap` finds such pr
 their list beside the store. The rule reads what a program is able to do. It cannot see what two programs do to the same memory, and somebody has to
 look at that once. So the starter uses a list only if its checksum is in `ueberlappung.py`: the same version of the game gives the same list on every
 Mac. One is in there, so `all` makes the list at the end, and another version of the game simply waits as before. On an M3 or M4 the starter does not
-use it yet: the graphics chip of some of these Macs hangs in the game, and nobody has played with the list there.
+use it yet, and `all` does not make it: the graphics chip of some of these Macs hangs in the game, and nobody has played with the list there.
+`ueberlappung_chips.py` says so to both. If a later version turns the list on there, the next `all` makes it.
 
 ## How long it takes
 
@@ -149,5 +150,6 @@ Exit codes: 0 finished, 1 error, 3 stopped. The workshop holds `werkstatt/sperre
 | `kern.py` | places, settings, and the call of our program under Wine: without a window, without network, writing only into the workshop folder |
 | `verbessern.py`, `rezepte.json`, `optimierer/` | the optimizers |
 | `ueberlappung.py` | which programs the next work need not wait for |
+| `ueberlappung_chips.py` | on which graphics chips the game uses that list |
 | `beweisen.py`, `beweis/` | the checks on the graphics chip |
 | `pruefen/` | tests; they need no game, no Wine and no graphics card |
