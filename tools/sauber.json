@@ -331,6 +331,11 @@
    "rule": "email",
    "words": ["noreply@anthropic.com"],
    "why": "nobody's address: it marks commits that were written with an assistant"
+  },
+  {
+   "rule": "email",
+   "words": ["93996939+Triplejw@users.noreply.github.com"],
+   "why": "the no-reply address GitHub gives a contributor: it stands in the author line of these commits, and no mail arrives there"
   }
  ]
 }
