@@ -7,5 +7,5 @@
    {"text": "After Make native the graphics chip waits less: 0.4 ms on our M5 Pro.", "chips": ["M1", "M2", "M5"]},
    {"text": "M3 and M4: the window shows you M5 shader speedups once.", "chips": ["M3", "M4"]},
    {"text": "Ray tracing programs get a small guard. Click Make native once for it.", "chips": ["M3", "M4", "M5"]}],
-  "recommended": {"chips": "all", "why": "The window fits every size now, and you hear about the next update by yourself."}}
+  "recommended": {"chips": "all", "why": "The window fits every size now, and tells you about the next update by itself."}}
 ]}
