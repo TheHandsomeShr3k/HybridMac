@@ -1573,6 +1573,9 @@ class Setup:
         """Kennung der Fassung, wenn der heutige Quelltext schon ganz gebaut ist, sonst None"""
         k = baum_kennung()
         ziel = self.heim/'fassungen'/k
+        if not ziel.exists():
+            with contextlib.suppress(OSError):                        # von dieser ist jemand zurueckgegangen (update.py, WEG): Sie ist fertig, nur beiseite
+                ziel.with_name(k+'.left').rename(ziel)
         alt, wine = lies_json(ziel/'fassung.json', {}) or {}, self.m.wine_da('hybrid')
         if (not fassung_ganz(ziel) or not self.fsr4_passt(alt) or alt.get('eigene_shader') != self.eigene_summe() or
                 not wine or not alt.get('hybrid') or (alt.get('wine') or {}).get('hybrid') != wine.name):
@@ -1947,6 +1950,10 @@ def main():
     ap.add_argument('--only', help=argparse.SUPPRESS)                 # aus der Zeit mit zwei Fassungen: "hybrid" ist, was Setup immer tut
     ap.add_argument('--wine', choices=['own', 'crossover'])
     a = ap.parse_args()
+    if a.tun not in ('switch', 'umschalten') and (REPO/'aus/zurueck/plan.json').is_file():        # "Go back to previous version" brach mittendrin ab: Zuerst geht es zu Ende
+        lauf(sys.executable, '-I', '-B', REPO/'tools/update/update.py', 'status', env=dict(os.environ))
+        if not (REPO/'aus/zurueck/plan.json').is_file():
+            os.execv(sys.executable, [sys.executable, '-I', '-B', '-u', str(HIER/'einrichten.py'), *sys.argv[1:]])
     r, wahl = Reden(a.json, os.environ.get('WINMAC_HYBRID_WINDOW') == '1'), {n: str(Path(getattr(a, n)).expanduser().absolute()) for n in orte if getattr(a, n)}
     if a.wine:
         wahl['wine'] = a.wine

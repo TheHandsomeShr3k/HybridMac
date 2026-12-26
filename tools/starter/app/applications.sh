@@ -3,6 +3,8 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 # Puts "HybridMac.app" into the Applications folder, built anew only if its source has changed or this folder was moved.
 #   tools/starter/app/applications.sh      prints sentences for the user, and as the last line where the app is
+#   ... --ready APP                        puts this one there, which is built already (update.py back), and keeps a copy of the one from there
+#                                          as Before.app beside APP. If that fails, all stays as it was
 # It asks nothing and needs no password: where /Applications may not be written, the app goes to Applications in the home folder.
 # It only ever replaces its own app: the one made from this folder, or from a folder that is gone. Anything else stays as it is.
 # With WINMAC_HYBRID_PFADE (previews, tests) the app stays in aus/. WINMAC_HYBRID_APPS=FOLDER stands in for /Applications (tests).
@@ -11,6 +13,8 @@ here="${0:A:h}"
 root="${here:h:h:h}"
 name="HybridMac.app"
 built="$root/aus/$name"
+ready="" before=""
+[[ "${1:-}" == --ready ]] && ready="$2" before="${2:h}/Before.app"
 
 value() { plutil -extract "$2" raw "$1/Contents/Info.plist" 2> /dev/null }
 fresh() { [[ -d $1 && "$(value "$1" WinMacRepo)" == "$root" && -z "$(find "$here" -type f -newer "$1/Contents/Info.plist" | head -1)" ]] }
@@ -48,7 +52,19 @@ if [[ -z "${WINMAC_HYBRID_PFADE:-}" ]]; then
     folder=""
   fi
 fi
-if [[ -z $folder ]] || ! fresh "$there"; then
+if [[ -n $ready ]]; then
+  [[ -n $folder ]] || there="$built"
+  new="${there:h}/.HybridMac.new"
+  mkdir -p "${there:h}" && rm -rf "$new" "$before.new" && cp -R "$ready" "$new" || exit 1
+  if [[ -d $there ]]; then
+    if [[ ! -d $before ]]; then cp -R "$there" "$before.new" && mv "$before.new" "$before" || exit 1; fi
+    # Both change places in one move (RENAME_SWAP): there is always a whole app, even if the Mac goes off right now
+    /usr/bin/python3 -I -c 'import ctypes, os, sys; sys.exit(ctypes.CDLL(None).renamex_np(*map(os.fsencode, sys.argv[1:]), 2) != 0)' "$new" "$there" || exit 1
+    rm -rf "$new"
+  else
+    mv "$new" "$there" || exit 1
+  fi
+elif [[ -z $folder ]] || ! fresh "$there"; then
   fresh "$built" || "$here/build.sh" > /dev/null || exit 1
   if [[ -n $folder ]] && ! put 2> /dev/null; then
     rm -rf "$folder/.HybridMac.new"

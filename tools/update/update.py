@@ -9,7 +9,7 @@
   update.py auto [on|off]       may the window look by itself? It may until you say off
   update.py install [--yes]     get them, build next to the old version, test, then switch
   update.py switch ID           use a version that is already built
-  update.py back                go back to the version before
+  update.py back                go back to the version before: the program, the files in this folder and the window. Needs no network
   update.py original check      newest version of the original WinMac, and what is new in it
   update.py original install [TAG]   set it up next to this one, in a folder of its own
   update.py upstream-check [TAG]     for developers: would the original's changes merge into ours?
@@ -18,8 +18,10 @@ A check loads what is new into the hidden folder .git and changes no file of you
 Texts from GitHub are only shown. They are never run, and no link in them is opened."""
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -55,6 +57,10 @@ NIE_HINEIN = ('shaders/replace', 'shader-replace')      # Shader kommen nie in d
 ARCHIV, GIT_MB = 'tools/update/archiv.txt', 7           # der Commit eines ZIP von GitHub (.gitattributes) und die Groesse der Git-Daten dazu
 VOM_ORIGINAL = REPO/'tools/einrichten/original.json'    # diese Dateien auch nicht, das Einrichten holt sie von dort (mit fester Pruefsumme)
 GH = next((p for p in ('/opt/homebrew/bin/gh', '/usr/local/bin/gh') if os.access(p, os.X_OK)), '')
+VORHER = 'refs/hybridmac/before'                        # der Stand vor dem letzten Update. So raeumt git ihn nie weg, und der Rueckweg braucht kein Netz
+ABLAGE = 'aus/zurueck'                                   # hier liegt bereit, was beim Rueckweg an seinen Platz kommt. Im Projektordner, also auf derselben Platte
+TEIL = 'tools'                                          # was beim Oeffnen und beim Starten laeuft, liegt alles darin. Es kommt beim Rueckweg zuletzt, in einem Zug
+WEG = '.left'                                           # so endet der Ordner einer Fassung, von der jemand zurueckgegangen ist. Setup nimmt ihn beim Update wieder
 ALS_JSON = False
 
 
@@ -237,12 +243,12 @@ def still_holen(repo):
 
 def nichts_eigenes(repo, neu):
     """War der heutige Stand schon einmal der veroeffentlichte? Dann hat hier niemand selbst etwas eingecheckt, und wenn er in der neuen
-    Geschichte nicht mehr vorkommt, wurde sie auf GitHub neu geschrieben. Die frueheren Staende stehen in gits Merkbuch dieses Zweigs."""
-    try:
+    Geschichte nicht mehr vorkommt, wurde sie auf GitHub neu geschrieben. Die frueheren Staende stehen in gits Merkbuch dieses Zweigs, bis git es kuerzt, und
+    der vor dem letzten Update in VORHER."""
+    buch = ''
+    with contextlib.suppress(OSError):
         buch = (repo/git('rev-parse', '--git-path', 'logs/'+neu, ort=repo)).read_text(encoding='utf-8', errors='replace')
-    except OSError:
-        return False
-    for stand in {w for z in buch.splitlines() for w in z.split(' ', 2)[:2] if re.fullmatch('[0-9a-f]{40,64}', w) and set(w) != {'0'}}:
+    for stand in {VORHER, *(w for z in buch.splitlines() for w in z.split(' ', 2)[:2] if re.fullmatch('[0-9a-f]{40,64}', w) and set(w) != {'0'})}:
         with contextlib.suppress(Kein):         # ein Stand, den git schon weggeraeumt hat
             if git('rev-list', '--count', stand+'..HEAD', ort=repo) == '0':
                 return True
@@ -294,7 +300,7 @@ def von_selbst(orte, repo=REPO):
         with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
             z = nachsehen(repo, still=True)
             merken(orte, looked=int(time.time()))
-            if z['state'] != 'local':
+            if z['state'] != 'local' and not nichts_neueres(orte, repo):
                 return z
     return dict(state='quiet', count=0, subjects=[], commit='', rewritten=False, text='')
 
@@ -311,13 +317,29 @@ def wartet(orte, repo=REPO):
         if not automatik(orte) or not (repo/'.git').exists() or git('rev-list', '--count', 'HEAD..'+GEHOLT, ort=repo, ok=(0, 128)) in ('', '0'):
             return None
         s = zustand(orte)
-        if vor_kurzem(s.get('later_at'), SPAETER_S) and s.get('later') == geholt(repo):
+        if vor_kurzem(s.get('later_at'), SPAETER_S) and s.get('later') == geholt(repo) or nichts_neueres(orte, repo):
             return None
         unser_repo(repo)
         z = fehlt_hier(repo)
         if z['state'] == 'new':
             return dict(subjects=z['subjects'], updates=dazugekommen(repo, z['commit']))
     return None
+
+
+def verlassen(orte):
+    """Der Commit, von dem jemand zurueckgegangen ist, solange die Fassung in Benutzung ist, auf die er damals kam, sonst ''"""
+    z = zustand(orte)
+    return z['left'] if z.get('back_to') and z['back_to'] == aktuelle(orte) and KENNUNG.fullmatch(str(z.get('left'))) else ''
+
+
+def nichts_neueres(orte, repo):
+    """Bringt das Geholte nur, wovon jemand gerade erst zurueckgegangen ist? Dann bietet das Fenster es nicht von selbst an. Auch nicht, wenn auf GitHub nur
+    die Geschichte neu geschrieben wurde und jede Datei dieselbe ist."""
+    weg = verlassen(orte)
+    if not weg:
+        return False
+    baeume = git('rev-parse', '--verify', '--quiet', weg+'^{tree}', ort=repo, ok=(0, 1, 128)), git('rev-parse', GEHOLT+'^{tree}', ort=repo)
+    return git('rev-list', '--count', weg+'..'+GEHOLT, ort=repo, ok=(0, 128)) == '0' or baeume[0] == baeume[1]
 
 
 def spaeter(orte, repo=REPO):
@@ -438,21 +460,21 @@ def einrichten(baum, orte, *worte):
 
 
 def selbsttest(baum, orte, kennung):
-    """Ohne Spiel: Ist die neue Fassung vollstaendig, hat sie den Schutz, und rechnet der neue Starter jede Kombination richtig?"""
+    """Ohne Spiel: Ist diese Fassung vollstaendig, hat sie den Schutz, und rechnet ihr Starter jede Kombination richtig?"""
     ordner = orte.ordner/'fassungen'/kennung
-    muss((ordner/'winmac.exe').is_file() and (ordner/'fassung.json').is_file(), 'The new version is incomplete.')
+    muss((ordner/'winmac.exe').is_file() and (ordner/'fassung.json').is_file(), 'The version %s is incomplete.' % kennung)
     teile = [(ordner/'bruecke/x86_64-unix/winmac_metal.so', 'x86_64'), (ordner/'bruecke-arm/aarch64-unix/winmac_metal.so', 'arm64')]
     da = [(p, art) for p, art in teile if p.is_file()]
-    muss(da, 'The new version has no graphics bridge.')
+    muss(da, 'The version %s has no graphics bridge.' % kennung)
     for p, art in da:
-        muss(art in bauart(p), 'The new graphics bridge was built for the wrong processor.')
-        muss(kennt(p, *SCHUTZ) == set(SCHUTZ), 'The new graphics bridge has no hang protection. It will not be used.')
+        muss(art in bauart(p), 'The graphics bridge of version %s was built for the wrong processor.' % kennung)
+        muss(kennt(p, *SCHUTZ) == set(SCHUTZ), 'The graphics bridge of version %s has no hang protection. It will not be used.' % kennung)
         muss(sp.run(['/usr/bin/codesign', '--verify', '--strict', str(p)], capture_output=True).returncode == 0,
-             'The new graphics bridge has no valid signature.')
+             'The graphics bridge of version %s has no valid signature.' % kennung)
     probe = baum/'tools/starter/pruefen/test_optionen.py'
     if probe.is_file():
         code, letzte = rufen([sys.executable, '-I', '-B', str(probe)], ort=baum, zeit=600)
-        muss(code == 0, 'The self-test of the new starter failed: '+(letzte[-1] if letzte else ''))
+        muss(code == 0, 'The self-test of its starter failed: '+(letzte[-1] if letzte else ''))
 
 
 def minuten(orte):
@@ -484,10 +506,34 @@ def umschalten(orte, kennung, ja=False, repo=REPO):
                (', about %d minutes on this Mac' % n if n else ''), id=kennung, minutes=n)
         return 4
     einrichten(repo, orte, 'umschalten', kennung)
-    merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'))
+    merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
     melden('done', 'Version %s is in use now.%s' % (alle[kennung]['commit'], ' Please prepare the shaders again.' if neu_bereiten else ''),
            id=kennung, shaders_again=neu_bereiten)
     return 0
+
+
+@contextlib.contextmanager
+def baum(orte, repo, commit):
+    """Der Quelltext dieses Stands in einem eigenen Ordner, solange ihn jemand braucht."""
+    ort = orte.ordner/'updates'/commit[:12]
+    for rest in ort.parent.glob('[0-9a-f]'*12):                       # von einem abgebrochenen Update, auch zu einer frueheren Fassung
+        with contextlib.suppress(Kein, sp.SubprocessError, OSError):  # nur ihn abmelden: "prune" naehme auch Arbeitsbaeume des Menschen, deren Platte gerade fehlt
+            git('worktree', 'remove', '--force', '--force', str(rest), ort=repo, zeit=120)
+        shutil.rmtree(rest, ignore_errors=True)
+    ort.parent.mkdir(parents=True, exist_ok=True)
+    try:        # zweimal --force: auch wenn git diesen Ort noch von einem abgebrochenen Update kennt
+        git('worktree', 'add', '--force', '--force', '--detach', str(ort), commit, ort=repo, zeit=300)
+        yield ort
+    finally:
+        with contextlib.suppress(Kein, sp.SubprocessError, OSError):
+            git('worktree', 'remove', '--force', str(ort), ort=repo, zeit=120)
+        shutil.rmtree(ort, ignore_errors=True)
+
+
+def hinstellen(orte, repo, *worte):
+    """applications.sh: das Fenster bauen, wenn noetig, und an seinen Platz stellen. Rueckgabe: (Code, letzte Zeilen)"""
+    woanders = os.environ.get('WINMAC_HYBRID_PFADE') or (str(orte.ordner/'pfade.json') if orte.ordner != ORDNER else '')      # dann nie nach Programme
+    return rufen(['/bin/zsh', str(repo/'tools/starter/app/applications.sh'), *worte], ort=repo, zeit=600, **({'WINMAC_HYBRID_PFADE': woanders} if woanders else {}))
 
 
 def einbauen(orte, ja=False, repo=REPO):
@@ -500,42 +546,265 @@ def einbauen(orte, ja=False, repo=REPO):
         if z['state'] != 'new':
             melden('done' if z['state'] == 'current' else 'error', z['text'], state=z['state'])
             return 0 if z['state'] == 'current' else 1
-        ort = orte.ordner/'updates'/z['commit'][:12]
-        for rest in ort.parent.glob('[0-9a-f]'*12):                       # von einem abgebrochenen Update, auch zu einer frueheren Fassung
-            with contextlib.suppress(Kein, sp.SubprocessError, OSError):  # nur ihn abmelden: "prune" naehme auch Arbeitsbaeume des Menschen, deren Platte gerade fehlt
-                git('worktree', 'remove', '--force', '--force', str(rest), ort=repo, zeit=120)
-            shutil.rmtree(rest, ignore_errors=True)
-        ort.parent.mkdir(parents=True, exist_ok=True)
-        try:        # zweimal --force: auch wenn git diesen Ort noch von einem abgebrochenen Update kennt
-            git('worktree', 'add', '--force', '--force', '--detach', str(ort), z['commit'], ort=repo, zeit=300)
+        with baum(orte, repo, z['commit']) as ort:
             melden('progress', 'Building the new version. The one you have stays in use …')
             fertig = einrichten(ort, orte, 'bauen')
             kennung = str(fertig.get('id') or fertig.get('kennung') or z['commit'][:12])
             melden('progress', 'Testing it without the game …')
             selbsttest(ort, orte, kennung)
-        finally:
-            with contextlib.suppress(Kein, sp.SubprocessError, OSError):
-                git('worktree', 'remove', '--force', str(ort), ort=repo, zeit=120)
-            shutil.rmtree(ort, ignore_errors=True)
+        git('update-ref', VORHER, 'HEAD', ort=repo)
         # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
         git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
-        app = repo/'tools/starter/app/applications.sh'
-        if app.is_file():
-            woanders = os.environ.get('WINMAC_HYBRID_PFADE') or (str(orte.ordner/'pfade.json') if orte.ordner != ORDNER else '')
-            code, letzte = rufen(['/bin/zsh', str(app)], ort=repo, zeit=600, **({'WINMAC_HYBRID_PFADE': woanders} if woanders else {}))      # dann nie nach Programme
+        if (repo/'tools/starter/app/applications.sh').is_file():
+            code, letzte = hinstellen(orte, repo)
             melden('note', ' '.join(['Please quit and reopen HybridMac to see the new window.', *letzte[:-1]]) if code == 0 else
                    'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
         return umschalten(orte, kennung, ja, repo)
 
 
+# --- 2. Der Rueckweg ----------------------------------------------------------------------------------------------------
+# Danach ist alles wie vor dem letzten Update: die gebaute Fassung, der Quelltext und das Fenster. Zuerst entsteht alles daneben, wie beim Update. Das Umstellen
+# selbst dauert Sekunden, und niemand unterbricht es. Faellt dabei der Strom aus, liegt in ABLAGE noch der Zettel, und in TEIL laeuft noch der Starter von
+# heute: Er macht es fertig, bevor er irgendetwas anderes tut (weiter). Mit dem letzten Schritt, dem Tausch von TEIL, ist alles alt, und davor ist nichts verloren.
+
+def rueckziel(orte, repo):
+    """Wohin es zurueckgeht: {id, commit, date} oder None. Ist hier schon neuerer Quelltext als die Fassung in Benutzung (ein Update mit "Later", oder git pull
+    ohne Setup), dann zu genau dieser, sonst zu der davor. Nur dorthin, wovon auch der Quelltext da ist: ohne eigene Aenderungen gebaut und git bekannt. Einem
+    Ordner ohne Git-Daten fehlt er noch (commit ist leer), die holt erst der Klick."""
+    ziel, hier = vorige(orte), aktuelle(orte)
+    if not (repo/'.git').exists():
+        return dict(id=ziel, commit='', date='') if ziel and '-' not in ziel else None
+    if any(x['id'] == hier and x['hybrid'] for x in fassungen(orte)) and '-' not in hier and re.fullmatch(
+            r'0\s+[1-9]\d*', git('rev-list', '--left-right', '--count', hier+'...HEAD', '--', ort=repo, ok=(0, 128))):
+        ziel = hier
+    commit, _, datum = (git('log', '-1', '--format=%H|%cs', ziel, '--', ort=repo, ok=(0, 128)) if ziel and '-' not in ziel else '').partition('|')
+    return dict(id=ziel, commit=commit, date=datum) if commit else None
+
+
+def alter_satz(orte, repo, commit, genau=False):
+    """Hat Setup fuer das Update die Raytracing-Programme neu gebaut, und kennt die Version davor den Vermerk darueber nicht (shader-werkstatt/kern.py, satz_basis)?
+    Dann hielte sie mit dem neuen Satz jeden vorbereiteten Shader fuer veraltet. Setup hat den alten aufgehoben. Rueckgabe: der Name seines Ordners, '' = er ist
+    nicht mehr da, None = es gibt nichts zu tauschen. Ohne `genau` zaehlt nur, was auf ihm steht: Das Fenster fragt oft danach."""
+    o = orte.ordner/'nur-lokal/ersatz'
+    if orte.ersatz != o.resolve() or not (o/'gebaut.json').is_file():
+        return None
+    s = importlib.util.spec_from_file_location('werkstatt_kern', REPO/'tools/shader-werkstatt/kern.py')
+    werk = importlib.util.module_from_spec(s)
+    s.loader.exec_module(werk)
+    b = werk.satz_basis(o)
+    if not b or 'def satz_basis(' in git('cat-file', 'blob', commit+':tools/shader-werkstatt/kern.py', ort=repo, ok=(0, 128)):
+        return None
+
+    def passt(p):
+        marke = werk.lies_json(p/'gebaut.json')
+        d = marke.get('dateien') if isinstance(marke, dict) else None
+        return d == b['dateien'] if isinstance(d, dict) else {x.name for x in p.iterdir() if x.suffix in werk.SATZ} == set(b['dateien'])      # die ersten Marken nennen keine Summen
+    da = (p for p in sorted(o.parent.glob('ersatz.before-*'), reverse=True) if p.is_dir())
+    return next((p.name for p in da if (werk.inhalt(p) == b['kennung'] if genau else passt(p))), '')
+
+
+def shader_neu(orte, repo, ziel, satz):
+    """Muss nach dem Rueckweg jemand noch einmal "Make native" klicken? Ja, wenn die Fassungen anders uebersetzen oder der alte Satz fehlt"""
+    je = {x['id']: x['key'] for x in fassungen(orte)}
+    return satz == '' or bool(je.get(ziel['id']) and je.get(aktuelle(orte))) and je[ziel['id']] != je[aktuelle(orte)]
+
+
+def heisst(ziel):
+    return 'version '+ziel['id'][:7]+(time.strftime(' of %d %b %Y', time.strptime(ziel['date'], '%Y-%m-%d')).replace(' 0', ' ') if ziel['date'] else '')
+
+
+def hinweis(orte, repo=REPO):
+    """(Kennung der Fassung, zu der "Go back" fuehrt, oder '', der Satz dazu). Der Satz sagt vor dem Klick, was passiert, und danach, dass dies eine aeltere ist"""
+    with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
+        ziel, weg = rueckziel(orte, repo), verlassen(orte)
+        if ziel:
+            neu = shader_neu(orte, repo, ziel, alter_satz(orte, repo, ziel['commit']))
+            return ziel['id'], '"Go back" makes everything as it was with %s. Your settings%s' % (heisst(ziel), (
+                ' and saves stay. Click "Make native" afterwards: the shaders have to be prepared again.' if neu else ', saves and shaders stay.'))
+        if weg and git('rev-list', '--count', 'HEAD..'+weg, ort=repo, ok=(0, 128)) not in ('', '0'):
+            return '', 'You went back to an older version. HybridMac does not offer you the one you left again. "Check for updates" gets you the newest one.'
+    return '', ''
+
+
 def zurueck(orte, repo=REPO):
-    alt = vorige(orte)
-    muss(alt, 'There is no version before this one on this Mac.')
+    """Alles bereitlegen, pruefen, erst dann umstellen. Ohne Netz, ausser wenn dem Ordner die Git-Daten fehlen: Dann fragt es, wie das Update."""
     with lauf.allein(orte):
-        return umschalten(orte, alt, ja=True, repo=repo)
+        ziel = rueckziel(orte, repo)
+        muss(ziel, 'There is no version before this one on this Mac.')
+        if not ziel['commit']:
+            anschliessen(repo)
+            ziel = rueckziel(orte, repo)
+            muss(ziel, 'The files of the version before are not on GitHub any more, so there is no way back to it. Nothing was changed.')
+        if eigene_aenderungen(repo):
+            raise Kein('local', 'Files in this copy were changed. They are not overwritten. Save them first (git stash), then try again.')
+        if git('rev-list', '--count', GEHOLT+'..HEAD', ort=repo, ok=(0, 128)) != '0' and not nichts_eigenes(repo, GEHOLT):
+            raise Kein('local', 'This copy has commits of its own. They stay, so please go back with git yourself, then click "Run Setup".')
+        try:
+            git('read-tree', '-n', '-m', '-u', 'HEAD', ziel['commit'], ort=repo)      # nur eine Probe: Laege etwas Eigenes im Weg, sagte git es hier
+        except Kein as err:
+            raise Kein('local', 'Nothing was changed. %s' % err) from err
+        muss(shutil.disk_usage(repo).free >= 2**30, 'Going back needs 1 GB of free space for a moment. Please make room first.')
+        ablage = repo/ABLAGE
+        shutil.rmtree(ablage, ignore_errors=True)
+        try:
+            with baum(orte, repo, ziel['commit']) as ort:
+                melden('progress', 'Testing the version before without the game. The one you have stays in use …')
+                selbsttest(ort, orte, ziel['id'])
+                neu = bereitlegen(orte, repo, ort, ziel)
+            melden('progress', 'Going back …')
+            umstellen(orte, repo)
+        finally:
+            if not offen(repo):
+                shutil.rmtree(ablage, ignore_errors=True)
+        melden('done', 'You are back on %s. Please quit and reopen HybridMac to get its window too. "Check for updates" gets you the newest version again.%s' % (
+            heisst(ziel), ' Please click "Make native" once: the shaders have to be prepared again.' if neu else ''), id=ziel['id'], shaders_again=neu)
+        return 0
 
 
-# --- 2. Das Original daneben -------------------------------------------------------------------------------------------
+def bereitlegen(orte, repo, ort, ziel):
+    """Alles, was gleich an seinen Platz kommt, liegt danach in ABLAGE, und der Zettel nennt es. Bis zu ihm ist nichts veraendert. Rueckgabe: shader_neu"""
+    ablage, von = repo/ABLAGE, git('rev-parse', 'HEAD', ort=repo)
+    ablage.mkdir(parents=True)
+    # TEIL mit allem, was der Mensch darin liegen hat, und darueber die Dateien von damals. Was gleich blieb, behaelt seine Zeit: Daran erkennt applications.sh das Fenster
+    code, letzte = rufen(['/bin/cp', '-cRp', str(repo/TEIL), str(ablage/TEIL)])
+    muss(code == 0, letzte[-1] if letzte else 'cp')
+    wo, env = ('--git-dir='+git('rev-parse', '--absolute-git-dir', ort=repo), '--work-tree='+str(ablage)), dict(GIT_INDEX_FILE=str(ablage/'index'))
+    git(*wo, 'read-tree', von, ort=ablage, **env)
+    git(*wo, 'update-index', '-q', '--refresh', ort=ablage, ok=(0, 1), **env)
+    git(*wo, 'restore', '--source='+ziel['commit'], '--worktree', '--no-overlay', '--', TEIL, ort=ablage, zeit=120, **env)
+    probe = ort/'tools/starter/starter.py'
+    if probe.is_file():         # Kommt sie mit dem zurecht, was die neuere in den Zustandsordner geschrieben hat?
+        code, letzte = rufen([sys.executable, '-I', '-B', '-S', str(probe), '--pfade', str(orte.ordner/'pfade.json'), 'state', '--json'], ort=ort, zeit=120)
+        muss(code == 0, 'The version before does not start on this Mac. Nothing was changed. It says: '+fremd(''.join(letzte[-1:]), 600))
+    if git('diff', '--name-only', von, ziel['commit'], '--', 'tools/starter/app', ort=repo):
+        melden('progress', 'Building its window …')
+        app = ablage/'HybridMac.app'
+        for befehl in (['/bin/zsh', str(ort/'tools/starter/app/build.sh'), str(ablage)],      # danach nennt es noch den Ordner, aus dem es kam
+                       ['/usr/bin/plutil', '-replace', 'WinMacRepo', '-string', str(repo), str(app/'Contents/Info.plist')], ['/usr/bin/codesign', '--force', '--sign', '-', str(app)]):
+            code, letzte = rufen(befehl, ort=ort, zeit=600)
+            muss(code == 0, 'The window of the version before could not be built. Nothing was changed. '+fremd(''.join(letzte[-1:])))
+    try:
+        (ablage/'leer').mkdir()
+        for _ in range(2):      # Kann diese Platte das? Sonst merkte man es erst mittendrin
+            tauschen(ablage/TEIL, ablage/'leer')
+    except OSError as err:
+        raise ValueError('The disk with the folder of HybridMac cannot do this (%s). Nothing was changed.' % err.strerror) from err
+    satz, alle = alter_satz(orte, repo, ziel['commit'], genau=True), [x['id'] for x in fassungen(orte)]
+    neu = shader_neu(orte, repo, ziel, satz)
+    os.sync()
+    # `weg`: jede spaeter gebaute Fassung. Das Fenster von damals boete sie als "Use the new version" an und nahme dann nur das Programm, ohne den Quelltext dazu
+    lauf.schreiben(ablage/'plan.json', dict(v=1, pfade=str(orte.ordner/'pfade.json'), von=dict(id=aktuelle(orte), commit=von), auf=dict(id=ziel['id'], commit=ziel['commit']),
+                                            weg=alle[:alle.index(ziel['id'])], satz=[satz, nummer(orte.ordner/'nur-lokal'/satz)] if satz else None, teil=nummer(ablage/TEIL),
+                                            merk={n: zustand(orte).get(n) for n in ('previous', 'current', 'switched', 'left', 'back_to')}))
+    return neu
+
+
+def nummer(p):
+    """Welcher Ordner liegt hier? Daran ist nach einem Abbruch zu sehen, was schon getauscht ist"""
+    return p.stat().st_ino
+
+
+def tauschen(a, b):
+    """Zwei Ordner tauschen ihre Plaetze in einem Zug. Faellt genau dann der Strom aus, liegen beide noch hier oder beide schon dort"""
+    if ctypes.CDLL(None, use_errno=True).renamex_np(os.fsencode(a), os.fsencode(b), 2):        # RENAME_SWAP
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), str(a))
+
+
+def offen(repo):
+    """Der Zettel eines Rueckwegs, der noch nicht zu Ende ist, sonst None"""
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+        plan = json.loads((repo/ABLAGE/'plan.json').read_text(encoding='utf-8'))
+        if nummer(repo/TEIL) != plan['teil'] == nummer(repo/ABLAGE/TEIL):
+            return plan
+    return None
+
+
+@contextlib.contextmanager
+def ungestoert():
+    """Strg+C, "Stop" und ein Terminalfenster, das zugeht, warten nicht, sie zaehlen hier nicht: Es dauert nur Sekunden"""
+    alt = {s: signal.signal(s, signal.SIG_IGN) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for s, tun in alt.items():
+            signal.signal(s, tun)
+
+
+def umstellen(orte, repo):
+    """Nach dem Zettel in ABLAGE. Geht dabei etwas schief, kommt alles wieder nach vorn, und die neuere Version bleibt ganz, wie sie war."""
+    plan, zettel = offen(repo), repo/ABLAGE/'plan.json'
+    with ungestoert(), nacheinander(repo/'.git'):
+        try:
+            stellen(orte, repo, plan, 'auf')
+        except (OSError, ValueError, RuntimeError, sp.SubprocessError) as err:
+            stellen(orte, repo, plan, 'von')
+            zettel.unlink()
+            raise ValueError('Going back did not work, and everything is as it was before. '+wache.klartext(err)) from err
+        os.sync()
+        zettel.unlink()
+        shutil.rmtree(zettel.parent, ignore_errors=True)
+
+
+def stellen(orte, repo, plan, wohin):
+    """Alles auf diese Seite des Zettels. Jeder Schritt darf schon getan sein: So geht es auch nach einem Abbruch weiter und wieder zurueck."""
+    zurueck_, o = wohin == 'auf', orte.ordner
+    ziel, andere = plan[wohin], plan['von' if zurueck_ else 'auf']
+    oben = '--', '.', ':(exclude)'+TEIL
+
+    def fest(*worte):           # als eigene Gruppe: Ein Strg+C im Terminal trifft git sonst trotzdem
+        code, letzte = rufen(git_zeile(repo, *worte), zeit=300)
+        if code:
+            raise Kein(*grund('\n'.join(letzte)))
+    if plan['satz'] and (nummer(o/'nur-lokal/ersatz') == plan['satz'][1]) != zurueck_:
+        tauschen(o/'nur-lokal/ersatz', o/'nur-lokal'/plan['satz'][0])
+    for k in plan['weg']:
+        if (o/'fassungen'/(k+WEG)).is_dir():
+            (o/'fassungen'/(k+WEG)).rename(o/'fassungen'/k)
+    if ziel['id']:
+        einrichten(repo, orte, 'umschalten', ziel['id'])
+    merken(orte, **(dict(previous=None, current=ziel['id'], switched=time.strftime('%Y-%m-%d %H:%M'), left=plan['von']['commit'], back_to=ziel['id']) if zurueck_ else plan['merk']))
+    for name in filter(None, git('diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', andere['commit'], ziel['commit'], *oben, ort=repo).split('\0')):
+        (repo/name).unlink(missing_ok=True)         # gibt es auf dieser Seite nicht. Eigenes liegt nicht im Weg, das hat zurueck() geprueft
+        with contextlib.suppress(OSError):
+            os.removedirs((repo/name).parent)
+    fest('restore', '--source='+ziel['commit'], '--worktree', *oben)
+    fest('reset', '--quiet', '--mixed', ziel['commit'])
+    app = repo/ABLAGE/('HybridMac.app' if zurueck_ else 'Before.app')      # das Fenster, das hier stand, hebt applications.sh so auf
+    if app.is_dir():
+        code, letzte = hinstellen(orte, repo, '--ready', str(app))
+        muss(code == 0, 'The window could not be replaced. '+(letzte[-1] if letzte else ''))
+    if not zurueck_:            # TEIL liegt noch da: Sein Tausch ist der letzte Schritt
+        return
+    for k in plan['weg']:
+        (o/'fassungen'/k).rename(o/'fassungen'/(k+WEG))
+    os.sync()
+    tauschen(repo/TEIL, repo/ABLAGE/TEIL)
+
+
+def weiter(repo=REPO):
+    """Brach ein Rueckweg mitten im Umstellen ab, weil der Strom ausfiel oder jemand das Programm beendet hat, geht er hier zu Ende. Rueckgabe: True, wenn hier
+    danach der Quelltext von vorher liegt. Laeuft er gerade noch, stoert ihn niemand. Geht es nicht, ist alles wieder neu, und der Knopf sagt beim naechsten
+    Klick, warum."""
+    plan = offen(repo)
+    orte = Orte.lesen(plan['pfade']) if plan else None
+    if not plan or lauf.belegt(orte):
+        return False
+    with lauf.allein(orte):
+        if offen(repo):
+            ort = Path(git('rev-parse', '--absolute-git-dir', ort=repo))
+            for p in (ort/'index.lock', ort/'HEAD.lock', *(ort/'refs/heads').rglob('*.lock')):      # git war mitten im Schreiben und kaeme an seiner eigenen Sperre nicht vorbei
+                p.unlink(missing_ok=True)
+            try:
+                umstellen(orte, repo)
+            except ValueError:
+                if offen(repo):         # auch der Weg nach vorn ging nicht zu Ende: Dann laeuft hier nichts, bevor der Grund weg ist
+                    raise
+                shutil.rmtree(repo/ABLAGE, ignore_errors=True)
+                return False
+    return True
+
+
+# --- 3. Das Original daneben -------------------------------------------------------------------------------------------
 
 def hoeher(tag):
     m = STABIL.fullmatch(tag)
@@ -624,7 +893,7 @@ def farblos(t):
     return re.sub(r'\x1b\[[0-9;]*m', '', t)
 
 
-# --- 3. Fuer Entwickler --------------------------------------------------------------------------------------------------
+# --- 4. Fuer Entwickler --------------------------------------------------------------------------------------------------
 
 def upstream_pruefen(orte, tag=None, repo=REPO):
     """Versucht das Zusammenfuehren in einer Wegwerf-Kopie ausserhalb des Repos. main und dieser Ordner bleiben unberuehrt."""
@@ -685,8 +954,8 @@ def stand(orte, repo=REPO):
     except (Kein, ValueError, OSError, sp.SubprocessError):
         commit = datum = ''
     alle, hier = fassungen(orte), aktuelle(orte)
-    o_ = original.stand(orte)
-    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorige(orte), auto=automatik(orte),
+    o_, (vorher, satz) = original.stand(orte), hinweis(orte, repo)
+    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorher, note=satz, auto=automatik(orte),
                 original=dict(tag=o_.get('tag', ''), commit=o_.get('commit', '')[:12], ready=bool(o_.get('fertig'))))
 
 
@@ -716,9 +985,11 @@ def main(argv=None):
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:        # das Terminalfenster geht zu; mit nohup soll es dagegen weitergehen
         signal.signal(signal.SIGHUP, signal.default_int_handler)
     try:
+        if weiter():        # Hier liegt jetzt der Quelltext von vorher, also antwortet auch der
+            os.execv(sys.executable, [sys.executable, '-I', '-B', '-u', str(HIER/'update.py'), *(sys.argv[1:] if argv is None else argv)])
         if a.tun == 'status':
             z = stand(orte)
-            melden('status', 'This copy: %s (%s), based on the original %s.' % (z['commit'] or 'unknown', z['date'] or 'no date', z['base']), **z)
+            melden('status', '\n'.join(filter(None, ('This copy: %s (%s), based on the original %s.' % (z['commit'] or 'unknown', z['date'] or 'no date', z['base']), z['note']))), **z)
         elif a.tun == 'check':
             if a.auto:
                 z = von_selbst(orte)

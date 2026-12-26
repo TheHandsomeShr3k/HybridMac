@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die Updates mit oertlichen Test-Repos, ohne Netz und ohne echten Bau: neu, nichts Neues, kein Netz, kein Zugang, eigene
-Aenderung, abgebrochener Bau, Fassung ohne Schutz, neuer Shader-Schluessel, Rueckweg, die Suche von selbst, das Original daneben,
-Zusammenfuehren zur Probe.
+Aenderung, abgebrochener Bau, Fassung ohne Schutz, neuer Shader-Schluessel, die Suche von selbst, der Rueckweg (auch mit den echten Versionen
+von damals), das Original daneben, Zusammenfuehren zur Probe.
    /usr/bin/python3 -I -B test_update.py [Klasse]"""
 import contextlib
 import hashlib
 import http.server
+import importlib.util
 import io
+import itertools
 import json
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -25,7 +28,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent), str(HIER.parents[1]/'update')]
 import update                                              # noqa: E402
-from bausteine import bruecke_bauen                        # noqa: E402
+from bausteine import bruecke_bauen, mac_bauen             # noqa: E402
 from kern import lauf, original                            # noqa: E402
 from kern.orte import SCHUTZ, Orte                         # noqa: E402
 
@@ -98,6 +101,7 @@ class Basis(unittest.TestCase):
         for name, text in dateien.items():
             (ort/name).parent.mkdir(parents=True, exist_ok=True)
             (ort/name).write_text(text)
+            (ort/name).chmod(0o755 if name.endswith('.sh') else 0o644)
         git(ort, 'add', '-A')
         git(ort, 'commit', '-q', '-m', betreff)
 
@@ -197,7 +201,8 @@ class Eigenes(Basis):
         self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), git(self.repo, 'status', '--porcelain'), (self.repo/'a').read_text()), (commit, '', '2'))
         self.assertEqual((self.fassung(), git(self.repo, 'symbolic-ref', '--short', 'HEAD')), (commit[:12], 'main'))
         self.assertEqual(update.nachsehen(self.repo)['state'], 'current')
-        self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, erste))
+        git(self.repo, '-c', 'gc.reflogExpireUnreachable=now', '-c', 'gc.reflogExpire=now', 'gc', '-q', '--prune=now')       # der Mensch raeumt auf: Der Weg zurueck bleibt
+        self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung(), git(self.repo, 'rev-parse', '--short=12', 'HEAD'), (self.repo/'a').read_text()), (0, erste, erste, '1'))
         self.neu_geschrieben({'a': '3'})
         git(self.repo, 'fetch', '-q', 'origin')         # zum Beispiel GitHub Desktop
         self.assertEqual(update.nachsehen(self.repo)['state'], 'new')
@@ -251,27 +256,28 @@ class Eigenes(Basis):
         self.assertEqual(list((self.w/'heim/updates').glob('*')), [])       # der Bauordner ist wieder weg
         self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
 
-    def test_zurueck_nach_dem_knopf(self):
-        """Der Knopf "Build FSR 4 in" laesst Setup selbst umschalten, update.json erfaehrt davon nichts. Zurueck geht es trotzdem."""
-        fassungen = []
+    def test_zurueck_wenn_setup_umgeschaltet_hat(self):
+        """Nach einem git pull baut Setup und schaltet selbst um, update.json erfaehrt davon nichts. Zurueck geht es trotzdem. Solange Setup danach noch nicht lief,
+        ist nur der Quelltext neu: Dann fuehrt der Weg zu der Fassung, die in Benutzung ist"""
+        p, fassungen = self.w/'heim/pfade.json', []
         for n in '12':
             self.schreiben(self.w/'fern', {'a': n}, 'Neu '+n)
             self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
             fassungen.append(self.fassung())
-        self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, fassungen[0]))
-        self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[1])
-        p = self.w/'heim/pfade.json'
+        vorige = lambda: update.stand(self.orte, self.repo)['previous']
+        self.assertEqual((vorige(), update.zurueck(self.orte, self.repo), self.fassung(), vorige()), (fassungen[0], 0, fassungen[0], ''))
+        git(self.repo, 'pull', '-q')
+        self.assertEqual((vorige(), update.zurueck(self.orte, self.repo), self.fassung(), git(self.repo, 'rev-parse', '--short=12', 'HEAD')), (fassungen[0], 0, *[fassungen[0]]*2))
+        git(self.repo, 'pull', '-q')
+        (self.w/'heim/fassungen'/(fassungen[1]+'.left')).rename(self.w/'heim/fassungen'/fassungen[1])
         p.write_text(json.dumps(dict(json.loads(p.read_text()), fassung=fassungen[1])))     # das macht einrichten.py nach seinem Bau
-        self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[0])
-        for erwartet in (fassungen[0], fassungen[1]):
-            self.assertEqual((update.zurueck(self.orte, self.repo), self.fassung()), (0, erwartet))
-            self.assertRegex(self.sagt[-1]['text'], 'is in use now')
+        self.assertEqual(vorige(), fassungen[0])
         z = self.w/'heim/fassungen'/fassungen[0]/'fassung.json'
         for hybrid in (True, False):                                                        # die Fassung davor konnte nur Classic: Dorthin fuehrt kein Knopf
             z.write_text(json.dumps(dict(json.loads(z.read_text()), klassisch=True, hybrid=hybrid)))
-            self.assertEqual(update.stand(self.orte, self.repo)['previous'], fassungen[0] if hybrid else '')
+            self.assertEqual(vorige(), fassungen[0] if hybrid else '')
         shutil.rmtree(self.w/'heim/fassungen'/fassungen[0])
-        self.assertEqual(update.stand(self.orte, self.repo)['previous'], '')
+        self.assertEqual(vorige(), '')
         with self.assertRaisesRegex(ValueError, 'no version before this one'):
             update.zurueck(self.orte, self.repo)
 
@@ -686,6 +692,546 @@ class VonSelbst(Basis):
         self.assertEqual((len(z['changes']), z['recommended']['chips']), (50, ['M4']))
         for text in (z['changes'][0]['text'], z['recommended']['why']):
             self.assertTrue(text.isprintable() and len(text) == 200 and text.startswith('Gut  [31mrot'), text)
+
+
+# Statt des echten Starters und des echten Fensterbaus. Beide sagen nur, aus welcher Version sie sind
+STARTER = "import json, sys\nprint(json.dumps(dict(version=%d, art='state')))\nsys.exit(%d)\n"
+FENSTER = '''#!/bin/zsh
+root="${0:A:h:h:h:h}" app="${1:-${0:A:h:h:h:h}/aus}/HybridMac.app/Contents"
+mkdir -p "$app/MacOS" "$app/Resources" && cd "$app" && echo %d > Resources/version && cp /usr/bin/true MacOS/HybridMac && plutil -create xml1 Info.plist && plutil -insert WinMacRepo -string "$root" Info.plist &&
+plutil -insert CFBundleIdentifier -string local.winmac-hybrid.starter Info.plist && plutil -insert CFBundleExecutable -string HybridMac Info.plist
+'''
+
+
+class Strom(BaseException):
+    """Er faellt aus: Danach raeumt niemand mehr auf"""
+
+
+class MitZweiUpdates(Basis):
+    """Zwei Updates sind eingebaut, das zweite gefaellt jemandem nicht"""
+    def setUp(self):
+        super().setUp()
+        heim = mock.patch.dict(os.environ, HOME=str(self.w))
+        heim.start()
+        self.addCleanup(heim.stop)
+        s = importlib.util.spec_from_file_location('werk', update.REPO/'tools/shader-werkstatt/kern.py')
+        self.werk = importlib.util.module_from_spec(s)
+        s.loader.exec_module(self.werk)
+        self.app = (HIER.parent/'app/applications.sh').read_text(encoding='utf-8')
+        self.privat = self.w/'heim/nur-lokal'
+        for name, text in (('nur-lokal/titel.toml', 'meins'), ('auswahl.json', '{"console": "s"}'), ('speicher/karte/Warmcache/x', 'shader'), ('Saves/x', 'stand')):
+            p = self.w/'heim'/name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        self.neue_version(1)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        for p in (self.repo/'mein.txt', self.repo/'tools/starter/mein.txt', self.repo/'tools/nur2/mein.txt'):      # eigene Dateien, auch mitten im Quelltext
+            p.parent.mkdir(exist_ok=True)
+            p.write_text('meins')
+        self.satz('alt')
+        self.alt = self.alles()
+
+    def neue_version(self, n, baustoff='gut key1', starter=0, fenster=None, **dateien):
+        """Version n auf "GitHub": Jede hat Dateien, die es in den anderen nicht gibt, oben und in tools/"""
+        for p in self.w.glob('fern/**/nur[0-9]'):
+            shutil.rmtree(p)
+        self.schreiben(self.w/'fern', {'.gitignore': 'aus/\n', 'baustoff': baustoff, 'oben': str(n), 'nur%d/x' % n: 'x', 'tools/nur%d/x' % n: 'x', 'tools/starter/starter.py': STARTER % (n, starter),
+                                       'tools/starter/app/build.sh': FENSTER % (fenster or n), 'tools/starter/app/applications.sh': self.app, **dateien}, 'Version %d' % n)
+
+    def satz(self, inhalt):
+        """So baut Setup die Raytracing-Programme neu (einrichten.py, strahlen_bauen): Der alte Satz liegt danach daneben, und in der Marke steht, welcher zaehlt"""
+        o, neu = self.privat/'ersatz', self.privat/'ersatz.neu'
+        neu.mkdir()
+        for name in ('1.compute.dxil', '1.compute.views', '2.compute.dxil'):
+            (neu/name).write_text(inhalt if name[0] == '1' else 'gleich')
+        b = self.werk.basis_fuer(o)
+        self.werk.schreib_json(neu/'gebaut.json', dict(v=2, stand=inhalt, dateien=self.werk.satz(neu), **(dict(basis=b) if b else {})))
+        if o.exists():
+            o.rename(self.privat/('ersatz.before-20261226-0%d' % len(list(self.privat.glob('ersatz*')))))
+        neu.rename(o)
+        self.orte = Orte.lesen(self.w/'heim/pfade.json')
+
+    def alles(self):
+        """Was auf diesem Mac zusammenpassen muss: Quelltext, git, Fenster, gebaute Fassung, Raytracing-Programme. Und was dem Menschen gehoert"""
+        def lesen(o, *ohne):
+            return {p.relative_to(o).as_posix(): p.read_text() for p in sorted(o.rglob('*')) if p.is_file() and not set(p.relative_to(o).parts) & set(ohne)}
+        app = self.repo/'aus/HybridMac.app/Contents'
+        return dict(quelltext=lesen(self.repo, '.git', 'aus'), git=git(self.repo, 'rev-parse', '--abbrev-ref', 'HEAD', 'HEAD'), rest=git(self.repo, 'status', '--porcelain'),
+                    fenster=(app/'Resources/version').read_text(), gehoert=plistlib.loads((app/'Info.plist').read_bytes())['WinMacRepo'] == str(self.repo),
+                    aus=sorted(p.name for p in (self.repo/'aus').iterdir()), fassung=self.fassung(), satz=(self.privat/'ersatz/1.compute.dxil').read_text(),
+                    meins=[(self.w/'heim'/x).read_text() for x in ('nur-lokal/titel.toml', 'auswahl.json', 'speicher/karte/Warmcache/x', 'Saves/x')])
+
+    def zweites(self, strahlen=True, **mehr):
+        """Das Update auf Version 2. Setup baut dabei auch die Raytracing-Programme neu"""
+        self.neue_version(2, **mehr)
+        self.assertEqual(update.einbauen(self.orte, ja=True, repo=self.repo), 0, self.sagt)
+        if strahlen:
+            self.satz('neu')
+        z = self.alles()
+        self.assertEqual((z['quelltext']['oben'], z['fenster'] != self.alt['fenster'] or bool(mehr), z['satz']), ('2', True, 'neu' if strahlen else 'alt'))
+        return z
+
+    def zurueck(self):
+        self.assertEqual(update.zurueck(self.orte, self.repo), 0, self.sagt)
+        return self.alles()
+
+    def stand(self):
+        return update.stand(self.orte, self.repo)
+
+    def nur_umschalten(self, baum, orte, *worte, echt=update.einrichten):
+        return echt(baum, orte, *worte) if worte[0] == 'umschalten' else dict(id=git(baum, 'rev-parse', '--short=12', 'HEAD'))
+
+    def bereit(self):
+        """Alles liegt bereit, umgestellt ist noch nichts"""
+        ziel = update.rueckziel(self.orte, self.repo)
+        with update.baum(self.orte, self.repo, ziel['commit']) as ort:
+            update.bereitlegen(self.orte, self.repo, ort, ziel)
+
+    def schritte(self, wirft):
+        """Alles liegt bereit, und das Umstellen wird bei jedem seiner Schritte einmal gestoert: Vor der n-ten Zeile von update.stellen kommt `wirft`. Liefert n, bis
+        es einmal ganz durchgeht"""
+        w, sicher = self.w, self.w.with_name(self.w.name+'-sicher')
+        self.bereit()
+        sp.run(['/bin/cp', '-cRp', str(w), str(sicher)], check=True)
+        self.addCleanup(shutil.rmtree, sicher)
+        for n in itertools.count(1):
+            zaehler = itertools.count(1)
+
+            def zeile(rahmen, art, _):
+                if art == 'line' and next(zaehler) == n:
+                    sys.settrace(None)
+                    raise wirft
+                return zeile
+            sys.settrace(lambda rahmen, *_: zeile if rahmen.f_code is update.stellen.__code__ else None)
+            try:
+                yield n
+            finally:
+                sys.settrace(None)
+            if next(zaehler) <= n:
+                return
+            for name in ('repo', 'heim'):
+                shutil.rmtree(w/name)
+                sp.run(['/bin/cp', '-cRp', str(sicher/name), str(w/name)], check=True)
+            p = self.repo/'aus/zurueck/plan.json'                           # die Kopien sind andere Ordner als die auf dem Zettel
+            plan = json.loads(p.read_text())
+            plan.update(teil=update.nummer(self.repo/'aus/zurueck/tools'), satz=[plan['satz'][0], update.nummer(self.privat/plan['satz'][0])])
+            p.write_text(json.dumps(plan))
+
+    def alles_da(self):
+        """Wie alles(), auch wenn gerade kein Fenster dasteht"""
+        if not (self.repo/'aus/HybridMac.app').exists():
+            return dict(quelltext={p.relative_to(self.repo).as_posix(): p.read_text() for p in (self.repo/'tools').rglob('*') if p.is_file()})
+        return self.alles()
+
+    def suchen(self, wann):
+        with mock.patch.object(update.time, 'time', return_value=wann):
+            return update.von_selbst(self.orte, self.repo)['state']
+
+
+class Rueckweg(MitZweiUpdates):
+    """Der Knopf "Go back to previous version", und was davor und danach dasteht"""
+    def test_ein_klick_und_alles_ist_wie_vorher(self):
+        """Fassung, Quelltext, Fenster und Raytracing-Programme, und das ohne Netz. Danach geht es genauso wieder nach vorn, ohne neuen Bau"""
+        self.assertEqual(self.alt['quelltext']['tools/nur1/x'], 'x')
+        neu = self.zweites()
+        self.assertEqual(set(neu['quelltext']) ^ set(self.alt['quelltext']), {'nur1/x', 'nur2/x', 'tools/nur1/x', 'tools/nur2/x'})
+        satz = self.stand()['note']
+        self.assertRegex(satz, r'^"Go back" makes everything as it was with version [0-9a-f]{7} of \d{1,2} \w{3} \d{4}\. Your settings, saves and shaders stay\.$')
+        self.assertIn(git(self.repo, 'rev-parse', '--short=7', 'HEAD~1'), satz)
+        fern = (self.w/'fern').rename(self.w/'weg')
+        self.assertEqual(self.zurueck(), self.alt)
+        self.assertRegex(self.sagt[-1]['text'], '^You are back on version .* quit and reopen HybridMac .*"Check for updates"')
+        self.assertEqual((self.sagt[-1]['shaders_again'], self.stand()['previous'], list((self.w/'heim/updates').iterdir())), (False, '', []))
+        app = (self.repo/'aus/HybridMac.app').stat().st_ino                 # Start.command baut es danach nicht noch einmal
+        self.assertEqual((update.hinstellen(self.orte, self.repo)[0], (self.repo/'aus/HybridMac.app').stat().st_ino), (0, app))
+        self.assertEqual(git(self.repo, 'worktree', 'list').count('\n'), 0)
+        fern.rename(self.w/'fern')
+        (self.w/'heim/fassungen'/(neu['fassung']+'.left')).rename(self.w/'heim/fassungen'/neu['fassung'])         # das macht Setup (einrichten.py, fertig)
+        with mock.patch.object(update, 'einrichten', self.nur_umschalten):
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.satz('neu')
+        self.assertEqual(self.alles(), neu)
+        self.assertEqual(self.zurueck(), self.alt)                          # und noch einmal
+
+    def test_vorher_geht_etwas_schief(self):
+        """Solange noch nichts umgestellt ist, aendert sich nichts, auch wenn jemand auf Stop drueckt. Beim Umstellen selbst zaehlt das nicht mehr"""
+        neu = self.zweites()
+        for name, fehler in (('selbsttest', ValueError('x')), ('selbsttest', KeyboardInterrupt()), ('tauschen', OSError(45, 'x')), ('rufen', KeyboardInterrupt()), ('nummer', Strom())):
+            with mock.patch.object(update, name, side_effect=fehler), self.assertRaises((ValueError, KeyboardInterrupt, Strom)):
+                update.zurueck(self.orte, self.repo)
+            shutil.rmtree(self.repo/'aus/zurueck', ignore_errors=True)
+            self.assertEqual((self.alles(), update.offen(self.repo)), (neu, None), name)
+        for ziel, satz in (('x', 'does not start on this Mac'), ('build.sh', 'could not be built')):
+            echt = update.rufen
+            with mock.patch.object(update, 'rufen', lambda b, *a, **k: (1, ['kaputt']) if ('state' in b if ziel == 'x' else b[-2].endswith(ziel)) else echt(b, *a, **k)), \
+                    self.assertRaisesRegex(ValueError, satz+'.*Nothing was changed'):
+                update.zurueck(self.orte, self.repo)
+            self.assertEqual(self.alles(), neu)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        echt = update.einrichten
+
+        def stop(*worte):
+            for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                os.kill(os.getpid(), s)
+            return echt(*worte)
+        with mock.patch.object(update, 'einrichten', stop):
+            self.assertEqual(self.zurueck(), self.alt)
+        with self.assertRaises(KeyboardInterrupt):                          # danach gilt es wieder
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(1)
+
+    def test_eigenes_bleibt(self):
+        """Geaenderte Dateien, eigene Commits und Dateien, die im Weg laegen: Es sagt Nein und warum, und nichts ist angefasst"""
+        neu = self.zweites()
+        for weg, satz in (('oben', 'files in this copy were changed'), ('tools/starter/starter.py', 'files in this copy were changed'), ('nur1/x', 'Nothing was changed.*nur1/x'),
+                          ('tools/nur1/x', 'Nothing was changed.*tools/nur1/x'), (None, 'commits of its own')):
+            war = (self.repo/weg).read_text() if weg and (self.repo/weg).exists() else None
+            if weg:
+                (self.repo/weg).parent.mkdir(exist_ok=True)
+                (self.repo/weg).write_text('von Hand')
+            else:
+                git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'Mein Commit')
+            vorher = self.alles()
+            with self.assertRaisesRegex(update.Kein, '(?i)'+satz) as err:
+                update.zurueck(self.orte, self.repo)
+            self.assertEqual((err.exception.art, self.alles()), ('local', vorher))
+            if weg:
+                (self.repo/weg).unlink() if war is None else (self.repo/weg).write_text(war)
+        git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
+        self.assertEqual((self.alles(), self.zurueck()), (neu, self.alt))
+
+    def test_nicht_neben_etwas_anderem(self):
+        """Spiel, Setup und Update halten dieselbe Sperre, die Shader-Werkstatt hat noch eine"""
+        neu, werk = self.zweites(), self.w/'heim/speicher/karte/werkstatt/sperre'
+        with lauf.allein(self.orte), self.assertRaisesRegex(RuntimeError, 'running already'):
+            update.zurueck(self.orte, self.repo)
+        werk.parent.mkdir()
+        with werk.open('w') as h:
+            update.fcntl.flock(h, update.fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, 'running already'):
+                update.zurueck(self.orte, self.repo)
+        self.assertEqual((self.alles(), self.zurueck()), (neu, self.alt))
+
+    def test_nicht_von_selbst_wieder(self):
+        """Das Update, von dem jemand zurueckging, bietet das Fenster nicht von selbst an, auch nicht mit neuer Geschichte. Ein neueres schon, und ein Klick findet beide"""
+        neu, jetzt = self.zweites(), time.time()
+        self.orte.da = True
+        self.zurueck()
+        suchen = lambda h: (self.suchen(jetzt+h*3600), bool(update.wartet(self.orte, self.repo)))
+        self.assertEqual((suchen(4), update.nachsehen(self.repo)['state']), (('quiet', False), 'new'))
+        self.assertRegex(self.stand()['note'], 'You went back to an older version.*"Check for updates"')
+        git(self.w/'fern', 'checkout', '-q', '--orphan', 'neu')             # auf GitHub neu geschrieben, jede Datei wie vorher
+        git(self.w/'fern', 'commit', '-q', '-m', 'First public version')
+        git(self.w/'fern', 'branch', '-M', 'neu', 'main')
+        self.assertEqual(suchen(8), ('quiet', False))
+        self.neue_version(3)
+        self.assertEqual(suchen(12), ('new', True))
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual(((self.repo/'oben').read_text(), suchen(16)), ('3', ('current', False)))
+        self.assertRegex(self.stand()['note'], '^"Go back" makes everything as it was with version '+self.alt['fassung'][:7])
+        self.assertEqual((self.zurueck(), neu['fassung'] in str(self.stand())), (self.alt, False))
+
+    def test_die_alte_version_bietet_nichts_halbes_an(self):
+        """Ihr Fenster hat Knoepfe, die nur das Programm tauschen: "Use the new version" fuer die neueste gebaute, "Go back" fuer previous. Beide bleiben weg"""
+        self.neue_version(2, baustoff='gut key2')                          # dieses Update kam nie in Benutzung ("Later")
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 4)
+        z = self.stand()
+        self.assertEqual((z['version'], z['previous'], z['versions'][0]['id'] == git(self.repo, 'rev-parse', '--short=12', 'HEAD')), (self.alt['fassung'],)*2+(True,))
+        self.assertEqual(self.zurueck(), self.alt)
+        self.neue_version(3)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual(self.zurueck(), self.alt)
+        z = json.loads((self.w/'heim/update.json').read_text())
+        self.assertEqual((z.get('previous'), z['current'], [x['id'] for x in self.stand()['versions']][0]), (None, self.alt['fassung'], self.alt['fassung']))
+        self.assertEqual(len(list((self.w/'heim/fassungen').glob('*.left'))), 2)
+
+    def test_shader_noch_einmal(self):
+        """Muss danach alles noch einmal vorbereitet werden, steht es vorher da und nachher. Der alte Satz Raytracing-Programme kommt nur zurueck, wenn es ihn noch gibt
+        und die alte Version den neuen nicht versteht"""
+        self.zweites(baustoff='gut key2')
+        self.assertRegex(self.stand()['note'], 'Your settings and saves stay. Click "Make native" afterwards: the shaders have to be prepared again.$')
+        self.assertEqual(self.zurueck()['satz'], 'alt')
+        self.assertRegex(self.sagt[-1]['text'], 'Please click "Make native" once')
+        self.neue_version(3)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        self.satz('neu 3')
+        alte = [p for p in self.privat.glob('ersatz.before-*') if (p/'1.compute.dxil').read_text() == 'alt']
+        self.assertNotIn('Make native', self.stand()['note'])
+        for p in alte:
+            (p/'2.compute.dxil').write_text('von Hand')                    # nicht mehr der, zu dem die Shader gehoeren
+        self.assertEqual((self.zurueck()['satz'], self.sagt[-1]['shaders_again']), ('neu 3', True))
+        for p in alte:
+            shutil.rmtree(p)
+        self.neue_version(4)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        self.assertIn('Make native', self.stand()['note'])
+
+    def test_die_alte_version_versteht_den_neuen_satz(self):
+        """Dann bleibt er liegen: Sie weiss selbst, welche Shader damit noch gelten"""
+        self.neue_version(2, **{'tools/shader-werkstatt/kern.py': 'def satz_basis(o):\n    pass\n'})
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        self.neue_version(3)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        self.satz('neu')
+        self.assertNotIn('Make native', self.stand()['note'])
+        self.assertEqual((self.zurueck()['satz'], self.sagt[-1]['shaders_again'], (self.repo/'oben').read_text()), ('neu', False, '2'))
+
+    def test_ohne_git_daten(self):
+        """Als ZIP geladen, und die Version davor ist noch gebaut da: Dann fragt es nach den Git-Daten, wie beim Update, und geht denselben Weg"""
+        zip = {'.gitattributes': update.ARCHIV+' export-subst\n', update.ARCHIV: '$Format:%H %cs$\n', 'install.sh': 'source=${WINMAC_HYBRID_SOURCE:-%s}\n' % (self.w/'fern')}
+        self.neue_version(1, **zip)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        eins = self.fassung()
+        self.neue_version(2, **zip)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        o = self.w/'als-zip'
+        o.mkdir()
+        sp.run(['/usr/bin/tar', '-x', '-C', str(o)], input=sp.run(['/usr/bin/git', '-C', str(self.w/'fern'), 'archive', 'HEAD'], check=True, capture_output=True).stdout, check=True)
+        z = update.stand(self.orte, o)
+        self.assertEqual((z['previous'], 'as it was with version %s. ' % eins[:7] in z['note'], 'Make native' in z['note']), (eins, True, False))
+        p = self.w/'heim/fassungen'/eins/'fassung.json'
+        for anders in ('anders', 'key1'):
+            p.write_text(json.dumps(dict(json.loads(p.read_text()), shader_schluessel=anders)))
+            self.assertEqual('Make native' in update.stand(self.orte, o)['note'], anders == 'anders')
+        with mock.patch.object(update, 'fragen', lambda k, t: False), self.assertRaisesRegex(update.Kein, 'Nothing was downloaded'):
+            update.zurueck(self.orte, o)
+        self.assertEqual(((o/'oben').read_text(), (o/'.git').exists(), self.fassung() != eins), ('2', False, True))
+        gefragt = []
+        with mock.patch.object(update, 'fragen', lambda k, t: gefragt.append(k) or True):
+            self.assertEqual(update.zurueck(self.orte, o), 0, self.sagt)
+        self.assertEqual((gefragt, (o/'oben').read_text(), (o/'tools/nur1/x').exists(), git(o, 'rev-parse', '--short=12', 'HEAD'), git(o, 'status', '--porcelain'), self.fassung()),
+                         (['git-data'], '1', True, eins, '', eins))
+
+    def test_gebaut_mit_eigenen_aenderungen(self):
+        """Der Quelltext dazu ist nirgends mehr: Dorthin fuehrt kein Knopf. Auch nicht zu einem Stand, den git nicht kennt"""
+        self.zweites()
+        f = self.w/'heim/fassungen'
+        for name in (self.alt['fassung']+'-abcdef', '0'*12):
+            (f/self.alt['fassung']).rename(f/name)
+            update.merken(self.orte, previous=name)
+            self.assertEqual((self.stand()['previous'], self.stand()['note']), ('', ''))
+            (f/name).rename(f/self.alt['fassung'])
+
+
+class StromWeg(MitZweiUpdates):
+    """Mitten im Rueckweg geht der Mac aus"""
+    def test_der_strom_faellt_aus(self):
+        """Bei jedem Schritt des Umstellens. In tools/ liegt danach immer eine Version ganz. Ist es noch die neue, macht sie es beim naechsten Oeffnen fertig"""
+        neu, offen = self.zweites(), []
+        werkzeug = lambda z: {p: t for p, t in z['quelltext'].items() if p.startswith('tools/')}
+        for n in self.schritte(Strom()):
+            with contextlib.suppress(Strom):
+                update.umstellen(self.orte, self.repo)
+            offen.append(bool(update.offen(self.repo)))
+            self.assertEqual(werkzeug(self.alles_da()), werkzeug(neu if offen[-1] else self.alt), n)
+            if offen[-1]:
+                for p in ('index.lock', 'refs/heads/main.lock'):            # git war gerade am Schreiben
+                    (self.repo/'.git'/p).touch()
+                with lauf.allein(self.orte):
+                    self.assertFalse(update.weiter(self.repo))              # solange er noch laeuft, stoert ihn niemand
+                self.assertTrue(update.weiter(self.repo))
+            self.assertFalse(update.weiter(self.repo))
+            shutil.rmtree(self.repo/'aus/zurueck', ignore_errors=True)      # nach dem letzten Schritt ist es nur noch Ballast
+            self.assertEqual(self.alles(), self.alt, n)
+        self.assertGreater(len(offen), 15)
+        self.assertEqual((offen, offen[0]), (sorted(offen, reverse=True), True))
+
+    def test_der_strom_faellt_ganz_am_ende_aus(self):
+        """tools/ ist getauscht, nur der Zettel liegt noch da: Es ist fertig, und niemand faengt noch einmal an, auch nicht nach dem naechsten Update"""
+        self.zweites()
+        self.bereit()
+        with mock.patch.object(update.os, 'sync', side_effect=[None, Strom()]), self.assertRaises(Strom):
+            update.umstellen(self.orte, self.repo)
+        self.assertEqual((dict(self.alles(), aus=0), (self.repo/'aus/zurueck/plan.json').exists(), update.weiter(self.repo)), (dict(self.alt, aus=0), True, False))
+        self.neue_version(3)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual((update.weiter(self.repo), (self.repo/'oben').read_text()), (False, '3'))
+        self.assertEqual(self.zurueck(), self.alt)
+
+    def test_nach_dem_strom_ist_die_platte_voll(self):
+        """Dann bleibt es bei der neuen Version, ganz. Klappt nicht einmal das, faengt nichts an, bis der Grund weg ist: Sonst liefe eine Mischung"""
+        neu = self.zweites()
+        self.bereit()
+        with mock.patch.object(update, 'hinstellen', side_effect=Strom()), self.assertRaises(Strom):
+            update.umstellen(self.orte, self.repo)
+        with mock.patch.object(update, 'merken', side_effect=OSError(28, 'voll')), self.assertRaises(OSError):
+            update.weiter(self.repo)
+        self.assertTrue(update.offen(self.repo))
+        with mock.patch.object(update, 'hinstellen', return_value=(1, ['voll'])):
+            self.assertFalse(update.weiter(self.repo))
+        self.assertEqual((self.alles(), self.zurueck()), (neu, self.alt))
+
+
+class PlatteVoll(MitZweiUpdates):
+    """Ein Schritt des Rueckwegs geht nicht"""
+    def test_die_platte_ist_voll(self):
+        """Oder etwas anderes geht schief, bei jedem Schritt des Umstellens einmal: Dann ist alles wieder, wie es war"""
+        neu, fehler = self.zweites(), []
+        for n in self.schritte(OSError(28, 'voll')):
+            try:
+                self.assertIsNone(update.umstellen(self.orte, self.repo))
+                fehler.append(False)
+            except ValueError as err:
+                self.assertRegex(str(err), 'did not work, and everything is as it was before. The disk is full.')
+                fehler.append(True)
+            self.assertFalse((self.repo/'aus/zurueck/plan.json').exists(), n)
+            shutil.rmtree(self.repo/'aus/zurueck', ignore_errors=True)
+            self.assertEqual(self.alles(), neu if fehler[-1] else self.alt, n)      # auf einen leeren Ordner, der liegen bleibt, kommt es nicht an: Da geht es weiter
+        self.assertGreater(sum(fehler), 15)
+        self.assertLessEqual(len(fehler)-sum(fehler), 2)
+
+    def test_was_es_dazu_sagt(self):
+        self.zweites()
+        with mock.patch.object(update, 'hinstellen', return_value=(1, ['No space left on device'])), self.assertRaisesRegex(
+                ValueError, 'did not work, and everything is as it was before. The window could not be replaced. No space'):
+            update.zurueck(self.orte, self.repo)
+
+
+ALTE = '0ea09ef', 'e831103', '8ed66eb', 'd853e39'        # von diesen kommen die ersten, die zurueckgehen koennen. Keine davon kennt den ganzen Rueckweg schon
+
+
+def bekannt(commit):
+    """Fehlt in einem Ordner ohne Git-Daten oder ohne die ganze Geschichte"""
+    return sp.run(['/usr/bin/git', '-C', str(update.REPO), 'cat-file', '-e', commit+'^{commit}'], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(all(map(bekannt, ALTE)), 'this copy does not have the versions of before in its history')
+class MitAlten(unittest.TestCase):
+    """Die echten Versionen von damals mit dem Zustandsordner, den die heutige beschrieben hat: der echte Klick, das echte Setup, der echte Starter. Nur Wine, das
+    Fenster und der Bau sind nachgemacht"""
+    def ruf(self, *worte, code=0, **env):
+        r = sp.run([sys.executable, '-I', '-B', *map(str, worte)], capture_output=True, text=True, timeout=120, env=dict(os.environ, HOME=str(self.w), WINMAC_PRUEFUNG_M4='1', **env))
+        self.assertEqual(r.returncode, code, r.stdout[-3000:]+r.stderr[-3000:])
+        return r.stdout
+
+    def starter(self, *worte, skript='tools/starter/starter.py', **mehr):
+        """Der Starter, der gerade im Projektordner liegt, mit den Bausteinen seiner eigenen Pruefungen: Sie nennen ein festes Geraet, und ein Spiel, das sonst auf
+        diesem Mac laeuft, geht sie nichts an. Ebenso `skript`"""
+        return self.ruf(self.repo/'tools/starter/pruefen/bausteine.py', self.repo/skript, '--pfade', self.pfade, *worte, **mehr)
+
+    def fassung(self, kennung, wann):
+        """Eine gebaute Fassung mit ihrem Wine, so wie Setup sie ablegt"""
+        o, mac = self.heim/'fassungen'/kennung, self.w/'mac/hybrid'
+        o.mkdir(parents=True)
+        shutil.copytree(mac/'bruecke', o/'bruecke-arm')
+        shutil.copy(mac/'probe.exe', o/'winmac.exe')
+        (o/'fassung.json').write_text(json.dumps(dict(v=1, commit=kennung, gebaut=wann, shader_schluessel='0'*16, wine=dict(hybrid='w'), wine_aus='own', hybrid=True, fsr4=False)))
+
+    def aufbauen(self, version):
+        d = tempfile.TemporaryDirectory(prefix='.winmac-pruefung-', dir=Path.home()/'Library/Caches')
+        self.addCleanup(d.cleanup)
+        w = self.w = Path(d.name).resolve()
+        fern, self.repo = w/'fern', w/'repo'
+        fern.mkdir()
+        git(fern, 'init', '-q')
+
+        def stand(quelle, betreff):
+            for p in fern.iterdir():
+                if p.name != '.git':
+                    shutil.rmtree(p) if p.is_dir() else p.unlink()
+            sp.run(['/usr/bin/tar', '-x', '-C', str(fern)], input=quelle, check=True)
+            (fern/'tools/starter/pruefen/test_optionen.py').unlink()       # die Probe jeder Kombination dauert, und um sie geht es hier nicht
+            (fern/'tools/starter/app/build.sh').write_text(FENSTER % len(betreff))
+            git(fern, 'add', '-A', '-f')
+            git(fern, 'commit', '-q', '-m', betreff)
+            return git(fern, 'rev-parse', '--short=12', 'HEAD')
+        hier = lambda *b, **k: sp.run(b, cwd=update.REPO, check=True, capture_output=True, **k).stdout
+        alt = stand(hier('/usr/bin/git', 'archive', version), 'alt')
+        git(w, 'clone', '-q', str(fern), str(self.repo))
+        dateien = [n for n in hier('/usr/bin/git', 'ls-files', '-z', '-c', '-o', '--exclude-standard').split(b'\0') if n and (update.REPO/os.fsdecode(n)).exists()]
+        neu = stand(hier('/usr/bin/tar', '-c', '--null', '-T', '-', input=b'\0'.join(dateien)), 'die von heute')
+        self.pfade = mac_bauen(w/'mac')
+        self.heim = self.pfade.parent
+        for d in ('wine-arm/w', 'prefix'):
+            (self.heim/d).mkdir(parents=True)
+        shutil.copytree(w/'mac/hybrid/wine', self.heim/'wine-arm/w', dirs_exist_ok=True)
+        (self.heim/'wine-arm/w/fertig.json').write_text('{}')
+        shutil.copytree(w/'mac/hybrid/prefix', self.heim/'prefix/hybrid-w', symlinks=True)
+        self.fassung(alt, '2026-12-25 10:00')
+        self.fassung(neu, '2026-12-26 10:00')
+        pfade = json.loads(self.pfade.read_text())
+        shutil.rmtree(self.heim/'nur-lokal', ignore_errors=True)
+        (self.heim/'nur-lokal').mkdir()
+        Path(pfade.pop('ersatz')).rename(self.heim/'nur-lokal/ersatz')
+        self.pfade.write_text(json.dumps(pfade))
+        return alt, neu
+
+    def neue_version(self, alt, neu):
+        """Das Update, und was es und ein Tag damit in den Zustandsordner schreiben"""
+        self.ruf(self.repo/'tools/einrichten/einrichten.py', 'switch', alt, WINMAC_HYBRID_PFADE=str(self.pfade))
+        self.starter('state', '--json', '--choice', '{"console": "s", "traffic": 0.7}', '--save')
+        git(self.repo, 'pull', '-q')
+        self.ruf(self.repo/'tools/einrichten/einrichten.py', 'switch', neu, WINMAC_HYBRID_PFADE=str(self.pfade))
+        sp.run(['/bin/zsh', str(self.repo/'tools/starter/app/applications.sh')], check=True, capture_output=True, env=dict(os.environ, HOME=str(self.w), WINMAC_HYBRID_PFADE=str(self.pfade)))
+        self.starter('state', '--json', '--popup', 'm5_shaders', '--button', 'on')
+        self.starter('state', '--json', '--choice', '{"console": "x", "controller": "xbox"}', '--save')
+        (self.heim/'vis-alias-dropout').touch()
+        (self.heim/'einrichten.json').write_text(json.dumps(dict(raytracing='yes', fixes='yes', notes='yes', platz=True, raytracing_gleich={'x': 'y'}, dauer_s=dict(exe=3.0))))
+        z = dict(previous=alt, current=neu, switched='2026-12-26 10:00', looked=int(time.time()), later='0'*40, later_at=1, auto=False)
+        (self.heim/'update.json').write_text(json.dumps(z))
+        self.assertEqual((json.loads((self.heim/'auswahl.json').read_text()).get('m5_shaders'), (self.heim/'m5-gefragt').is_file()), ('on', True))      # neu seit damals
+        o = self.heim/'nur-lokal/ersatz'
+        s = importlib.util.spec_from_file_location('werk', update.REPO/'tools/shader-werkstatt/kern.py')
+        werk = importlib.util.module_from_spec(s)
+        s.loader.exec_module(werk)
+        basis = werk.basis_fuer(o)
+        shutil.copytree(o, o.with_name('ersatz.before-20261226-100000'))
+        next(o.glob('*.dxil')).write_text('neu gebaut')
+        werk.schreib_json(o/'gebaut.json', dict(v=2, stand='neue Marke', dateien=werk.satz(o), basis=basis))
+
+    def heil(self, alt):
+        """Die alte Version laeuft, mit allem, was der Mensch eingestellt hat, und bietet nichts Halbes an"""
+        self.assertEqual((git(self.repo, 'rev-parse', '--short=12', 'HEAD'), git(self.repo, 'status', '--porcelain')), (alt, ''))
+        z = json.loads(self.starter('state', '--json'))
+        self.assertNotIn('note', z['updates'])                              # so antwortet nur die alte
+        self.assertEqual((z['setup']['done'], z['start'], z['choice']['traffic'], z['choice']['console'], z['choice']['controller']), (True, dict(ok=True, reason=''), 0.7, 'x', 'xbox'))
+        self.assertEqual((z['updates']['version'], z['updates']['previous'], [v['id'] for v in z['updates']['versions']]), (alt, '', [alt]))
+        self.assertFalse((self.heim/'nur-lokal/ersatz/gebaut.json').exists())
+        self.assertIn('This copy: '+alt[:7], self.ruf(self.repo/'tools/update/update.py', '--pfade', self.pfade, 'status'))
+        self.assertIn('* '+alt, self.ruf(self.repo/'tools/einrichten/einrichten.py', 'versions', WINMAC_HYBRID_PFADE=str(self.pfade)))
+        self.assertEqual((self.repo/'aus/HybridMac.app/Contents/Resources/version').read_text(), '%d\n' % len('alt'))
+        self.starter('start')                                               # eine ganze Sitzung mit dem Schein-Wine
+        self.assertEqual({n: json.loads((self.heim/'update.json').read_text()).get(n) for n in ('current', 'auto', 'later')}, dict(current=alt, auto=False, later='0'*40))
+
+
+class AlteVersionen(MitAlten):
+    def test_starten_nach_dem_rueckweg(self):
+        for version in ALTE:
+            with self.subTest(version):
+                alt, neu = self.aufbauen(version)
+                self.neue_version(alt, neu)
+                z = json.loads(self.starter('state', '--json'))['updates']
+                self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, False))
+                aus = self.starter('back', skript='tools/update/update.py')
+                self.assertIn('You are back on version '+alt[:7], aus)
+                self.heil(alt)
+
+
+class AlteVersionenOhneStrom(MitAlten):
+    def test_der_strom_faellt_aus(self):
+        """Mitten im Umstellen ist der Rechner weg. Der naechste, der irgendetwas aufruft, macht es fertig, und schon seine Antwort kommt von der alten Version"""
+        alt, neu = self.aufbauen(ALTE[0])
+        (self.w/'tod.py').write_text('import os, sys\nsys.path.insert(0, %r)\nimport update\nsync = iter((0, 1))\nupdate.os.sync = lambda: next(sync) and os._exit(9)\n'
+                                     'update.main(sys.argv[1:])\n' % str(self.repo/'tools/update'))
+        # Setup ruft update.py selbst, hier mit den Bausteinen davor
+        (self.w/'setup.py').write_text('import runpy, subprocess, sys\nskript, bausteine, pfade = sys.argv[1:4]\nsys.argv[:4], echt = [skript], subprocess.run\n'
+                                       'subprocess.run = lambda b, **k: echt([*b[:3], bausteine, b[3], "--pfade", pfade, *b[4:]] if b[-1:] == ["status"] else b, **k)\n'
+                                       'runpy.run_path(skript, run_name="__main__")\n')
+        self.neue_version(alt, neu)
+        sp.run(['/bin/cp', '-cRp', str(self.w), str(self.w)+'-sicher'], check=True)
+        self.addCleanup(shutil.rmtree, str(self.w)+'-sicher')
+        for wer in (lambda: self.starter('state', '--json'), lambda: self.starter('--json', 'status', skript='tools/update/update.py'),
+                    lambda: self.ruf(self.w/'setup.py', self.repo/'tools/einrichten/einrichten.py', self.repo/'tools/starter/pruefen/bausteine.py', self.pfade, 'versions', '--json',
+                                     WINMAC_HYBRID_PFADE=str(self.pfade))):
+            self.starter('back', skript=self.w/'tod.py', code=9)
+            self.assertEqual((git(self.repo, 'rev-parse', '--short=12', 'HEAD'), (self.repo/'aus/zurueck/plan.json').exists()), (alt, True))
+            self.assertIn('def weiter(', (self.repo/'tools/update/update.py').read_text())        # was laeuft, ist noch ganz die neue
+            z = json.loads(wer())
+            self.assertNotIn('note', z.get('updates', z))
+            self.assertNotIn('def weiter(', (self.repo/'tools/update/update.py').read_text())
+            self.heil(alt)
+            shutil.rmtree(self.w)
+            sp.run(['/bin/cp', '-cRp', str(self.w)+'-sicher', str(self.w)], check=True)
 
 
 class Fremdes(Basis):

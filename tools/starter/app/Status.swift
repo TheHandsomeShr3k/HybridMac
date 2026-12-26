@@ -71,6 +71,7 @@ struct Status: Decodable, Sendable {
         let versions: [Built]
         let original: Original
         let auto: Bool?         // does it look for updates by itself?
+        let note: String?       // what "Go back to previous version" does, or that somebody went back
         /// The newest one that was built here, if it was never in use
         var unused: Built? { versions.first.flatMap { [version, previous].contains($0.id) ? nil : $0 } }
     }

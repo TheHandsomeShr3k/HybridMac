@@ -460,6 +460,7 @@ struct UpdateCard: View {
                     }
                     .padding(.top, Look.Card.part)
                 }
+                if let note = updates.note, !note.isEmpty { Caption(note).padding(.top, Look.Card.note) }
             }
             if let auto = updates.auto { LooksByItself(on: auto) }
             Line().padding(.top, Look.Card.gap).padding(.bottom, Look.Card.part)

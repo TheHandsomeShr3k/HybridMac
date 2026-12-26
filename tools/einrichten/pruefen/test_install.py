@@ -265,6 +265,34 @@ class Install(unittest.TestCase):
         was, bau, bild = self.start('umgezogen')
         self.assertEqual((was, bau, 'could not be put' in bild, (self.d/app/'alt').exists(), inhalt()), (['umgezogen/aus/HybridMac.app'], 1, True, True, (['HybridMac.app'], True)), bild)
 
+    def test_fertig_gebaute_app(self):
+        """--ready (update.py back): Die App liegt schon da. Gebaut wird nichts, und die von vorher bleibt daneben liegen, auch wenn es zweimal geschieht"""
+        o = self.nachbau(fertig=True)
+        ablage, env = o/'aus/zurueck', dict(PATH='%s/bin:/usr/bin:/bin' % self.d, HOME=str(self.d/'home'), D=str(self.d), WINMAC_HYBRID_APPS=str(self.d/'apps'))
+
+        def bereit(app, name='HybridMac.app', **mehr):
+            r = sp.run(['/bin/zsh', str(o/'tools/starter/app/applications.sh'), '--ready', str(ablage/name)], env=dict(env, **mehr), capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stdout.splitlines()[-1:] == [str(app)], [p.exists() and (p/'alt').exists() for p in (app, ablage/'Before.app')], sorted(p.name for p in app.parent.glob('.*'))
+        for app, mehr in ((self.d/'apps/HybridMac.app', {}), (o/'aus/HybridMac.app', dict(WINMAC_HYBRID_PFADE='x'))):
+            self.start(**mehr)
+            shutil.copytree(app, ablage/'HybridMac.app')
+            (ablage/'HybridMac.app/alt').touch()
+            app.rename(app.with_name('weg'))
+            self.assertEqual(bereit(app, **mehr), (0, True, [True, False], []))       # noch keine da
+            shutil.rmtree(app)
+            app.with_name('weg').rename(app)
+            for _ in range(2):                                             # nach einem Abbruch kommt derselbe Schritt noch einmal
+                self.assertEqual(bereit(app, **mehr), (0, True, [True, False], []))
+            self.assertEqual(self.start(**mehr)[:2], ([str(app.relative_to(self.d))], 0))
+            self.assertTrue((app/'alt').exists())
+            self.assertEqual(bereit(app, 'Before.app', **mehr), (0, True, [False, False], []))      # und wieder die von vorher
+            shutil.rmtree(ablage/'Before.app')
+            app.parent.chmod(0o555)
+            self.assertEqual(bereit(app, **dict(mehr, HOME='/dev/null'))[::2], (1, [False, False]))
+            app.parent.chmod(0o755)
+            self.assertNotIn('build', self.aufrufe())
+            shutil.rmtree(ablage)
+
     def test_zweimal_im_selben_augenblick(self):
         """Der zweite Aufruf wartet und findet alles fertig. Ohne das schob er seine Kopie in die App, die der erste gerade hingelegt hatte"""
         o, cp = self.nachbau(fertig=True), self.d/'bin/cp'

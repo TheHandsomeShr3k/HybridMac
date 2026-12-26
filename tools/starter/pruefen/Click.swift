@@ -17,10 +17,11 @@ extension GuidePage.Kind {
 
 extension Status {
     /// The same Mac with something else about it
-    func but(mac: Mac? = nil, setup: Setup? = nil, options: [Option]? = nil, saves: Saves? = nil, start: Start? = nil, blocked: String? = nil) -> Status {
+    func but(mac: Mac? = nil, setup: Setup? = nil, options: [Option]? = nil, saves: Saves? = nil, start: Start? = nil, blocked: String? = nil,
+             updates: Updates? = nil) -> Status {
         Status(mac: mac ?? self.mac, setup: setup ?? self.setup, profile: profile, recommended: recommended, recommendation: recommendation, profiles: profiles, game: game, choice: choice,
                notes: notes, options: options ?? self.options, size: size, saves: saves ?? self.saves, guard: self.guard, start: start ?? self.start, benchmark: benchmark, blocked: blocked ?? self.blocked,
-               running: running, logs: logs, keys: keys, updates: updates)
+               running: running, logs: logs, keys: keys, updates: updates ?? self.updates)
     }
 }
 
@@ -525,6 +526,19 @@ extension Click {
         for (name, status) in fuller {
             let missing = sizes.flatMap { hidden(.game, status, due, $0) + hidden(.game, status, done, $0) }
             check("\(name): the page Game fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
+        }
+        // A version to go back to: its sentence stands on the card with every other line it can have
+        let (_, large) = states[0], now = large.updates!, was = Status.Built(id: "before", commit: "0123456", built: "2026-12-24 10:00")
+        let back = "\"Go back\" makes everything as it was with version 0123456 of 24 Dec 2026. Your settings and saves stay. Click \"Make native\" afterwards: the shaders have to be prepared again."
+        let older = large.but(updates: .init(commit: now.commit, date: now.date, base: now.base, version: now.version, previous: was.id, versions: [was], original: now.original, auto: true, note: back))
+        let news = Message(text: "4 new changes.", state: "new", subjects: Array(repeating: "The shaders are ready sooner, and the game no longer stops for a moment", count: 4))
+        for (name, update) in [("a way back", nil), ("a way back and an update", news)] {
+            let missing = sizes.flatMap { size in
+                let starter = Starter(status: older, shaders: done, messages: [long, long], update: update)
+                starter.page = .mac
+                return hidden(name, starter, size)
+            }
+            check("\(name): the page This Mac fits into every window \(missing.prefix(4).joined(separator: ", "))", missing.isEmpty)
         }
         // And the highest pages into the lowest and narrowest window of every kind, at every tenth percent
         var least: [Fit: CGSize] = [:]

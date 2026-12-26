@@ -57,7 +57,7 @@ if 'state' in sys.argv and os.path.exists(buch):         # nur die Fenster komme
             b['popups'] = [p for p in b['popups'] if p['id'] != kennung]
         merken(b)
     z = json.loads(subprocess.run(rufen, stdout=subprocess.PIPE).stdout)
-    for ort, name in ((z, 'popups'), (z['updates'], 'auto')):
+    for ort, name in ((z, 'popups'), (z['updates'], 'auto'), (z['updates'], 'note')):
         ort.pop(name, None)
         if name in b:
             ort[name] = b[name]

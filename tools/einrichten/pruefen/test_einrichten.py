@@ -669,6 +669,15 @@ class Fehlendes(Ausgedacht):
                 e.schreib_json(p/'fassungen'/k/'fassung.json', dict(da, eigene_shader=s.eigene_summe(), **anders))
                 self.assertIsNone(s.fertig(), anders)
 
+    def test_zurueckgegangen_und_wieder_vor(self):
+        """"Go back to previous version" legt die neuere Fassung beiseite (update.py, WEG). Kommt ihr Quelltext wieder, nimmt Setup sie, wie sie ist"""
+        f, k = Path(os.environ['WINMAC_HYBRID_PFADE']).parent/'fassungen', 'version1'
+        e.schreib_json(f/(k+'.left')/'fassung.json', dict(hybrid=True, wine=dict(hybrid='w1')))
+        with mock.patch.multiple(e, fassung_ganz=lambda o: (o/'fassung.json').is_file(), baum_kennung=lambda: k), \
+                mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: Path('/wine/w1')), mock.patch.object(e.Setup, 'profil', lambda s, w: w):
+            for _ in range(2):
+                self.assertEqual((e.Setup(e.Reden(True)).fertig(), [x.name for x in f.iterdir()]), (k, [k]))
+
     def test_falsche_ordner(self):
         with tempfile.TemporaryDirectory() as t:
             for wort, satz in (('--fsr4', 'There is no FSR 4 runtime in'), ('--title', 'titel.toml'), ('--replacements', '*.dxil')):

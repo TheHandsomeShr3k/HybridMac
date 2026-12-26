@@ -350,7 +350,7 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 | The game closes by itself and the window says the graphics chip hung or had an error | If the window says that the chip is free again, you can start the game again right away. If it asks for a restart, restart the Mac before you play again: the starter stays locked until then. |
 | The mouse does nothing in the game | Click into the picture once. **F8** (fn+F8 on a MacBook) gives the pointer back. |
 | The game is slow or has faults | On the tab **Performance** switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
-| You want the version before | **Go back to previous version** on the tab **This Mac**. |
+| It ran better before the last update | **Go back to previous version** on the tab **This Mac** makes everything as it was before (see "Updates"). |
 | You cannot find a button | The window has five tabs. The benchmark and the session log are on **Performance**, **Make native** is on **Shaders**, and **Run Setup**, **Private folder…** and the updates are on **This Mac**. |
 | The words in the window are too small | Make the window larger: everything in it grows with it. |
 
@@ -369,6 +369,14 @@ shaders have to be prepared again, the window says so, and also if it is only a 
 A new version can know more shaders than the one before. After an update click **Make native** once, on the tab **Shaders**; the window reminds you. It
 adds what is new and keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on
 the way, and that can stutter.
+
+**Go back to previous version** on the tab **This Mac** makes everything as it was before the last update: the program, the files of HybridMac and its
+window. Your settings, saves, shaders and your private folder stay. It works without a network, because the version before is still on your Mac. Quit and
+reopen HybridMac afterwards. If the shaders have to be prepared again, the window says so before you click. HybridMac does not offer you the update you
+left again by itself, only a newer one. **Check for updates** gets you the newest version at any time.
+
+If you have changed files in the folder of HybridMac, it says so and changes nothing. If your Mac goes off in the middle, just open HybridMac again: it
+finishes that first. In Terminal, `./Start.command update back` does the same.
 
 Up to 25 December 2026 there was a second version, **Classic**. It is no longer part of HybridMac. Whoever had it chosen plays with the Hybrid after the
 update, with all other settings as they were; saves and prepared shaders stay too. A Mac that only had Classic gets the Hybrid with the update or with

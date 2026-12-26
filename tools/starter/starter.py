@@ -458,6 +458,11 @@ def parser():
 
 
 def main(argv):
+    if (UPDATE.parents[2]/'aus/zurueck/plan.json').is_file():        # "Go back to previous version" brach mittendrin ab: Zuerst geht es zu Ende (update.py, weiter)
+        sys.path.insert(0, str(UPDATE.parent))
+        import update
+        if update.weiter():
+            os.execv(sys.executable, [sys.executable, '-I', '-B', '-S', '-u', str(HIER/'starter.py'), *argv])
     p = parser()
     args = p.parse_args(argv)
     if not args.tun:

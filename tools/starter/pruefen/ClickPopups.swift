@@ -12,7 +12,7 @@ struct Script: Codable {
         var id = "m5_shaders", title = "HybridMac may run faster on your M3 Ultra", text = "", points: [String] = [], advice: Advice?, wait = 0
         var buttons = [Button(id: "on", title: "Turn it on", main: true, go: "shaders"), Button(id: "later", title: "Not now")]
     }
-    var popups: [Popup]?, auto: Bool?       // nil: an older core does not know these
+    var popups: [Popup]?, auto: Bool?, note: String?        // nil: an older core does not know these
     var answers: [[String]] = []
     var deaf = false                        // it cannot write an answer down
     var running = false                     // the game was started somewhere else
@@ -55,6 +55,9 @@ extension Click {
         starter.lookForUpdates()
         starter.showPopup()
         check("an older core has no popups, and nobody asks it for one", starter.status != nil && starter.status?.popups == nil && starter.due == nil && starter.popup == nil && starter.notice == nil && now().checks == 0)
+        let back = "\"Go back\" makes everything as it was.", said = { Lines(MacPage(), starter).texts.contains(back) }, before = said()
+        await say(Script(note: back))
+        check("what going back does stands beside the button, and an older core says nothing about it", !before && said())
         let strange = try JSONDecoder().decode(Status.Popups.self, from: Data(#"[{"id": 7, "title": "From the future"}]"#.utf8))
         check("a newer one that says it in another way does not stop the window", strange.list.isEmpty)
 

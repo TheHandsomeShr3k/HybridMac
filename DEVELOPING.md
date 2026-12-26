@@ -73,6 +73,16 @@ top, and an entry that was published once is never changed. Without one the wind
 `id` is the day, with a number behind it from the second update of a day on. `chips` is `"all"` or a list from `"M1"` to `"M5"`. A `text` names the chips
 too if it is not for all of them, because everyone gets to see it. Keep texts below 140 characters, and promise nothing that was not measured.
 
+## What going back needs
+
+**Go back to previous version** (`tools/update/update.py back`) puts the program, the source and the window of the version before back into place, without a
+network. Two things have to stay true for that:
+
+- Everything that runs when HybridMac opens or the game starts is in `tools/`. That folder is exchanged last and in one move. Until then the newer version
+  is complete in it, and after a power cut it finishes the rest before it does anything else.
+- The version before starts with whatever a newer one wrote to the state folder. So a new setting must not change what an old name means, and a new note
+  gets a file of its own or a new name. `test_update.py` (`AlteVersionen`) tries it with four earlier ones. Add each version that you publish.
+
 ## Measuring a change
 
 - **Use fixed views** so runs can be compared, and name each scene apart (a standing scene and a drive differ a lot). `WINMAC_KEYS=<seconds>:<key>,...` scripts key presses in the game (times count from when input comes up), for example `60:L:3.6` to swing the camera; a driven run is never compared with a standing one.

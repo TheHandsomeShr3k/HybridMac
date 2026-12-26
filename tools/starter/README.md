@@ -121,7 +121,7 @@ save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of 
 `~/Library/Application Support/WinMac-Hybrid/`: `pfade.json` (written by Setup), `vis-alias` (only after `alias`), `vis-alias-dropout` (an empty file, only on an M3 or M4, once the graphics chip dropped out there or a session was cut off: the game then starts with `WINMAC_M4_VIS_ALIAS=0`), `vis-alias-dropout-2` (the same, once it happened with that value too: [more careful settings](../../docs/tuning.md) join in), `auswahl.json` (your settings), `tasten-gezeigt` (an empty file: the window
 has shown the keys on its own once), `controller-umgestellt` (an empty file: a choice **Xbox** of an earlier version has become **Controller**, or there was
 none), `m5-gefragt` (an empty file: on an M3 or M4 the window has asked about **M5 shader speedups** once, or you turned them on yourself), `update.json` (the
-version before, when it last looked for an update, whether it may, and which one you put off), `Saves/`, `Session Logs/`, `Sessions.noindex/` (the folder of
+version before, when it last looked for an update, whether it may, which one you put off, and from which one you went back), `Saves/`, `Session Logs/`, `Sessions.noindex/` (the folder of
 a running game, removed afterwards), `fassungen/` (built versions), `original/` (the original WinMac, if installed).
 
 | File | What it does |
