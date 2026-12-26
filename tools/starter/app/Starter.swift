@@ -28,10 +28,14 @@ final class Starter {
     var switchTo: Message?                          // a built version that waits for a yes
     var question: Message?                          // waits for a yes, mostly about a download
     var showingKeys = false                         // the popover beside the controller is open
+    var popup: Status.Popup?                        // the one that is open. Everything about them is in Popups.swift
+    var replying = false                            // the core has not taken in the answer to one yet
+    @ObservationIgnored var answered: [String: Date] = [:]
 
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
     private var saving: Task<Void, Never>?
     private var job: Running?
+    @ObservationIgnored private var quiet: (job: Running, end: Task<Void, Never>)?      // looks for updates by itself
     private let drawn: Bool                         // a picture: nothing is asked and nothing is started
 
     init(core: Core?, installer: Installer = Installer()) { (self.core, self.installer, drawn) = (core, installer, false) }
@@ -129,6 +133,7 @@ final class Starter {
     func installed() async {
         if let notes = Agreed.takeNotes(installer.outside) { notice = Notice(title: "Setup is finished", text: notes) }
         await loadShaders()
+        lookForUpdates()
     }
 
     func load(_ more: [String] = []) async {
@@ -268,12 +273,39 @@ final class Starter {
 
     // MARK: Updates
 
-    func checkForUpdates() { Task { update = await answer(["--json", "check"]) } }
+    func checkForUpdates() {
+        Task {
+            update = await answer(["--json", "check"])
+            if update?.state == "new" { await load() }      // now there is a popup for it: what has changed, and whether this Mac needs it
+        }
+    }
+
+    /// The same without a click, and without a word: nothing shows that it looks, or that it could not. Whether it is time for that at all is
+    /// decided by the core. If there is something new it has a popup for it, and the card of the updates shows it too.
+    func lookForUpdates() {
+        guard status?.updates?.auto == true, status?.running == false, !busy, !checking, quiet == nil,
+              let (job, lines) = try? core?.run(.update, ["--json", "check", "--auto"]) else { return }
+        quiet = (job, Task {
+            var found: Message?
+            for await message in lines where message.state != nil { found = message }
+            quiet = nil
+            guard let found, found.state != "quiet", !busy, !checking else { return }
+            update = found.state == "new" ? found : nil
+            await load()
+        })
+    }
+
+    /// Two at once would be in each other's way in Git, and beside the game nothing else runs. So it makes room for everything somebody has clicked.
+    func stopLooking() async {
+        quiet?.job.stop()
+        await quiet?.end.value
+    }
 
     private func answer(_ words: [String]) async -> Message? {
         guard let core, !checking else { return nil }
         checking = true
         defer { checking = false }
+        await stopLooking()
         do {
             var last: Message?
             for await message in try core.run(.update, words).1 where message.art != "exit" { last = message }
@@ -357,9 +389,11 @@ final class Starter {
     private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], each: @escaping (Message) -> Void = { _ in }) async {
         guard let core, !busy, installer.page == .none else { return }
         (work, messages, progress, stopping) = (kind, [], nil, false)
+        await stopLooking()
         do {
             let (job, lines) = try core.run(script, words, more: kind == .setup ? ["WINMAC_HYBRID_WINDOW": "1"] : [:])
             self.job = job
+            if stopping { job.stop() }
             for await message in lines where message.art != "exit" {
                 if message.art == "progress" { progress = message } else if message.art != "question", message.text != nil { messages.append(message) }
                 if message.art == "error" { notice = Notice(title: "That did not work", text: message.text ?? "") }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Bedient das Fenster ohne Fenster (Click.swift): jeder Klick mit dem echten Starter, aber an einem kleinen nachgebauten Mac mit
+"""Bedient das Fenster ohne Fenster (Click.swift, ClickPopups.swift): jeder Klick mit dem echten Starter, aber an einem kleinen nachgebauten Mac mit
 einem Scheinprogramm statt Wine. Liest auch, was die Seiten und die Menues zeigen, hier und auf anderen Macs. Baut dafuer die Quellen
 der App, braucht also die Command Line Tools und etwa 20 Sekunden.
    /usr/bin/python3 -I -B test_fenster.py [Klasse]"""
@@ -24,7 +24,18 @@ from kern.orte import Orte                                                      
 from kern.spiel import spielstand_ort                                            # noqa: E402
 from test_optionen import MACS, mac                                              # noqa: E402
 
-RUFEN = '''import json, os, sys
+# Das Drehbuch von ClickPopups.swift: welche Fenster der Kern zeigen will, und was er gehoert hat
+BUCH = '''import json, os, subprocess, sys, time
+buch = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../popups.json')
+def lesen():
+    with open(buch) as f:
+        return json.load(f)
+def merken(b):
+    with open(buch+'~', 'w') as f:
+        json.dump(b, f)
+    os.replace(buch+'~', buch)
+'''
+RUFEN = BUCH+'''
 if 'setup' in sys.argv:          # das echte Einrichten wuerde wirklich laden und bauen
     print(json.dumps(dict(v=1, art='question', text='Setup needs to download this, once: ...', id='downloads')), flush=True)
     ja = sys.stdin.readline().strip() == 'yes'
@@ -34,14 +45,44 @@ if 'fsr4' in sys.argv:           # dasselbe fuer FSR 4: der Bau der Bruecken
     print(json.dumps(dict(v=1, art='step', text='Testing FSR 4 on this graphics chip')), flush=True)
     print(json.dumps(dict(v=1, art='done', text='FSR 4: '+' '.join(sys.argv[sys.argv.index('fsr4')+1:]), setup=False)), flush=True)
     sys.exit(0)
-os.execv(sys.executable, [sys.executable, '-I', '-B', '-S', '-u', %r, %r, *sys.argv[1:]])
+rufen = [sys.executable, '-I', '-B', '-S', '-u', %r, %r, *sys.argv[1:]]
+if 'state' in sys.argv and os.path.exists(buch):         # nur die Fenster kommen aus dem Drehbuch, der Rest ist echt
+    b = lesen()
+    if '--popup' in rufen:
+        i = rufen.index('--popup')
+        kennung, knopf = rufen[i+1], rufen[i+3]
+        del rufen[i:i+4]
+        b['answers'].append([kennung, knopf])
+        if not b['deaf']:
+            b['popups'] = [p for p in b['popups'] if p['id'] != kennung]
+        merken(b)
+    z = json.loads(subprocess.run(rufen, stdout=subprocess.PIPE).stdout)
+    for ort, name in ((z, 'popups'), (z['updates'], 'auto')):
+        ort.pop(name, None)
+        if name in b:
+            ort[name] = b[name]
+    print(json.dumps(dict(z, running=b['running'])), flush=True)
+    sys.exit(0)
+os.execv(rufen[0], rufen)
 '''
 # Antwortet wie tools/update/update.py, aber ohne Repo und ohne Bau
-UPDATE = '''import json, sys, time
+UPDATE = BUCH+'''
 def sagen(art, text, **mehr): print(json.dumps(dict(mehr, v=1, art=art, text=text)), flush=True)
 was = [w for w in sys.argv[1:] if not w.startswith('--')]
 was = was[1:] if was[0].endswith('pfade.json') else was
-if was == ['check']:
+if was[0] == 'auto':
+    merken(dict(lesen(), auto=was[1] == 'on'))
+    sagen('done', 'Saved.')
+elif '--auto' in sys.argv:
+    b = lesen()
+    neu = [b['found']] if 'found' in b else []
+    merken(dict(b, checks=b['checks']+1, popups=b['popups']+neu))
+    if b['slow']:
+        time.sleep(30)
+    sagen('done', '', **(dict(state='new', subjects=['One']) if neu else dict(state='quiet')))
+elif was == ['check']:
+    if os.path.exists(buch) and 'found' in lesen():
+        merken(dict(lesen(), popups=[lesen()['found']]))
     sagen('done', '2 new changes.', state='new', subjects=['One', 'Two'])
 elif was == ['install']:
     sagen('question', 'May this load 22 MB from crates.io?')
@@ -128,7 +169,7 @@ class Fenster(unittest.TestCase):
             w = Path(d).resolve()
             quellen = [str(p) for p in (HIER.parent/'app').glob('*.swift') if p.name != 'App.swift']
             r = sp.run(['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-target', 'arm64-apple-macos15.0',
-                        '-module-cache-path', str(w/'cache'), '-o', str(w/'Click'), *quellen, str(HIER/'Click.swift')], capture_output=True, text=True)
+                        '-module-cache-path', str(w/'cache'), '-o', str(w/'Click'), *quellen, *map(str, HIER.glob('Click*.swift'))], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr[-4000:])
             pfade = mac_bauen(w/'mac')
             (w/'mac/hybrid/probe.exe').write_text('exe WINMAC_CLOCK_START WINMAC_RENDER_AT WINMAC_FRAME_HZ_NOW')      # kennt auch die neuen Groessen und Bildraten

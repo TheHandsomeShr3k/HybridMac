@@ -34,7 +34,8 @@
   "tools/shader-werkstatt/beweis/soll.json": "which differences the arithmetic tests of the workshop may show; no program is named",
   "tools/shader-werkstatt/rezepte.json": "which steps the shader workshop runs for which kind of program; no program is named",
   "tools/update/archiv.txt": "one line that Git replaces with the commit and its date when it packs a ZIP",
-  "tools/update/base.json": "which published WinMac this fork is based on"
+  "tools/update/base.json": "which published WinMac this fork is based on",
+  "tools/update/changes.json": "what each update changed and for which chips, in our own words; the window shows it"
  },
  "saves": {
   "tools/starter/benchmark/save.zip": {

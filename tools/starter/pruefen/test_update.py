@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Die Updates mit oertlichen Test-Repos, ohne Netz und ohne echten Bau: neu, nichts Neues, kein Netz, kein Zugang, eigene
-Aenderung, abgebrochener Bau, Fassung ohne Schutz, neuer Shader-Schluessel, Rueckweg, das Original daneben, Zusammenfuehren zur Probe.
+Aenderung, abgebrochener Bau, Fassung ohne Schutz, neuer Shader-Schluessel, Rueckweg, die Suche von selbst, das Original daneben,
+Zusammenfuehren zur Probe.
    /usr/bin/python3 -I -B test_update.py [Klasse]"""
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -14,6 +16,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -406,6 +409,263 @@ class Eigenes(Basis):
             self.assertIsNone(update.EIGENE_ADRESSE.fullmatch(falsch), falsch)
 
 
+def eintrag(kennung, *texte, chips='all', **mehr):
+    """Ein Update, wie es in changes.json steht"""
+    return dict(dict(id=kennung, changes=[dict(text=t, chips=chips) for t in texte], recommended=dict(chips='all', why='Darum.')), **mehr)
+
+
+def liste(*eintraege):
+    return {update.NEUES: json.dumps(dict(v=1, updates=eintraege))}
+
+
+class VonSelbst(Basis):
+    """Die Suche, wenn das Fenster aufgeht, und das Update, auf das es dann hinweist"""
+    def setUp(self):
+        super().setUp()
+        self.orte.da, self.jetzt = True, time.time()
+
+    def um(self, stunden):
+        return mock.patch.object(update.time, 'time', return_value=self.jetzt+3600*stunden)
+
+    def suchen(self, stunden=0):
+        with self.um(stunden):
+            return update.von_selbst(self.orte, self.repo)['state']
+
+    def wartet(self, stunden=0):
+        """Die Titel seiner Commits, None = es gibt keines"""
+        with self.um(stunden):
+            return (update.wartet(self.orte, self.repo) or {}).get('subjects')
+
+    def test_neues_hoechstens_alle_drei_stunden(self):
+        self.assertEqual((self.wartet(), self.suchen(), self.wartet()), (None, 'current', None))
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        stand = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual((self.suchen(2.9), self.wartet(2.9)), ('quiet', None))
+        with self.um(3.1):
+            z = update.von_selbst(self.orte, self.repo)
+        self.assertEqual((z['state'], z['count'], z['subjects'], self.wartet(3.1)), ('new', 1, ['Neu'], ['Neu']))
+        self.assertEqual((git(self.repo, 'rev-parse', 'HEAD'), git(self.repo, 'status', '--porcelain'), (self.repo/'a').exists()), (stand, '', False))      # nur geholt
+        self.assertEqual((self.suchen(3.2), self.wartet(3.2), self.wartet(300)), ('quiet', ['Neu'], ['Neu']))       # es wartet weiter, auch ohne neue Suche
+        self.assertEqual(self.suchen(-5), 'new')                                # die Uhr ging vor
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertEqual((self.wartet(6), self.suchen(6)), (None, 'current'))
+
+    def test_abgeschaltet(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        self.assertEqual((update.stand(self.orte, self.repo)['auto'], self.suchen(), self.wartet()), (True, 'new', ['Neu']))
+        update.merken(self.orte, auto=False)
+        with mock.patch.object(update, 'git', side_effect=AssertionError('Auch ohne Netz wird nichts gefragt')):
+            self.assertEqual((self.suchen(9), self.wartet(9)), ('quiet', None))
+        self.assertEqual((update.stand(self.orte, self.repo)['auto'], update.nachsehen(self.repo)['state']), (False, 'new'))        # wer selbst klickt, bekommt eine Antwort
+        update.merken(self.orte, auto=None)
+        self.assertEqual((self.suchen(9), self.wartet(9)), ('new', ['Neu']))
+
+    def test_stoert_nie(self):
+        """Spiel, Setup, Shader und Updates halten dieselbe Sperre. Dabei und in jedem anderen Fall wird nicht einmal git gefragt"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        (self.w/'ohne').mkdir()
+        with mock.patch.object(update, 'git', side_effect=AssertionError('git')):
+            with lauf.allein(self.orte):
+                self.assertEqual(self.suchen(), 'quiet')
+            self.orte.da = False
+            self.assertEqual(self.suchen(), 'quiet')
+            self.orte.da = True
+            self.assertEqual((update.von_selbst(self.orte, self.w/'ohne')['state'], update.wartet(self.orte, self.w/'ohne')), ('quiet', None))
+        for fehler in (OSError('voll'), sp.TimeoutExpired('git', 60), ValueError('x'), update.Kein('error', 'x')):
+            with mock.patch.object(update, 'git', side_effect=fehler):
+                self.assertEqual((self.suchen(), self.wartet()), ('quiet', None), fehler)
+        self.assertNotIn('looked', update.zustand(self.orte))
+        self.assertEqual(self.suchen(), 'new')
+
+    def test_ohne_netz_und_gleich_danach(self):
+        """Eine Suche ohne Antwort zaehlt nicht: Beim naechsten Oeffnen geht es weiter, nicht erst nach drei Stunden"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        (self.w/'fern').rename(self.w/'weg')
+        self.assertEqual((self.suchen(), self.wartet()), ('quiet', None))
+        (self.w/'weg').rename(self.w/'fern')
+        self.assertEqual((self.suchen(.1), self.wartet(.1)), ('new', ['Neu']))
+        (self.w/'fern').rename(self.w/'weg')
+        self.assertEqual((self.suchen(4), self.wartet(4)), ('quiet', ['Neu']))          # was schon geholt ist, bleibt bekannt
+
+    def test_eigenes(self):
+        """Wer selbst etwas geaendert oder eingecheckt hat, bekommt kein Fenster. Ein Klick sagt ihm weiter, warum"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        (self.repo/'baustoff').write_text('von Hand')
+        self.assertEqual((self.suchen(), self.wartet(), update.nachsehen(self.repo)['state']), ('quiet', None, 'local'))
+        git(self.repo, 'commit', '-q', '-am', 'Mein Commit')
+        self.assertEqual((self.suchen(4), self.wartet(4)), ('quiet', None))
+        git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
+        self.assertEqual(self.wartet(4), ['Neu'])
+
+    def test_fragt_nie_nach_einer_anmeldung(self):
+        """GitHub will eine Anmeldung, und git kennt einen Helfer dafuer, wie den Schluesselbund: Von selbst wird er nie gerufen, bei einem Klick schon."""
+        class Verlangt(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="x"')
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        with http.server.HTTPServer(('127.0.0.1', 0), Verlangt) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            marke = self.w/'gefragt'
+            (self.w/'.gitconfig').write_text('[credential]\n\thelper = "!f() { echo x >> \'%s\'; }; f"\n' % marke)
+            git(self.repo, 'remote', 'set-url', 'origin', 'http://127.0.0.1:%d/a/b' % server.server_port)
+            with mock.patch.dict(os.environ, HOME=str(self.w)), mock.patch.multiple(update, NUR=('-c', 'protocol.http.allow=always'), GH=''):
+                self.assertEqual((self.suchen(), marke.exists()), ('quiet', False))
+                with self.assertRaises(update.Kein) as err:
+                    update.nachsehen(self.repo)
+            self.assertEqual((err.exception.art, marke.exists()), ('no-access', True))
+            server.shutdown()
+
+    def test_auch_nicht_ueber_ssh_oder_gh(self):
+        offen = 'https://github.com/a/b'
+        for adresse in ('git@github.com:a/b', 'ssh://git'+'@github.com/a/b', offen):
+            git(self.repo, 'remote', 'set-url', 'origin', adresse)
+            with mock.patch.object(update, 'GH', '/x/gh'), mock.patch.object(update, 'rufen', return_value=(128, ['fatal: Authentication failed'])) as netz:
+                self.assertEqual(self.suchen(), 'quiet')
+            [(worte, _)] = netz.call_args_list          # ein Versuch, kein zweiter mit gh
+            self.assertEqual([w in worte[0] for w in (offen, 'credential.helper=', 'protocol.ssh.allow=never')], [True]*3)
+
+    def test_abgebrochen(self):
+        """Die App beendet die Suche bei jedem Klick. Stockt gerade das Netz, endet sie trotzdem gleich, und kein Helfer von git wartet allein weiter"""
+        aufgelegt = threading.Event()
+
+        class Stockt(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(.3)                          # bis dahin wartet die Suche sicher auf die Antwort
+                os.kill(os.getpid(), signal.SIGINT)
+                with contextlib.suppress(OSError):
+                    self.connection.recv(1)             # kommt erst zurueck, wenn niemand mehr in der Leitung ist
+                aufgelegt.set()
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        with http.server.HTTPServer(('127.0.0.1', 0), Stockt) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            git(self.repo, 'remote', 'set-url', 'origin', 'http://127.0.0.1:%d/a/b' % server.server_port)
+            with mock.patch.object(update, 'NUR', ('-c', 'protocol.http.allow=always')), self.assertRaises(KeyboardInterrupt):
+                self.suchen()
+            self.assertTrue(aufgelegt.wait(10))         # von selbst gibt git erst nach 15 Sekunden auf
+            server.shutdown()
+        self.assertNotIn('looked', update.zustand(self.orte))
+
+    def test_der_zeiger_kommt_zuletzt(self):
+        """Solange git im Netz ist, wo der Abbruch es meistens trifft, haelt es keine Sperre und stellt nichts um"""
+        netz, staende = update.rufen, []
+
+        def im_netz(*worte, **mehr):
+            staende.append(git(self.repo, 'for-each-ref'))
+            code = netz(*worte, **mehr)
+            staende.append(git(self.repo, 'for-each-ref'))
+            return code
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        with mock.patch.object(update, 'rufen', im_netz):
+            self.assertEqual((self.suchen(), self.wartet()), ('new', ['Neu']))
+        self.assertEqual((len(staende), staende[0]), (2, staende[-1]))
+
+    def test_git_startet_nichts(self):
+        """Nach dem Holen raeumt git sonst auf, losgeloest im Hintergrund, also auch neben einem Spiel, das gerade startet. Und Haken ruft es hier keine"""
+        spur, umgebung, haken = self.w/'spur', update.umgebung, self.repo/'.git/hooks/reference-transaction'
+        haken.parent.mkdir(exist_ok=True)
+        haken.write_text('#!/bin/sh\n')
+        haken.chmod(0o755)
+        with mock.patch.object(update, 'umgebung', lambda **m: umgebung(GIT_TRACE=str(spur), **m)):
+            for name, suchen in (('still', self.suchen), ('geklickt', lambda: update.nachsehen(self.repo)['state'])):
+                self.schreiben(self.w/'fern', {'a': name}, name)
+                spur.write_text('')
+                self.assertEqual(suchen(), 'new')
+                self.assertIn('git fetch', spur.read_text())
+                self.assertNotRegex(spur.read_text(), 'maintenance|'+haken.name)
+
+    def test_zwei_suchen_zugleich(self):
+        with update.nacheinander(self.repo/'.git'):
+            self.assertEqual(self.suchen(), 'quiet')
+            faden = threading.Thread(target=lambda: self.sagt.append(update.nachsehen(self.repo)['state']))
+            faden.start()
+            faden.join(.5)
+            self.assertEqual((faden.is_alive(), self.sagt), (True, []))         # der Klick wartet
+        faden.join(30)
+        self.assertEqual(self.sagt, ['current'])
+
+    def test_spaeter(self):
+        """Gilt fuer genau diesen Stand und einen Tag"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        self.assertEqual((self.suchen(), self.wartet()), ('new', ['Neu']))
+        with self.um(0):
+            update.spaeter(self.orte, self.repo)
+        self.assertEqual([self.wartet(h) for h in (0, 23.9, 24.1, -1)], [None, None, ['Neu'], ['Neu']])
+        self.schreiben(self.w/'fern', {'a': '2'}, 'Noch eins')
+        self.assertEqual((self.suchen(4), self.wartet(4)), ('new', ['Noch eins', 'Neu']))
+        with self.um(4):
+            update.spaeter(self.orte, self.repo)
+        self.assertEqual((self.wartet(27.9), self.wartet(28.1)), (None, ['Noch eins', 'Neu']))
+        self.assertEqual(update.zustand(self.orte)['looked'], int(self.jetzt+4*3600))        # und nichts anderes in der Datei geht verloren
+
+    def test_unlesbarer_zustand(self):
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        for text in ('', '[]', '{"looked": "x", "later": 3, "later_at": [], "auto": 0}', '{"looked": NaN, "later_at": 1e999}'):
+            (self.w/'heim/update.json').write_text(text)
+            self.assertEqual((self.suchen(), self.wartet()), ('new', ['Neu']), text)
+
+    def neues(self):
+        self.assertEqual(self.suchen(), 'new')
+        (self.w/'heim/update.json').unlink()
+        return update.wartet(self.orte, self.repo)
+
+    def test_uebersprungene_updates(self):
+        """Neu ist, was in der eigenen Liste fehlt, alle uebersprungenen zusammen und die neuesten zuerst"""
+        a, b, c, d = eintrag('2026-12-26-2', 'A'), eintrag('2026-12-26-10', 'B'), eintrag('2026-12-27', 'C1', 'C2', chips=['M3', 'M4']), eintrag('2027-01-02', 'D')
+        self.schreiben(self.w/'fern', liste(a), 'Liste')
+        git(self.repo, 'pull', '-q')
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Ohne Eintrag')
+        self.assertEqual(self.neues(), dict(subjects=['Ohne Eintrag'], updates=[]))
+        self.schreiben(self.w/'fern', liste(b, a), 'Zwei')
+        self.schreiben(self.w/'fern', liste(a, b, d, c), 'Drei')
+        z = self.neues()
+        self.assertEqual([[c['text'] for c in x['changes']] for x in z['updates']], [['D'], ['C1', 'C2'], ['B']])
+        self.assertEqual((z['updates'][1]['changes'][0]['chips'], z['updates'][0]['recommended']), (['M3', 'M4'], dict(chips='all', why='Darum.')))
+        self.assertEqual(z['subjects'], ['Drei', 'Zwei', 'Ohne Eintrag'])
+        (self.repo/update.NEUES).unlink()
+        git(self.repo, 'update-index', '--assume-unchanged', update.NEUES)          # die eigene fehlt: Dann weiss niemand, was davon neu ist
+        self.assertEqual(self.neues()['updates'], [])
+
+    def test_kaputte_liste(self):
+        """Dann bleiben die Titel der Commits. Auch halb wird sie nicht genommen"""
+        gut = eintrag('2026-12-26-2', 'A')
+        self.schreiben(self.w/'fern', liste(gut), 'Liste')
+        git(self.repo, 'pull', '-q')
+        self.schreiben(self.w/'fern', {update.NEUES: '{"v": 1, "updates": ['}, 'Kaputt')
+        self.assertEqual(self.neues(), dict(subjects=['Kaputt'], updates=[]))
+        (self.w/'fern'/update.NEUES).unlink()
+        self.schreiben(self.w/'fern', {}, 'Weg')
+        self.assertEqual(self.neues(), dict(subjects=['Weg', 'Kaputt'], updates=[]))
+        neu = eintrag('2027-01-01', 'Neu')
+        kaputt = ['', 'x', '[]', '{}', '3', 'null', '['*100000, json.dumps(dict(v=2, updates=[neu])), json.dumps(dict(v=1)), json.dumps(dict(v=1, updates=None)),
+                  json.dumps(dict(v=1, updates=[neu], x='x'*2**20))]
+        for falsch in (3, None, [], 'x', {}, dict(neu, id='../x'), dict(neu, id='2027-1-1'), dict(neu, id=5), dict(neu, changes=None), dict(neu, changes={}), dict(neu, changes=['x']),
+                       dict(neu, changes=[dict(text='ohne Chips')]), dict(neu, changes=[dict(chips='all')]), dict(neu, changes=[dict(text=5, chips='all')]),
+                       dict(neu, changes=[dict(text=['x'], chips='all')]), dict(neu, changes=[dict(text='x', chips='M4')]), dict(neu, changes=[dict(text='x', chips=[4])]),
+                       dict(neu, recommended='all'), dict(neu, recommended=dict(chips='all')), dict(neu, recommended=dict(chips=None, why='x'))):
+            kaputt.append(json.dumps(dict(v=1, updates=[neu, falsch])))
+        for text in kaputt:
+            with mock.patch.object(update, 'git', return_value=text):
+                self.assertEqual(update.dazugekommen(self.repo, 'x'), [], text[:200])
+        with mock.patch.object(update, 'git', return_value=json.dumps(dict(v=1, updates=[dict(neu, spaeter='kommt vielleicht ein Feld dazu')], x=1))):
+            self.assertEqual([x['id'] for x in update.dazugekommen(self.repo, 'x')], ['2027-01-01-001'])
+        with mock.patch.object(update, 'git', return_value=json.dumps(dict(v=1, updates=[dict(id='2027-01-01', changes=[])]))):        # nichts empfohlen ist erlaubt
+            self.assertEqual(update.dazugekommen(self.repo, 'x')[0]['recommended'], dict(chips=[], why=''))
+
+    def test_boese_texte(self):
+        """Sie werden nur gezeigt: ohne Steuerzeichen, ohne unsichtbare und umgedrehte Schrift, kurz, und hoechstens so viele"""
+        boese = 'Gut \x1b[31mrot\x07\r\n\t\u202eknil\u200b\u2066 \x9b2J <b>x</b> https://example.org/ $(id) '+'y'*1000
+        z = update.aenderungen(json.dumps(dict(v=1, updates=[eintrag('2027-01-01', *[boese]*300, recommended=dict(chips=['M4\x1b'], why=boese))])))[0]
+        self.assertEqual((len(z['changes']), z['recommended']['chips']), (50, ['M4']))
+        for text in (z['changes'][0]['text'], z['recommended']['why']):
+            self.assertTrue(text.isprintable() and len(text) == 200 and text.startswith('Gut  [31mrot'), text)
+
+
 class Fremdes(Basis):
     """Das Original als oertliches Repo mit zwei Marken."""
 
@@ -482,8 +742,22 @@ class Aufruf(unittest.TestCase):
             with contextlib.redirect_stdout(aus):
                 self.assertEqual(update.main(['--json', '--pfade', d+'/pfade.json', 'status']), 0)
         z = json.loads(aus.getvalue())
-        self.assertEqual((z['art'], z['base'], z['original']['ready']), ('status', 'v0.1.1', False))
+        self.assertEqual((z['art'], z['base'], z['original']['ready'], z['auto']), ('status', 'v0.1.1', False, True))
         self.assertNotIn(os.path.expanduser('~'), aus.getvalue())
+
+    def test_an_und_aus(self):
+        with tempfile.TemporaryDirectory() as d:
+            def ruf(*worte):
+                with contextlib.redirect_stdout(io.StringIO()) as aus:
+                    self.assertEqual(update.main(['--pfade', d+'/pfade.json', *worte]), 0)
+                return aus.getvalue()
+            js = lambda *worte: json.loads(ruf('--json', *worte))
+            self.assertEqual([js('auto', *w)['auto'] for w in ((), ('off',), (), ('on',), ())], [True, False, False, True, True])
+            js('auto', 'off')
+            with mock.patch.object(update, 'git', side_effect=AssertionError('git')):
+                z = js('check', '--auto')
+                self.assertEqual((z['art'], z['state'], z['text'], ruf('check', '--auto')), ('done', 'quiet', '', ''))
+            self.assertRegex(ruf('auto'), 'does not look for updates by itself')
 
 
 if __name__ == '__main__':

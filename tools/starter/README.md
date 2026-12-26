@@ -16,7 +16,8 @@ start goes through `starter.py`, so the terminal can do exactly the same. Until 
 ./Start.command shaders all                   # prepare the shaders for exactly this graphics chip
 ./Start.command saves list                    # your saves, and those of other ports on this Mac
 ./Start.command alias 1                       # only for testing a hang of the graphics chip: 0, 1, 2, or auto for what this Mac gets
-./Start.command update check                  # look for changes; nothing is loaded or built without "install"
+./Start.command update check                  # look for changes; nothing is built or switched without "install"
+./Start.command update auto off               # the window no longer looks for updates by itself (or on)
 ./Start.command setup                         # build what is missing here, for example the Hybrid
 ./Start.command --help
 ```
@@ -119,8 +120,8 @@ save (`WINMAC_CLOCK_START`), on every day and every Mac. With a `winmac.exe` of 
 
 `~/Library/Application Support/WinMac-Hybrid/`: `pfade.json` (written by Setup), `vis-alias` (only after `alias`), `vis-alias-dropout` (an empty file, only on an M3 or M4, once the graphics chip dropped out there or a session was cut off: the game then starts with `WINMAC_M4_VIS_ALIAS=0`), `auswahl.json` (your settings), `tasten-gezeigt` (an empty file: the window
 has shown the keys on its own once), `controller-umgestellt` (an empty file: a choice **Xbox** of an earlier version has become **Controller**, or there was
-none), `Saves/`, `Session Logs/`, `Sessions.noindex/` (the folder of a running game, removed afterwards), `fassungen/` (built versions), `original/` (the
-original WinMac, if installed).
+none), `update.json` (the version before, when it last looked for an update, whether it may, and which one you put off), `Saves/`, `Session Logs/`,
+`Sessions.noindex/` (the folder of a running game, removed afterwards), `fassungen/` (built versions), `original/` (the original WinMac, if installed).
 
 | File | What it does |
 |---|---|
@@ -129,6 +130,7 @@ original WinMac, if installed).
 | `kern/lage.py`, `kern/profile.py` | what this Mac can do, and which profile suits it |
 | `kern/tasten.py` | the keys the window shows beside **Keyboard and mouse**. They have to agree with [GUIDE.md](../../GUIDE.md), `test_tasten.py` compares them |
 | `kern/umstieg.py` | once per Mac: from the choice **Xbox** of an earlier version to **Controller**, and the sentence about it |
+| `kern/popups.py` | the windows that open by themselves: which one, for which chip, and what is in it. What an update changed comes from `../update/changes.json` |
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
 | `kern/kopie.py`, `kern/staende.py`, `kern/einfuhr.py`, `kern/zaun.py` | copies, saves, saves from somewhere else, the fence around the game |
 | `kern/protokoll.py`, `kern/privat.py`, `kern/monitor.py`, `kern/takt.py`, `kern/rohlog.py` | session logs |
@@ -138,6 +140,7 @@ original WinMac, if installed).
 | `app/Window.swift`, `app/Pages.swift`, `app/Cards.swift`, `app/Steps.swift` | the frame, the tabs **Game**, **Picture**, **Shaders**, **Performance** and **This Mac**, the cards on them, the first steps |
 | `app/Look.swift`, `app/Seaside.swift` | how the window looks: every colour, font and measure, how large all of it is in a window of any size, and the drawn place at the top |
 | `app/Panels.swift`, `app/Controls.swift` | the parts all pages are made of, from the card to the switch |
+| `app/Popups.swift` | what opens by itself: a new setting for this chip, or an update. The core says which one, the window only when |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 
 ## Tests

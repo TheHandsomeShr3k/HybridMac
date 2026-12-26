@@ -74,6 +74,7 @@ struct Status: Decodable, Sendable {
         let commit, date, base, version, previous: String
         let versions: [Built]
         let original: Original
+        let auto: Bool?         // does it look for updates by itself?
         /// The newest one that was built here, if it was never in use
         var unused: Built? { versions.first.flatMap { [version, previous].contains($0.id) ? nil : $0 } }
     }
@@ -96,6 +97,7 @@ struct Status: Decodable, Sendable {
     let logs: Logs
     let keys: Keys?
     let updates: Updates?
+    var popups: Popups?         // see Popups.swift
 
     /// What this Mac can do, in a few words
     var able: String {

@@ -60,6 +60,19 @@ The app in it loads what is in `main` at that time, so it can be older than the 
 `starter.py setup --json` with the messages in [tools/einrichten/README.md](tools/einrichten/README.md), `setup.done` in the answer of
 `starter.py state --json`, and `applications.sh` with the place of the app as its last line.
 
+## What an update says about itself
+
+The window shows what an update changed and whether it is recommended for the chip of this Mac. Both come from `tools/update/changes.json` in the new
+version: everything whose `id` a Mac does not have yet is new there. So every push to `main` that people should notice needs an entry of its own, at the
+top, and an entry that was published once is never changed. Without one the window shows the titles of the commits.
+
+```json
+{"id": "2026-12-26-2", "changes": [{"text": "One short sentence.", "chips": "all"}], "recommended": {"chips": ["M3", "M4"], "why": "One short sentence."}}
+```
+
+`id` is the day, with a number behind it from the second update of a day on. `chips` is `"all"` or a list from `"M1"` to `"M5"`. A `text` names the chips
+too if it is not for all of them, because everyone gets to see it. Keep texts below 140 characters, and promise nothing that was not measured.
+
 ## Measuring a change
 
 - **Use fixed views** so runs can be compared, and name each scene apart (a standing scene and a drive differ a lot). `WINMAC_KEYS=<seconds>:<key>,...` scripts key presses in the game (times count from when input comes up), for example `60:L:3.6` to swing the camera; a driven run is never compared with a standing one.

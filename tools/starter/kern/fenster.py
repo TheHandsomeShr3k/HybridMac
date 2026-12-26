@@ -3,7 +3,7 @@
 """Alles, was das Fenster zeigt, als ein JSON-Objekt. Die App rechnet nichts selbst, darum sagen App und Terminal dasselbe."""
 import time
 
-from . import benchmark, lauf, optionen as o, original, profile, protokoll, spiel, tasten, umgebung, umstieg, wache
+from . import benchmark, lauf, optionen as o, original, popups, profile, protokoll, spiel, tasten, umgebung, umstieg, wache
 from .lage import REPO
 from .staende import Staende, datum
 
@@ -72,8 +72,8 @@ def groessenhinweis(wahl):
                        'More pixels show more and cost time.')
 
 
-def aufbauen(lage, wunsch, updates=None):
-    """`wunsch` ist, was eingestellt wurde. Was dieser Mac davon kann, steht in `choice`, der Unterschied in `notes`."""
+def aufbauen(lage, wunsch, updates=None, neu=None):
+    """`wunsch` ist, was eingestellt wurde. Was dieser Mac davon kann, steht in `choice`, der Unterschied in `notes`. `neu`: das Update, das wartet."""
     wahl, saetze = o.angepasst(wunsch, lage)
     orte, g = lage.orte, lage.geraet
     fuer_original = wahl['version'] == 'original'
@@ -92,7 +92,7 @@ def aufbauen(lage, wunsch, updates=None):
     fehlt = lage.start_fehlt(wahl)
     logs = [protokoll.angaben(p) for p in protokoll.alle(orte)]
     offen = [str(r) for r in protokoll.unsere_laeufe(orte) if (r/'fertig').exists()][:1]
-    dieses = profile.profil_von(wunsch)
+    dieses, gesperrt, laeuft = profile.profil_von(wunsch), wache.gesperrt(orte), lauf.belegt(orte)
 
     def schild(p):
         if fuer_original:
@@ -112,5 +112,6 @@ def aufbauen(lage, wunsch, updates=None):
         wish=wunsch, choice=wahl, notes=saetze, options=[option(x, wahl, lage) for x in o.OPTIONEN if o.gibt_es(x.id, lage.familie)],
         size='' if fuer_original else groessenhinweis(wahl), saves=None if fuer_original else spielstaende(orte),
         guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
-        start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=wache.gesperrt(orte), running=lauf.belegt(orte),
-        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), keys=tasten.anzeige(orte), updates=updates)
+        start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=gesperrt, running=laeuft,
+        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), keys=tasten.anzeige(orte), updates=updates,
+        popups=[] if gesperrt or laeuft else popups.alle(lage, neu))

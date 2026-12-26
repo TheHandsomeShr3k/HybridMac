@@ -429,6 +429,7 @@ struct UpdateCard: View {
                     .padding(.top, Look.Card.part)
                 }
             }
+            if let auto = updates.auto { LooksByItself(on: auto) }
             Line().padding(.top, Look.Card.gap).padding(.bottom, Look.Card.part)
             Caption("Made by bobaknabe, based on WinMac \(updates.base) by sahib453 and contributors."
                     + (updates.original.ready ? " The original \(updates.original.tag) is installed alongside: choose it under Version on the tab Game." : ""))

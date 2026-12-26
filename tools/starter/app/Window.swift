@@ -48,7 +48,12 @@ struct MainWindow: View {
         .ignoresSafeArea()              // the sky goes up to the edge, behind the three buttons of the window
         .task { await starter.open() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if starter.status != nil, !starter.busy { Task { await starter.load() } }
+            if starter.status != nil, !starter.busy {
+                Task {
+                    await starter.load()
+                    starter.lookForUpdates()
+                }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, !starter.busy, starter.installer.page != .question else { return false }
@@ -70,6 +75,7 @@ struct MainWindow: View {
         } message: { Text($0.text ?? "") }
         .modifier(Asking(question: starter.question, answer: starter.answer))
         .sheet(item: $starter.importing) { ImportSheet(model: $0) }
+        .modifier(OpenPopup())
     }
 }
 

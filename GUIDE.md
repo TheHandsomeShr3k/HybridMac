@@ -352,9 +352,15 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 
 ## Updates
 
-**Check for updates** on the tab **This Mac** looks for a new version of this repository. **Update** builds it next to the one you have, tests it without
-the game and only then switches. Your settings, saves and shaders stay. If the shaders have to be prepared again, the window says so, and also if it is
-only a small part of them.
+When you open HybridMac, it looks for a new version of this repository, at most every three hours. If there is one, a window says what changed and whether
+it is recommended for your chip. **Later** puts it off for a day. Nothing is ever installed by itself.
+
+HybridMac asks GitHub for that and sends nothing about you. As with every web page, GitHub sees the network address the question comes from. Without a
+network nothing happens, and beside a running game it does not look. To switch the search off, use **Look for updates when HybridMac opens** on the tab
+**This Mac**, or in Terminal `./Start.command update auto off`. **Check for updates** on the same tab looks whenever you want.
+
+**Update** builds the new version next to the one you have, tests it without the game and only then switches. Your settings, saves and shaders stay. If the
+shaders have to be prepared again, the window says so, and also if it is only a small part of them.
 
 A new version can know more shaders than the one before. After an update click **Make native** once, on the tab **Shaders**; the window reminds you. It
 adds what is new and keeps the rest. How long that takes depends on how much is new. You can also play first: then the game prepares what is missing on

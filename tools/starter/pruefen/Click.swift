@@ -391,6 +391,7 @@ struct Click {
         check("on every page but its own", starter.share == 0.5 && PageName.allCases.map(starter.topic) == [.working, .working, .working, .working, nil])
         starter.stop()
         await wait("Stop ends it") { !starter.busy }
+        try await popups(starter, act: script, check: check) { await wait($0, until: $1) }
 
         // FSR 4: nothing to offer while its runtime is there; a click takes the one of WinMac, the other one asks for a folder first
         check("no button without a reason", starter.status?.options.allSatisfy { $0.buttons.isEmpty } == true)

@@ -9,6 +9,7 @@
 //   NAME, the pages of the first start: question, full, begin, build, wait, failed, stopped, log=FILE. For these the two JSON files may be missing.
 // In a dark picture the guide's list on the left comes out black. Only here: macOS colours a sidebar on the screen, after it was drawn.
 // The scene import=FOUND.json draws the sheet "Import a save" with what `starter.py saves list --json` has said.
+// The scene popup=ID draws one of the "popups" in STATUS.json over the window, about where macOS puts it.
 import SwiftUI
 
 extension Installer {
@@ -73,6 +74,14 @@ struct Picture {
         let root: AnyView = switch scene {
         case _ where scene.hasPrefix("import="):
             AnyView(ImportSheet(model: SaveImport(try JSONDecoder().decode(SaveImport.Answer.self, from: Data(contentsOf: URL(filePath: String(scene.dropFirst(7))))))))
+        case _ where scene.hasPrefix("popup="):
+            AnyView(MainWindow().overlay {
+                GeometryReader { window in
+                    PopupSheet(popup: status!.popups!.list.first { $0.id == scene.dropFirst(6) }!, room: window.size.height)
+                        .clipShape(.rect(cornerRadius: 16)).shadow(radius: 24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .background(.black.opacity(0.25)).ignoresSafeArea()
+            })
         case "keys": AnyView(KeysPanel(title: "Keyboard and mouse", keys: status!.keys!))
         case "log": AnyView(LogSheet(log: status!.logs.list[0]))
         case "result": AnyView(LogSheet(log: status!.logs.list.first { !$0.benchmark.result.isEmpty } ?? status!.logs.list[0]))      // of a benchmark

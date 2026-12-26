@@ -12,7 +12,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py saves   list|original|restore ID|take      which save the next start uses, and which ones other ports on this Mac have
   starter.py saves   take [FILE OR FOLDER] [--play|--add]      copy a save from somewhere else; --play starts from it at once, --add only adds its slots
   starter.py logs    list|show|pack|note|report|upload|delete
-  starter.py update  status|check|install|switch|back|original
+  starter.py update  status|check|auto|install|switch|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
   starter.py fsr4 [FOLDER]             take over the FSR 4 runtime of a WinMac on this Mac, or of the folder you name, and build it in
   starter.py setup   [options]         build what is missing here, for example the Hybrid. Asks once, before it downloads anything
@@ -201,7 +201,7 @@ def umgebung_zeigen(args):
 
 
 def lage_zeigen(args):
-    """Alles, was die App auf einen Blick braucht, als eine JSON-Zeile."""
+    """Alles, was die App auf einen Blick braucht, als eine JSON-Zeile. Mit --popup hat jemand auf eines der Fenster aus kern/popups.py geantwortet."""
     from kern import fenster, tasten
     sys.path.insert(0, str(UPDATE.parent))
     import update
@@ -215,7 +215,9 @@ def lage_zeigen(args):
         wunsch = auswahl_merken(lage, wunsch)
         if klar.get('controller') == 'keyboard':        # im Fenster ausgewaehlt: Es zeigt die Tasten in diesem Augenblick. Ein Profilwechsel zeigt nichts
             tasten.gezeigt(lage.orte).touch()
-    json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte)))
+    if args.popup == 'update':          # auch bei "Update now": Bricht es ab, soll das Fenster nicht gleich wieder dastehen
+        update.spaeter(lage.orte)
+    json_zeile(fenster.aufbauen(lage, wunsch, update.stand(lage.orte), update.wartet(lage.orte)))
     return 0
 
 
@@ -399,6 +401,8 @@ def parser():
     q.add_argument('--choice', metavar='JSON')
     q.add_argument('--profile', type=profile.heutige, choices=list(profile.PROFILE))
     q.add_argument('--save', action='store_true')
+    q.add_argument('--popup', metavar='ID')
+    q.add_argument('--button', metavar='ID')
     q.set_defaults(los=lage_zeigen)
     q = u.add_parser('game', help='show or choose your copy of the game')
     q.add_argument('path', nargs='?')

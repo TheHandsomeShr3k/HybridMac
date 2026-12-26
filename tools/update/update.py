@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Updates for HybridMac. Nothing is loaded, built or switched without your call.
+"""Updates for HybridMac. Nothing is built or switched without your call.
 
   update.py status              what is installed here (no network)
-  update.py check               look for changes of this repo on GitHub, with your own git or gh sign-in
+  update.py check [--auto]      look for changes of this repo on GitHub, with your own git or gh sign-in. With --auto the way
+                                the window does it when it opens: quietly, without any sign-in, and at most every 3 hours
+  update.py auto [on|off]       may the window look by itself? It may until you say off
   update.py install [--yes]     get them, build next to the old version, test, then switch
   update.py switch ID           use a version that is already built
   update.py back                go back to the version before
@@ -12,9 +14,11 @@
   update.py original install [TAG]   set it up next to this one, in a folder of its own
   update.py upstream-check [TAG]     for developers: would the original's changes merge into ours?
 
+A check loads what is new into the hidden folder .git and changes no file of yours. It sends nothing about you.
 Texts from GitHub are only shown. They are never run, and no link in them is opened."""
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -37,6 +41,10 @@ from kern.orte import ORDNER, SCHUTZ, Orte, bauart, kennt      # noqa: E402
 
 BASIS = json.loads((HIER/'base.json').read_text(encoding='utf-8'))
 ZWEIG = 'main'
+GEHOLT = 'refs/remotes/origin/'+ZWEIG                   # so weit hat die letzte Suche geholt
+NEUES = 'tools/update/changes.json'                     # was jedes Update geaendert hat und fuer welche Chips, fuer das Fenster. Die Regeln dazu: DEVELOPING.md
+ALLE_S = 3*3600                                         # oefter sucht das Fenster nicht von selbst
+SPAETER_S = 24*3600                                     # so lange schweigt es nach "Later" von demselben Stand
 NUR = ('-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.ssh.allow=always')
 EIGENE_ADRESSE = re.compile(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[\w.-]+/[\w.-]+?(?:\.git)?/?')
 STABIL = re.compile(r'v(\d+)\.(\d+)\.(\d+)')
@@ -65,8 +73,8 @@ def melden(art, text, **mehr):
 
 
 def fremd(text, laenge=200):
-    """Text von anderen: nur druckbare Zeichen, damit er im Terminal nichts ausloesen kann."""
-    return re.sub(r'[^\x20-\x7e\u00a0-\ud7ff\ue000-\ufffd]', ' ', text).strip()[:laenge]
+    """Text von anderen: nur, was man sieht. So loest er im Terminal nichts aus, und kein unsichtbares Zeichen versteckt Woerter oder dreht sie um."""
+    return ''.join(z if z.isprintable() else ' ' for z in text.strip()).strip()[:laenge]
 
 
 def fragen(kennung, text):
@@ -86,10 +94,14 @@ def umgebung(**mehr):
     return dict(e, **mehr)
 
 
+def git_zeile(ort, *args):
+    """git ohne Haken: Was gerade geladen wurde, darf nichts ausfuehren. Und ohne sein Aufraeumen nach dem Holen: Das liefe im Hintergrund weiter, auch neben
+    dem Spiel."""
+    return ['/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false', *NUR, *(('-C', str(ort)) if ort else ()), *args]
+
+
 def git(*args, ort=None, zeit=60, ok=(0,), **mehr):
-    """git ohne Haken: Was gerade geladen wurde, darf nichts ausfuehren."""
-    r = sp.run(['/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '-c', 'gc.auto=0', *NUR, *(('-C', str(ort)) if ort else ()), *args],
-               env=umgebung(**mehr), stdin=sp.DEVNULL, capture_output=True, text=True, errors='replace', timeout=zeit)
+    r = sp.run(git_zeile(ort, *args), env=umgebung(**mehr), stdin=sp.DEVNULL, capture_output=True, text=True, errors='replace', timeout=zeit)
     if r.returncode not in ok:
         raise Kein(*grund(r.stderr))
     return r.stdout.strip()
@@ -114,11 +126,24 @@ def zustand(orte):
 
 
 def merken(orte, **neu):
-    z = {k: v for k, v in dict(zustand(orte), **neu).items() if v is not None}
     orte.ordner.mkdir(parents=True, exist_ok=True)
-    tmp = orte.ordner/('update.json.%d' % os.getpid())
-    tmp.write_text(json.dumps(z, ensure_ascii=False, indent=1), encoding='utf-8')
-    os.replace(tmp, orte.ordner/'update.json')
+    with nacheinander(orte.ordner):
+        z = {k: v for k, v in dict(zustand(orte), **neu).items() if v is not None}
+        tmp = orte.ordner/('update.json.%d' % os.getpid())
+        tmp.write_text(json.dumps(z, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(tmp, orte.ordner/'update.json')
+
+
+@contextlib.contextmanager
+def nacheinander(ort, warten=True):
+    """An diesem Ordner arbeitet nur einer zur gleichen Zeit. Sonst kaemen sich die Suche beim Oeffnen und ein Klick in die Quere: git zum Beispiel scheitert,
+    wenn zwei denselben Stand holen."""
+    d = os.open(ort, os.O_RDONLY)
+    try:
+        fcntl.flock(d, fcntl.LOCK_EX | (0 if warten else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(d)
 
 
 # --- 1. HybridMac selbst -------------------------------------------------------------------------------------------
@@ -188,7 +213,7 @@ def eigene_aenderungen(repo):
 
 def holen(repo):
     """Neues aus dem eigenen Repo. Kennt git keine Anmeldung, zaehlt die von GitHubs Programm gh: nur fuer diesen Aufruf, gespeichert wird nichts."""
-    was = ('fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/%s:refs/remotes/origin/%s' % (ZWEIG, ZWEIG))
+    was = ('fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/%s:%s' % (ZWEIG, GEHOLT))
     try:
         return git(*was, ort=repo, zeit=300)
     except Kein as x:
@@ -196,6 +221,18 @@ def holen(repo):
             raise
     helfer = 'credential.https://github.com.helper='
     return git('-c', helfer, '-c', helfer+'!%s auth git-credential' % GH, *was, ort=repo, zeit=300)
+
+
+def still_holen(repo):
+    """Dasselbe von selbst, und darum ganz ohne Anmeldung, auch nicht ueber SSH: Sonst koennte ein Schluesselbund danach fragen. Die App bricht es ab, sobald
+    jemand klickt. Im Netz trifft das darum die ganze Gruppe (rufen): Allein wartete ein Helfer von git weiter. Der Zeiger kommt erst, wenn alles da ist. Endete
+    git, waehrend es ihn schreibt, bliebe seine Sperrdatei liegen, und kein Update ginge mehr. Das dauert Millisekunden, und darauf wartet Python auch dann."""
+    adresse = re.sub(r'^(?:ssh://)?git@github\.com[:/]', 'https://github.com/', unser_repo(repo))
+    code, _ = rufen(git_zeile(repo, '-c', 'credential.helper=', '-c', 'protocol.ssh.allow=never', '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=15',
+                              'fetch', '--quiet', '--no-tags', adresse, 'refs/heads/'+ZWEIG), zeit=60)
+    if code:
+        raise Kein('offline', 'No answer.')
+    git('update-ref', GEHOLT, 'FETCH_HEAD', ort=repo)
 
 
 def nichts_eigenes(repo, neu):
@@ -212,18 +249,23 @@ def nichts_eigenes(repo, neu):
     return False
 
 
-def nachsehen(repo=REPO):
+def nachsehen(repo=REPO, still=False):
     """Gibt es Neues im eigenen Repo? Laedt nur die Aenderungen in den versteckten Ordner .git, veraendert nichts am Stand."""
     if not (repo/'.git').exists():
         return dict(state='new', count=0, subjects=[], commit='', rewritten=False,
                     text='This copy came without its Git data, for example as a ZIP. "Update" gets them from GitHub (it asks first) and then looks for changes.')
     unser_repo(repo)
-    holen(repo)
-    neu = 'refs/remotes/origin/'+ZWEIG
-    voraus, zurueck = (int(git('rev-list', '--count', r, ort=repo)) for r in (neu+'..HEAD', 'HEAD..'+neu))
-    commit = git('rev-parse', neu, ort=repo)
-    texte = [fremd(z) for z in git('log', '--no-merges', '--format=%s', '-50', 'HEAD..'+neu, ort=repo).splitlines()]
-    umgeschrieben = bool(voraus) and nichts_eigenes(repo, neu)
+    with nacheinander(repo/'.git', warten=not still):
+        still_holen(repo) if still else holen(repo)
+    return fehlt_hier(repo)
+
+
+def fehlt_hier(repo):
+    """Was von dem Geholten in diesem Stand noch fehlt. Ohne Netz"""
+    voraus, zurueck = (int(git('rev-list', '--count', r, ort=repo)) for r in (GEHOLT+'..HEAD', 'HEAD..'+GEHOLT))
+    commit = git('rev-parse', GEHOLT, ort=repo)
+    texte = [fremd(z) for z in git('log', '--no-merges', '--format=%s', '-50', 'HEAD..'+GEHOLT, ort=repo).splitlines()]
+    umgeschrieben = bool(voraus) and nichts_eigenes(repo, GEHOLT)
     aus = dict(state='new' if zurueck else 'current', count=zurueck, subjects=texte, commit=commit, rewritten=umgeschrieben)
     satz = '%d new changes.' % zurueck if zurueck > 1 else 'One new change.' if zurueck else 'You have the newest version.'
     if zurueck and eigene_aenderungen(repo):
@@ -231,6 +273,82 @@ def nachsehen(repo=REPO):
     if zurueck and voraus and not umgeschrieben:
         return dict(aus, state='local', text=satz+' But this copy has commits of its own. Bring both together yourself (git pull --rebase), then click "Run Setup".')
     return dict(aus, text=satz+(' The history on GitHub was written anew, your copy will follow it.' if umgeschrieben else ''))
+
+
+def automatik(orte):
+    """Darf das Fenster von selbst suchen und auf ein Update hinweisen? Ja, solange es niemand abgeschaltet hat."""
+    return zustand(orte).get('auto') is not False
+
+
+def vor_kurzem(wann, dauer):
+    """Ist das noch keine `dauer` Sekunden her? Liegt es in der Zukunft, ging die Uhr falsch, und es zaehlt nicht."""
+    return isinstance(wann, (int, float)) and 0 <= time.time()-wann < dauer
+
+
+def von_selbst(orte, repo=REPO):
+    """Die Suche, wenn das Fenster aufgeht. Sie stoert nie: Ist sie abgeschaltet oder noch nicht wieder faellig, ist Setup noch nicht fertig, laeuft gerade etwas
+    (das Spiel braucht den Mac) oder geht etwas schief, heisst es "quiet", und niemand erfaehrt davon. Gezaehlt wird nur eine Suche, die eine Antwort bekam."""
+    if automatik(orte) and orte.da and not vor_kurzem(zustand(orte).get('looked'), ALLE_S) and (repo/'.git').exists() and not lauf.belegt(orte):
+        with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
+            z = nachsehen(repo, still=True)
+            merken(orte, looked=int(time.time()))
+            if z['state'] != 'local':
+                return z
+    return dict(state='quiet', count=0, subjects=[], commit='', rewritten=False, text='')
+
+
+def geholt(repo):
+    """Der Stand, den die letzte Suche geholt hat, '' = keiner"""
+    return git('rev-parse', '--verify', '--quiet', GEHOLT, ort=repo, ok=(0, 1, 128))
+
+
+def wartet(orte, repo=REPO):
+    """Das Update, auf das das Fenster hinweist: {subjects, updates}, None = keines. Aus dem, was schon geholt ist, ohne Netz. Geht dabei etwas schief, gibt es
+    keines: Der Rest des Fensters haengt nicht daran."""
+    with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
+        if not automatik(orte) or not (repo/'.git').exists() or git('rev-list', '--count', 'HEAD..'+GEHOLT, ort=repo, ok=(0, 128)) in ('', '0'):
+            return None
+        s = zustand(orte)
+        if vor_kurzem(s.get('later_at'), SPAETER_S) and s.get('later') == geholt(repo):
+            return None
+        unser_repo(repo)
+        z = fehlt_hier(repo)
+        if z['state'] == 'new':
+            return dict(subjects=z['subjects'], updates=dazugekommen(repo, z['commit']))
+    return None
+
+
+def spaeter(orte, repo=REPO):
+    """Auf genau diesen Stand weist das Fenster heute nicht mehr hin, auf einen neueren gleich."""
+    merken(orte, later=geholt(repo), later_at=int(time.time()))
+
+
+def dazugekommen(repo, commit):
+    """Die Updates aus changes.json jenes Stands, die in unserem noch nicht stehen, neueste zuerst. Leer: Die Datei fehlt, passt nicht oder nennt nichts
+    Neues. Dann bleiben dem Fenster die Titel der Commits."""
+    try:
+        hier = {x['id'] for x in aenderungen((repo/NEUES).read_text(encoding='utf-8'))}
+        return [x for x in aenderungen(git('cat-file', 'blob', '%s:%s' % (commit, NEUES), ort=repo, GIT_NO_LAZY_FETCH='1')) if x['id'] not in hier]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, sp.SubprocessError):
+        return []
+
+
+def aenderungen(text):
+    """Die Updates aus changes.json, neueste zuerst. Sie kommt aus dem Netz: Jeder Text wird gesaeubert und gekuerzt, und steht darin etwas Unerwartetes, gilt sie
+    ganz nicht (ValueError, LookupError, TypeError, AttributeError oder RecursionError)."""
+    def chips(w):
+        if w != 'all' and not isinstance(w, list):
+            raise ValueError('changes.json: chips')
+        return w if w == 'all' else [fremd(x, 12) for x in w[:20]]
+
+    def eintrag(x):
+        tag, rat = re.fullmatch(r'(\d{4}-\d\d-\d\d)(?:-(\d{1,3}))?', x['id']), x.get('recommended') or dict(chips=[], why='')
+        return dict(id='%s-%03d' % (tag[1], int(tag[2] or 1)), changes=[dict(text=fremd(c['text']), chips=chips(c['chips'])) for c in x['changes'][:50]],
+                    recommended=dict(chips=chips(rat['chips']), why=fremd(rat['why'])))
+    z = json.loads(text) if len(text) < 2**20 else {}
+    if z['v'] != 1:
+        raise ValueError('changes.json: v')
+    return sorted(map(eintrag, z['updates']), key=lambda x: x['id'], reverse=True)
 
 
 def fassungen(orte):
@@ -566,7 +684,7 @@ def stand(orte, repo=REPO):
         commit = datum = ''
     alle, hier = fassungen(orte), aktuelle(orte)
     o_ = original.stand(orte)
-    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorige(orte),
+    return dict(commit=commit, date=datum, base=BASIS['tag'], version=hier, versions=alle, previous=vorige(orte), auto=automatik(orte),
                 original=dict(tag=o_.get('tag', ''), commit=o_.get('commit', '')[:12], ready=bool(o_.get('fertig'))))
 
 
@@ -576,8 +694,10 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p.add_argument('--pfade', help=argparse.SUPPRESS)
     u = p.add_subparsers(dest='tun', required=True, metavar='COMMAND')
-    for name in ('status', 'check', 'back'):
+    for name in ('status', 'back'):
         u.add_parser(name)
+    u.add_parser('check').add_argument('--auto', action='store_true', help='the way the window does it when it opens: quietly, and at most every 3 hours')
+    u.add_parser('auto').add_argument('wert', nargs='?', choices=('on', 'off'), metavar='on|off')
     u.add_parser('install').add_argument('--yes', action='store_true', help='switch even if the shaders have to be prepared again')
     q = u.add_parser('switch')
     q.add_argument('id')
@@ -598,8 +718,20 @@ def main(argv=None):
             z = stand(orte)
             melden('status', 'This copy: %s (%s), based on the original %s.' % (z['commit'] or 'unknown', z['date'] or 'no date', z['base']), **z)
         elif a.tun == 'check':
-            z = nachsehen()
-            melden('done', '\n'.join([z.pop('text')]+['  '+t for t in z['subjects']]) if not a.json else z.pop('text'), **z)
+            if a.auto:
+                z = von_selbst(orte)
+            else:
+                z = nachsehen()
+                with contextlib.suppress(OSError):
+                    merken(orte, looked=int(time.time()))
+            if a.json or z['text']:
+                melden('done', '\n'.join([z.pop('text')]+['  '+t for t in z['subjects']]) if not a.json else z.pop('text'), **z)
+        elif a.tun == 'auto':
+            if a.wert:
+                merken(orte, auto=False if a.wert == 'off' else None)
+            an = automatik(orte)
+            melden('done', 'HybridMac looks for updates when you open it, and never installs one by itself.' if an else
+                   'HybridMac does not look for updates by itself. "check" does it when you want to know.', auto=an)
         elif a.tun == 'install':
             code = einbauen(orte, a.yes)
             if code == 4 and not a.json and sys.stdin.isatty() and input('Switch now? [y/N] ').strip().lower() in ('y', 'yes'):
