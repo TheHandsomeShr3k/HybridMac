@@ -3,6 +3,7 @@
 """Der ganze Weg eines Starts mit einem Scheinprogramm statt Wine: Kopien, Zaun, Wache, Notbremse, Abbruch, Spielstand, Session
 log, Aufraeumen, Rettung nach einem Stromausfall und das Original.   /usr/bin/python3 -I -B test_lauf.py [Klasse]"""
 import contextlib
+import itertools
 import json
 import os
 import pty
@@ -1215,6 +1216,24 @@ class Wachen(Basis):
             u = w.urteil(ende if code is None else code, abbruch)
         shutil.rmtree(run)
         return ende, u, wache.merkdatei(self.lage.orte).exists()
+
+    def test_die_platte_war_im_spiel_voll(self):
+        """Auf einer ganz vollen APFS-Platte geht auch keine leere Datei mehr. Ist nach dem Spiel wieder Platz, kommt die Stufe doch noch: einmal, und mit ihrem Satz"""
+        orte, umwelt = self.lage.orte, self.w/'env.json'
+        self.addCleanup(orte.ordner.chmod, 0o700)
+
+        def wieder_platz():                             # `berichte`: Danach sieht die Wache zuerst, wenn das Spiel zu ist
+            orte.ordner.chmod(0o700)
+            yield from ()
+        for (wert, stufe, soll), (wie, haengt_) in itertools.product((('2', 0, 1), ('0', 1, 2), ('0', 0, 0)), ((self.WEITER+'sleep 1', False), ('exec sleep 30', True))):
+            for n in (1, 2):
+                umgebung.alias_aussetzer(orte, n).unlink(missing_ok=True)
+                if n <= stufe:
+                    umgebung.alias_aussetzer(orte, n).touch()
+            wache.merkdatei(orte).unlink(missing_ok=True)
+            umwelt.write_text(json.dumps(dict(WINMAC_M4_VIS_ALIAS=wert, WINMAC_METAL_GPU_FAMILY='1009')))
+            _, u, _ = self.nachsichtig("cp '%s' '%s'; chmod 500 '%s'; " % (umwelt, self.w/'lauf', orte.ordner)+self.FEHLER+wie, berichte=wieder_platz())
+            self.assertEqual((bool(u['haenger']), umgebung.aussetzer_stufe(orte), u['zurueck'].count('./Start.command alias auto')), (haengt_, soll, soll-stufe), (wert, stufe))
 
     def test_mehrere_auftraege_aus_einem_fehler_sind_einer(self):
         ende, u, gesperrt = self.nachsichtig(self.FEHLER+self.WEITER+'sleep .4; '+self.FEHLER+self.WEITER+'sleep 3')

@@ -143,7 +143,7 @@ def ohne_alias(orte, run):
         if (e.get('WINMAC_M4_VIS_ALIAS') not in {1: umgebung.MIT_BIT, 2: ('0',)}.get(stufe, ()) or e.get('WINMAC_METAL_GPU_FAMILY') != '1009' or erledigt.exists()
                 or umgebung.alias_gewaehlt(orte)):
             return ''
-        with umgebung.alias_aussetzer(orte, stufe).open('w') as h, contextlib.suppress(OSError):       # leer: So geht es auch, wenn die Platte voll ist
+        with umgebung.alias_aussetzer(orte, stufe).open('w') as h, contextlib.suppress(OSError):       # leer: Das geht oft noch, wenn die Platte voll ist. Sonst: urteil
             fcntl.fcntl(h.fileno(), fcntl.F_FULLFSYNC)      # der Mac kann im nächsten Augenblick stehen. Bei einer leeren Datei tut fsync nichts
     except (OSError, ValueError, AttributeError):
         return ''
@@ -444,6 +444,8 @@ class Wache(threading.Thread):
             self.haenger = 'macOS reports a graphics error: '+', '.join(berichte)
         if self.haenger:
             self.festhalten()
+        if self.haenger or self.weiter:         # war die Platte im Spiel ganz voll, ist jetzt vielleicht wieder Platz. '' = es ist schon geschehen
+            self.zurueck += ohne_alias(self.orte, self.ordner)
         self.merk('ended with code %s: %d frames, %d finished command buffers, longest gap between two frames %.1f s' % (
             code, self.bilder, self.regel.n, self.pause))
         self.buch.close()
