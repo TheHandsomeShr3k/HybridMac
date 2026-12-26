@@ -238,8 +238,10 @@ flight. Another project reported the same message on M3 and M4 chips, and no mor
 it. So the request is **suspected, not proven**. We have no M3 or M4 here: nobody has measured yet whether `2` helps there. On our M5 Pro we never had this
 hang, not with `1` either.
 
-If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. Please try `0` then, and `1` to compare. Each
-command holds from the next start on, also for the app, and changes no file in this folder:
+If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. So the launcher does the next step by itself: once
+the chip dropped out or hung with `2`, the game starts with `0` on that Mac, and a sentence after the game says so. `alias auto` goes back to `2`. To compare, you
+can also choose a value yourself, and the launcher then leaves it alone. Each command holds from the next start on, also for the app, and changes no file in this
+folder:
 
 ```bash
 ./Start.command alias 0        # or 1, or 2

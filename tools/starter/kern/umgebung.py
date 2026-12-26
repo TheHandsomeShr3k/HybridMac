@@ -224,6 +224,15 @@ def alias_gewaehlt(orte):
     return wert if wert in ALIAS else None
 
 
+def alias_aussetzer(orte):
+    """Gibt es sie, hat die Karte mit dem Wert fuer M3 und M4 schon ausgesetzt (wache.py, ohne_alias). Dann gilt dort 0, bis `starter.py alias auto`."""
+    return orte.ordner/'vis-alias-dropout'
+
+
+def alias_ohne(lage):
+    return familie(lage) == 1009 and not alias_gewaehlt(lage.orte) and alias_aussetzer(lage.orte).exists()
+
+
 def bauen(wahl, lage, lauf=None):
     """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig."""
     wahl = o.fertig(wahl)
@@ -270,7 +279,7 @@ def bauen(wahl, lage, lauf=None):
         if familie(lage) == 1009:
             # M3 und M4 leeren die Zwischenspeicher der Karte nur noch, wo Speicher zwei Adressen haben kann. Auf M3 Max und M4 Max stand die Karte nach ein paar
             # Minuten still, auf dem M5 haben wir das nie gesehen. Dass es daran liegt, ist ein Verdacht und nicht bewiesen, darum bleiben alle anderen Chips bei 1
-            e['WINMAC_M4_VIS_ALIAS'] = '2'
+            e['WINMAC_M4_VIS_ALIAS'] = '0' if alias_ohne(lage) else '2'
     e['WINMAC_M4_VIS_ALIAS'] = alias_gewaehlt(lage.orte) or e['WINMAC_M4_VIS_ALIAS']
     orte_eintragen(e, wahl, lage, lauf, bruecke)
     e.update(zwischenbilder(wahl))
@@ -313,6 +322,9 @@ def unterschiede(lage, angaben):
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
     if alias_gewaehlt(lage.orte):
         saetze.append('You have set WINMAC_M4_VIS_ALIAS to %s yourself. "./Start.command alias auto" goes back to what this Mac gets.' % alias_gewaehlt(lage.orte))
+    elif alias_ohne(lage):
+        saetze.append('The graphics chip dropped out on this Mac before, so the game now starts with WINMAC_M4_VIS_ALIAS=0. Parts of the picture may flicker. '
+                      '"./Start.command alias auto" goes back.')
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(

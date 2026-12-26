@@ -283,7 +283,7 @@ on **Performance**.
 | **M5 shader speedups** | Only there on an M3 or M4, and off at first. Recommended for these chips, but nobody has tried it on them yet: calculated it brings about one frame per second. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. The picture can be wrong, and the game can close. At worst the graphics chip hangs and the Mac has to be restarted; then HybridMac turns the setting off by itself. While you try it, set the **Session log** to Medium and take a screenshot of anything that looks wrong. Click **Make native** once after you turn it on: it prepares a second set of shaders beside the first, which takes about as long as the first time and up to 6 GB more. You can go back at any time, the first set stays ready. |
 | **Performance display** | macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge, which counts real frames and names generated ones separately. |
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
-| **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. If the chip only drops out for a moment and goes on working, the game goes on too. |
+| **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. If the chip only drops out for a moment and goes on working, the game goes on too. On an M3 or M4 the next start then leaves out a setting that may be the reason. |
 
 ## Benchmark
 

@@ -418,6 +418,7 @@ class Weiter(Basis):
         self.assertIn(wache.WEITER.decode(), (run/'Wache.txt').read_text())
         self.assertEqual(json.loads((run/'Ende.json').read_text())['wache']['weiter'], 1)
         self.assertFalse((self.w/'zustand/Gelernt.noindex').exists())       # nach einem Fehler wird nichts gelernt
+        self.assertEqual(('we suspect' in str(zeilen), (self.w/'zustand/vis-alias-dropout').exists()), (False, False))      # das gibt es nur auf M3 und M4
         aus = self.rufen('logs', 'pack', '--json')[1]
         self.assertIn('Dropouts   1 of the graphics chip, the game went on\n', json.loads(aus)['summary']+'\n', aus)
         self.assertEqual([z.split('.')[0] for z in self.art(zeilen, 'log')], ['The graphics chip dropped out in this session, and the game went on'])
@@ -430,6 +431,22 @@ class Weiter(Basis):
         self.assertEqual((code, self.art(zeilen, 'hang')), (0, []), zeilen)
         self.assertEqual([z.count('"M5 shader speedups" was on. It is off again now.') for z in self.art(zeilen, 'dropout')], [1])
         self.assertEqual(json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders'], 'off')
+
+    def test_nach_einem_aussetzer_ohne_das_alias_bit(self):
+        """Auf M3 und M4: Das nächste Spiel beginnt mit 0, gesagt wird es einmal. Wer selbst gewählt hat, behält seinen Wert"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        def lauf_mit():
+            code, zeilen, run = self.starten(art='weiter')
+            self.assertEqual(code, 0, zeilen)
+            return (json.loads((run/'env.json').read_text())['WINMAC_M4_VIS_ALIAS'], [z.count('leaves out a setting that we suspect') for z in self.art(zeilen, 'dropout')],
+                    (self.w/'zustand/vis-alias-dropout').exists())
+        gewaehlt = self.w/'zustand/vis-alias'
+        gewaehlt.write_text('2')
+        self.assertEqual(lauf_mit(), ('2', [0], False))
+        gewaehlt.unlink()
+        self.assertEqual(lauf_mit(), ('2', [1], True))
+        self.assertEqual(lauf_mit(), ('0', [0], True))
 
     def test_ohne_strahlen_geht_es_auch_weiter(self):
         """Der zweite Fehler traf Auftraege, die Strahlenstrukturen bauten: zwei Aussetzer, und danach steht da, dass die Strahlen seitdem fehlten"""

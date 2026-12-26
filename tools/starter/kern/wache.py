@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import haengt
+from . import haengt, umgebung
 
 BERICHTE = Path('/Library/Logs/DiagnosticReports')      # hier legt macOS seine Berichte über Fehler der Grafikkarte ab
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
@@ -131,6 +131,20 @@ def zurueck(orte, run):
     except (OSError, ValueError, TypeError):
         return satz+'Please turn it off.'
     return satz+'It is off again now.'
+
+
+def ohne_alias(orte, run):
+    """Lief das Spiel hier mit dem Wert für M3 und M4 (WINMAC_M4_VIS_ALIAS=2)? Damit tragen die Schranken, die es brauchen können, das verdächtige Bit noch
+    (docs/tuning.md). Das nächste Spiel beginnt ganz ohne es, und zurück kommt der Satz dazu, zum Anhängen. '' = nein. Eine eigene Wahl mit `alias` bleibt."""
+    try:
+        wert = json.loads((run/'env.json').read_text(encoding='utf-8')).get('WINMAC_M4_VIS_ALIAS')
+        if wert != '2' or umgebung.alias_gewaehlt(orte) or umgebung.alias_aussetzer(orte).exists():
+            return ''
+        umgebung.alias_aussetzer(orte).write_text(run.name+'\n', encoding='utf-8')
+    except (OSError, ValueError, AttributeError):
+        return ''
+    return (' The next start leaves out a setting that we suspect on an M3 or M4. Parts of the picture may flicker then. "./Start.command alias auto" brings '
+            'the setting back.')
 
 
 def sichern(run):
@@ -309,7 +323,7 @@ class Wache(threading.Thread):
         """Mitten im Spiel steht das nur im Protokoll und im Terminal, gesagt wird es danach (schlusswort)"""
         self.offen, self.weiter = None, zahl
         self.merk(zeile.decode('utf-8', 'replace').strip()[:300])
-        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)      # dieses Spiel läuft damit weiter, das nächste ohne
+        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)+ohne_alias(self.orte, self.ordner)       # dieses Spiel läuft damit weiter, das nächste ohne
         sagen('The graphics chip dropped out for a moment. It went on working, so the game goes on.', 'note')
 
     def spiel_vorn(self):
@@ -368,7 +382,7 @@ class Wache(threading.Thread):
             merken(self.orte, self.ordner.name, self.haenger, not self.nachsicht)      # mit Nachsicht entscheidet nachher.py, ob es dabei bleibt
         except OSError as err:
             self.merk('the restart note could not be written: %r' % err)
-        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)
+        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)+ohne_alias(self.orte, self.ordner)
 
     def eingreifen(self):
         selbst = bool(self.regel.bremse)

@@ -803,6 +803,16 @@ class Werkstatt(unittest.TestCase):
             self.assertEqual(stelle('auto'), ('2', True, False, False))
             u.alias_datei(lage.orte).write_text('7')
             self.assertEqual(stelle(), ('2', True, False, False))
+            # Nach einem Aussetzer der Karte (wache.py, ohne_alias) gilt hier 0, eine eigene Wahl geht vor, "auto" nimmt beides zurueck. Ein M5 sieht nicht hin
+            u.alias_aussetzer(lage.orte).write_text('x')
+            self.assertEqual(stelle(), ('0', True, False, True))
+            self.assertEqual(stelle('1'), ('1', True, True, True))
+            m5 = Lage(lage.orte, dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            u.alias_datei(lage.orte).unlink()
+            self.assertEqual((u.bauen(wahl, m5)[0]['WINMAC_M4_VIS_ALIAS'], u.alias_ohne(m5)), ('1', False))
+            self.assertEqual(stelle(), ('0', True, False, True))
+            self.assertEqual(stelle('auto'), ('2', True, False, False))
+            self.assertFalse(u.alias_aussetzer(lage.orte).exists())
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 stelle('3')
 
