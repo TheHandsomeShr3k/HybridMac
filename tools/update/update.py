@@ -263,7 +263,9 @@ def nachsehen(repo=REPO, still=False):
 def fehlt_hier(repo):
     """Was von dem Geholten in diesem Stand noch fehlt. Ohne Netz"""
     voraus, zurueck = (int(git('rev-list', '--count', r, ort=repo)) for r in (GEHOLT+'..HEAD', 'HEAD..'+GEHOLT))
-    commit = git('rev-parse', GEHOLT, ort=repo)
+    hier, dort, commit = git('rev-parse', 'HEAD^{tree}', GEHOLT+'^{tree}', GEHOLT, ort=repo).split()
+    if hier == dort:            # nur der Verlauf ist ein anderer, und keine Datei: Dafuer baut niemand alles noch einmal
+        zurueck = 0
     texte = [fremd(z) for z in git('log', '--no-merges', '--format=%s', '-50', 'HEAD..'+GEHOLT, ort=repo).splitlines()]
     umgeschrieben = bool(voraus) and nichts_eigenes(repo, GEHOLT)
     aus = dict(state='new' if zurueck else 'current', count=zurueck, subjects=texte, commit=commit, rewritten=umgeschrieben)

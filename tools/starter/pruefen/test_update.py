@@ -220,6 +220,21 @@ class Eigenes(Basis):
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 1)
         self.assertEqual(git(self.repo, 'log', '-1', '--format=%s'), 'Mein Commit')
 
+    def test_nur_der_verlauf_ist_neu(self):
+        """Neu geschrieben, oder dazu und wieder weg, und jede Datei ist wie hier: Das ist kein Update. Es geht erst weiter, wenn sich etwas aendert"""
+        def lage():
+            z = update.nachsehen(self.repo)
+            return z['state'], z['count'], update.wartet(self.orte, self.repo)
+        self.neu_geschrieben({'a': '1'})
+        self.assertEqual((lage()[:2], update.einbauen(self.orte, repo=self.repo), lage()), (('new', 1), 0, ('current', 0, None)))
+        for dateien, danach in (({'a': '1'}, ('current', 0, None)), ({'a': '2'}, ('new', 1, dict(subjects=['First public version'], updates=[])))):
+            self.neu_geschrieben(dateien)
+            self.assertEqual(lage(), danach)
+        self.assertEqual((update.einbauen(self.orte, repo=self.repo), (self.repo/'a').read_text()), (0, '2'))
+        for a in '32':
+            self.schreiben(self.w/'fern', {'a': a}, 'Dazu und wieder weg')
+        self.assertEqual(lage(), ('current', 0, None))
+
     def test_einbauen_und_zurueck(self):
         self.schreiben(self.w/'fern', {'a': '1'}, 'Neu 1')
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
@@ -497,6 +512,13 @@ class VonSelbst(Basis):
         git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
         self.assertEqual(self.wartet(4), ['Neu'])
 
+    def test_nur_von_github(self):
+        """Eine Kopie von woanders sucht nicht von selbst und wirbt fuer nichts, auch wenn sie dort schon etwas geholt hat"""
+        self.schreiben(self.w/'fern', {'a': '1'}, 'Neu')
+        self.assertEqual((self.suchen(), self.wartet()), ('new', ['Neu']))
+        with mock.patch.object(update, 'EIGENE_ADRESSE', re.compile('https://github[.]com/.*')):
+            self.assertEqual((self.suchen(4), self.wartet(4)), ('quiet', None))
+
     def test_fragt_nie_nach_einer_anmeldung(self):
         """GitHub will eine Anmeldung, und git kennt einen Helfer dafuer, wie den Schluesselbund: Von selbst wird er nie gerufen, bei einem Klick schon."""
         class Verlangt(http.server.BaseHTTPRequestHandler):
@@ -758,6 +780,15 @@ class Aufruf(unittest.TestCase):
                 z = js('check', '--auto')
                 self.assertEqual((z['art'], z['state'], z['text'], ruf('check', '--auto')), ('done', 'quiet', '', ''))
             self.assertRegex(ruf('auto'), 'does not look for updates by itself')
+
+    def test_ein_klick_zaehlt_als_suche(self):
+        """Wer gerade selbst nachgesehen hat, fuer den sucht das Fenster nicht gleich noch einmal. Ein Klick ohne Antwort zaehlt nicht"""
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            looked = lambda: json.loads((Path(d)/'update.json').read_text())['looked'] if (Path(d)/'update.json').exists() else None
+            for ergebnis, code in ((update.Kein('offline', 'x'), 1), (dict(state='current', text='x', subjects=[]), 0)):
+                with mock.patch.object(update, 'nachsehen', side_effect=[ergebnis]):
+                    self.assertEqual((looked(), update.main(['--json', '--pfade', d+'/pfade.json', 'check'])), (None, code))
+            self.assertTrue(update.vor_kurzem(looked(), 60))
 
 
 if __name__ == '__main__':
