@@ -222,7 +222,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
-    super::ours(def.target, to.map(|i| def.choices[i].value));
+    super::ours(def.target, to.map(|i| def.choices[i].value), true);
     println!("settings       menu: {} {} -> {}, at once; {saved}", def.key, was, s.opts[o].text(to));
 }
 

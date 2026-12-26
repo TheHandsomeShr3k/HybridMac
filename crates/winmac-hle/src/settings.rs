@@ -30,6 +30,10 @@ fn launch_pick(target: Target, saved: Pick, explicit: impl Fn(&str) -> bool) -> 
     }
 }
 
+fn notifies_frame_reset(target: Target, menu_change: bool) -> bool {
+    menu_change && target == Target::Upscaler
+}
+
 #[test]
 fn explicit_frame_options_override_only_their_own_saved_choice() {
     use Target::{FrameCounter, FrameGeneration, FrameGenerationClean};
@@ -43,6 +47,13 @@ fn explicit_frame_options_override_only_their_own_saved_choice() {
         assert_eq!(launch_pick(FrameCounter, saved, |_| true), saved);
         assert_eq!(launch_pick(FrameGeneration, saved, |_| false), saved);
     }
+}
+
+#[test]
+fn loading_settings_does_not_notify_a_frame_reset() {
+    assert!(!notifies_frame_reset(Target::Upscaler, false));
+    assert!(notifies_frame_reset(Target::Upscaler, true));
+    assert!(!notifies_frame_reset(Target::FrameGeneration, true));
 }
 
 struct Opt {
@@ -122,11 +133,16 @@ fn upscaler_status() -> String {
 
 /// Gives the layer an option's value (`None`: its default, what the
 /// option's environment variable says).
-fn ours(target: Target, value: Option<f64>) {
+fn ours(target: Target, value: Option<f64>, menu_change: bool) {
     use winmac_gpu::live::{self, Live};
     let number = value.map(|v| v as u32);
     match target {
-        Target::Upscaler => UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed),
+        Target::Upscaler => {
+            if notifies_frame_reset(target, menu_change) {
+                live::frame_reset_begins();
+            }
+            UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed);
+        }
         Target::FrameGeneration => live::ask(Live::FrameGeneration, number),
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
@@ -220,7 +236,7 @@ pub fn load(path: PathBuf, drawn: bool) {
     // holds over the file. The file and the menu stay as they are.
     for o in &mut opts {
         o.wanted = launch_pick(o.def.target, o.wanted, |key| std::env::var(key).as_deref() == Ok("1"));
-        ours(o.def.target, o.written());
+        ours(o.def.target, o.written(), false);
     }
     let set: Vec<String> = opts
         .iter()

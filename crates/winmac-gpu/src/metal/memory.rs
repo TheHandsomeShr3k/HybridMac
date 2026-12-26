@@ -526,6 +526,12 @@ pub(crate) fn cold_reap_on() -> bool {
     })
 }
 
+/// Continue the existing lossless lazy-step transition during sustained pressure.
+pub(super) fn idle_wraps_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_EVICT_IDLE_WRAPS"))
+}
+
 /// `[reaped_steps, reaped_bytes, probe_rejected, rewrapped_on_demand]` telemetry.
 static COLD_REAP_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// One-way auto-stop latch once boot reaping has drained all cold steps (or reached [`COLD_REAP_END_FRAME`]).
@@ -2808,7 +2814,7 @@ enum Gone {
 }
 
 /// Frames a gone object waits before its release.
-const GRAVE_FRAMES: u64 = 4;
+pub(super) const GRAVE_FRAMES: u64 = 4;
 
 /// Releases `handle` once no list may still name it ([`GRAVE`]).
 pub(crate) fn bury(handle: super::Handle) {
@@ -3255,7 +3261,10 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
     let Some(finished) = finished else { return };
     FINISHED.store(finished, Ordering::Relaxed);
     if cold_reap_on() && should_run_cold_reap(frame, COLD_REAP_DONE.load(Ordering::Acquire)) {
-        reap_cold_steps(m, frame);
+        reap_cold_steps(m, frame, false);
+    } else if idle_wraps_on() && frame >= COLD_REAP_START_FRAME && frame.is_multiple_of(300)
+        && super::governor::cache_pressure() {
+        reap_cold_steps(m, frame, true);
     }
     let mut popped = Vec::new();
     {
@@ -3385,13 +3394,13 @@ fn transition_cold_step_in_map(
 /// outside all locks via `m.wrap_probe_single_vm` (`mach_vm_region_recurse`), and transitions
 /// verified steps to `LazyBacking` under `BUILDING.write()` -> `WRAPS.write()`, burying their
 /// old `MTLBuffer` handles outside all locks.
-fn reap_cold_steps(m: &super::Metal, frame: u64) {
-    if COLD_REAP_DONE.load(Ordering::Acquire) || frame >= COLD_REAP_END_FRAME {
+fn reap_cold_steps(m: &super::Metal, frame: u64, pressure_pass: bool) {
+    if !pressure_pass && (COLD_REAP_DONE.load(Ordering::Acquire) || frame >= COLD_REAP_END_FRAME) {
         COLD_REAP_DONE.store(true, Ordering::Release);
         return;
     }
     let note_done = |batch_steps: usize| {
-        if finish_cold_reap_sweep(batch_steps, frame, &COLD_REAP_EMPTY_STREAK, &COLD_REAP_DONE) {
+        if !pressure_pass && finish_cold_reap_sweep(batch_steps, frame, &COLD_REAP_EMPTY_STREAK, &COLD_REAP_DONE) {
             tracing::info!(
                 frame,
                 total_steps = COLD_REAP_STATS[0].load(Ordering::Relaxed),
@@ -3871,7 +3880,7 @@ fn remove_ranges_in(map: &mut BTreeMap<usize, Wrap>, ranges: &[(usize, usize)]) 
                     super::one_address::shown_once(w_wid);
                     removed.wraps.push(w);
                 }
-                if cold_reap_on() {
+                if cold_reap_on() || idle_wraps_on() {
                     let mut skipped = COLD_REAP_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(set) = skipped.as_mut() {
                         set.remove(&w_wid);

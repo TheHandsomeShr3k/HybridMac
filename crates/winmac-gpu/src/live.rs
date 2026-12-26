@@ -60,8 +60,7 @@ pub fn state(option: Live) -> Option<(u32, bool)> {
     }
 }
 
-/// The title's frame reset begins (no caller at present: a hook of the title's frame reset would call it): the
-/// render targets it gives up from here on may be released once nothing
+/// The title's frame reset begins: the render targets it gives up from here on may be released once nothing
 /// uses them (`WINMAC_METAL_TARGET_EVICT`, `crate::metal::texture`).
 pub fn frame_reset_begins() {
     #[cfg(windows)]

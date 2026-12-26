@@ -311,11 +311,13 @@ static RESET_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// some frames past the GPU's last use.
 const RESET_FRAMES: u64 = 120;
 
-/// The title's frame reset begins (through `crate::live::frame_reset_begins`, which nothing calls at present): the render
+/// The title's frame reset begins (through `crate::live::frame_reset_begins`): the render
 /// targets whose resources it releases from here on are the old ones it is
 /// about to make again.
 pub(crate) fn frame_reset_begins() {
-    RESET_UNTIL.store(crate::frame::current() + RESET_FRAMES, Ordering::Relaxed);
+    if target_evict() {
+        RESET_UNTIL.store(crate::frame::current() + RESET_FRAMES, Ordering::Relaxed);
+    }
 }
 
 fn target_evict() -> bool {
@@ -374,6 +376,28 @@ fn mark_reset_orphans() {
         return;
     }
     let begin = until.saturating_sub(RESET_FRAMES);
+fn target_release_ready(
+    target: bool,
+    orphan: bool,
+    live_slots: usize,
+    pooled: bool,
+    owners: usize,
+    age: u64,
+    last_used: u64,
+    finished: u64,
+    any: bool,
+) -> bool {
+    target
+        && orphan
+        && live_slots == 0
+        && owners == 1
+        && age >= TARGET_EVICT_AGE
+        && finished > last_used
+        && (!any || !pooled)
+}
+
+const TARGET_EVICT_AGE: u64 = 300;
+
     let gone: std::collections::HashSet<(usize, u32, u32)> = {
         let mut released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
         let mut gone = std::collections::HashSet::new();
@@ -404,8 +428,6 @@ fn in_frame_reset() -> bool {
 }
 
 fn evict_dead_targets(frame: u64) {
-    /// Frames without a look-up before a target may go: some ten seconds.
-    const TARGET_AGE: u64 = 300;
     if !target_evict() {
         return;
     }
@@ -418,7 +440,7 @@ fn evict_dead_targets(frame: u64) {
             .filter(|(_, t)| {
                 t.target
                     && t.reset_orphan.load(Ordering::Relaxed)
-                    && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= TARGET_AGE
+                    && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= TARGET_EVICT_AGE
             })
             .map(|(&k, t)| (k, t.memory, t.width, t.height))
             .collect()
@@ -428,26 +450,52 @@ fn evict_dead_targets(frame: u64) {
     }
     let dead: Vec<_> =
         old.into_iter().filter(|&(_, memory, width, height)| !crate::resource::texture_stands_at(memory as u64, width, height)).collect();
-    if dead.is_empty() {
-        return;
-    }
+    let same_size_live = old_count - dead.len();
+    let finished = super::memory::finished_frame();
+    let any = target_evict_any();
+    let (mut in_flight, mut shared, mut slotted, mut pooled, mut changed) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut evicted = Vec::new();
     {
         let mut map = TEXTURES.write().unwrap_or_else(|e| e.into_inner());
         let Some(m) = map.as_mut() else { return };
         for &(k, ..) in &dead {
+    let old_count = old.len();
             // Not one looked up since the list was made (in use again), and not one anything else holds: a heap
             // slot's view of it is used frame after frame with no look-up, and a look-up after it had left the
             // table would make a second texture of the same memory beside the one the slot shows (a session with
             // one such target let go ended its next frames in two GPU address faults). Under this lock nothing
             // can take a new hold of it.
-            let still = m.get(&k).is_some_and(|t| {
-                t.target
-                    && t.reset_orphan.load(Ordering::Relaxed)
-                    && Arc::strong_count(t) == 1
-                    && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= TARGET_AGE
-            });
-            if still && let Some(t) = m.remove(&k) {
+            let Some(t) = m.get(&k) else {
+                changed += 1;
+                continue;
+            };
+            let last_used = t.last_used.load(Ordering::Relaxed);
+            let age = frame.saturating_sub(last_used);
+            let slots = t.live_slots.load(Ordering::Acquire);
+            let owners = Arc::strong_count(t);
+            let is_pooled = t.pool.is_some();
+            if finished <= last_used {
+                in_flight += 1;
+            } else if slots != 0 {
+                slotted += 1;
+            } else if owners != 1 {
+                shared += 1;
+            } else if any && is_pooled {
+                pooled += 1;
+            } else if !t.target || !t.reset_orphan.load(Ordering::Relaxed) || age < TARGET_EVICT_AGE {
+                changed += 1;
+            }
+            if target_release_ready(
+                t.target,
+                t.reset_orphan.load(Ordering::Relaxed),
+                slots,
+                is_pooled,
+                owners,
+                age,
+                last_used,
+                finished,
+                any,
+            ) && let Some(t) = m.remove(&k) {
                 t.evicted.store(true, Ordering::Release);
                 evicted.push((k, t));
             }
@@ -463,6 +511,20 @@ fn evict_dead_targets(frame: u64) {
                 if let Some(v) = bm.get_mut(&t.memory) {
                     v.retain(|x| x != k);
                     if v.is_empty() {
+    if frame.is_multiple_of(1800) {
+        tracing::info!(
+            frame,
+            age_qualified = old_count,
+            same_size_live,
+            in_flight,
+            slotted,
+            shared,
+            pooled,
+            changed,
+            released = evicted.len(),
+            "metal target eviction decisions (WINMAC_METAL_TARGET_EVICT)"
+        );
+    }
                         bm.remove(&t.memory);
                     }
                 }
@@ -488,6 +550,7 @@ fn evict_dead_targets(frame: u64) {
 /// are placed in a heap of the pool's, and how many of an earlier placement
 /// wait to be let go ([`STALE`]).
 pub(super) fn targets_in(ranges: &[(usize, usize)]) -> (usize, usize, usize, usize) {
+        finished_frame = finished,
     let map = TEXTURES.read().unwrap_or_else(|e| e.into_inner());
     let (mut targets, mut inside, mut placed) = (0, 0, 0);
     for t in map.iter().flat_map(|m| m.values()).filter(|t| t.target) {
@@ -3302,6 +3365,7 @@ fn trim_free_chunks(keep: usize) {
 
 struct StagingChunk {
     raw: Option<RawChunk>,
+        super::governor::add(super::governor::STAGE_BYTES, freed_bytes as u64);
 }
 
 impl StagingChunk {
@@ -4889,6 +4953,20 @@ mod tests {
                     assert_ne!(expected, 1);
                     assert_eq!(verify_page_hash(&data, 1, true, &mut hits), expected);
                     assert_eq!(verify_page_hash(&data, expected, true, &mut hits), expected);
+    #[test]
+    fn reset_target_release_waits_for_gpu_completion_and_exclusive_lifetime() {
+        let ready = |finished, slots, owners, pooled, any| {
+            target_release_ready(true, true, slots, pooled, owners, 300, 10, finished, any)
+        };
+        assert!(ready(11, 0, 1, false, false));
+        assert!(!ready(10, 0, 1, false, false));
+        assert!(!ready(11, 1, 1, false, false));
+        assert!(!ready(11, 0, 2, false, false));
+        assert!(!ready(11, 0, 1, true, true));
+        assert!(ready(11, 0, 1, false, true));
+        assert!(!target_release_ready(true, true, 0, false, 1, 299, 10, 11, false));
+    }
+
                     data[i] = 0;
                 }
             }
