@@ -458,7 +458,8 @@ def parser():
 
 
 def main(argv):
-    if (UPDATE.parents[2]/'aus/zurueck/plan.json').is_file():        # "Go back to previous version" brach mittendrin ab: Zuerst geht es zu Ende (update.py, weiter)
+    # "Go back to previous version" brach mittendrin ab: Zuerst geht es zu Ende (update.py, weiter). Ist genau das noch einmal gefragt, macht und sagt es update.py selbst
+    if (UPDATE.parents[2]/'aus/zurueck/plan.json').is_file() and argv[-2:] != ['update', 'back']:
         sys.path.insert(0, str(UPDATE.parent))
         import update
         if update.weiter():

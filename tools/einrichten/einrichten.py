@@ -1951,7 +1951,10 @@ def main():
     ap.add_argument('--wine', choices=['own', 'crossover'])
     a = ap.parse_args()
     if a.tun not in ('switch', 'umschalten') and (REPO/'aus/zurueck/plan.json').is_file():        # "Go back to previous version" brach mittendrin ab: Zuerst geht es zu Ende
-        lauf(sys.executable, '-I', '-B', REPO/'tools/update/update.py', 'status', env=dict(os.environ))
+        r = lauf(sys.executable, '-I', '-B', REPO/'tools/update/update.py', 'status', env=dict(os.environ))
+        if r.returncode == 5:                                         # es geht noch nicht. Hier liegt der Quelltext von zwei Versionen, daraus baut niemand etwas
+            Reden(a.json).sag('error', r.stdout.strip())
+            return 1
         if not (REPO/'aus/zurueck/plan.json').is_file():
             os.execv(sys.executable, [sys.executable, '-I', '-B', '-u', str(HIER/'einrichten.py'), *sys.argv[1:]])
     r, wahl = Reden(a.json, os.environ.get('WINMAC_HYBRID_WINDOW') == '1'), {n: str(Path(getattr(a, n)).expanduser().absolute()) for n in orte if getattr(a, n)}

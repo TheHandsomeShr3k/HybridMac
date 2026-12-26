@@ -71,6 +71,10 @@ class Kein(ValueError):
         self.art = art
 
 
+class Halb(ValueError):
+    """Ein Rueckweg blieb in der Mitte stehen, und weder zurueck noch nach vorn geht es zu Ende. main() antwortet dann mit 5, und Setup faengt nicht an"""
+
+
 def melden(art, text, **mehr):
     try:
         print(json.dumps(dict(mehr, v=1, art=art, text=text), ensure_ascii=False) if ALS_JSON else text, flush=True)
@@ -552,7 +556,8 @@ def einbauen(orte, ja=False, repo=REPO):
             kennung = str(fertig.get('id') or fertig.get('kennung') or z['commit'][:12])
             melden('progress', 'Testing it without the game …')
             selbsttest(ort, orte, kennung)
-        git('update-ref', VORHER, 'HEAD', ort=repo)
+        with contextlib.suppress(Kein):         # nur fuer den Rueckweg. Daran haelt kein Update an
+            git('update-ref', VORHER, 'HEAD', ort=repo)
         # Erst jetzt der eigene Quelltext. Beides ueberschreibt nichts, was jemand hier geaendert oder dazugelegt hat, sondern hoert dann auf
         git(*(('reset', '--keep') if z['rewritten'] else ('merge', '--ff-only')), '--quiet', z['commit'], ort=repo, zeit=120)
         if (repo/'tools/starter/app/applications.sh').is_file():
@@ -574,9 +579,11 @@ def rueckziel(orte, repo):
     ziel, hier = vorige(orte), aktuelle(orte)
     if not (repo/'.git').exists():
         return dict(id=ziel, commit='', date='') if ziel and '-' not in ziel else None
-    if any(x['id'] == hier and x['hybrid'] for x in fassungen(orte)) and '-' not in hier and re.fullmatch(
-            r'0\s+[1-9]\d*', git('rev-list', '--left-right', '--count', hier+'...HEAD', '--', ort=repo, ok=(0, 128))):
-        ziel = hier
+    if any(x['id'] == hier and x['hybrid'] for x in fassungen(orte)) and '-' not in hier:
+        davor, kopf = (git('rev-parse', '--verify', '--quiet', r, ort=repo, ok=(0, 1, 128)) for r in (VORHER, 'HEAD'))
+        if davor.startswith(hier) and not kopf.startswith(hier) or re.fullmatch(        # VORHER kennt es auch dann, wenn auf GitHub die Geschichte neu geschrieben wurde
+                r'0\s+[1-9]\d*', git('rev-list', '--left-right', '--count', hier+'...HEAD', '--', ort=repo, ok=(0, 128))):
+            ziel = hier
     commit, _, datum = (git('log', '-1', '--format=%H|%cs', ziel, '--', ort=repo, ok=(0, 128)) if ziel and '-' not in ziel else '').partition('|')
     return dict(id=ziel, commit=commit, date=datum) if commit else None
 
@@ -604,8 +611,14 @@ def alter_satz(orte, repo, commit, genau=False):
 
 
 def shader_neu(orte, repo, ziel, satz):
-    """Muss nach dem Rueckweg jemand noch einmal "Make native" klicken? Ja, wenn die Fassungen anders uebersetzen oder der alte Satz fehlt"""
-    je = {x['id']: x['key'] for x in fassungen(orte)}
+    """Muss nach dem Rueckweg jemand noch einmal "Make native" klicken? Ja, wenn die Fassungen anders uebersetzen, wenn der alte Satz fehlt, oder wenn die Shader mit
+    "M5 shader speedups" vorbereitet sind und die Version davor diesen Schalter noch nicht hat"""
+    je, wahl = {x['id']: x['key'] for x in fassungen(orte)}, {}
+    with contextlib.suppress(OSError, ValueError):
+        wahl = json.loads((orte.ordner/'auswahl.json').read_text(encoding='utf-8'))
+    if isinstance(wahl, dict) and wahl.get('m5_shaders') == 'on' and "'m5_shaders'" not in git(
+            'cat-file', 'blob', ziel['commit']+':tools/starter/kern/optionen.py', ort=repo, ok=(0, 128)):
+        return True
     return satz == '' or bool(je.get(ziel['id']) and je.get(aktuelle(orte))) and je[ziel['id']] != je[aktuelle(orte)]
 
 
@@ -626,6 +639,22 @@ def hinweis(orte, repo=REPO):
     return '', ''
 
 
+def nichts_im_weg(repo, commit, von=''):
+    """Sonst sagt es, was: Der Rueckweg ueberschreibt nichts Eigenes. Es fragt am Anfang, und noch einmal, wenn alles bereitliegt. Dazwischen vergehen Minuten, und
+    solange arbeitet vielleicht jemand in diesem Ordner. `von`: der Stand, zu dem das Bereitgelegte gehoert"""
+    if eigene_aenderungen(repo):
+        raise Kein('local', 'Files in this copy were changed. They are not overwritten. Save them first (git stash), then try again.')
+    if git('rev-list', '--count', GEHOLT+'..HEAD', ort=repo, ok=(0, 128)) != '0' and not nichts_eigenes(repo, GEHOLT):
+        raise Kein('local', 'This copy has commits of its own. They stay, so please go back with git yourself, then click "Run Setup".')
+    if von and git('rev-parse', 'HEAD', ort=repo) != von:
+        raise Kein('local', 'This copy got another version just now. Nothing was changed. Please try again.')
+    try:
+        git('read-tree', '-n', '-m', '-u', 'HEAD', commit, ort=repo)      # nur eine Probe: Laege etwas Eigenes im Weg, sagte git es hier
+    except Kein as err:
+        raise Kein('local', 'Nothing was changed. %s' % err) from err
+    muss(shutil.disk_usage(repo).free >= 2**30, 'Going back needs 1 GB of free space for a moment. Please make room first.')
+
+
 def zurueck(orte, repo=REPO):
     """Alles bereitlegen, pruefen, erst dann umstellen. Ohne Netz, ausser wenn dem Ordner die Git-Daten fehlen: Dann fragt es, wie das Update."""
     with lauf.allein(orte):
@@ -635,54 +664,47 @@ def zurueck(orte, repo=REPO):
             anschliessen(repo)
             ziel = rueckziel(orte, repo)
             muss(ziel, 'The files of the version before are not on GitHub any more, so there is no way back to it. Nothing was changed.')
-        if eigene_aenderungen(repo):
-            raise Kein('local', 'Files in this copy were changed. They are not overwritten. Save them first (git stash), then try again.')
-        if git('rev-list', '--count', GEHOLT+'..HEAD', ort=repo, ok=(0, 128)) != '0' and not nichts_eigenes(repo, GEHOLT):
-            raise Kein('local', 'This copy has commits of its own. They stay, so please go back with git yourself, then click "Run Setup".')
-        try:
-            git('read-tree', '-n', '-m', '-u', 'HEAD', ziel['commit'], ort=repo)      # nur eine Probe: Laege etwas Eigenes im Weg, sagte git es hier
-        except Kein as err:
-            raise Kein('local', 'Nothing was changed. %s' % err) from err
-        muss(shutil.disk_usage(repo).free >= 2**30, 'Going back needs 1 GB of free space for a moment. Please make room first.')
+        nichts_im_weg(repo, ziel['commit'])
         ablage = repo/ABLAGE
         shutil.rmtree(ablage, ignore_errors=True)
         try:
             with baum(orte, repo, ziel['commit']) as ort:
                 melden('progress', 'Testing the version before without the game. The one you have stays in use …')
                 selbsttest(ort, orte, ziel['id'])
-                neu = bereitlegen(orte, repo, ort, ziel)
+                fertig = bereitlegen(orte, repo, ort, ziel)
             melden('progress', 'Going back …')
             umstellen(orte, repo)
         finally:
             if not offen(repo):
                 shutil.rmtree(ablage, ignore_errors=True)
-        melden('done', 'You are back on %s. Please quit and reopen HybridMac to get its window too. "Check for updates" gets you the newest version again.%s' % (
-            heisst(ziel), ' Please click "Make native" once: the shaders have to be prepared again.' if neu else ''), id=ziel['id'], shaders_again=neu)
+        melden('done', **fertig)
         return 0
 
 
 def bereitlegen(orte, repo, ort, ziel):
-    """Alles, was gleich an seinen Platz kommt, liegt danach in ABLAGE, und der Zettel nennt es. Bis zu ihm ist nichts veraendert. Rueckgabe: shader_neu"""
-    ablage, von = repo/ABLAGE, git('rev-parse', 'HEAD', ort=repo)
+    """Alles, was gleich an seinen Platz kommt, liegt danach in ABLAGE, und der Zettel nennt es. Bis zu ihm ist nichts veraendert. Rueckgabe: was es danach sagt"""
+    ablage = repo/ABLAGE
     ablage.mkdir(parents=True)
-    # TEIL mit allem, was der Mensch darin liegen hat, und darueber die Dateien von damals. Was gleich blieb, behaelt seine Zeit: Daran erkennt applications.sh das Fenster
-    code, letzte = rufen(['/bin/cp', '-cRp', str(repo/TEIL), str(ablage/TEIL)])
-    muss(code == 0, letzte[-1] if letzte else 'cp')
-    wo, env = ('--git-dir='+git('rev-parse', '--absolute-git-dir', ort=repo), '--work-tree='+str(ablage)), dict(GIT_INDEX_FILE=str(ablage/'index'))
-    git(*wo, 'read-tree', von, ort=ablage, **env)
-    git(*wo, 'update-index', '-q', '--refresh', ort=ablage, ok=(0, 1), **env)
-    git(*wo, 'restore', '--source='+ziel['commit'], '--worktree', '--no-overlay', '--', TEIL, ort=ablage, zeit=120, **env)
     probe = ort/'tools/starter/starter.py'
     if probe.is_file():         # Kommt sie mit dem zurecht, was die neuere in den Zustandsordner geschrieben hat?
         code, letzte = rufen([sys.executable, '-I', '-B', '-S', str(probe), '--pfade', str(orte.ordner/'pfade.json'), 'state', '--json'], ort=ort, zeit=120)
         muss(code == 0, 'The version before does not start on this Mac. Nothing was changed. It says: '+fremd(''.join(letzte[-1:]), 600))
-    if git('diff', '--name-only', von, ziel['commit'], '--', 'tools/starter/app', ort=repo):
+    if git('diff', '--name-only', 'HEAD', ziel['commit'], '--', 'tools/starter/app', ort=repo):
         melden('progress', 'Building its window …')
         app = ablage/'HybridMac.app'
         for befehl in (['/bin/zsh', str(ort/'tools/starter/app/build.sh'), str(ablage)],      # danach nennt es noch den Ordner, aus dem es kam
                        ['/usr/bin/plutil', '-replace', 'WinMacRepo', '-string', str(repo), str(app/'Contents/Info.plist')], ['/usr/bin/codesign', '--force', '--sign', '-', str(app)]):
             code, letzte = rufen(befehl, ort=ort, zeit=600)
             muss(code == 0, 'The window of the version before could not be built. Nothing was changed. '+fremd(''.join(letzte[-1:])))
+    # TEIL mit allem, was der Mensch darin liegen hat, und darueber die Dateien von damals. Was gleich blieb, behaelt seine Zeit: Daran erkennt applications.sh das
+    # Fenster. Das kommt zuletzt, denn was danach noch jemand hineinlegt, fehlte in der Kopie
+    von = git('rev-parse', 'HEAD', ort=repo)
+    code, letzte = rufen(['/bin/cp', '-cRp', str(repo/TEIL), str(ablage/TEIL)])
+    muss(code == 0, letzte[-1] if letzte else 'cp')
+    wo, env = ('--git-dir='+git('rev-parse', '--absolute-git-dir', ort=repo), '--work-tree='+str(ablage)), dict(GIT_INDEX_FILE=str(ablage/'index'))
+    git(*wo, 'read-tree', von, ort=ablage, **env)
+    git(*wo, 'update-index', '-q', '--refresh', ort=ablage, ok=(0, 1), **env)
+    git(*wo, 'restore', '--source='+ziel['commit'], '--worktree', '--no-overlay', '--', TEIL, ort=ablage, zeit=120, **env)
     try:
         (ablage/'leer').mkdir()
         for _ in range(2):      # Kann diese Platte das? Sonst merkte man es erst mittendrin
@@ -691,12 +713,27 @@ def bereitlegen(orte, repo, ort, ziel):
         raise ValueError('The disk with the folder of HybridMac cannot do this (%s). Nothing was changed.' % err.strerror) from err
     satz, alle = alter_satz(orte, repo, ziel['commit'], genau=True), [x['id'] for x in fassungen(orte)]
     neu = shader_neu(orte, repo, ziel, satz)
-    os.sync()
+    fertig = dict(id=ziel['id'], shaders_again=neu, text='You are back on %s. Please quit and reopen HybridMac to get its window too. "Check for updates" gets you the '
+                  'newest version again.%s' % (heisst(ziel), ' Please click "Make native" once: the shaders have to be prepared again.' if neu else ''))
+    # Bis zum naechsten Update steht da schon das verlassene bereit. Sucht die Version davor schon selbst danach, kennt aber `left` nicht, boete sie es gleich wieder
+    # an. "Later" kennt sie: Dann schweigt sie davon einen Tag. Gibt es schon ein neueres, gilt das nicht
+    spaeter_ = geholt(repo) if git('rev-list', '--count', von+'..'+GEHOLT, ort=repo, ok=(0, 128)) == '0' else ''
+    festhalten(repo, orte.ordner)
+    nichts_im_weg(repo, ziel['commit'], von)
     # `weg`: jede spaeter gebaute Fassung. Das Fenster von damals boete sie als "Use the new version" an und nahme dann nur das Programm, ohne den Quelltext dazu
     lauf.schreiben(ablage/'plan.json', dict(v=1, pfade=str(orte.ordner/'pfade.json'), von=dict(id=aktuelle(orte), commit=von), auf=dict(id=ziel['id'], commit=ziel['commit']),
                                             weg=alle[:alle.index(ziel['id'])], satz=[satz, nummer(orte.ordner/'nur-lokal'/satz)] if satz else None, teil=nummer(ablage/TEIL),
-                                            merk={n: zustand(orte).get(n) for n in ('previous', 'current', 'switched', 'left', 'back_to')}))
-    return neu
+                                            spaeter=spaeter_, fertig=fertig, merk={n: zustand(orte).get(n) for n in ('previous', 'current', 'switched', 'left', 'back_to', 'later', 'later_at')}))
+    festhalten(repo)
+    return fertig
+
+
+def festhalten(*orte_):
+    """Kommt erst zurueck, wenn alles bisher Geschriebene auf der Platte liegt. os.sync() wartet nicht darauf (man 2 sync). Fiele dann der Strom aus, waere vielleicht ein
+    spaeterer Schritt schon dort und ein frueherer nicht"""
+    for p in orte_:
+        if ctypes.CDLL(None).sync_volume_np(os.fsencode(p), 3):        # SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT. Nicht jede Platte kann das
+            os.sync()
 
 
 def nummer(p):
@@ -732,21 +769,27 @@ def ungestoert():
 
 def umstellen(orte, repo):
     """Nach dem Zettel in ABLAGE. Geht dabei etwas schief, kommt alles wieder nach vorn, und die neuere Version bleibt ganz, wie sie war."""
-    plan, zettel = offen(repo), repo/ABLAGE/'plan.json'
+    plan, zettel, fehler = offen(repo), repo/ABLAGE/'plan.json', (OSError, ValueError, RuntimeError, sp.SubprocessError)
     with ungestoert(), nacheinander(repo/'.git'):
         try:
             stellen(orte, repo, plan, 'auf')
-        except (OSError, ValueError, RuntimeError, sp.SubprocessError) as err:
-            stellen(orte, repo, plan, 'von')
+        except fehler as err:
+            try:
+                stellen(orte, repo, plan, 'von')
+            except fehler as auch:
+                raise Halb('Going back to the version before is only half done, and the rest does not work yet. %s Please solve that, then open HybridMac again.' %
+                           wache.klartext(auch)) from auch
+            festhalten(repo, orte.ordner)
             zettel.unlink()
             raise ValueError('Going back did not work, and everything is as it was before. '+wache.klartext(err)) from err
-        os.sync()
+        festhalten(repo)
         zettel.unlink()
         shutil.rmtree(zettel.parent, ignore_errors=True)
 
 
 def stellen(orte, repo, plan, wohin):
-    """Alles auf diese Seite des Zettels. Jeder Schritt darf schon getan sein: So geht es auch nach einem Abbruch weiter und wieder zurueck."""
+    """Alles auf diese Seite des Zettels. Jeder Schritt darf schon getan sein: So geht es auch nach einem Abbruch weiter und wieder zurueck. Was schon stimmt, wird nicht
+    noch einmal geschrieben: Ist die Platte voll, geht es so trotzdem wieder nach vorn."""
     zurueck_, o = wohin == 'auf', orte.ordner
     ziel, andere = plan[wohin], plan['von' if zurueck_ else 'auf']
     oben = '--', '.', ':(exclude)'+TEIL
@@ -760,15 +803,20 @@ def stellen(orte, repo, plan, wohin):
     for k in plan['weg']:
         if (o/'fassungen'/(k+WEG)).is_dir():
             (o/'fassungen'/(k+WEG)).rename(o/'fassungen'/k)
-    if ziel['id']:
+    if ziel['id'] not in ('', aktuelle(orte)):
         einrichten(repo, orte, 'umschalten', ziel['id'])
-    merken(orte, **(dict(previous=None, current=ziel['id'], switched=time.strftime('%Y-%m-%d %H:%M'), left=plan['von']['commit'], back_to=ziel['id']) if zurueck_ else plan['merk']))
+    merk = plan['merk'] if not zurueck_ else dict(
+        previous=None, current=ziel['id'], switched=time.strftime('%Y-%m-%d %H:%M'), left=plan['von']['commit'], back_to=ziel['id'],
+        **(dict(later=plan['spaeter'], later_at=int(time.time())) if plan['spaeter'] else {}))
+    if any(zustand(orte).get(n) != w for n, w in merk.items() if n not in ('switched', 'later_at')):
+        merken(orte, **merk)
     for name in filter(None, git('diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', andere['commit'], ziel['commit'], *oben, ort=repo).split('\0')):
         (repo/name).unlink(missing_ok=True)         # gibt es auf dieser Seite nicht. Eigenes liegt nicht im Weg, das hat zurueck() geprueft
         with contextlib.suppress(OSError):
             os.removedirs((repo/name).parent)
-    fest('restore', '--source='+ziel['commit'], '--worktree', *oben)
-    fest('reset', '--quiet', '--mixed', ziel['commit'])
+    if git('rev-parse', 'HEAD', ort=repo) != ziel['commit'] or eigene_aenderungen(repo):
+        fest('restore', '--source='+ziel['commit'], '--worktree', *oben)
+        fest('reset', '--quiet', '--mixed', ziel['commit'])
     app = repo/ABLAGE/('HybridMac.app' if zurueck_ else 'Before.app')      # das Fenster, das hier stand, hebt applications.sh so auf
     if app.is_dir():
         code, letzte = hinstellen(orte, repo, '--ready', str(app))
@@ -777,22 +825,22 @@ def stellen(orte, repo, plan, wohin):
         return
     for k in plan['weg']:
         (o/'fassungen'/k).rename(o/'fassungen'/(k+WEG))
-    os.sync()
+    festhalten(repo, o)
     tauschen(repo/TEIL, repo/ABLAGE/TEIL)
 
 
 def weiter(repo=REPO):
-    """Brach ein Rueckweg mitten im Umstellen ab, weil der Strom ausfiel oder jemand das Programm beendet hat, geht er hier zu Ende. Rueckgabe: True, wenn hier
-    danach der Quelltext von vorher liegt. Laeuft er gerade noch, stoert ihn niemand. Geht es nicht, ist alles wieder neu, und der Knopf sagt beim naechsten
-    Klick, warum."""
+    """Brach ein Rueckweg mitten im Umstellen ab, weil der Strom ausfiel oder jemand das Programm beendet hat, geht er hier zu Ende. Rueckgabe: was es danach sagt, wenn
+    hier dann der Quelltext von vorher liegt, sonst None. Laeuft er gerade noch, stoert ihn niemand. Geht es nicht, ist alles wieder neu, und der Knopf sagt beim
+    naechsten Klick, warum."""
     plan = offen(repo)
     orte = Orte.lesen(plan['pfade']) if plan else None
     if not plan or lauf.belegt(orte):
-        return False
+        return None
     with lauf.allein(orte):
         if offen(repo):
             ort = Path(git('rev-parse', '--absolute-git-dir', ort=repo))
-            for p in (ort/'index.lock', ort/'HEAD.lock', *(ort/'refs/heads').rglob('*.lock')):      # git war mitten im Schreiben und kaeme an seiner eigenen Sperre nicht vorbei
+            for p in (ort/'index.lock', ort/'HEAD.lock', ort/'ORIG_HEAD.lock', *(ort/'refs/heads').rglob('*.lock')):      # git war mitten im Schreiben und kaeme an seiner eigenen Sperre nicht vorbei
                 p.unlink(missing_ok=True)
             try:
                 umstellen(orte, repo)
@@ -800,8 +848,8 @@ def weiter(repo=REPO):
                 if offen(repo):         # auch der Weg nach vorn ging nicht zu Ende: Dann laeuft hier nichts, bevor der Grund weg ist
                     raise
                 shutil.rmtree(repo/ABLAGE, ignore_errors=True)
-                return False
-    return True
+                return None
+    return plan['fertig']
 
 
 # --- 3. Das Original daneben -------------------------------------------------------------------------------------------
@@ -985,7 +1033,11 @@ def main(argv=None):
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:        # das Terminalfenster geht zu; mit nohup soll es dagegen weitergehen
         signal.signal(signal.SIGHUP, signal.default_int_handler)
     try:
-        if weiter():        # Hier liegt jetzt der Quelltext von vorher, also antwortet auch der
+        fertig = weiter()
+        if fertig and a.tun == 'back':          # Mehr war nicht gewollt. Die Version davor saehe nur, dass vor ihr keine mehr ist
+            melden('done', **fertig)
+            return 0
+        if fertig:          # Hier liegt jetzt der Quelltext von vorher, also antwortet auch der
             os.execv(sys.executable, [sys.executable, '-I', '-B', '-u', str(HIER/'update.py'), *(sys.argv[1:] if argv is None else argv)])
         if a.tun == 'status':
             z = stand(orte)
@@ -1031,6 +1083,9 @@ def main(argv=None):
     except Kein as err:
         melden('error', str(err), state=err.art)
         return 1
+    except Halb as err:
+        melden('error', str(err), state='error')
+        return 5
     except (OSError, ValueError, RuntimeError, sp.SubprocessError) as err:
         melden('error', wache.klartext(err), state='error')
         return 1

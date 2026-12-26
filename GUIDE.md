@@ -373,7 +373,8 @@ the way, and that can stutter.
 **Go back to previous version** on the tab **This Mac** makes everything as it was before the last update: the program, the files of HybridMac and its
 window. Your settings, saves, shaders and your private folder stay. It works without a network, because the version before is still on your Mac. Quit and
 reopen HybridMac afterwards. If the shaders have to be prepared again, the window says so before you click. HybridMac does not offer you the update you
-left again by itself, only a newer one. **Check for updates** gets you the newest version at any time.
+left again by itself, only a newer one. An earlier version that does not know this yet can offer it again after a day; **Later** puts it off.
+**Check for updates** gets you the newest version at any time.
 
 If you have changed files in the folder of HybridMac, it says so and changes nothing. If your Mac goes off in the middle, just open HybridMac again: it
 finishes that first. In Terminal, `./Start.command update back` does the same.

@@ -27,6 +27,7 @@ from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent), str(HIER.parents[1]/'update')]
+import starter                                             # noqa: E402
 import update                                              # noqa: E402
 from bausteine import bruecke_bauen, mac_bauen             # noqa: E402
 from kern import lauf, original                            # noqa: E402
@@ -313,6 +314,13 @@ class Eigenes(Basis):
             (o_/x/'datei').write_text('x')
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
         self.assertEqual(sorted(p.name for p in o_.iterdir()), ['notizen', 'upstream-check.git'])
+
+    def test_der_vermerk_fuer_den_rueckweg_geht_nicht(self):
+        """Er ist nur fuer spaeter. Ein Update haelt daran nicht an"""
+        self.schreiben(self.w/'fern', {'x': '1'}, 'Neu')
+        (self.repo/'.git/refs/hybridmac').mkdir()
+        (self.repo/'.git/refs/hybridmac/before.lock').touch()
+        self.assertEqual((update.einbauen(self.orte, repo=self.repo), (self.repo/'x').read_text(), git(self.repo, 'for-each-ref', update.VORHER)), (0, '1', ''))
 
     def test_arbeitsbaeume_des_menschen(self):
         """Bei git meldet das Update nur seine eigenen Ordner ab. Ein Arbeitsbaum, dessen Platte gerade nicht angesteckt ist, bleibt einer."""
@@ -900,6 +908,39 @@ class Rueckweg(MitZweiUpdates):
         git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
         self.assertEqual((self.alles(), self.zurueck()), (neu, self.alt))
 
+    def test_eigenes_aus_der_zwischenzeit_bleibt(self):
+        """Selbsttest und Fensterbau dauern Minuten, und solange arbeitet vielleicht jemand in diesem Ordner. Was er aendert oder eincheckt, ueberschreibt der Rueckweg
+        nicht, und eine neue Datei kommt mit. Wird solange die Platte voll, faengt er gar nicht erst an"""
+        neu, echt, vorher = self.zweites(), update.rufen, []
+
+        def mittendrin(tun):
+            def rufen(befehl, *a, **k):
+                r = echt(befehl, *a, **k)
+                if befehl[1].endswith('heim/updates/%s/tools/starter/app/build.sh' % self.alt['fassung']):      # gerade ist das Fenster gebaut
+                    tun()
+                    vorher.append(dict(self.alles(), aus=0))
+                return r
+            return mock.patch.object(update, 'rufen', rufen)
+
+        def schreiben(name):
+            (self.repo/name).parent.mkdir(exist_ok=True)
+            (self.repo/name).write_text('von Hand')
+        for name, satz in (('oben', 'files in this copy were changed'), ('tools/starter/starter.py', 'files in this copy were changed'), ('nur1/x', 'Nothing was changed.*nur1/x'),
+                           (None, 'commits of its own')):
+            with mittendrin(lambda: schreiben(name) if name else git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'Mein Commit')), \
+                    self.assertRaisesRegex(update.Kein, '(?i)'+satz):
+                update.zurueck(self.orte, self.repo)
+            self.assertEqual((dict(self.alles(), aus=0), update.offen(self.repo)), (vorher[-1], None))
+            git(self.repo, 'checkout', '-q', '.')
+            shutil.rmtree(self.repo/'nur1', ignore_errors=True)
+        git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
+        frei = iter((2**40, 2**29))
+        with mock.patch.object(update.shutil, 'disk_usage', lambda p: mock.Mock(free=next(frei))), self.assertRaisesRegex(ValueError, 'needs 1 GB'):
+            update.zurueck(self.orte, self.repo)
+        self.assertEqual(self.alles(), neu)
+        with mittendrin(lambda: schreiben('tools/starter/dazu')):
+            self.assertEqual(self.zurueck()['quelltext'], dict(self.alt['quelltext'], **{'tools/starter/dazu': 'von Hand'}))
+
     def test_nicht_neben_etwas_anderem(self):
         """Spiel, Setup und Update halten dieselbe Sperre, die Shader-Werkstatt hat noch eine"""
         neu, werk = self.zweites(), self.w/'heim/speicher/karte/werkstatt/sperre'
@@ -930,6 +971,25 @@ class Rueckweg(MitZweiUpdates):
         self.assertEqual(((self.repo/'oben').read_text(), suchen(16)), ('3', ('current', False)))
         self.assertRegex(self.stand()['note'], '^"Go back" makes everything as it was with version '+self.alt['fassung'][:7])
         self.assertEqual((self.zurueck(), neu['fassung'] in str(self.stand())), (self.alt, False))
+
+    def test_auch_das_fenster_von_damals_schweigt(self):
+        """Sucht es schon selbst nach Updates, kennt `left` aber noch nicht, kennt es doch "Later": Einen Tag lang bietet es das verlassene nicht an, ein neueres schon"""
+        neu, jetzt = self.zweites(), time.time()
+
+        def fragt(stunden):
+            z = json.loads((self.w/'heim/update.json').read_text())
+            (self.w/'heim/update.json').write_text(json.dumps({k: v for k, v in z.items() if k not in ('left', 'back_to')}))      # was sie davon versteht
+            with mock.patch.object(update.time, 'time', return_value=jetzt+stunden*3600):
+                return bool(update.wartet(self.orte, self.repo))
+        self.zurueck()
+        self.assertEqual([fragt(h) for h in (1, 23, 25)], [False, False, True])
+        (self.w/'heim/fassungen'/(neu['fassung']+'.left')).rename(self.w/'heim/fassungen'/neu['fassung'])
+        with mock.patch.object(update, 'einrichten', self.nur_umschalten):
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.neue_version(3)
+        update.nachsehen(self.repo)                                        # dieses hat es schon gefunden, bevor jemand zurueckgeht
+        self.zurueck()
+        self.assertTrue(fragt(1))
 
     def test_die_alte_version_bietet_nichts_halbes_an(self):
         """Ihr Fenster hat Knoepfe, die nur das Programm tauschen: "Use the new version" fuer die neueste gebaute, "Go back" fuer previous. Beide bleiben weg"""
@@ -965,6 +1025,32 @@ class Rueckweg(MitZweiUpdates):
         self.neue_version(4)
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
         self.assertIn('Make native', self.stand()['note'])
+
+    def test_ein_schalter_den_die_alte_version_nicht_kennt(self):
+        """Sie nimmt keinen Shader, der mit "M5 shader speedups" vorbereitet ist, wenn sie diesen Schalter noch nicht hat. Auch das steht vorher da und nachher"""
+        mit, wahl = {'tools/starter/kern/optionen.py': "Option('m5_shaders', 'M5 shader speedups')\n"}, self.w/'heim/auswahl.json'
+        self.zweites(**mit)
+        for wert, noch_einmal in (('off', False), ('on', True)):
+            wahl.write_text(json.dumps(dict(m5_shaders=wert)))
+            self.assertEqual('Click "Make native" afterwards' in self.stand()['note'], noch_einmal)
+        self.zurueck()
+        self.assertEqual((self.sagt[-1]['shaders_again'], 'Please click "Make native" once' in self.sagt[-1]['text']), (True, True))
+        for n in (3, 4):
+            self.neue_version(n, **mit)
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0)
+        self.assertRegex(self.stand()['note'], 'shaders stay.$')          # die davor kennt ihn
+        wahl.write_text('[')
+        self.assertRegex(self.stand()['note'], 'shaders stay.$')
+
+    def test_neue_geschichte_und_spaeter(self):
+        """Auf GitHub ist die Geschichte neu geschrieben, und das Update kam nie in Benutzung ("Later"): Es geht zu der Version, die laeuft, und nicht noch eine weiter"""
+        zwei = self.zweites(strahlen=False)
+        git(self.w/'fern', 'checkout', '-q', '--orphan', 'neu')
+        self.neue_version(3, baustoff='gut key2')
+        git(self.w/'fern', 'branch', '-M', 'neu', 'main')
+        self.assertEqual((update.einbauen(self.orte, repo=self.repo), (self.repo/'oben').read_text(), self.fassung()), (4, '3', zwei['fassung']))
+        self.assertEqual(self.stand()['previous'], zwei['fassung'])
+        self.assertEqual(self.zurueck(), zwei)
 
     def test_die_alte_version_versteht_den_neuen_satz(self):
         """Dann bleibt er liegen: Sie weiss selbst, welche Shader damit noch gelten"""
@@ -1025,14 +1111,14 @@ class StromWeg(MitZweiUpdates):
             offen.append(bool(update.offen(self.repo)))
             self.assertEqual(werkzeug(self.alles_da()), werkzeug(neu if offen[-1] else self.alt), n)
             if offen[-1]:
-                for p in ('index.lock', 'refs/heads/main.lock'):            # git war gerade am Schreiben
+                for p in ('index.lock', 'HEAD.lock', 'ORIG_HEAD.lock', 'refs/heads/main.lock'):      # git war gerade am Schreiben
                     (self.repo/'.git'/p).touch()
                 with lauf.allein(self.orte):
                     self.assertFalse(update.weiter(self.repo))              # solange er noch laeuft, stoert ihn niemand
                 self.assertTrue(update.weiter(self.repo))
             self.assertFalse(update.weiter(self.repo))
             shutil.rmtree(self.repo/'aus/zurueck', ignore_errors=True)      # nach dem letzten Schritt ist es nur noch Ballast
-            self.assertEqual(self.alles(), self.alt, n)
+            self.assertEqual((self.alles(), list((self.repo/'.git').rglob('*.lock'))), (self.alt, []), n)      # eine Sperre, die liegen bliebe, hielte jedes spaetere Update auf
         self.assertGreater(len(offen), 15)
         self.assertEqual((offen, offen[0]), (sorted(offen, reverse=True), True))
 
@@ -1040,13 +1126,30 @@ class StromWeg(MitZweiUpdates):
         """tools/ ist getauscht, nur der Zettel liegt noch da: Es ist fertig, und niemand faengt noch einmal an, auch nicht nach dem naechsten Update"""
         self.zweites()
         self.bereit()
-        with mock.patch.object(update.os, 'sync', side_effect=[None, Strom()]), self.assertRaises(Strom):
+        with mock.patch.object(update, 'festhalten', side_effect=[None, Strom()]), self.assertRaises(Strom):
             update.umstellen(self.orte, self.repo)
-        self.assertEqual((dict(self.alles(), aus=0), (self.repo/'aus/zurueck/plan.json').exists(), update.weiter(self.repo)), (dict(self.alt, aus=0), True, False))
+        self.assertEqual((dict(self.alles(), aus=0), (self.repo/'aus/zurueck/plan.json').exists(), update.weiter(self.repo)), (dict(self.alt, aus=0), True, None))
         self.neue_version(3)
         self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
-        self.assertEqual((update.weiter(self.repo), (self.repo/'oben').read_text()), (False, '3'))
+        self.assertEqual((update.weiter(self.repo), (self.repo/'oben').read_text()), (None, '3'))
         self.assertEqual(self.zurueck(), self.alt)
+
+    def test_erst_fest_dann_der_naechste_schritt(self):
+        """Was der Zettel nennt, liegt sicher auf der Platte, bevor es ihn gibt, und er selbst, bevor sich etwas aendert. tools/ kommt erst, wenn alles andere fest ist"""
+        self.zweites()
+        folge, zettel = [], self.repo/'aus/zurueck/plan.json'
+
+        def merke(name, echt=None):
+            return mock.patch.object(update, name, lambda *a: (folge.append(name+' '*zettel.exists()), echt and echt(*a))[1])
+        with merke('festhalten'), merke('tauschen', update.tauschen), merke('einrichten', update.einrichten):
+            self.zurueck()
+        self.assertEqual(folge, ['tauschen']*2+['festhalten', 'festhalten ', 'tauschen ', 'einrichten ', 'festhalten ', 'tauschen ', 'festhalten '])
+        with mock.patch.object(update.ctypes, 'CDLL') as c, mock.patch.object(update.os, 'sync') as sync:
+            for geht_nicht in (0, 1):
+                c.return_value.sync_volume_np.return_value = geht_nicht
+                update.festhalten(self.repo)
+                c.return_value.sync_volume_np.assert_called_with(os.fsencode(self.repo), 3)      # wartet, bis alles dort ist
+                self.assertEqual(sync.call_count, geht_nicht)
 
     def test_nach_dem_strom_ist_die_platte_voll(self):
         """Dann bleibt es bei der neuen Version, ganz. Klappt nicht einmal das, faengt nichts an, bis der Grund weg ist: Sonst liefe eine Mischung"""
@@ -1054,7 +1157,7 @@ class StromWeg(MitZweiUpdates):
         self.bereit()
         with mock.patch.object(update, 'hinstellen', side_effect=Strom()), self.assertRaises(Strom):
             update.umstellen(self.orte, self.repo)
-        with mock.patch.object(update, 'merken', side_effect=OSError(28, 'voll')), self.assertRaises(OSError):
+        with mock.patch.object(update, 'rufen', side_effect=OSError(28, 'voll')), self.assertRaisesRegex(update.Halb, 'only half done.* The disk is full. Please solve that'):
             update.weiter(self.repo)
         self.assertTrue(update.offen(self.repo))
         with mock.patch.object(update, 'hinstellen', return_value=(1, ['voll'])):
@@ -1066,7 +1169,7 @@ class PlatteVoll(MitZweiUpdates):
     """Ein Schritt des Rueckwegs geht nicht"""
     def test_die_platte_ist_voll(self):
         """Oder etwas anderes geht schief, bei jedem Schritt des Umstellens einmal: Dann ist alles wieder, wie es war"""
-        neu, fehler = self.zweites(), []
+        neu, fehler, merk = self.zweites(), [], (self.w/'heim/update.json').read_text()
         for n in self.schritte(OSError(28, 'voll')):
             try:
                 self.assertIsNone(update.umstellen(self.orte, self.repo))
@@ -1077,8 +1180,18 @@ class PlatteVoll(MitZweiUpdates):
             self.assertFalse((self.repo/'aus/zurueck/plan.json').exists(), n)
             shutil.rmtree(self.repo/'aus/zurueck', ignore_errors=True)
             self.assertEqual(self.alles(), neu if fehler[-1] else self.alt, n)      # auf einen leeren Ordner, der liegen bleibt, kommt es nicht an: Da geht es weiter
+            self.assertEqual(json.loads((self.w/'heim/update.json').read_text()) == json.loads(merk), fehler[-1], n)
         self.assertGreater(sum(fehler), 15)
         self.assertLessEqual(len(fehler)-sum(fehler), 2)
+
+    def test_nichts_geht_mehr(self):
+        """Die Platte ist ganz voll: Auch nach vorn liesse sich nichts mehr schreiben. Das braucht es dann auch nicht, denn geaendert hat sich noch nichts"""
+        neu = self.zweites()
+        self.bereit()
+        voll = {name: mock.Mock(side_effect=OSError(28, 'voll')) for name in ('einrichten', 'merken', 'rufen')}
+        with mock.patch.multiple(update, **voll), self.assertRaisesRegex(ValueError, 'did not work, and everything is as it was before. The disk is full.'):
+            update.umstellen(self.orte, self.repo)
+        self.assertEqual((update.offen(self.repo), dict(self.alles(), aus=0)), (None, dict(neu, aus=0)))
 
     def test_was_es_dazu_sagt(self):
         self.zweites()
@@ -1191,7 +1304,8 @@ class MitAlten(unittest.TestCase):
         self.assertIn('* '+alt, self.ruf(self.repo/'tools/einrichten/einrichten.py', 'versions', WINMAC_HYBRID_PFADE=str(self.pfade)))
         self.assertEqual((self.repo/'aus/HybridMac.app/Contents/Resources/version').read_text(), '%d\n' % len('alt'))
         self.starter('start')                                               # eine ganze Sitzung mit dem Schein-Wine
-        self.assertEqual({n: json.loads((self.heim/'update.json').read_text()).get(n) for n in ('current', 'auto', 'later')}, dict(current=alt, auto=False, later='0'*40))
+        self.assertEqual({n: json.loads((self.heim/'update.json').read_text()).get(n) for n in ('current', 'auto', 'later')},
+                         dict(current=alt, auto=False, later=git(self.repo, 'rev-parse', update.GEHOLT)))
 
 
 class AlteVersionen(MitAlten):
@@ -1201,7 +1315,8 @@ class AlteVersionen(MitAlten):
                 alt, neu = self.aufbauen(version)
                 self.neue_version(alt, neu)
                 z = json.loads(self.starter('state', '--json'))['updates']
-                self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, False))
+                # Hier sind die Shader mit "M5 shader speedups" vorbereitet, und diesen Schalter hat von ihnen erst die neueste
+                self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, version != '0ea09ef'))
                 aus = self.starter('back', skript='tools/update/update.py')
                 self.assertIn('You are back on version '+alt[:7], aus)
                 self.heil(alt)
@@ -1211,7 +1326,7 @@ class AlteVersionenOhneStrom(MitAlten):
     def test_der_strom_faellt_aus(self):
         """Mitten im Umstellen ist der Rechner weg. Der naechste, der irgendetwas aufruft, macht es fertig, und schon seine Antwort kommt von der alten Version"""
         alt, neu = self.aufbauen(ALTE[0])
-        (self.w/'tod.py').write_text('import os, sys\nsys.path.insert(0, %r)\nimport update\nsync = iter((0, 1))\nupdate.os.sync = lambda: next(sync) and os._exit(9)\n'
+        (self.w/'tod.py').write_text('import os, sys\nsys.path.insert(0, %r)\nimport update\nwann = iter((0, 0, 1))\nupdate.festhalten = lambda *o: next(wann) and os._exit(9)\n'
                                      'update.main(sys.argv[1:])\n' % str(self.repo/'tools/update'))
         # Setup ruft update.py selbst, hier mit den Bausteinen davor
         (self.w/'setup.py').write_text('import runpy, subprocess, sys\nskript, bausteine, pfade = sys.argv[1:4]\nsys.argv[:4], echt = [skript], subprocess.run\n'
@@ -1222,12 +1337,15 @@ class AlteVersionenOhneStrom(MitAlten):
         self.addCleanup(shutil.rmtree, str(self.w)+'-sicher')
         for wer in (lambda: self.starter('state', '--json'), lambda: self.starter('--json', 'status', skript='tools/update/update.py'),
                     lambda: self.ruf(self.w/'setup.py', self.repo/'tools/einrichten/einrichten.py', self.repo/'tools/starter/pruefen/bausteine.py', self.pfade, 'versions', '--json',
-                                     WINMAC_HYBRID_PFADE=str(self.pfade))):
+                                     WINMAC_HYBRID_PFADE=str(self.pfade)),
+                    lambda: self.starter('--json', 'back', skript='tools/update/update.py')):
             self.starter('back', skript=self.w/'tod.py', code=9)
             self.assertEqual((git(self.repo, 'rev-parse', '--short=12', 'HEAD'), (self.repo/'aus/zurueck/plan.json').exists()), (alt, True))
             self.assertIn('def weiter(', (self.repo/'tools/update/update.py').read_text())        # was laeuft, ist noch ganz die neue
             z = json.loads(wer())
             self.assertNotIn('note', z.get('updates', z))
+            if z.get('art') == 'done':                                      # "back" noch einmal: Es sagt, dass es geklappt hat, und geht nicht noch eine Version weiter
+                self.assertIn('You are back on version '+alt[:7], z['text'])
             self.assertNotIn('def weiter(', (self.repo/'tools/update/update.py').read_text())
             self.heil(alt)
             shutil.rmtree(self.w)
@@ -1312,6 +1430,18 @@ class Aufruf(unittest.TestCase):
         z = json.loads(aus.getvalue())
         self.assertEqual((z['art'], z['base'], z['original']['ready'], z['auto']), ('status', 'v0.1.1', False, True))
         self.assertNotIn(os.path.expanduser('~'), aus.getvalue())
+
+    def test_ein_abgebrochener_rueckweg_und_der_starter(self):
+        """Er macht ihn zu Ende, bevor er antwortet. Fragt jemand gerade noch einmal nach dem Rueckweg, laesst er das update.py: Nur das sagt danach, dass es geklappt hat"""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(starter, 'UPDATE', Path(d)/'tools/update/update.py'):
+            (Path(d)/'aus/zurueck').mkdir(parents=True)
+            (Path(d)/'aus/zurueck/plan.json').write_text('{}')
+            for worte, hier in ((['state', '--json'], True), (['update', 'status'], True), (['update', 'back'], False)):
+                with mock.patch.object(update, 'weiter', return_value=dict(id='x')) as weiter, mock.patch.object(starter.os, 'execv', side_effect=SystemExit) as execv, self.assertRaises(SystemExit):
+                    starter.main(worte)
+                self.assertEqual((weiter.called, str(HIER.parent/'starter.py' if hier else starter.UPDATE) in execv.call_args[0][1]), (hier, True), worte)
+        with mock.patch.object(update, 'weiter', side_effect=update.Halb('x')), contextlib.redirect_stdout(io.StringIO()) as aus:
+            self.assertEqual((update.main(['status']), aus.getvalue()), (5, 'x\n'))      # daran erkennt es Setup (einrichten.py)
 
     def test_an_und_aus(self):
         with tempfile.TemporaryDirectory() as d:

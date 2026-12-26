@@ -283,6 +283,9 @@ class Install(unittest.TestCase):
             app.with_name('weg').rename(app)
             for _ in range(2):                                             # nach einem Abbruch kommt derselbe Schritt noch einmal
                 self.assertEqual(bereit(app, **mehr), (0, True, [True, False], []))
+                (self.d/'bin/cp').write_text('#!/bin/sh\nexit 1\n')         # dann schreibt er nichts mehr: So geht es auch auf einer vollen Platte
+                (self.d/'bin/cp').chmod(0o755)
+            (self.d/'bin/cp').unlink()
             self.assertEqual(self.start(**mehr)[:2], ([str(app.relative_to(self.d))], 0))
             self.assertTrue((app/'alt').exists())
             self.assertEqual(bereit(app, 'Before.app', **mehr), (0, True, [False, False], []))      # und wieder die von vorher

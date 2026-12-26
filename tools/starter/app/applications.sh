@@ -4,7 +4,8 @@
 # Puts "HybridMac.app" into the Applications folder, built anew only if its source has changed or this folder was moved.
 #   tools/starter/app/applications.sh      prints sentences for the user, and as the last line where the app is
 #   ... --ready APP                        puts this one there, which is built already (update.py back), and keeps a copy of the one from there
-#                                          as Before.app beside APP. If that fails, all stays as it was
+#                                          as Before.app beside APP. If that fails, all stays as it was. If it is there already, nothing is
+#                                          written, so that works on a full disk too
 # It asks nothing and needs no password: where /Applications may not be written, the app goes to Applications in the home folder.
 # It only ever replaces its own app: the one made from this folder, or from a folder that is gone. Anything else stays as it is.
 # With WINMAC_HYBRID_PFADE (previews, tests) the app stays in aus/. WINMAC_HYBRID_APPS=FOLDER stands in for /Applications (tests).
@@ -55,8 +56,11 @@ fi
 if [[ -n $ready ]]; then
   [[ -n $folder ]] || there="$built"
   new="${there:h}/.HybridMac.new"
-  mkdir -p "${there:h}" && rm -rf "$new" "$before.new" && cp -R "$ready" "$new" || exit 1
-  if [[ -d $there ]]; then
+  if [[ -d $there ]] && diff -rq "$ready" "$there" > /dev/null; then
+    :
+  elif ! { mkdir -p "${there:h}" && rm -rf "$new" "$before.new" && cp -R "$ready" "$new" }; then
+    exit 1
+  elif [[ -d $there ]]; then
     if [[ ! -d $before ]]; then cp -R "$there" "$before.new" && mv "$before.new" "$before" || exit 1; fi
     # Both change places in one move (RENAME_SWAP): there is always a whole app, even if the Mac goes off right now
     /usr/bin/python3 -I -c 'import ctypes, os, sys; sys.exit(ctypes.CDLL(None).renamex_np(*map(os.fsencode, sys.argv[1:]), 2) != 0)' "$new" "$there" || exit 1

@@ -678,6 +678,19 @@ class Fehlendes(Ausgedacht):
             for _ in range(2):
                 self.assertEqual((e.Setup(e.Reden(True)).fertig(), [x.name for x in f.iterdir()]), (k, [k]))
 
+    def test_halb_zurueckgegangen(self):
+        """"Go back to previous version" blieb in der Mitte stehen und geht noch nicht zu Ende (update.py antwortet mit 5): Hier liegt der Quelltext von zwei Versionen. Daraus baut
+        Setup nichts und sagt den Grund. Liegt nur noch der Zettel da, stoert er nicht"""
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(e, 'REPO', Path(t)):
+            for name in ('aus/zurueck/plan.json', 'tools/update/update.py'):
+                (Path(t)/name).parent.mkdir(parents=True)
+                (Path(t)/name).touch()
+            for code in (5, 0):
+                (Path(t)/'tools/update/update.py').write_text('import sys\nprint("The disk is full.")\nsys.exit(%d)\n' % code)
+                with redirect_stdout(io.StringIO()) as aus, mock.patch.object(sys, 'argv', ['einrichten.py', 'versions', '--json']), mock.patch.object(e, 'tun') as tun:
+                    self.assertEqual((e.main(), tun.called), (1, False) if code else (0, True))
+                self.assertEqual([(z['art'], z['text']) for z in map(json.loads, aus.getvalue().splitlines())], [('error', 'The disk is full.')] if code else [])
+
     def test_falsche_ordner(self):
         with tempfile.TemporaryDirectory() as t:
             for wort, satz in (('--fsr4', 'There is no FSR 4 runtime in'), ('--title', 'titel.toml'), ('--replacements', '*.dxil')):

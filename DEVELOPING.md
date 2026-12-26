@@ -76,12 +76,14 @@ too if it is not for all of them, because everyone gets to see it. Keep texts be
 ## What going back needs
 
 **Go back to previous version** (`tools/update/update.py back`) puts the program, the source and the window of the version before back into place, without a
-network. Two things have to stay true for that:
+network. Three things have to stay true for that:
 
 - Everything that runs when HybridMac opens or the game starts is in `tools/`. That folder is exchanged last and in one move. Until then the newer version
   is complete in it, and after a power cut it finishes the rest before it does anything else.
 - The version before starts with whatever a newer one wrote to the state folder. So a new setting must not change what an old name means, and a new note
   gets a file of its own or a new name. `test_update.py` (`AlteVersionen`) tries it with four earlier ones. Add each version that you publish.
+- A setting that changes which prepared shaders fit, like **M5 shader speedups**, means nothing to a version from before it. `shader_neu` in `update.py` has
+  to know it, so that the window says before the click that the shaders have to be prepared again.
 
 ## Measuring a change
 
