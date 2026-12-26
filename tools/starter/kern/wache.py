@@ -135,16 +135,22 @@ def zurueck(orte, run):
 
 def ohne_alias(orte, run):
     """Lief das Spiel hier mit dem Wert für M3 und M4 (WINMAC_M4_VIS_ALIAS=2)? Damit tragen die Schranken, die es brauchen können, das verdächtige Bit noch
-    (docs/tuning.md). Das nächste Spiel beginnt ganz ohne es, und zurück kommt der Satz dazu, zum Anhängen. '' = nein. Eine eigene Wahl mit `alias` bleibt."""
+    (docs/tuning.md). Von jetzt an beginnt es ganz ohne, und zurück kommt der Satz dazu, zum Anhängen. '' = nein. Eine eigene Wahl mit `alias` bleibt.
+    Einmal je Lauf, wie oben: Wer danach `alias auto` sagt, will es so."""
+    erledigt = run/'alias_aus'
     try:
-        wert = json.loads((run/'env.json').read_text(encoding='utf-8')).get('WINMAC_M4_VIS_ALIAS')
-        if wert != '2' or umgebung.alias_gewaehlt(orte) or umgebung.alias_aussetzer(orte).exists():
+        e = json.loads((run/'env.json').read_text(encoding='utf-8'))
+        if (e.get('WINMAC_M4_VIS_ALIAS'), e.get('WINMAC_METAL_GPU_FAMILY')) != ('2', '1009') or erledigt.exists() or umgebung.alias_gewaehlt(orte) \
+                or umgebung.alias_aussetzer(orte).exists():
             return ''
-        umgebung.alias_aussetzer(orte).write_text(run.name+'\n', encoding='utf-8')
+        with umgebung.alias_aussetzer(orte).open('w') as h, contextlib.suppress(OSError):       # leer: So geht es auch, wenn die Platte voll ist
+            fcntl.fcntl(h.fileno(), fcntl.F_FULLFSYNC)      # der Mac kann im nächsten Augenblick stehen. Bei einer leeren Datei tut fsync nichts
     except (OSError, ValueError, AttributeError):
         return ''
-    return (' The next start leaves out a setting that we suspect on an M3 or M4. Parts of the picture may flicker then. "./Start.command alias auto" brings '
-            'the setting back.')
+    with contextlib.suppress(OSError):
+        erledigt.touch()
+    return (' From now on the game starts without a setting that may be the reason on an M3 or M4. Parts of the picture may flicker then. '
+            '"./Start.command alias auto" brings the setting back.')
 
 
 def sichern(run):
@@ -467,8 +473,9 @@ def schlusswort(run, end):
             sagen('\n'+was+wache.get('zurueck', '')+'\n\nThe chip is free again, so you can start the game again right away. If this happens again, restart your Mac '
                   'first. Your original save is safe.', 'end', code=code or 1)
     elif code not in (0, None) and not end.get('abbruch'):
-        sagen('\nThe game did not end normally (code %s). According to its log the graphics chip did not hang. You can start it '
-              'again right away.' % code, 'end', code=code)
+        aus = ', but it had dropped out before that.'+wache.get('zurueck', '') if wache.get('weiter') else '.'
+        sagen('\nThe game did not end normally (code %s). According to its log the graphics chip did not hang%s You can start the game '
+              'again right away.' % (code, aus), 'end', code=code)
     else:
         sagen('\nThe game has ended.', 'end', code=0)
         if wache.get('weiter'):

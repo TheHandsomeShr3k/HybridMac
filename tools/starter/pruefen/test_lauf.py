@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import pty
+import resource
 import shutil
 import signal
 import subprocess as sp
@@ -418,7 +419,7 @@ class Weiter(Basis):
         self.assertIn(wache.WEITER.decode(), (run/'Wache.txt').read_text())
         self.assertEqual(json.loads((run/'Ende.json').read_text())['wache']['weiter'], 1)
         self.assertFalse((self.w/'zustand/Gelernt.noindex').exists())       # nach einem Fehler wird nichts gelernt
-        self.assertEqual(('we suspect' in str(zeilen), (self.w/'zustand/vis-alias-dropout').exists()), (False, False))      # das gibt es nur auf M3 und M4
+        self.assertEqual(('alias auto' in str(zeilen), (self.w/'zustand/vis-alias-dropout').exists()), (False, False))      # das gibt es nur auf M3 und M4
         aus = self.rufen('logs', 'pack', '--json')[1]
         self.assertIn('Dropouts   1 of the graphics chip, the game went on\n', json.loads(aus)['summary']+'\n', aus)
         self.assertEqual([z.split('.')[0] for z in self.art(zeilen, 'log')], ['The graphics chip dropped out in this session, and the game went on'])
@@ -439,7 +440,7 @@ class Weiter(Basis):
         def lauf_mit():
             code, zeilen, run = self.starten(art='weiter')
             self.assertEqual(code, 0, zeilen)
-            return (json.loads((run/'env.json').read_text())['WINMAC_M4_VIS_ALIAS'], [z.count('leaves out a setting that we suspect') for z in self.art(zeilen, 'dropout')],
+            return (json.loads((run/'env.json').read_text())['WINMAC_M4_VIS_ALIAS'], [z.count('starts without a setting that may be the reason') for z in self.art(zeilen, 'dropout')],
                     (self.w/'zustand/vis-alias-dropout').exists())
         gewaehlt = self.w/'zustand/vis-alias'
         gewaehlt.write_text('2')
@@ -447,6 +448,40 @@ class Weiter(Basis):
         gewaehlt.unlink()
         self.assertEqual(lauf_mit(), ('2', [1], True))
         self.assertEqual(lauf_mit(), ('0', [0], True))
+
+    def test_ohne_das_alias_bit_auch_nach_mehreren_und_nach_einem_absturz(self):
+        """Mit "M5 shader speedups" zusammen steht jeder Satz genau einmal da: nach zwei Aussetzern, und wenn das Spiel danach aus einem anderen Grund endet"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        for art, wo, ende in (('strahlen', 'dropout', 0), ('weiter_absturz', 'end', 5)):
+            with self.subTest(art=art):
+                code, zeilen, _ = self.starten('--m5-shaders', 'on', art=art)
+                self.assertEqual(code, ende, zeilen)
+                self.assertEqual([(z.count('It is off again now.'), z.count('may be the reason on an M3 or M4'), z.count('dropped out')) for z in self.art(zeilen, wo)], [(1, 1, 1)])
+                self.assertEqual([str(zeilen).count(s) for s in ('It is off again now.', 'alias auto')], [1, 1])
+                (self.w/'zustand/vis-alias-dropout').unlink()
+
+    def test_ohne_das_alias_bit_nach_einer_abgerissenen_sitzung(self):
+        """Stand gleich der ganze Mac, kam die Wache nicht dazu: Dann geschieht es beim naechsten Start und gilt schon fuer ihn. Bleibt der Ordner der Sitzung liegen,
+        darf man es trotzdem zuruecknehmen"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        self.drehbuch('laeuft')
+        p = sp.Popen(self.befehl('start', '--for-app'), stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, start_new_session=True)
+        while '"running"' not in p.stdout.readline():
+            pass
+        os.killpg(p.pid, signal.SIGKILL)                # der Strom ist weg
+        p.communicate()
+        uebrig(self.w)
+        abgerissen, datei = self.runs()[0], self.w/'zustand/vis-alias-dropout'
+        self.assertFalse(datei.exists())
+        self.assertEqual([bool(wache.ohne_alias(self.lage.orte, abgerissen)) for _ in 'ab'], [True, False])
+        datei.unlink()                                  # alias auto
+        self.assertEqual((wache.ohne_alias(self.lage.orte, abgerissen), datei.exists()), ('', False))
+        (abgerissen/'alias_aus').unlink()
+        code, zeilen, run = self.starten(art='weiter')
+        self.assertEqual((code, json.loads((run/'env.json').read_text())['WINMAC_M4_VIS_ALIAS'], datei.exists()), (0, '0', True), zeilen)
+        self.assertEqual([len([z for z in self.art(zeilen, a) if 'may be the reason on an M3 or M4' in z]) for a in ('note', 'dropout')], [1, 0])
 
     def test_ohne_strahlen_geht_es_auch_weiter(self):
         """Der zweite Fehler traf Auftraege, die Strahlenstrukturen bauten: zwei Aussetzer, und danach steht da, dass die Strahlen seitdem fehlten"""
@@ -1038,6 +1073,29 @@ class Wachen(Basis):
         self.assertIsNone(r.blick())
         r = self.regel(lambda t: 100)
         self.assertEqual(self.bis(r, 60, lambda r, t: None), (None, None))          # es kommt gar keine Zeile mehr
+
+    def test_ohne_das_alias_bit_wenn_das_schreiben_scheitert(self):
+        """Volle Platte, kein Ordner, unlesbare env.json: nie ein Fehler, der die Wache mitnaehme, und den Satz gibt es genau dann, wenn auch die Datei da ist"""
+        orte, run, gut = self.lage.orte, self.w/'lauf', dict(WINMAC_M4_VIS_ALIAS='2', WINMAC_METAL_GPU_FAMILY='1009')
+        def danach(env, orte=orte):
+            shutil.rmtree(run, ignore_errors=True)
+            umgebung.alias_aussetzer(orte).unlink(missing_ok=True)
+            run.mkdir()
+            if env is not None:
+                (run/'env.json').write_bytes(env if isinstance(env, bytes) else json.dumps(env).encode())
+            return lambda: (bool(wache.ohne_alias(orte, run)), umgebung.alias_aussetzer(orte).exists())
+        self.assertEqual(danach(gut)(), (True, True))
+        for env in (None, b'', b'{', b'\xff', [], '2', None, dict(gut, WINMAC_M4_VIS_ALIAS='1'), dict(gut, WINMAC_METAL_GPU_FAMILY='1010')):       # 1010: ein M5 mit eigener Wahl
+            self.assertEqual(danach(env)(), (False, False), env)
+        voll, grenze = danach(gut), resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, grenze[1]))       # wie eine volle Platte: Anlegen geht, Schreiben nicht
+        try:
+            ist = voll()
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, grenze)
+        self.assertEqual(ist, (True, True))
+        weg = mock.Mock(ordner=self.w/'gibt es nicht')
+        self.assertEqual(danach(gut, weg)(), (False, False))
 
     def wachen(self, skript, wer, grenze, mit=None):
         run = self.w/'lauf'

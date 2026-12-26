@@ -249,7 +249,7 @@ def alias_waehlen(args):
         datei.write_text(args.value+'\n', encoding='utf-8')
     wert = umgebung.bauen(auswahl_lesen(lage), lage)[0]['WINMAC_M4_VIS_ALIAS']
     sagen('The next start uses WINMAC_M4_VIS_ALIAS=%s, %s.' % (wert, 'as you chose' if umgebung.alias_gewaehlt(lage.orte) else
-          'because the graphics chip dropped out before' if umgebung.alias_ohne(lage) else 'the value for this Mac'))
+          'because the graphics chip dropped out before or a session was cut off' if umgebung.alias_ohne(lage) else 'the value for this Mac'))
     return 0
 
 

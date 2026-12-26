@@ -225,7 +225,8 @@ def alias_gewaehlt(orte):
 
 
 def alias_aussetzer(orte):
-    """Gibt es sie, hat die Karte mit dem Wert fuer M3 und M4 schon ausgesetzt (wache.py, ohne_alias). Dann gilt dort 0, bis `starter.py alias auto`."""
+    """Gibt es sie, hat die Karte mit dem Wert fuer M3 und M4 schon ausgesetzt, oder der Mac ging im Spiel aus (wache.py, ohne_alias). Dann gilt dort 0, bis
+    `starter.py alias auto`."""
     return orte.ordner/'vis-alias-dropout'
 
 
@@ -323,8 +324,8 @@ def unterschiede(lage, angaben):
     if alias_gewaehlt(lage.orte):
         saetze.append('You have set WINMAC_M4_VIS_ALIAS to %s yourself. "./Start.command alias auto" goes back to what this Mac gets.' % alias_gewaehlt(lage.orte))
     elif alias_ohne(lage):
-        saetze.append('The graphics chip dropped out on this Mac before, so the game now starts with WINMAC_M4_VIS_ALIAS=0. Parts of the picture may flicker. '
-                      '"./Start.command alias auto" goes back.')
+        saetze.append('The graphics chip dropped out on this Mac before, or a session was cut off, so the game now starts with WINMAC_M4_VIS_ALIAS=0. Parts of '
+                      'the picture may flicker. "./Start.command alias auto" goes back.')
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, which may not be part of this project) '+(

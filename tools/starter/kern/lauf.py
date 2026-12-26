@@ -378,7 +378,8 @@ def aufheben(run, orte, wahl, meta, end):
 def nachholen(orte):
     """Was frühere Läufe liegen ließen, weil der Mac ausging oder der Starter beendet wurde: Spielstand retten, dann aufräumen.
     Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten. Rückgabe: Ging der Mac mit "M5 shader speedups" aus? Dann kam
-    die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier."""
+    die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier. Ebenso das Alias-Bit auf M3 und M4 (wache.py, ohne_alias): umgebung.py sieht
+    selbst danach, so gilt es schon für diesen Start."""
     ausgeschaltet = False
     for alt in orte.laeufe.glob('.alt-*') if orte.laeufe.is_dir() else ():
         shutil.rmtree(alt, ignore_errors=True)
@@ -399,9 +400,9 @@ def nachholen(orte):
             if not end:
                 if i == 0:
                     wache.sagen('Your last session was cut off. Checking what can be saved …', 'step')
-                satz = wache.zurueck(orte, run)
-                if satz:
-                    ausgeschaltet = True
+                m5, alias = wache.zurueck(orte, run), wache.ohne_alias(orte, run)
+                ausgeschaltet = ausgeschaltet or bool(m5)
+                for satz in filter(None, (m5, alias)):
                     wache.sagen(satz.strip(), 'note')
             if i:       # nur der neueste Lauf kann noch den neuesten Spielstand haben
                 (run/'fertig').touch()

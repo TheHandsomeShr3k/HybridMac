@@ -226,7 +226,7 @@ that when a barrier asks for it (`MTL4VisibilityOptionResourceAlias`), and then 
 
 | Value | Which barriers ask for it |
 |---|---|
-| `0` | None. For a test only: parts of the picture, above all with ray tracing, may use old data |
+| `0` | None. Parts of the picture, above all with ray tracing, may use old data. An M3 or M4 gets this once something went wrong with `2`, see below |
 | `1` | All of them. This is what every Mac had until now, and what M1, M2, M5 and newer chips still get |
 | `2` | Only those where memory with two addresses may be involved. Whatever is not known keeps it. M3 and M4 get this |
 
@@ -239,9 +239,9 @@ it. So the request is **suspected, not proven**. We have no M3 or M4 here: nobod
 hang, not with `1` either.
 
 If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. So the launcher does the next step by itself: once
-the chip dropped out or hung with `2`, the game starts with `0` on that Mac, and a sentence after the game says so. `alias auto` goes back to `2`. To compare, you
-can also choose a value yourself, and the launcher then leaves it alone. Each command holds from the next start on, also for the app, and changes no file in this
-folder:
+the chip dropped out or hung with `2`, or a session with it was cut off, the game starts with `0` on that Mac, and a sentence says so. `alias auto` goes back to
+`2`. To compare, you can also choose a value yourself, and the launcher then leaves it alone. Each command holds from the next start on, also for the app, and
+changes no file in this folder:
 
 ```bash
 ./Start.command alias 0        # or 1, or 2
