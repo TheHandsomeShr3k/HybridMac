@@ -957,6 +957,7 @@ class Angehalten(MitZweiUpdates):
 
     def test_stop_waehrend_git_schreibt(self):
         """Dann zaehlt es erst danach: Der Quelltext ist ganz der neue, und "Update" macht den Rest"""
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))      # im Hintergrund gestartet, uebergeht Python das Zeichen
         self.neue_version(2)
         with mock.patch.object(update, 'git', self.mit_stop(update.git, 'merge')), self.assertRaises(KeyboardInterrupt):
             update.einbauen(self.orte, repo=self.repo)
