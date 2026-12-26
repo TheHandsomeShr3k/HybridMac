@@ -680,6 +680,7 @@ class Lauf:
             x = ueberlappung.mapping(z)
             if x:
                 dateien.setdefault(x[0], set()).add(x[1])
+        self.a.sag('progress', 'Last step: listing the programs the next work need not wait for …', schritt='overlap')      # wie weit es ist, sagt unser Programm dabei nicht
         r, log = self.programm('overlap', {'WINMAC_WARM_SHADERS': 'all', 'WINMAC_SHADER_CACHE_MAP_LOG': '1', 'WINMAC_LOG': 'winmac_gpu::metal=info'}, zeile, pipelines=False)
         if r or not dateien:
             raise self.fehler('translate', log, r)

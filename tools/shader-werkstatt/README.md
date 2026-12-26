@@ -130,7 +130,7 @@ With `--json` every line is one object: `{"v":1, "art":..., "text":...}`.
 
 | `art` | meaning | more fields |
 |---|---|---|
-| `progress` | at most twice a second | `schritt`, `name`, `fertig`, `gesamt`, `rest_s` (seconds or null) |
+| `progress` | at most twice a second | `schritt`, `name`, `fertig`, `gesamt`, `rest_s` (seconds or null); only `schritt` for the list at the end |
 | `note` | something worth reading | `schritt` |
 | `done` | finished | `sekunden`, or `checksum` after `overlap` |
 | `paused` | stopped by the user, can continue | |

@@ -696,7 +696,10 @@ class Ablauf(unittest.TestCase):
         """`overlap` schreibt, was die Regel unter den uebersetzten Programmen findet. Das Spiel bekommt die Liste erst, wenn jemand sie angesehen hat, und auch
         dann bleibt der fertige Speicher gueltig"""
         self.assertEqual(self.ruf('overlap')[1][-1]['text'], 'The shaders are not translated yet. Please run "all" first.')
-        self.assertEqual(self.ruf('all')[0], 0)
+        code, z = self.ruf('all')
+        self.assertEqual(code, 0)
+        # Sie dauert laenger als mancher Schritt davor. Ohne eine Zeile dazu stuende im Fenster so lange, der Schritt davor sei fertig
+        self.assertEqual(('Last step' in [x for x in z if x['art'] == 'progress'][-1]['text'], z[-1]['art']), (bool(ueberlappung.PROVEN), 'done'), z[-3:])
         self.assertEqual(self.aufrufe(), ['index', 'shaders 0/256', 'shaders all', 'convert 90', 'warm 90', 'warm 90'])
         p, programme = self.speicher/'overlap.txt', self.speicher/'werkstatt/cache/shaders/0123456789abcdef'
         self.assertEqual(p.exists(), bool(ueberlappung.PROVEN))        # solange niemand eine angesehen hat, macht `all` keine
