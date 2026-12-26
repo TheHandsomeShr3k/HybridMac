@@ -27,7 +27,7 @@ WINE=<an x86-64 Wine>/bin/wine WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/m
 
 **Moving to a newer version of the original.** `tools/einrichten/ersatz.py` names the tree of `shaders/replace` it accepts (`BAUM`) and how many
 programs are in it. Read what changed there, then set both to the new version in the same commit, otherwise Setup refuses the source.
-After any change to that file or to `tools/macos/dxc-d3dmetal.sh`, even to a comment, the next update builds these programs again on every Mac where
+After any change to that file, to `tools/einrichten/strahlen.py` or to `tools/macos/dxc-d3dmetal.sh`, even to a comment, the next update builds these programs again on every Mac where
 Setup built them. If they come out the same, byte for byte, nothing else happens. If not, only the programs that differ have to be prepared again there.
 
 **Fixes of single programs.** `WINMAC_CODE_FIXES=<file>` names a data file with corrections for programs of the title: words to put in the place of

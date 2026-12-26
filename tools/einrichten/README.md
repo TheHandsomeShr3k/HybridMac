@@ -26,7 +26,7 @@ anything is loaded, and Setup asks again only for something that was not on it. 
 | The Rust version named in `rust-toolchain.toml` with its Windows target | static.rust-lang.org | about 0.7 GB on disk |
 | The Rust packages named with checksums in `Cargo.lock` | crates.io | about 22 MB |
 | The few files of the original WinMac that the build needs but this repository does not contain (reasons in `NOTICE`, names and checksums in `original.json`) | its author's GitHub page | about 0.2 MB |
-| The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py` | about 6 MB |
+| The source of the 72 ray tracing programs of the original WinMac | its author's GitHub page, checked with the Git checksum in `ersatz.py`; `strahlen.py` puts a guard around every ray before they are compiled | about 6 MB |
 | One file of the original WinMac v0.1.15 with its fixes for the water and fog of the game | its author's GitHub page, checked with the checksum in `korrekturen.py` | 16 KB |
 | Three files of the original WinMac v0.1.15 with the places in the game that Series X needs for FSR 4 and MetalFX, and with the program after which the game forgets a barrier | its author's GitHub page, checked with the checksums in `notizen.py` | 72 KB |
 | The source code of Wine 11.23 | dl.winehq.org, checksum in `wine_bau.py` | 47 MB |

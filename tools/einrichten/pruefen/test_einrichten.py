@@ -5,6 +5,7 @@
 
   /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py"""
 import contextlib
+import ctypes
 import difflib
 import fcntl
 import gzip
@@ -14,9 +15,11 @@ import io
 import json
 import os
 import plistlib
+import random
 import re
 import shutil
 import stat
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -38,6 +41,7 @@ import korrekturen                                                   # noqa: E40
 import lader                                                         # noqa: E402
 import laufzeit                                                      # noqa: E402
 import notizen                                                       # noqa: E402
+import strahlen                                                      # noqa: E402
 import test_korrekturen                                              # noqa: E402
 import test_notizen                                                  # noqa: E402
 import wine_bau                                                      # noqa: E402
@@ -2366,13 +2370,14 @@ class Haken(unittest.TestCase):
 class Strahlen(Ausgedacht):
     """Die Raytracing-Programme des Originals: eine Frage, eine Pruefsumme fuer den ganzen Ordner, hier gebaut. Eigenes bleibt unangetastet."""
     A, B, strahlen_da, ergebnis = 'a'*16+'.compute', 'b'*16+'.compute', False, ''
+    STRAHL = '#include "../view_heap_layout.hlsli"\n// a line about q.TraceRayInline(s, f, m, r);\nRayDesc r = { o, 0.0f, d, t };\nq.TraceRayInline(s, A | B, m, r);\n'      # ausgedacht
 
     def setUp(self):
         super().setUp()
         self.heim = Path(os.environ['WINMAC_HYBRID_PFADE']).parent
         self.q = self.heim/'quelle/shaders/replace'
         (self.q/'rt').mkdir(parents=True)
-        for n, x in {self.A+'.hlsl': 'x', 'rt/%s.hlsl' % self.B: 'y', 'rt/%s.views' % self.B: 'v', 'view_heap_layout.hlsli': '#ifndef A\n#define A\n#endif\n', 'README.md': 'r'}.items():
+        for n, x in {self.A+'.hlsl': 'x', 'rt/%s.hlsl' % self.B: self.STRAHL, 'rt/%s.views' % self.B: 'v', 'view_heap_layout.hlsli': '#ifndef A\n#define A\n#endif\n', 'README.md': 'r'}.items():
             (self.q/n).write_text(x)
         for n, x in dict(BAUM=ersatz.git_summe(self.q), PROGRAMME=2).items():
             m = mock.patch.object(ersatz, n, x)
@@ -2423,6 +2428,100 @@ class Strahlen(Ausgedacht):
                 ('RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;\nwhile (q.Proceed())\n{\n    n++;\n}\n', None),
                 ('n = %s;' % ersatz.ZAEHLEN, 'n = WaveGetLaneIndex();')):
             self.assertEqual(ersatz.schneller(alt), alt if neu is None else neu)
+
+    def test_schutz_um_jeden_strahl(self):
+        """Jeder Aufruf bekommt ihn, genau einmal, und sonst aendert sich nichts. Was nicht aussieht wie erwartet, ist ein Fehler. Die Texte sind ausgedacht."""
+        ein, mit = '#include "../view_heap_layout.hlsli"\n', lambda t: ein+t
+        for alt, neu, n in (
+                ('x = 1;\n', 'x = 1;\n', 0), ('// q.TraceRayInline(s, f, m, r);\n/* q.TraceRayInline(s,\nf, m, r); */\n', None, 0),
+                (mit('q.TraceRayInline(s, F_A | F_B, 0xFFu, r);\n'), mit('q.TraceRayInline(s, F_A | F_B, 0xFFu, winmac_guarded_ray(r));\n'), 1),
+                (mit('a[2].TraceRayInline(t[i, 1], f(1, 2), m, r); // q.TraceRayInline(\n'), mit('a[2].TraceRayInline(t[i, 1], f(1, 2), m, winmac_guarded_ray(r)); // q.TraceRayInline(\n'), 1),
+                (mit('p.TraceRayInline(s, f, m, r);q.TraceRayInline(s,\n  f, m,\n  make(a, b));'), mit('p.TraceRayInline(s, f, m, winmac_guarded_ray(r));q.TraceRayInline(s,\n  f, m,\n  winmac_guarded_ray(make(a, b)));'), 2)):
+            self.assertEqual(strahlen.abgesichert(alt), (alt if neu is None else neu, n))
+        for t in ('q.TraceRayInline(s, f, r);', 'q.TraceRayInline(s, f, m, r, x);', 'q.TraceRayInline(s, f, m, );', 'q.TraceRayInline(s, f, m, r;', 'q.TraceRayInline (s, f, m, r);', '#define T TraceRayInline\n'):
+            with self.assertRaisesRegex(ersatz.Fehler, 'does not look as expected', msg=t):
+                strahlen.abgesichert(mit(t))
+        for t in ('q.TraceRayInline(s, f, m, r);', '// '+ein+'q.TraceRayInline(s, f, m, r);'):
+            with self.assertRaisesRegex(ersatz.Fehler, 'does not include'):
+                strahlen.abgesichert(t)
+
+    def test_abgesicherte_kopie(self):
+        """Der ganze Ordner: Die Hilfe steht einmal in der gemeinsamen Kopfdatei, das Original bleibt, wie es ist, und die schnellere Fassung ist dieselbe Umschreibung"""
+        o, vorher = self.heim/'kopie', ersatz.git_summe(self.q)
+        (self.q/('rt/%s.hlsl' % ('c'*16+'.compute'))).write_text(self.STRAHL*2+'n = %s;\n' % ersatz.ZAEHLEN)
+        self.assertEqual(strahlen.absichern(self.q, o), {'rt/%s.hlsl' % self.B: 1, 'rt/%s.compute.hlsl' % ('c'*16): 2})
+        kopf = (o/strahlen.KOPF).read_text()
+        self.assertEqual((kopf.count('RayDesc winmac_guarded_ray(RayDesc ray)'), kopf.startswith('#ifndef A\n#define A\n'), kopf.endswith('}\n#endif\n')), (1, True, True))
+        self.assertEqual({p.name for p in o.rglob('*')}, {p.name for p in self.q.rglob('*')})
+        for p in self.q.rglob('*.hlsl'):
+            t = p.read_text()
+            self.assertEqual(ersatz.schneller((o/p.relative_to(self.q)).read_text()), strahlen.abgesichert(ersatz.schneller(t))[0])
+        (self.q/('rt/%s.hlsl' % ('c'*16+'.compute'))).unlink()
+        self.assertEqual(ersatz.git_summe(self.q), vorher)
+        (self.q/strahlen.KOPF).write_text('leer')
+        with self.assertRaisesRegex(ersatz.Fehler, 'does not look as expected'):
+            strahlen.absichern(self.q, self.heim/'ohne')
+        (self.q/strahlen.KOPF).write_text('#endif')
+        (self.q/('rt/%s.hlsl' % self.B)).write_text('y')
+        with self.assertRaisesRegex(ersatz.Fehler, 'Only 0 of 0'):
+            strahlen.absichern(self.q, self.heim/'keine')
+
+    def test_schutz_rechnet_richtig(self):
+        """Die Hilfe, Wort fuer Wort, auf dem Prozessor: Jeder brauchbare Strahl bleibt Bit fuer Bit, jeder andere endet nach dem ersten Kasten. Auch mit schneller
+        Gleitkommarechnung, bei der ein Uebersetzer annehmen darf, dass es NaN und Unendlich nicht gibt"""
+        c = self.heim/'hilfe.c'
+        c.write_text('#include <string.h>\ntypedef unsigned uint;\ntypedef struct { float x, y, z; } float3;\ntypedef struct { float3 Origin; float TMin; float3 Direction; float TMax; } RayDesc;\n'
+                     'static float dot(float3 a, float3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; }\nstatic uint asuint(float f) { uint u; memcpy(&u, &f, 4); return u; }\n'
+                     '#define float3(a, b, c) ((float3){a, b, c})\n%s\nvoid viele(RayDesc *r, int n) { for (int i = 0; i < n; i++) r[i] = winmac_guarded_ray(r[i]); }\n' % strahlen.SCHUTZ)
+        inf, nan, winzig = float('inf'), float('nan'), 1e-45
+        gut = [(-1, 2, -3, 0, .6, -.8, .1, inf), (5.7e6, 5.7e6, -5.7e6, 1, 0, 0, 0, 5), (9.99e6, 0, 0, 0, 0, -1, 0, 5), (winzig, -0.0, 0, 9e5, 0, 0, 0, 5), (1, 1, 1, 1e-15, 0, 0, 0, 1), (0, 0, 0, 1, winzig, -0.0, 0, nan)]
+        schlecht = [(1.01e7, 0, 0, 0, 0, 1, 0, 5), (6e6, 6e6, 6e6, 0, 0, 1, 0, 5), (3e38, 0, 0, 0, 0, 1, 0, 5), (0, 0, 0, 0, 0, 0, 0, 5), (0, 0, 0, -0.0, 0, 0, 0, 5), (0, 0, 0, 0, 1.01e6, 0, 0, 5), (0, 0, 0, 3e38, 0, 0, 0, 5)]
+        schlecht += [tuple(x if i == j else y for j, y in enumerate((1, 2, 3, 0, 0, 1, 0, 5))) for i in range(6) for x in (inf, -inf, nan, -nan)]
+        strahl = lambda r: struct.pack('8f', *r[:3], r[6], *r[3:6], r[7])
+        z = random.Random(1)
+        gut += [tuple(z.uniform(-5e6, 5e6) for _ in range(3))+tuple(z.uniform(-5e5, 5e5) for _ in range(3))+(0, z.uniform(0, 1e5)) for _ in range(2000)]
+        tot = strahl((5e6, 5e6, 5e6, 1, 1, 1, 0, 1e-3))
+        for schalter in (['-O0'], ['-O3', '-ffast-math']):
+            sp.run(['/usr/bin/clang', *schalter, '-dynamiclib', '-o', str(c.with_suffix('.dylib')), str(c)], check=True, capture_output=True)
+            viele, daten = ctypes.CDLL(str(c.with_suffix('.dylib'))).viele, ctypes.create_string_buffer(b''.join(map(strahl, gut+schlecht)))
+            viele(daten, len(gut+schlecht))
+            aus = [daten.raw[i:i+32] for i in range(0, 32*len(gut+schlecht), 32)]
+            self.assertEqual([r for r, x in zip(gut, aus) if strahl(r) != x], [], schalter)
+            self.assertEqual([r for r, x in zip(schlecht, aus[len(gut):]) if x != tot], [], schalter)
+            c.with_suffix('.dylib').unlink()
+
+    def test_update_mit_fertigem_satz(self):
+        """Eine neue Fassung bringt den Schutz: Setup baut aus dem Quelltext, der schon hier liegt, ohne Frage und ohne Laden. Danach ist nur das Programm mit Strahlen
+        anders, und nur das zaehlt einzeln. Fehlt der Quelltext, bleibt alles, wie es ist"""
+        ziel, quelle, uebersetzer = self.bauen_lassen(), self.heim/'nur-lokal/original'/ersatz.PFAD, self.uebersetzer
+        echt = '#!/bin/sh\nwhile [ "$1" != -Fo ]; do shift; done\ngrep -v "^#" "$3" > "$2"\n'                  # uebernimmt den Text, also auch den Schutz
+
+        def abschreiben(*a):
+            p = uebersetzer(*a)
+            p.write_text(echt)
+            return p
+        with mock.patch.object(self, 'uebersetzer', abschreiben), mock.patch.object(Strahlen, 'uebersetzer', lambda s, *a: abschreiben(*a)):
+            with mock.patch.object(strahlen, 'absichern', lambda q, z: e.shutil.copytree(q, z)), mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'davor'):
+                self.assertEqual(self.setup()[0], 0)
+            vorher, inhalt = e.satz(ziel), {p.name: p.read_bytes() for p in ziel.iterdir()}
+            self.assertFalse(any(b'winmac_guarded_ray' in x for x in inhalt.values()))
+            self.assertEqual(e.Mac({}).strahlen(), 'alt')
+            weg = quelle.rename(self.heim/'weg')
+            e.schreib_json(self.heim/'einrichten.json', dict(e.lies_json(self.heim/'einrichten.json', {}), raytracing='no'))
+            code, z, _ = self.setup(tun='build')
+            self.assertEqual((code, [x for x in z if x['art'] == 'question'], {p.name: p.read_bytes() for p in ziel.iterdir()} == inhalt), (0, [], True), z)
+            weg.rename(quelle)
+            with mock.patch.object(ersatz, 'holen', side_effect=AssertionError('loaded')):
+                code, z, _ = self.setup(tun='build')
+            self.assertEqual((code, [x for x in z if x['art'] == 'question'], 'raytracing' in [x.get('schritt') for x in z]), (0, [], True), z)
+            code, z, _ = self.setup(tun='build')                                                           # und beim naechsten Mal ist nichts mehr zu tun
+            self.assertEqual((code, 'raytracing' in [x.get('schritt') for x in z]), (0, False), z)
+        neu, marke = e.satz(ziel), e.lies_json(ziel/e.GEBAUT)
+        self.assertEqual(sorted(n for n in neu if neu[n] != vorher.get(n)), [self.B+'.dxil', self.B+'.m5opt.dxil'])
+        self.assertEqual([(ziel/(self.B+x)).read_text().count('m, winmac_guarded_ray(r));') for x in ('.dxil', '.m5opt.dxil')], [1, 1])
+        self.assertEqual((sorted(neu), marke['basis']['dateien']), (sorted(vorher), vorher))
+        self.assertTrue(ersatz.echt(quelle))                                                               # der Quelltext selbst bleibt, wie er war
+        self.assertEqual(list((self.heim/'nur-lokal').rglob('*.wird')), [])
 
     def uebersetzer(self, code=0):
         """Ein Schein-Uebersetzer: schreibt seine Schalter in die verlangte Datei, oder jedes Mal dasselbe `ergebnis`"""

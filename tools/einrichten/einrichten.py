@@ -72,6 +72,7 @@ import korrekturen                                                   # noqa: E40
 import lader                                                         # noqa: E402
 import laufzeit                                                      # noqa: E402
 import notizen                                                       # noqa: E402
+import strahlen                                                      # noqa: E402
 import wine_bau                                                      # noqa: E402
 
 REPO = HIER.parents[1]
@@ -603,9 +604,9 @@ class Mac:
         return self.wahl.get(PRIVAT[feld][0]) or self.pfade.get(feld) or self.privat.get(feld)
 
     def strahlen_stand(self):
-        """Gleiche Kennung = die hier gebauten Raytracing-Programme passen noch. Jede Aenderung an den beiden Dateien, auch an einem Kommentar, laesst
+        """Gleiche Kennung = die hier gebauten Raytracing-Programme passen noch. Jede Aenderung an den drei Dateien, auch an einem Kommentar, laesst
         jeden Mac die Programme noch einmal bauen."""
-        return pruefsumme(ersatz.BAUM, self.toolkit()[1], HIER/'ersatz.py', REPO/'tools/macos/dxc-d3dmetal.sh')
+        return pruefsumme(ersatz.BAUM, self.toolkit()[1], HIER/'ersatz.py', HIER/'strahlen.py', REPO/'tools/macos/dxc-d3dmetal.sh')
 
     def strahlen(self):
         """Die Programme fuer Raytracing: 'eigene' (hat der Mensch hingelegt, auch ueber unsere darueber), 'halb' (nur eigene, aber zu wenige),
@@ -1298,7 +1299,9 @@ class Setup:
             self.rufe(['/bin/sh', REPO/'tools/macos/dxc-d3dmetal.sh', helfer], self.umgebung(), 'dxc')
             lib = self.m.toolkit()[0]/'external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib'
             with im_bau(ziel) as neu:
-                n = ersatz.bauen(q, neu, helfer, dict(SYSENV, DXC_LIB=str(lib)), sag=lambda fertig, gesamt: fertig % 24 == 0 and self.r.sag('note', '%d of %d built' % (fertig, gesamt)))
+                sicher = neu.with_name('quelle')                      # nicht der geladene Quelltext selbst, sondern eine Kopie mit dem Schutz um jeden Strahl
+                strahlen.absichern(q, sicher)
+                n = ersatz.bauen(sicher, neu, helfer, dict(SYSENV, DXC_LIB=str(lib)), sag=lambda fertig, gesamt: fertig % 24 == 0 and self.r.sag('note', '%d of %d built' % (fertig, gesamt)))
                 if n != ersatz.PROGRAMME:
                     raise Abbruch('Only %d of %d ray tracing programs were built.' % (n, ersatz.PROGRAMME))
                 stand, marke = self.m.strahlen_stand(), lies_json(ziel/GEBAUT)

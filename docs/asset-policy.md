@@ -63,7 +63,8 @@ tracing in hardware needs them. Their text follows programs of the title, so
 they never go into this repository. Setup asks about them on its own: with a yes
 it gets that folder from the original's page (about 6 MB, one Git checksum in
 `tools/einrichten/ersatz.py` covers all of it) and compiles it on the Mac that
-uses it. Source and result stay outside the repository. With a no, ray tracing
+uses it, from a copy in which `tools/einrichten/strahlen.py` has put a guard
+around every ray. Source and result stay outside the repository. With a no, ray tracing
 stays off. A folder of your own stays possible as well:
 `WINMAC_SHADER_REPLACE_DIR=<folder>`.
 
