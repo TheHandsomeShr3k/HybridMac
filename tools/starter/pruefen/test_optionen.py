@@ -191,8 +191,9 @@ class Alle(unittest.TestCase):
     def test_die_umgebung_von_vorher_bleibt(self):
         """Wer nichts Neues waehlt, startet Zeichen fuer Zeichen mit denselben Schaltern wie vor den neuen Groessen und Bildraten: Aendert sich bei der Vorgabe auch
         nur einer, muss jeder Mac seine Shader noch einmal vorbereiten, und die alten Fahrten belegen nichts mehr. Ist eine andere Aenderung gewollt, gehoeren
-        hier die neuen Summen hin. Der eine Schalter, der seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen. Die der anderen Macs
-        sind aus der letzten Fassung, die "M5 shader speedups" noch nicht kannte"""
+        hier die neuen Summen hin. Was seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen: ein Schalter ueberall, auf M1 bis M4 der
+        Platz hinter kleinen Texturen, auf M3 und M4 der andere Umgang mit den Zwischenspeichern der Karte. Die Summen der anderen Macs sind aus der letzten
+        Fassung, die "M5 shader speedups" noch nicht kannte"""
         spiel = dict(o.STANDARD, output='1440p', inner='game')
         for name, privat, wahl, soll in (('M5 Pro 24', True, 'standard', (374, 6098)),
                                          ('M5 Pro 24', True, 'max', (374, 39722)),
@@ -209,6 +210,10 @@ class Alle(unittest.TestCase):
                                          ('M1 16', True, 'basic', (349, 87584))):
             e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(name, privat=privat))[0]
             self.assertEqual(e.pop('WINMAC_NATIVE_PADS'), 'any')
+            familie, gb = MACS[name][1], MACS[name][3]
+            self.assertEqual(e.pop('WINMAC_METAL_ATOMIC_ROOM', None), None if familie >= M5 else '2' if gb > 32 else '1', name)
+            self.assertEqual(e['WINMAC_M4_VIS_ALIAS'], '2' if familie == 1009 else '1', name)
+            e['WINMAC_M4_VIS_ALIAS'] = '1'
             e = {n: 'Ort' if v[:2] == 'Z:' or v.startswith('/') else v for n, v in e.items() if n not in ('USER', 'LOGNAME')}
             self.assertEqual((len(e), int(hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest(), 16) % 99991), soll, (name, privat, wahl))
 
