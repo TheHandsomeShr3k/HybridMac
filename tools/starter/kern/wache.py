@@ -461,7 +461,7 @@ class Wache(threading.Thread):
 def ausgesetzt(end):
     """Was man nach einem Spiel wissen soll, in dem die Karte ausgesetzt hat und es weiterging. Der Benchmark hat einen eigenen Spielstand"""
     n, zurueck = end['wache']['weiter'], end['wache'].get('zurueck', '')
-    danach = (', %sright before you quit the game. The chip is free again, so you can start the game again right away.' % ('the last time ' if n > 1 else '')
+    danach = (', %sright before the game ended. The chip is free again, so you can start the game again right away.' % ('the last time ' if n > 1 else '')
               if end['wache'].get('zuletzt') else ', and the game went on by itself.')
     return 'It dropped out %s in this session%s%s%s%s%s' % (
         'once' if n == 1 else '%d times' % n, danach, '' if 'benchmark' in end else ' Your progress is saved.',
@@ -477,7 +477,7 @@ def schlusswort(run, end):
             kartenberichte(run, (run/'Start.json').stat().st_mtime)     # mancher Bericht kommt ein paar Sekunden später
         sichern(run)
         was = ('The graphics chip had an error. macOS reported it.' if wache.get('nur_bericht') else
-               'The graphics chip dropped out right before you quit the game, and it is still busy.' if wache.get('zuletzt') else
+               'The graphics chip dropped out right before the game ended, and it does not look free yet.' if wache.get('zuletzt') else
                'The graphics chip %s. The game was closed right away so that the Mac does not freeze with it.' % ('had an error' if wache.get('fehler') else 'hung'))
         if wache.get('gesperrt', True):
             sagen('\n'+was+wache.get('zurueck', '')+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '

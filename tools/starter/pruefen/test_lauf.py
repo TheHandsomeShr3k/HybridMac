@@ -555,7 +555,7 @@ class Weiter(Basis):
         code, zeilen, run = self.starten(art='zuletzt', nach=nach)
         self.assertEqual((self.art(zeilen, 'end'), self.art(zeilen, 'hang')), (['The game has ended.'], []), zeilen)
         satz, = self.art(zeilen, 'dropout')
-        self.assertTrue(satz.startswith('It dropped out once in this session, right before you quit the game. The chip is free again, so you can start the game again right away. '
+        self.assertTrue(satz.startswith('It dropped out once in this session, right before the game ended. The chip is free again, so you can start the game again right away. '
                                         'Your progress is saved.'), satz)
         self.assertNotRegex(str(zeilen), 'closed right away|had an error')
         w = json.loads((run/'Ende.json').read_text())['wache']
@@ -565,7 +565,7 @@ class Weiter(Basis):
         self.karte('100')
         code, zeilen, run = self.starten(art='zuletzt', nach=nach)
         satz, = self.art(zeilen, 'hang')
-        self.assertTrue(satz.startswith('The graphics chip dropped out right before you quit the game, and it is still busy.'), satz)
+        self.assertTrue(satz.startswith('The graphics chip dropped out right before the game ended, and it does not look free yet.'), satz)
         self.assertIn('Please restart your Mac', satz)
         self.assertEqual((self.art(zeilen, 'dropout'), self.starten()[0]), ([], wache.GESPERRT))
 
