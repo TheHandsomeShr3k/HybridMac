@@ -231,6 +231,9 @@ mod tests {
             assert_eq!(picture_of(true, &[deep]), Some(0));
             assert_eq!(picture_of(false, &[plain, deep]), None);
         }
+        // No interface at the moment, and its place is empty.
+        assert_eq!(picture_of(true, &[(None, Some(0)), PQ]), Some(1));
+        assert_eq!(marks(true, PQ, (None, Some(0))), 1);
         // Nothing to tell them apart by, or SDR: the usual rule.
         for planes in [&[PQ, PQ][..], &[DEEP, DEEP], &[EIGHT, EIGHT], &[EIGHT], &[(None, None), EIGHT], &[]] {
             assert_eq!(picture_of(true, planes), None);

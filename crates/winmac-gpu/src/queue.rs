@@ -697,7 +697,7 @@ fn plane_resources(planes: u32, plane: *const Plane) -> Vec<Vec<This>> {
     if planes == 0 || base == 0 {
         return Vec::new();
     }
-    let Some(first) = list(base) else {
+    let Some(first) = first_plane(list(base), crate::hdr::told()) else {
         return Vec::new();
     };
     let mut all = vec![first];
@@ -715,6 +715,14 @@ fn plane_resources(planes: u32, plane: *const Plane) -> Vec<Vec<This>> {
         }
     }
     all
+}
+
+/// The resources of the first plane. Without any there is nothing to show,
+/// except with HDR: there the interface stands first (`crate::hdr`), and a
+/// title that has none at the moment still has its picture behind it.
+#[cfg(any(windows, test))]
+fn first_plane(resources: Option<Vec<This>>, hdr: bool) -> Option<Vec<This>> {
+    resources.or_else(|| hdr.then(Vec::new))
 }
 
 /// Logs what the title presents whenever it changes: each plane's
@@ -1244,6 +1252,18 @@ mod tests {
         // Explicit WINMAC_PRESENT_PLANE still overrides.
         assert_eq!(wanted_plane(Some("1"), true, Console::SeriesX), Some(1));
         assert_eq!(pick_plane(wanted_plane(Some("1"), true, Console::SeriesX), &two_planes), 1);
+    }
+
+    /// Only with HDR the first plane is the interface, so only there an empty
+    /// one is passed over.
+    #[test]
+    fn with_hdr_a_first_plane_without_resources_hides_nothing() {
+        let some = Some(vec![std::ptr::null()]);
+        for hdr in [false, true] {
+            assert_eq!(first_plane(some.clone(), hdr), some);
+        }
+        assert_eq!(first_plane(None, true), Some(Vec::new()));
+        assert_eq!(first_plane(None, false), None);
     }
 
     /// Two planes 64 bytes apart (as a longer plane description would
