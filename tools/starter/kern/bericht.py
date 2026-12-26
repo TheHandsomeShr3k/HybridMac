@@ -189,6 +189,15 @@ def bildschirm(s):
     return ', '.join(z+['%s %s' % (o.NACH_ID[n].titel.lower(), o.zeigen(n, w[n])) for n in ('draw_distance', 'pedestrians', 'traffic')])
 
 
+def strom_text(s):
+    """Strom oder Akku, Energiemodus und Waermestufe am Anfang und am Ende. '' bei einem Lauf, der das noch nicht festhielt."""
+    def einer(x):
+        teile = dict(source='%(source)s (%(battery_pct)d %%)' if x.get('source') == 'battery' and 'battery_pct' in x else '%(source)s', mode='energy mode %(mode)s', heat='heat level %(heat)d')
+        return ', '.join(teil % x for n, teil in teile.items() if n in x)
+    a, z = (einer(s.get('power', {}).get(n) or {}) for n in ('start', 'end'))
+    return a+' at the start and at the end' if a and a == z else '; '.join(t+' at the '+n for t, n in ((a, 'start'), (z, 'end')) if t)
+
+
 def text(s, b, szene, notiz=''):
     """Der Text. Das Wort im Namen des Originals darf nicht vorkommen: Daran erkennt der Auswerter dessen Logs und schriebe ihm unsere Zahlen zu."""
     from . import benchmark
@@ -221,6 +230,7 @@ def text(s, b, szene, notiz=''):
           *andere_grenze(w),        # erst hier: Wer den Text mit einem Programm liest, soll diese Zahl nicht fuer die Bildrate halten
           *[x[2]+', so this Mac may be faster than that' for x in [anschlag(b)] if x],
           'memory: peak_ram_gib=%s | swap up to %s GB | heat level of macOS at most %d (0 = normal)' % (k['peak_GB'], k['swap_GB'], s['thermal_max']),
+          *['power: '+t for t in [strom_text(s)] if t],
           '%sended: %s' % ('gpu_errors=%d | ' % s['gpu_errors'] if 'gpu_errors' in s else '', s['hang'] and 'graphics chip hung' or s['ended'])]
     if s.get('left_out_MB'):
         z.append('a long session: the middle of its log was left out, these numbers are from its beginning and its end')

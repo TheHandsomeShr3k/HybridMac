@@ -36,6 +36,19 @@ def speicher_knapp():
     return t.isdigit() and int(t) > 1
 
 
+def strom():
+    """Strom oder Akku, Energiemodus und Waermestufe in diesem Augenblick: alle drei bestimmen das Tempo der Karte mit. Nur gelesen. Was macOS nicht sagt, fehlt."""
+    akku, jetzt = (ausgabe('/usr/bin/pmset', '-g', *x, zeit=4) for x in (('batt',), ()))
+    von = re.search(r"drawing from '(AC|Battery|UPS) Power'", akku)
+    voll = re.search(r'InternalBattery\S*\s[^\n]*?(\d+)%', akku)
+    # Macs mit "High Power" kennen `powermode` (0, 1, 2), die anderen nur `lowpowermode` (0, 1)
+    modus = re.search(r'(?m)^\s*powermode\s+([012])\b', jetzt) or re.search(r'(?m)^\s*lowpowermode\s+([01])\b', jetzt)
+    warm = re.search(r'thermalpressurelevel\s+(\d+)', ausgabe('/usr/bin/notifyutil', '-g', 'com.apple.system.thermalpressurelevel', zeit=4))
+    e = dict(source=von and dict(AC='power adapter', Battery='battery', UPS='UPS')[von[1]], battery_pct=int(voll[1]) if voll else None,
+             mode=modus and ('automatic', 'low power', 'high power')[int(modus[1])], heat=int(warm[1]) if warm else None)
+    return {n: x for n, x in e.items() if x is not None}
+
+
 def programme():
     """CPU-Zeit in Sekunden je laufendem Programm {(pid, Name): s}"""
     p = {}

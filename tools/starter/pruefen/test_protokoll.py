@@ -21,7 +21,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, mac_bauen, spiel_bauen          # noqa: E402
-from kern import bericht, lauf, nachher, optionen as o, privat, protokoll, rohlog      # noqa: E402
+from kern import bericht, lauf, nachher, nebenbei, optionen as o, privat, protokoll, rohlog      # noqa: E402
 from kern.orte import Orte                                     # noqa: E402
 
 AUSWERTER = HIER.parents[1]/'logs/analyze.py'
@@ -339,6 +339,30 @@ class Benchmark(MitLauf):
             self.assertNotIn('winmac', t.lower())
         alt = dict(s, guard={n: x for n, x in s['guard'].items() if n != 'step'})
         self.assertEqual((s['guard']['step'], 'against hangs' in bericht.text(alt, zahlen, 'world'), 'Precaution' in protokoll.als_text(alt)), (None, False, False))
+
+    def test_strom_und_waerme(self):
+        """Strom oder Akku, Energiemodus und Waermestufe am Anfang und am Ende. Ein Lauf von frueher hat nichts davon, und dann steht auch nichts da."""
+        batt = "Now drawing from '%s Power'\n -InternalBattery-0 (id=1)\t%s%%; %s; 3:02 remaining present: true\n"
+        def mac(batterie, zeilen, warm):
+            sagt = {'batt': batterie, '-g': 'Currently in use:\n hibernatemode        3\n'+zeilen, 'com.apple.system.thermalpressurelevel': warm}
+            with mock.patch.object(nebenbei, 'ausgabe', lambda *b, zeit=8: sagt[b[-1]]):
+                return nebenbei.strom()
+        netz = mac(batt % ('AC', 100, 'charged'), ' powermode            2\n womp 1\n', 'com.apple.system.thermalpressurelevel 0\n')
+        akku = mac(batt % ('Battery', 63, 'discharging'), ' lowpowermode         1\n', 'com.apple.system.thermalpressurelevel 2\n')
+        self.assertEqual((netz, akku), (dict(source='power adapter', battery_pct=100, mode='high power', heat=0), dict(source='battery', battery_pct=63, mode='low power', heat=2)))
+        self.assertEqual(mac("Now drawing from 'AC Power'\n", ' powermode 0\n lowpowermode 1\n', ''), dict(source='power adapter', mode='automatic'))       # ohne Akku
+        self.assertEqual(mac('', '', ''), {})
+        run = self.lauf(bilder=9000)
+        s, zahlen = protokoll.lesen(Path(protokoll.packen(run, self.orte)['path']))[0], bericht.zaehlen([(i, int(i*4e7), 40., 39., 1., 0, 5, 0) for i in range(7200)])
+        self.assertEqual((s['power'], 'Power: ' in protokoll.als_text(s), 'power: ' in bericht.text(s, zahlen, 'world')), (dict(start={}, end={}), False, False))
+        for name, x in (('Start.json', netz), ('Ende.json', akku)):
+            (run/name).write_text(json.dumps(dict(json.loads((run/name).read_text()), strom=x)))
+        s = protokoll.lesen(Path(protokoll.packen(run, self.orte)['path']))[0]
+        a, z = 'power adapter, energy mode high power, heat level 0', 'battery (63 %), energy mode low power, heat level 2'
+        for power, soll in ((s['power'], a+' at the start; '+z+' at the end'), (dict(start=netz, end=netz), a+' at the start and at the end'), (dict(start=akku, end={}), z+' at the start')):
+            neu = dict(s, power=power)
+            self.assertEqual((re.findall('(?m)^Power: (.*)$', protokoll.als_text(neu)), re.findall('(?m)^power: (.*)$', bericht.text(neu, zahlen, 'world'))), ([soll],)*2)
+        self.assertNotIn('Power: ', protokoll.als_text({n: x for n, x in s.items() if n != 'power'}))
 
     def test_eine_andere_grenze(self):
         """Erkannt wird nur die eingestellte. Ohne Grenze gibt es keine des Spiels mehr, dafuer die des Bildschirms, bei 60 oder 120 und nur, wenn die Karte Zeit hat."""

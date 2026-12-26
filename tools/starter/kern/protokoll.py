@@ -321,7 +321,7 @@ def zusammenfassung(run, orte, d, notiz):
         audio=d['ton'] if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
         memory=dict(peak_GB=gross('peak_B'), swap_GB=gross('swap_B'), device_GB=d['geraet_GB'],
                     seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram)),
-        thermal_max=max((int(z['thermal']) for z in ram), default=0),
+        thermal_max=max((int(z['thermal']) for z in ram), default=0), power=dict(start=start.get('strom') or {}, end=end.get('strom') or {}),
         other_programs={k: v for k, v in (start.get('fremdlast') or {}).items() if k != 'programme' or not strecke},        # ihre Namen gehen niemanden etwas an
         guard=dict(confirmed=bool(p.get('schutz')), longest_gap_s=w.get('laengste_pause_s'), finished_buffers=w.get('auftraege'), dropouts_survived=w.get('weiter', 0), without_rays=bool(w.get('ohne_strahlen')),
                    step=angaben.get('vorsicht')),
@@ -380,6 +380,7 @@ def als_text(s):
     z.append('Memory: game up to %.1f GB, graphics chip up to %.1f GB, swap up to %.1f GB, %d s under pressure' % (
         k['peak_GB'], k['device_GB'], k['swap_GB'], k['seconds_under_pressure']))
     z.append('Heat level of macOS: %d at most (0 = normal)' % s['thermal_max'])
+    z += ['Power: '+t for t in [bericht.strom_text(s)] if t]
     ohne = [o.NACH_ID[n].titel for n, ok in s['confirmed_by_log'].items() if not ok and n in o.NACH_ID]
     if ohne:
         z.append('Not confirmed by the game\'s log: '+', '.join(ohne))
