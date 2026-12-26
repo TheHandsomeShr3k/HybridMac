@@ -233,7 +233,7 @@ that when a barrier asks for it (`MTL4VisibilityOptionResourceAlias`), and then 
 No barrier is left out with `2`, and none is moved. Only the request is missing where it is not needed. `0` also takes away the barriers that `1` and `2` add at the
 start of every pass.
 
-**Why M3 and M4 get `2`:** on an M3 Max and on M4 Max Macs the graphics chip stood still for about half a second after some minutes, and macOS ended the work in
+**Why M3 and M4 get `2`:** on an M3 Max and an M4 Max the graphics chip stood still for about half a second after some minutes, and macOS ended the work in
 flight. Another project reported the same message on M3 and M4 chips, and no more of them with this request off, but two other settings had changed along with
 it. So the request is **suspected, not proven**. We have no M3 or M4 here: nobody has measured yet whether `2` helps there. On our M5 Pro we never had this
 hang, not with `1` either.
