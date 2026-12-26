@@ -515,8 +515,9 @@ def vorige(orte):
     return alt if alt != hier and any(x['id'] == alt and x['hybrid'] for x in fassungen(orte)) else ''
 
 
-def umschalten(orte, kennung, ja=False, repo=REPO):
-    """Diese gebaute Fassung nehmen. Sagt vorher, wenn danach die Shader neu vorbereitet werden muessen, und wartet auf ein Ja."""
+def umschalten(orte, kennung, ja=False, repo=REPO, fenster=''):
+    """Diese gebaute Fassung nehmen. Sagt vorher, wenn danach die Shader neu vorbereitet werden muessen, und wartet auf ein Ja. `fenster`: was es zum neuen Fenster zu
+    sagen gibt. Es steht in der letzten Meldung, denn im Fenster ist nur die zu sehen, ohne dass jemand etwas aufklappt"""
     alle = {x['id']: x for x in fassungen(orte)}
     muss(KENNUNG.fullmatch(kennung) and kennung in alle, 'There is no such version on this Mac.')
     alt = aktuelle(orte)
@@ -531,7 +532,7 @@ def umschalten(orte, kennung, ja=False, repo=REPO):
         return 4
     einrichten(repo, orte, 'umschalten', kennung)
     merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
-    melden('done', 'Version %s is in use now.%s' % (alle[kennung]['commit'], ' Please prepare the shaders again.' if neu_bereiten else ''),
+    melden('done', 'Version %s is in use now.%s%s' % (alle[kennung]['commit'], fenster, ' Please prepare the shaders again.' if neu_bereiten else ''),
            id=kennung, shaders_again=neu_bereiten)
     return 0
 
@@ -593,12 +594,14 @@ def einbauen(orte, ja=False, repo=REPO):
 
 def vollenden(orte, repo, kennung, ja=False):
     """Das Ende eines Updates: Fassung und Quelltext sind da, es fehlen das Fenster und das Umschalten. Jeder Schritt darf schon getan sein (siehe halb)"""
+    fenster = ''
     if (repo/'tools/starter/app/applications.sh').is_file():
         melden('progress', 'Building the new window …')
         code, letzte = hinstellen(orte, repo)
-        melden('note', ' '.join(['Please quit and reopen HybridMac to see the new window.', *letzte[:-1]]) if code == 0 else
-               'The window could not be rebuilt, the old one keeps working: '+(letzte[-1] if letzte else ''))
-    return umschalten(orte, kennung, ja, repo)
+        fenster = ' Please quit and reopen HybridMac.' if code == 0 else ' The window could not be rebuilt, the old one keeps working.'
+        if code or letzte[:-1]:
+            melden('note', ' '.join(letzte[:-1]) if code == 0 else fenster.strip()[:-1]+': '+(letzte[-1] if letzte else ''))
+    return umschalten(orte, kennung, ja, repo, fenster)
 
 
 # --- 2. Der Rueckweg ----------------------------------------------------------------------------------------------------

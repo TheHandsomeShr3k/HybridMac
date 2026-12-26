@@ -836,6 +836,25 @@ class MitZweiUpdates(Basis):
             return update.von_selbst(self.orte, self.repo)['state']
 
 
+class LetzteMeldung(MitZweiUpdates):
+    def test_sie_sagt_was_zu_tun_ist(self):
+        """Das Fenster zeigt nur die letzte Meldung, der Rest steht hinter "Show all". Also gehoert der Neustart des Fensters dort hinein, auch nach dem Ja zu neuen Shadern"""
+        self.neue_version(2)
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. Please quit and reopen HybridMac\.$')
+        self.neue_version(3, baustoff='gut key2')
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 4, self.sagt)
+        for zeichen in (signal.SIGTERM, signal.SIGHUP):                     # main stellt sie um
+            self.addCleanup(signal.signal, zeichen, signal.getsignal(zeichen))
+        with mock.patch.object(update, 'REPO', self.repo), mock.patch.object(update, 'ALS_JSON', False):
+            self.assertEqual(update.main(['--pfade', str(self.w/'heim/pfade.json'), '--json', 'switch', self.sagt[-1]['id'], '--yes']), 0, self.sagt)
+        self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. Please quit and reopen HybridMac\. Please prepare the shaders again\.$')
+        self.neue_version(4, baustoff='gut key2', **{'tools/starter/app/build.sh': '#!/bin/zsh\nprint kaputt >&2\nexit 1\n'})
+        self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. The window could not be rebuilt, the old one keeps working\.$')
+        self.assertRegex(self.sagt[-2]['text'], r'^The window could not be rebuilt, the old one keeps working: .')
+
+
 class Angehalten(MitZweiUpdates):
     """Jemand hielt das Update an, als der Quelltext schon der neue war und nur noch das Fenster und das Umschalten fehlten"""
     def anhalten(self, n=2, **mehr):
