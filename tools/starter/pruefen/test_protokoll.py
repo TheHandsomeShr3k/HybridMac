@@ -541,8 +541,8 @@ class Benchmark(MitLauf):
             a = protokoll.packen(run, self.orte)
             pfade.append(Path(a['path']))
             self.assertEqual(protokoll.lesen(pfade[-1])[0]['settings'].get('m5_shaders'), soll)
-            self.assertEqual('M5 shader speedups' in a['summary'], soll is not None)
-            self.assertEqual('prepared shaders, M5 shader speedups on\n' in bericht.machen(pfade[-1], self.orte, 'world')['text'], wert == 'on')
+            self.assertEqual('M3/M4 Experimental Shader Speedup' in a['summary'], soll is not None)
+            self.assertEqual('prepared shaders, M3/M4 Experimental Shader Speedup on\n' in bericht.machen(pfade[-1], self.orte, 'world')['text'], wert == 'on')
         self.zip_aendern(pfade[1], lambda s, teile: s['settings'].pop('m5_shaders'))
         self.assertRegex(self.auswerten(*pfade[1:]), r'm5_shaders +off -> on')
 

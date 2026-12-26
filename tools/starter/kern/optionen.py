@@ -140,7 +140,7 @@ OPTIONEN = (
            (Beleg('', 'crates/winmac-gpu/src/pipeline/library.rs', 'early-pipelines.txt'),
             Beleg('', 'tools/starter/kern/lauf.py', 'def bereiten'))),
     # Nimmt die Grenzpruefung aus den Shadern. Erst ohne sie wirken WINMAC_M5_WIDE_WINDOW, _ADDR_WIDE_V2, _RAW_COALESCE_V2 und _GATHER_OPT ganz
-    Option('m5_shaders', 'M5 shader speedups', 'shaders', AN_AUS,
+    Option('m5_shaders', 'M3/M4 Experimental Shader Speedup', 'shaders', AN_AUS,
            'Recommended for M3 and M4, but not tested there yet. It leaves safety checks out of the shaders and turns on four speedups, as on an M5. '
            'The picture can be wrong, and the game can close. At worst the graphics chip hangs and the Mac has to be restarted. Then this turns itself off. '
            'While you try it, set the session log to Medium and take a screenshot of anything that looks wrong. '
@@ -235,7 +235,7 @@ def marke(name, wert, wahl, lage=None):
 
 
 def gibt_es(id, familie):
-    """Gibt es diese Option auf einem Chip dieser GPU-Familie ueberhaupt? "M5 shader speedups" nur auf M3 und M4 (Apple9): Ein M5 laeuft immer so, und fuer M1
+    """Gibt es diese Option auf einem Chip dieser GPU-Familie ueberhaupt? "M3/M4 Experimental Shader Speedup" nur auf M3 und M4 (Apple9): Ein M5 laeuft immer so, und fuer M1
     und M2 spricht nichts dafuer."""
     return id != 'm5_shaders' or familie == 1009
 

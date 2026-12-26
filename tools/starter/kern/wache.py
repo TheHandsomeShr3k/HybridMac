@@ -5,7 +5,7 @@
   - eine Fehlerzeile der Karte im Protokoll,
   - 10 s lang kein fertiger Auftrag bei voller Karte (haengt.py),
   - ein Bericht von macOS über einen Fehler der Karte (gpuEvent-*).
-Dann wird das Spiel beendet, und bis zum nächsten Mac-Start startet hier nichts mehr. War "M5 shader speedups" an, ist es
+Dann wird das Spiel beendet, und bis zum nächsten Mac-Start startet hier nichts mehr. War "M3/M4 Experimental Shader Speedup" an, ist es
 danach aus. Kommt nur kein Bild (Laden, Fenster verdeckt) oder ist die Lage unklar, sagt die Wache höchstens Bescheid und
 beendet nichts.
 Kann die Brücke selbst urteilen (WINMAC_M4_WEITER, sie sagt es am Anfang im Protokoll), ist ein Fehler allein noch kein Hänger:
@@ -116,7 +116,7 @@ def merken(orte, lauf, grund, allen=True):
 
 
 def zurueck(orte, run):
-    """Lief das Spiel hier mit "M5 shader speedups"? Dann wird es ausgeschaltet, und zurück kommt der Satz dazu, zum Anhängen. '' = nein.
+    """Lief das Spiel hier mit "M3/M4 Experimental Shader Speedup"? Dann wird es ausgeschaltet, und zurück kommt der Satz dazu, zum Anhängen. '' = nein.
     Einmal je Lauf: Wer es danach wieder einschaltet, will es so."""
     erledigt = run/'m5_aus'
     try:
@@ -124,7 +124,7 @@ def zurueck(orte, run):
             return ''
     except (OSError, ValueError, AttributeError):
         return ''
-    datei, satz = orte.ordner/'auswahl.json', ' "M5 shader speedups" was on. '
+    datei, satz = orte.ordner/'auswahl.json', ' "M3/M4 Experimental Shader Speedup" was on. '
     try:
         ablegen(datei, dict(json.loads(datei.read_text(encoding='utf-8')), m5_shaders='off'))
         erledigt.touch()
@@ -385,7 +385,7 @@ class Wache(threading.Thread):
             self.merk('the guard failed: %r' % err)
 
     def festhalten(self):
-        """Merkdatei und "M5 shader speedups" aus, einmal je Lauf. Ein Fehler dabei darf das Beenden nicht aufhalten."""
+        """Merkdatei und "M3/M4 Experimental Shader Speedup" aus, einmal je Lauf. Ein Fehler dabei darf das Beenden nicht aufhalten."""
         if self.gemerkt:
             return
         self.gemerkt = True

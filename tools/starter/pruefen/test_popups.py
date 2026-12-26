@@ -142,7 +142,7 @@ class M5Shader(unittest.TestCase):
         self.assertEqual((z['id'], z['wait'], z['advice'], [(b['id'], b['title'], b['main'], b['go']) for b in z['buttons']]),
                          ('m5_shaders', 3, dict(level='yes', text='Recommended for your M4 Max.'), [('on', 'Turn it on', True, 'shaders'), ('no', 'Not now', False, '')]))
         self.assertEqual((len(z['points']), popups.knapp(z['points'])), (4, z['points']))           # passt ohne Rollen
-        self.assertRegex(z['text']+' '.join(z['points']), 'M5 shader speedups.*We recommend it for M3 and M4.*Nobody has tested it on your chip.*Medium.*screenshot.*restart the Mac.*turns itself off.*6 GB')
+        self.assertRegex(z['text']+' '.join(z['points']), 'M3/M4 Experimental Shader Speedup.*We recommend it for M3 and M4.*Nobody has tested it on your chip.*Medium.*screenshot.*restart the Mac.*turns itself off.*6 GB')
 
     def test_nicht_jetzt(self):
         """Eine Antwort genuegt fuer immer, und sie stellt nichts ein"""

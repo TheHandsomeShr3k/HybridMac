@@ -161,7 +161,7 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
             o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ib, ih, ab, ah, wahl['fsr4'], wahl['raytracing'],
             *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic')),
             '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', HDR on'*(wahl['hdr'] == 'on'),
-            ', M5 shader speedups on'*(wahl['m5_shaders'] == 'on')))
+            ', M3/M4 Experimental Shader Speedup on'*(wahl['m5_shaders'] == 'on')))
         wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
     for satz in saetze:
         wache.sagen(satz, 'note')
@@ -389,7 +389,7 @@ def aufheben(run, orte, wahl, meta, end):
 
 def nachholen(orte):
     """Was frühere Läufe liegen ließen, weil der Mac ausging oder der Starter beendet wurde: Spielstand retten, dann aufräumen.
-    Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten. Rückgabe: Ging der Mac mit "M5 shader speedups" aus? Dann kam
+    Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten. Rückgabe: Ging der Mac mit "M3/M4 Experimental Shader Speedup" aus? Dann kam
     die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier. Ebenso das Alias-Bit auf M3 und M4 (wache.py, ohne_alias): umgebung.py sieht
     selbst danach, so gilt es schon für diesen Start."""
     ausgeschaltet = False

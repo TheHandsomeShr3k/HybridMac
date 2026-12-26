@@ -30,7 +30,7 @@ def m5_shaders(lage, wunsch):
     if wunsch['m5_shaders'] == 'on' or not o.gilt('m5_shaders', wunsch) or o.sperre('m5_shaders', 'on', wunsch, lage) or gefragt(lage.orte).exists():
         return None
     return dict(id='m5_shaders', title='HybridMac may run faster on your %s' % heisst(lage), advice=dict(level='yes', text='Recommended for your %s.' % heisst(lage)), wait=3,
-                text='M5 shader speedups leaves out a safety check that costs your graphics chip time. We recommend it for M3 and M4. '
+                text='M3/M4 Experimental Shader Speedup leaves out a safety check that costs your graphics chip time. We recommend it for M3 and M4. '
                      'Nobody has tested it on your chip yet, so please watch the picture.',
                 points=['Play with the session log on Medium while you try it. "Turn it on" sets that too.',
                         'If the picture looks wrong, take a screenshot and share it together with the log.',

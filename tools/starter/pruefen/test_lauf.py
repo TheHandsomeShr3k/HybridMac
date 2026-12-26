@@ -344,11 +344,11 @@ class Lauf(Basis):
         self.assertNotIn('M5 shader', str(zeilen))
 
     def test_ein_fehler_der_karte_schaltet_die_m5_beschleunigungen_aus(self):
-        """Auf M3 und M4: Endete das Spiel damit mit einem Fehler der Karte, oder ging der Mac dabei aus, ist "M5 shader speedups" danach aus, und ein Satz sagt es.
+        """Auf M3 und M4: Endete das Spiel damit mit einem Fehler der Karte, oder ging der Mac dabei aus, ist "M3/M4 Experimental Shader Speedup" danach aus, und ein Satz sagt es.
         Nach einem gewoehnlichen Ende bleibt es an. Gesperrt wird wie immer"""
         os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
         self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
-        satz, gemerkt = '"M5 shader speedups" was on. It is off again now.', lambda: json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders']
+        satz, gemerkt = '"M3/M4 Experimental Shader Speedup" was on. It is off again now.', lambda: json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders']
 
         def protokolliert(zeilen):
             with zipfile.ZipFile([z for z in zeilen if z['art'] == 'log'][-1]['log']['path']) as paket:      # davor kann noch das der abgerissenen Sitzung kommen
@@ -356,7 +356,7 @@ class Lauf(Basis):
             return s['settings']['m5_shaders'], s['confirmed_by_log'].get('m5_shaders')
         code, zeilen, _ = self.starten('--m5-shaders', 'on', '--log', 'on')
         self.assertEqual((code, gemerkt(), protokolliert(zeilen), satz in str(zeilen)), (0, 'on', ('on', True), False))
-        self.assertIn(', M5 shader speedups on', str(zeilen))
+        self.assertIn(', M3/M4 Experimental Shader Speedup on', str(zeilen))
         self.drehbuch('laeuft')
         p = sp.Popen(self.befehl('start', '--for-app'), stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, start_new_session=True)
         while '"running"' not in p.stdout.readline():
@@ -433,7 +433,7 @@ class Weiter(Basis):
         self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
         code, zeilen, run = self.starten('--m5-shaders', 'on', art='weiter')
         self.assertEqual((code, self.art(zeilen, 'hang')), (0, []), zeilen)
-        self.assertEqual([z.count('"M5 shader speedups" was on. It is off again now.') for z in self.art(zeilen, 'dropout')], [1])
+        self.assertEqual([z.count('"M3/M4 Experimental Shader Speedup" was on. It is off again now.') for z in self.art(zeilen, 'dropout')], [1])
         self.assertEqual(json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders'], 'off')
 
     def test_nach_einem_aussetzer_ohne_das_alias_bit(self):
@@ -501,7 +501,7 @@ class Weiter(Basis):
         self.assertEqual([len([z for z in self.art(zeilen, a) if 'most careful settings for an M3 or M4' in z]) for a in ('note', 'dropout')], [1, 0])
 
     def test_ohne_das_alias_bit_auch_nach_mehreren_und_nach_einem_absturz(self):
-        """Mit "M5 shader speedups" zusammen steht jeder Satz genau einmal da: nach zwei Aussetzern, und wenn das Spiel danach aus einem anderen Grund endet"""
+        """Mit "M3/M4 Experimental Shader Speedup" zusammen steht jeder Satz genau einmal da: nach zwei Aussetzern, und wenn das Spiel danach aus einem anderen Grund endet"""
         os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
         self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
         for art, wo, ende in (('strahlen', 'dropout', 0), ('weiter_absturz', 'end', 5)):
@@ -878,10 +878,10 @@ class Benchmark(Basis):
         self.assertNotIn('FSR 4', s['text'])        # auch vor dem M5 dieselben Einstellungen, wenn die Laufzeit da ist
         self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['Start prewarmed Off'])
         self.assertNotIn('M5 shader', s['text'])
-        # Wer "M5 shader speedups" an hat, faehrt auch den Benchmark damit. Das steht vorher da und im Ergebnis
+        # Wer "M3/M4 Experimental Shader Speedup" an hat, faehrt auch den Benchmark damit. Das steht vorher da und im Ergebnis
         an = dict(self.wahl, m5_shaders='on')
-        self.assertIn('"M5 shader speedups" is on, and the result will say so.', benchmark.anzeige(klein, an)['values'][1]['text'])
-        self.assertIn('M5 shader speedups On', benchmark.anders('s', o.angepasst(benchmark.wunsch('s', an), klein)[0]))
+        self.assertIn('"M3/M4 Experimental Shader Speedup" is on, and the result will say so.', benchmark.anzeige(klein, an)['values'][1]['text'])
+        self.assertIn('M3/M4 Experimental Shader Speedup On', benchmark.anders('s', o.angepasst(benchmark.wunsch('s', an), klein)[0]))
         alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Metal says this Mac has no Metal 4.'))))
         self.assertIn('needs Metal 4', benchmark.anzeige(alt, self.wahl)['reason'])
         self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %, at most 30 frames per second.')

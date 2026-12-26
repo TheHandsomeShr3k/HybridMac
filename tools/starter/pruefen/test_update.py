@@ -1175,8 +1175,8 @@ class Rueckweg(MitZweiUpdates):
         self.assertIn('Make native', self.stand()['note'])
 
     def test_ein_schalter_den_die_alte_version_nicht_kennt(self):
-        """Sie nimmt keinen Shader, der mit "M5 shader speedups" vorbereitet ist, wenn sie diesen Schalter noch nicht hat. Auch das steht vorher da und nachher"""
-        mit, wahl = {'tools/starter/kern/optionen.py': "Option('m5_shaders', 'M5 shader speedups')\n"}, self.w/'heim/auswahl.json'
+        """Sie nimmt keinen Shader, der mit "M3/M4 Experimental Shader Speedup" vorbereitet ist, wenn sie diesen Schalter noch nicht hat. Auch das steht vorher da und nachher"""
+        mit, wahl = {'tools/starter/kern/optionen.py': "Option('m5_shaders', 'M3/M4 Experimental Shader Speedup')\n"}, self.w/'heim/auswahl.json'
         self.zweites(**mit)
         for wert, noch_einmal in (('off', False), ('on', True)):
             wahl.write_text(json.dumps(dict(m5_shaders=wert)))
@@ -1465,7 +1465,7 @@ class AlteVersionen(MitAlten):
                 alt, neu = self.aufbauen(version)
                 self.neue_version(alt, neu)
                 z = json.loads(self.starter('state', '--json'))['updates']
-                kennt_ihn = "'m5_shaders'" in git(update.REPO, 'show', version+':tools/starter/kern/optionen.py')      # "M5 shader speedups", hier an. Die ersten haben ihn noch nicht
+                kennt_ihn = "'m5_shaders'" in git(update.REPO, 'show', version+':tools/starter/kern/optionen.py')      # "M3/M4 Experimental Shader Speedup", hier an. Die ersten haben ihn noch nicht
                 self.assertEqual((z['version'], z['previous'], 'with version '+alt[:7] in z['note'], 'Make native' in z['note']), (neu, alt, True, not kennt_ihn))
                 aus = self.starter('back', skript='tools/update/update.py')
                 self.assertIn('You are back on version '+alt[:7], aus)

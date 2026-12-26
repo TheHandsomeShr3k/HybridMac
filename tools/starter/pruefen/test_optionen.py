@@ -69,7 +69,7 @@ def werte(x):
 def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht. Ebenso die Groessen
-    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M5 shader speedups" und HDR aendern ueberall denselben einen Schalter und haben
+    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M3/M4 Experimental Shader Speedup" und HDR aendern ueberall denselben einen Schalter und haben
     ihre eigene Pruefung."""
     haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id not in ('m5_shaders', 'hdr')]
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
@@ -198,7 +198,7 @@ class Alle(unittest.TestCase):
         nur einer, muss jeder Mac seine Shader noch einmal vorbereiten, und die alten Fahrten belegen nichts mehr. Ist eine andere Aenderung gewollt, gehoeren
         hier die neuen Summen hin. Was seither dazukam, zaehlt fuer die Shader nicht und steht darum nicht in den Summen: ein Schalter ueberall, auf M1 bis M4 der
         Platz hinter kleinen Texturen, auf M3 und M4 der andere Umgang mit den Zwischenspeichern der Karte. Die Summen der anderen Macs sind aus der letzten
-        Fassung, die "M5 shader speedups" noch nicht kannte"""
+        Fassung, die "M3/M4 Experimental Shader Speedup" noch nicht kannte"""
         spiel = dict(o.STANDARD, output='1440p', inner='game')
         for name, privat, wahl, soll in (('M5 Pro 24', True, 'standard', (374, 6098)),
                                          ('M5 Pro 24', True, 'max', (374, 39722)),
@@ -856,7 +856,7 @@ class Werkstatt(unittest.TestCase):
                     zaehlt = w.schalter_kennung()
             ist[name, bool(gemerkt)] = int(hashlib.sha256(json.dumps(zaehlt, sort_keys=True).encode()).hexdigest(), 16) % 99991
         self.assertEqual({n: ist[n, False] for n in soll}, soll)
-        # Von dem, was jemand im Fenster gewaehlt hat, zaehlt nur "M5 shader speedups", und das nur, wo es das gibt: Dann sind es andere Shader
+        # Von dem, was jemand im Fenster gewaehlt hat, zaehlt nur "M3/M4 Experimental Shader Speedup", und das nur, wo es das gibt: Dann sind es andere Shader
         self.assertEqual([n for n in soll if ist[n, True] != soll[n]], ['M3 Pro 18', 'M4 16', 'M4 Max 48'])
         # Einen Schalter bekam eine fruehere Fassung vor macOS 27.2 anders. Er zaehlt weiter wie damals.
         kennung = lambda e: w.schalter_kennung() if (w.heim/'schalter.json').write_text(json.dumps(e)) else None

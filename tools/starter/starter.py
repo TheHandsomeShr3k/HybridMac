@@ -189,7 +189,7 @@ def starten(args):
 
 def umgebung_zeigen(args):
     """Für andere Werkzeuge: genau die Schalter, mit denen das Spiel hier startet. Grundlage ist das Profil "Standard", nicht die
-    letzte Wahl, damit das Ergebnis immer gleich ist. Nur "M5 shader speedups" kommt aus der letzten Wahl, denn davon hängt
+    letzte Wahl, damit das Ergebnis immer gleich ist. Nur "M3/M4 Experimental Shader Speedup" kommt aus der letzten Wahl, denn davon hängt
     fast jeder Shader ab. Was dieser Mac nicht kann, ist schon heraus: Dafür soll die Werkstatt auch keine Shader vorbereiten."""
     lage = Lage.lesen(args.pfade)
     grund = dict(o.STANDARD, m5_shaders=auswahl_lesen(lage)['m5_shaders'])

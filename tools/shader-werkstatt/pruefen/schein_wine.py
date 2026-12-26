@@ -16,7 +16,7 @@ S = json.loads((HIER/'schein.json').read_text())
 E = os.environ
 mac = lambda p: Path(p[2:].replace('\\', '/'))
 schluessel = lambda n, art: hashlib.md5(('%s%d' % (art, n)).encode()).hexdigest()
-SATZ = 'ohne-pruefung' if E.get('WINMAC_METAL_BOUNDS') == '0' else ''     # "M5 shader speedups": Damit ist jeder Shader ein anderer
+SATZ = 'ohne-pruefung' if E.get('WINMAC_METAL_BOUNDS') == '0' else ''     # "M3/M4 Experimental Shader Speedup": Damit ist jeder Shader ein anderer
 FIXES = {}                                                            # Korrekturen einzelner Programme (WINMAC_CODE_FIXES): {Programm: ihre Zeilen}
 for z in mac(E['WINMAC_CODE_FIXES']).read_text().splitlines() if E.get('WINMAC_CODE_FIXES', '0') != '0' else ():
     if z.startswith('program '):

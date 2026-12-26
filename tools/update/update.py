@@ -668,7 +668,7 @@ def alter_satz(orte, repo, commit, genau=False):
 
 def shader_neu(orte, repo, ziel, satz):
     """Muss nach dem Rueckweg jemand noch einmal "Make native" klicken? Ja, wenn die Fassungen anders uebersetzen, wenn der alte Satz fehlt, oder wenn die Shader mit
-    "M5 shader speedups" vorbereitet sind und die Version davor diesen Schalter noch nicht hat"""
+    "M3/M4 Experimental Shader Speedup" vorbereitet sind und die Version davor diesen Schalter noch nicht hat"""
     je, wahl = {x['id']: x['key'] for x in fassungen(orte)}, {}
     with contextlib.suppress(OSError, ValueError):
         wahl = json.loads((orte.ordner/'auswahl.json').read_text(encoding='utf-8'))

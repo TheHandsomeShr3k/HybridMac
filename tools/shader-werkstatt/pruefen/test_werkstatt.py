@@ -112,7 +112,7 @@ class Ablauf(unittest.TestCase):
         return s['bereit'], s['klein'], s['fertig'], s['gesamt']
 
     def um(self, wert):
-        """"M5 shader speedups" umstellen: '1' = aus, '0' = an. Rueckgabe: die Lage danach"""
+        """"M3/M4 Experimental Shader Speedup" umstellen: '1' = aus, '0' = an. Rueckgabe: die Lage danach"""
         p = self.o/'schalter.json'
         p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_METAL_BOUNDS=wert)))
         return self.lage()
@@ -528,7 +528,7 @@ class Ablauf(unittest.TestCase):
         self.assertEqual(self.lage()[:2], (False, False))
 
     def test_raytracing_neu_gebaut_mit_zwei_saetzen(self):
-        """Beide Saetze ("M5 shader speedups" an und aus) sind fertig, dann baut ein Update die Raytracing-Programme neu: Jedem fehlen nur diese"""
+        """Beide Saetze ("M3/M4 Experimental Shader Speedup" an und aus) sind fertig, dann baut ein Update die Raytracing-Programme neu: Jedem fehlen nur diese"""
         self.satz(c1='a', c2='a')
         for wert in '10':
             self.um(wert)
@@ -577,7 +577,7 @@ class Ablauf(unittest.TestCase):
         self.assertEqual((self.stand()['bereit'], self.ruf('all')[0], self.aufrufe()), (True, 0, []))
 
     def test_zwei_saetze_nebeneinander(self):
-        """Auf M3 und M4 aendert "M5 shader speedups" (WINMAC_METAL_BOUNDS) fast jeden Shader. Wer es einschaltet, dem fehlt alles, nur die Liste der Pipelines gilt
+        """Auf M3 und M4 aendert "M3/M4 Experimental Shader Speedup" (WINMAC_METAL_BOUNDS) fast jeden Shader. Wer es einschaltet, dem fehlt alles, nur die Liste der Pipelines gilt
         weiter. Danach liegen beide Saetze da: Zurueck und wieder hin kostet nichts, bis dem Speicher etwas von einem fehlt"""
         um = self.um
         um('1')

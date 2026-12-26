@@ -110,7 +110,7 @@ def fehlt(art, wahl, lage):
 
 
 def anders(art, wahl):
-    """Was auf diesem Mac anders ist als im Benchmark vorgesehen, weil er es nicht kann: [Satz]. Dazu "M5 shader speedups": Vorgesehen ist es aus. Wer es an hat,
+    """Was auf diesem Mac anders ist als im Benchmark vorgesehen, weil er es nicht kann: [Satz]. Dazu "M3/M4 Experimental Shader Speedup": Vorgesehen ist es aus. Wer es an hat,
     faehrt den Benchmark trotzdem damit, denn dafuer hat er seine Shader vorbereitet, und nur so sieht er, was es bringt."""
     soll = dict(wunsch(art, wahl), m5_shaders='off')
     return ['%s %s' % (o.NACH_ID[n].titel, o.zeigen(n, wahl[n])) for n in soll if n not in FREI and wahl[n] != soll[n]]
@@ -138,7 +138,7 @@ def anzeige(lage, eigener):
     werte, gruende = [], {}
     for art, name in ART.items():
         wahl, saetze = o.angepasst(wunsch(art, eigener), lage)
-        saetze += ['"M5 shader speedups" is on, and the result will say so.']*(wahl['m5_shaders'] == 'on')
+        saetze += ['"M3/M4 Experimental Shader Speedup" is on, and the result will say so.']*(wahl['m5_shaders'] == 'on')
         gruende[art] = fehlt(art, wahl, lage)
         werte.append(dict(id=art, name=name, text=' '.join(saetze), blocked=gruende[art], rule=False))
     zuerst = next((k for k in (eigener['console'], *ART) if not gruende[k]), 's')

@@ -181,7 +181,7 @@ class Lauf:
         k = {'translate': kurz(*teile, schalter, self.probe)}
         if war not in (None, k['translate']) and war in [kurz(*teile, w.schalter_kennung(**s), self.probe) for s in (dict(alle=True), dict(WINMAC_MOUSE_PAD='1'))]:
             k['translate'] = war                                       # vorbereitet, als versteckte Dateien oder der Schalter der Maus noch mitzaehlten: Das gilt weiter
-        # Die Liste gilt mit und ohne "M5 shader speedups": Es aendert die Shader, nicht, welche Pipelines das Paket beschreibt
+        # Die Liste gilt mit und ohne "M3/M4 Experimental Shader Speedup": Es aendert die Shader, nicht, welche Pipelines das Paket beschreibt
         liste = kurz(*teile, dict(schalter, WINMAC_METAL_BOUNDS='1'), self.probe) if schalter.get('WINMAC_METAL_BOUNDS') == '0' else k['translate']
         k['collect'] = kurz(liste, bau.get('commit') or datei_kennung(exe))      # jede neue Fassung liest die Liste neu (15 s); bleibt sie gleich, ist der Rest noch gut
         k['umwandler'] = kurz(w.familie, datei_kennung(Path(msc).expanduser()) if msc else '')
@@ -572,7 +572,7 @@ class Lauf:
         return n, n
 
     def auch(self, neu, basis):
-        """[Wofuer der Speicher bisher galt], wenn der neue noch alle seine Dateien hat. Wer "M5 shader speedups" (M3 und M4) umstellt, findet so die Shader
+        """[Wofuer der Speicher bisher galt], wenn der neue noch alle seine Dateien hat. Wer "M3/M4 Experimental Shader Speedup" (M3 und M4) umstellt, findet so die Shader
         von vorher sofort wieder: Beide Saetze liegen nebeneinander, und keine Datei des einen heisst wie eine des anderen."""
         alt = lies_json(self.w.fertig/'WERKSTATT.json', {}) or {}
         andere = [{f: x.get(f) for f in ('basis', 'kennung', 'ohne', 'mit')} for x in (alt, *(alt.get('auch') or ())) if gilt_fuer(x) not in (None, basis)]
@@ -637,7 +637,7 @@ class Lauf:
         w.pruefe_programm()
         w.platz(PLATZ_WEITER if self.probe or self.schritt_stand('convert').get('kennung') else PLATZ_NEU)
         self.beweis()
-        w.fest = w.schalter()                                          # bis zum Ende dieselben: Stellt inzwischen jemand "M5 shader speedups" um, mischten sich sonst zwei Saetze
+        w.fest = w.schalter()                                          # bis zum Ende dieselben: Stellt inzwischen jemand "M3/M4 Experimental Shader Speedup" um, mischten sich sonst zwei Saetze
         k, t0 = self.kennungen(), time.monotonic()
         offen = bool(ab)
         for name, titel in SCHRITTE:
@@ -749,7 +749,7 @@ def status(l):
         elif fertig_da and fertig_da.get('build') != w.geraet.get('build'):
             text = 'macOS was updated. The pipelines have to be prepared again.'
         elif fertig_da and not warm:
-            text = 'The program%s changed. The shaders have to be prepared again.' % (', the game or "M5 shader speedups"' if w.familie == 1009 else ' or the game')
+            text = 'The program%s changed. The shaders have to be prepared again.' % (', the game or "M3/M4 Experimental Shader Speedup"' if w.familie == 1009 else ' or the game')
         else:
             text = 'Preparation is running.' if laeuft else 'Preparation was stopped and can continue.' if s.get('schritte') else 'Shaders are not prepared for this graphics chip yet.'
     aus['text'] = text
