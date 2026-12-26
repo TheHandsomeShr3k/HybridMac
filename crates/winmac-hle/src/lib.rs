@@ -16,6 +16,10 @@ mod kerne;
 pub mod modules;
 mod opus;
 pub mod population;
+#[cfg(any(windows, test))]
+pub mod pad;
+#[cfg(any(windows, test))]
+pub mod prompts;
 mod registry;
 pub mod runtime;
 pub mod settings;

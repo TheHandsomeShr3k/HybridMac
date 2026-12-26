@@ -198,3 +198,8 @@ You need your own legally obtained copy. HybridMac is not affiliated with,
 endorsed by or sponsored by any game developer, publisher or platform holder,
 nor by the authors of the original WinMac. All trademarks belong to their
 owners.
+
+2026-12-26 – Optional PlayStation button prompts
+Contains parts of HybridMac by bobaknabe, https://github.com/TheHandsomeShr3k/HybridMac
+The prompt renderer, pad descriptions, GFx/ABC modules and startup integration
+are adapted from WinMac v0.1.18 by WinMac contributors, GPL-3.0-or-later.

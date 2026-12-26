@@ -9,6 +9,8 @@
 //! audio decoder). Opus and the zlib streams used by hardware decompression
 //! are decoded in `winmac-hle`, with `opus-pure` and `miniz_oxide`.
 
+pub mod abc;
+pub mod gfx;
 pub mod bcpack;
 pub mod extents;
 pub mod pagetable;

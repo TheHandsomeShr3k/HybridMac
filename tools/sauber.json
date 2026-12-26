@@ -3,6 +3,15 @@
   "4ae861d8ffd85deac174aede03c36b7703571ccb": "WinMac v0.1.1 as published at https://github.com/sahib453/WinMac (tag v0.1.1, d08a11c), without its replacement shaders and the three files Setup gets"
  },
  "files": {
+  "crates/winmac-formats/src/abc.rs": "prompt ABC parsing and generation adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-formats/src/gfx.rs": "prompt GFx parsing and shape generation adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/pad.rs": "gamepad control and keyboard-key mapping adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts.rs": "optional controller prompt renderer adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts/font.rs": "controller prompt font outlines adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts/hook.rs": "compatibility-gated icon-movie hook adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts/mouse_icons.rs": "controller prompt mouse icons adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts/nintendo.rs": "Nintendo prompt mappings adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
+  "crates/winmac-hle/src/prompts/playstation.rs": "PlayStation prompt mappings adapted from the public WinMac v0.1.18, GPL-3.0-or-later",
   "crates/winmac-hle/src/opus/LICENSE": "the licence of the sound decoder in this folder, it has to stay with it",
   "crates/winmac-shader/same-key.txt": "which source of the translator gives the same shaders as an earlier one",
   "tools/macos/fsr4/README.md": "from the public WinMac v0.1.4 and later, how to prepare an FSR 4 runtime of your own; no model in it",
@@ -169,6 +178,24 @@
   }
  ],
  "words": [
+  {
+   "rule": "copyright",
+   "words": ["Copyright (C) 2026 WinMac contributors. Adapted for HybridMac 2026-12-26. See NOTICE."],
+   "in": "crates/winmac-formats/src",
+   "why": "the attribution line in format files adapted from the public WinMac v0.1.18 for the optional prompt implementation"
+  },
+  {
+   "rule": "copyright",
+   "words": ["Copyright (C) 2026 WinMac contributors. Adapted for HybridMac 2026-12-26. See NOTICE."],
+   "in": "crates/winmac-hle/src",
+   "why": "the attribution line in HLE files adapted from the public WinMac v0.1.18 for the optional prompt implementation"
+  },
+  {
+   "rule": "program-id",
+   "words": ["00000000DEADBEEF"],
+   "in": "crates/winmac-hle/src/prompts/hook.rs",
+   "why": "made-up memory-address test values for the prompt icon-movie hook"
+  },
   {
    "rule": "program-id",
    "words": ["5851f42d4c957f2d", "14057b7ef767814f"],

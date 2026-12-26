@@ -575,6 +575,34 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(0);
     }
+    // The UI choice is independent of native pad polling and the game's bindings.
+    let layout = std::env::var("WINMAC_BUTTON_LAYOUT").ok();
+    let ps_layout = matches!(layout.as_deref(), Some("playstation"))
+        || std::env::var("WINMAC_PS_PROMPTS").as_deref() == Ok("1");
+    if ps_layout {
+        if prompt_profile_matches(winmac_core::profile::get(), title_hash.as_str()) {
+            use winmac_hle::prompts::{self, Style, hook};
+            let styles = vec![Style::PlayStation];
+            let pick: hook::Pick = Box::new(|| Some(Style::PlayStation));
+            // The supported build's, from prex-xo's WinMac prompt port (a16f0bf).
+            let offsets = prompts::HookOffsets {
+                movie_address_builder: prompts::PointerOffset(0x62f_3388),
+                string_assign: prompts::CodeOffset(0xeb_ba60),
+                class_lookup: prompts::CodeOffset(0x58f_2b90),
+                class_lookup_entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60],
+            };
+            // SAFETY: the image is bound before title startup; its BLAKE3-verified profile matches, and
+            // the lookup's entry bytes are compared before the hook is placed.
+            match unsafe { hook::install(&image, offsets, styles, pick) } {
+                Ok(()) => println!("prompts        PlayStation renderer installed"),
+                Err(why) => eprintln!("prompts        keeping Xbox icons ({why:?})"),
+            }
+        } else {
+            eprintln!(
+                "prompts        Xbox fallback (no BLAKE3-verified title profile matches this executable)"
+            );
+        }
+    }
     // Two races of the title's own (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`), where the title profile knows them.
     // SAFETY: mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
@@ -1005,9 +1033,15 @@ fn bvh_builder(image: &winmac_loader::LoadedImage) -> Result<()> {
     Ok(())
 }
 
+fn prompt_profile_matches(profile: Option<&winmac_core::profile::Profile>, hash: &str) -> bool {
+    profile.is_some_and(|profile| profile.names(hash))
+}
+
 #[cfg(test)]
 mod absent_tests {
-    use super::absent_title_dlls;
+    use super::{absent_title_dlls, prompt_profile_matches};
+    use std::path::Path;
+    use winmac_core::profile::Profile;
 
     #[test]
     fn title_dlls_missing_from_the_folder_are_named_once() {
@@ -1038,6 +1072,19 @@ mod absent_tests {
         let wanted = |dll: &str| dll.starts_with("Title");
         assert!(absent_title_dlls(&["Title.dll", "Host.dll"], &["TITLE.DLL"], &wanted).is_empty());
         assert!(absent_title_dlls(&[], &[], &wanted).is_empty());
+    }
+
+    #[test]
+    fn prompt_hook_requires_a_matching_verified_profile() {
+        let hash = "ab".repeat(32);
+        let profile = Profile::parse(
+            &format!("format = 1\n[image]\nblake3 = \"{hash}\"\n"),
+            Path::new("profile.toml"),
+        )
+        .unwrap();
+        assert!(prompt_profile_matches(Some(&profile), &hash));
+        assert!(!prompt_profile_matches(Some(&profile), &"cd".repeat(32)));
+        assert!(!prompt_profile_matches(None, &hash));
     }
 }
 
