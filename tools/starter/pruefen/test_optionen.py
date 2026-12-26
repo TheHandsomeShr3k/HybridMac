@@ -940,7 +940,7 @@ class Werkstatt(unittest.TestCase):
                 anders = lambda a, b: {n: (a.get(n), b.get(n)) for n in {*a, *b} if a.get(n) != b.get(n)}
                 soll = {n: (e0[n], w) for n, w in u.VORSICHTIG.items() if strahlen == 'on' or n == 'WINMAC_METAL_BUF_HEAP_MB'}
                 self.assertEqual((anders(e0, e1), anders(e1, e2)), (dict(WINMAC_M4_VIS_ALIAS=('2', '0')), soll) if familie == M3 else ({}, {}), (name, strahlen))
-                self.assertEqual(('most careful settings against hangs' in benchmark.dazu(lage, ist[2][1]), 'most careful' in str(u.unterschiede(lage, ist[2][1]))), (familie == M3,)*2)
+                self.assertEqual(('most careful settings against hangs' in benchmark.dazu(lage, ist[2][1]), 'most careful settings. With ray tracing they cost' in str(u.unterschiede(lage, ist[2][1]))), (familie == M3,)*2)
                 self.assertNotIn('most careful', str((benchmark.dazu(lage, ist[1][1]), u.unterschiede(lage, ist[1][1]))))
                 for wert in u.ALIAS:                    # selbst gewaehlt: nur dieser Schalter, nichts von den Stufen
                     u.alias_datei(lage.orte).write_text(wert)
@@ -961,7 +961,7 @@ class Werkstatt(unittest.TestCase):
             self.assertNotIn('QUEUE2', sagt())
             u.alias_aussetzer(lage.orte, 2).touch()
             self.assertEqual(lage.ungeprueft() and u.bauen(o.STANDARD, lage)[1]['vorsicht'], 2)
-            for stueck in ('VIS_ALIAS=0, because the graphics chip dropped out', 'step 2 of 2: It happened with step 1 too', 'WINMAC_METAL_BUF_HEAP_MB=64', 'cost some speed', 'alias auto'):
+            for stueck in ('VIS_ALIAS=0, because the graphics chip dropped out', 'step 2 of 2: It happened with step 1 too', 'WINMAC_METAL_BUF_HEAP_MB=64', 'With ray tracing they cost some speed', 'alias auto'):
                 self.assertIn(stueck, sagt())
             self.assertEqual(('step' in sagt('2'), 'as you chose' in sagt()), (False, True))
             self.assertIn('VIS_ALIAS=2, the value for this Mac', sagt('auto'))

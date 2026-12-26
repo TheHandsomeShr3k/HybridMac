@@ -150,9 +150,9 @@ def ohne_alias(orte, run):
     with contextlib.suppress(OSError):
         erledigt.touch()
     if stufe == 2:
-        return (' This happened although the game had started without the setting we suspect. So from now on it also starts with our most careful settings for an M3 or M4. '
-                'That costs some speed (one of them took 0.7 to 1.2 ms a frame on an M5 Pro), and nobody knows yet if it helps. Please share the session log: it shows '
-                'that the setting alone is not the reason. "./Start.command alias auto" goes back.')
+        return (' The game had already started without the setting we suspect, and it still happened. So from now on it also starts with our most careful settings for an M3 or M4. '
+                'With ray tracing they cost some speed (one of them took 0.7 to 1.2 ms a frame on an M5 Pro), and nobody knows yet if they help. Please share the session log, '
+                'it helps to find the reason. "./Start.command alias auto" goes back.')
     return (' From now on the game starts without a setting that may be the reason on an M3 or M4. Parts of the picture may flicker then. '
             '"./Start.command alias auto" brings the setting back.')
 

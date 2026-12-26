@@ -241,8 +241,9 @@ hang, not with `1` either.
 If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. So the launcher does the next step by itself: once
 the chip dropped out or hung with `2`, or a session with it was cut off, the game starts with `0` on that Mac, and a sentence says so. That is step 1.
 
-**If it happens again with `0`**, the request alone is not the reason. Then step 2 follows, again by itself and with a sentence: from the next start on the game
-also gets the most careful settings we have for these chips. **Nobody knows yet if they help**: no M3 or M4 has run with them.
+**If it happens again with `0`**, the request alone is not the reason, or the session was cut off by something else, a power cut for example: the launcher cannot
+tell. Either way step 2 follows, again by itself and with a sentence: from the next start on the game also gets the most careful settings we have for these chips.
+**Nobody knows yet if they help**: no M3 or M4 has run with them.
 
 | Step 2 also sets | Why | Cost on an M5 Pro |
 |---|---|---|

@@ -261,8 +261,8 @@ def alias_waehlen(args):
     if stufe == 1:
         sagen('This is step 1 of 2. If it happens again, more careful settings join in by themselves.')
     elif stufe == 2:
-        sagen('This is step 2 of 2: It happened with step 1 too, so our most careful settings are on as well: %s. They cost some speed, and nobody knows yet if they help.' %
-              ', '.join('%s=%s' % (n, e[n]) for n in umgebung.VORSICHTIG if n in e))
+        sagen('This is step 2 of 2: It happened with step 1 too, so our most careful settings are on as well: %s. With ray tracing they cost some speed, and '
+              'nobody knows yet if they help.' % ', '.join('%s=%s' % (n, e[n]) for n in umgebung.VORSICHTIG if n in e))
     if stufe in (1, 2):
         sagen('"./Start.command alias auto" goes back to the value for this Mac.')
     return 0

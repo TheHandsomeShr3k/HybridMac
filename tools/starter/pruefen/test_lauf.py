@@ -453,7 +453,7 @@ class Weiter(Basis):
 
     def test_die_zweite_stufe(self):
         """Auf M3 und M4: Setzt die Karte auch mit 0 aus, beginnt das naechste Spiel mit den vorsichtigsten Einstellungen. Der Satz dazu kommt einmal und bittet um das Protokoll,
-        und jedes Protokoll und jeder Bericht nennt die Stufe, mit der dieses Spiel lief"""
+        und jedes Protokoll und jeder Bericht nennt die Stufe, mit der dieses Spiel lief. Tempo kosten sie nur mit Raytracing, denn ohne aendert sich nur die Groesse der Haufen"""
         os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
         self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
         normal, ist = {n: {**umgebung.GRUND['umbauten'], **umgebung.GRUND['strahlen']}[n] for n in umgebung.VORSICHTIG}, []
@@ -464,13 +464,13 @@ class Weiter(Basis):
                 s, text = json.loads(paket.read('summary.json')), paket.read('summary.txt').decode()
             satz, = self.art(zeilen, 'dropout')
             ist.append((s['guard']['step'], s['switches']['WINMAC_M4_VIS_ALIAS'], {n: s['switches'][n] for n in normal}, re.findall('Precaution (.*)', text)[0].split(',')[0],
-                        [satz.count(x) for x in ('may be the reason', 'most careful settings', 'share the session log', 'send us the session log')],
+                        [satz.count(x) for x in ('may be the reason', 'most careful settings', 'With ray tracing they cost some speed', 'share the session log', 'send us the session log')],
                         sorted(p.name for p in (self.w/'zustand').glob('vis-alias*'))))
         eins, zwei = 'vis-alias-dropout', 'vis-alias-dropout-2'
-        self.assertEqual(ist, [(0, '2', normal, 'step 0 of 2: WINMAC_M4_VIS_ALIAS=2', [1, 0, 0, 1], [eins]),
-                               (1, '0', normal, 'step 1 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 1, 1, 0], [eins, zwei]),
-                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 1], [eins, zwei]),
-                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 1], [eins, zwei])])
+        self.assertEqual(ist, [(0, '2', normal, 'step 0 of 2: WINMAC_M4_VIS_ALIAS=2', [1, 0, 0, 0, 1], [eins]),
+                               (1, '0', normal, 'step 1 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 1, 1, 1, 0], [eins, zwei]),
+                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 0, 1], [eins, zwei]),
+                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 0, 1], [eins, zwei])])
         self.assertIn('Precaution step 2 of 2: WINMAC_M4_VIS_ALIAS=0, WINMAC_M4_RT_QUEUE2=0, WINMAC_M4_RT_NEBEN=0, WINMAC_M4_RT_TOPS=0, WINMAC_M4_RT_KETTE=0, WINMAC_METAL_BUF_HEAP_MB=64\n', text)
         (self.w/'zustand/vis-alias').write_text('1')    # selbst gewaehlt: Das geht vor, und keine Stufe wirkt
         code, zeilen, run = self.starten('--log', 'off', art='weiter')

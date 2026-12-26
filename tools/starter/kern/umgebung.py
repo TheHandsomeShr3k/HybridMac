@@ -359,7 +359,7 @@ def unterschiede(lage, angaben):
     elif angaben['vorsicht']:
         saetze.append('The graphics chip dropped out on this Mac before, or a session was cut off, so the game now starts with WINMAC_M4_VIS_ALIAS=0%s. Parts of '
                       'the picture may flicker. "./Start.command alias auto" goes back.' % (
-                          ' and, because it happened again, with our most careful settings. They cost some speed' if angaben['vorsicht'] == 2 else ''))
+                          ' and, because it happened again, with our most careful settings. With ray tracing they cost some speed' if angaben['vorsicht'] == 2 else ''))
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, not part of this project) '+(
