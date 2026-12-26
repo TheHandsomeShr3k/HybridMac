@@ -56,6 +56,9 @@ On top of that: less work per frame for processor and graphics chip, a guard tha
 whole Mac, steadier sound, and a small notice in the picture while shaders are being prepared. The guard is always on; most other changes
 have a switch.
 
+On M1 to M4 some small textures have empty memory behind them, because an M4 was seen to write past their end. That costs some memory and changes
+nothing in the picture (`WINMAC_METAL_ATOMIC_ROOM` in [docs/tuning.md](docs/tuning.md)).
+
 Frame generation is there too, and off until you choose it: MetalFX then makes one picture between every two real ones. The game gets no faster by it.
 In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. Fast pans showed streaks.
 

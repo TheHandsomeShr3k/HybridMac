@@ -1724,6 +1724,158 @@ fn textures_placed_in_a_heap_overlap_where_asked_and_nowhere_else() {
     }
 }
 
+/// The room behind textures of 8 and 16 bits a texel (`WINMAC_METAL_ATOMIC_ROOM`, `room`), on the GPU: such a texture
+/// between two others in one heap, and at the end of one. What a GPU that takes it for one of 32 bits a texel would write
+/// is written here by a texture of 32 bits in its place, all levels and slices, and once more from the last place in it such
+/// a texture can start at: both lie inside the heap, and the neighbours hold what they held. Nothing in this test writes
+/// outside a texture.
+#[cfg(winmac_dxc_metal)]
+#[test]
+fn room_behind_small_texels_takes_a_texture_of_32_bits_and_no_neighbour_sees_it() {
+    let Some(m) = bridge("room_behind_small_texels_takes_a_texture_of_32_bits_and_no_neighbour_sees_it") else { return };
+    use format::mtl::{R8_UINT, R8_UNORM, R16_FLOAT, R16_UINT, R32_UINT, RG8_UNORM, RGBA8_UNORM};
+    use texture::kind::{THREE, TWO, TWO_ARRAY};
+    const N: u32 = 256;
+    let flat = |format: u64, (width, height): (u64, u64), usage: u64, storage: u64| TextureArgs {
+        kind: TWO,
+        format,
+        width,
+        height,
+        usage,
+        storage,
+        ..Default::default()
+    };
+    let shared = |format: u64, bytes: u32, (w, h): (u32, u32), fill: u8| {
+        let t = m.texture(flat(format, (u64::from(w), u64::from(h)), 1, 0)).expect("a shared texture");
+        let mut texels = vec![fill; (w * h * bytes) as usize];
+        m.texture_region(t.handle, true, (w, h), texels.as_mut_ptr(), (w * bytes) as usize);
+        t
+    };
+    let run = |record: &mut dyn FnMut(&mut Stream)| {
+        let mut s = Stream::default();
+        record(&mut s);
+        let serial = m.submit(&mut s).expect("submit copies");
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+    };
+    let reads = |from: Handle, format: u64, bytes: u32, (w, h): (u32, u32), what: u8| {
+        let out = shared(format, bytes, (w, h), !what);
+        run(&mut |s| s.copy_texture((from, 0, 0), [0; 3], [w, h, 1], (out.handle, 0, 0), [0; 3]));
+        let mut texels = vec![!what; (w * h * bytes) as usize];
+        m.texture_region(out.handle, false, (w, h), texels.as_mut_ptr(), (w * bytes) as usize);
+        m.release(out.handle);
+        texels.iter().all(|&t| t == what)
+    };
+    // Every level and slice (depth plane) of a texture of `args` filled from the level 0 of `from`.
+    let fill = |from: Handle, to: Handle, args: &TextureArgs| {
+        run(&mut |s| {
+            for level in 0..args.levels.max(1) as u32 {
+                let size = [(args.width >> level).max(1) as u32, (args.height >> level).max(1) as u32, 1];
+                for slice in 0..args.layers.max(1) as u32 {
+                    for z in 0..(args.depth.max(1) >> level).max(1) as u32 {
+                        s.copy_texture((from, 0, 0), [0; 3], size, (to, level, slice), [0, 0, z]);
+                    }
+                }
+            }
+        });
+    };
+    let neighbour = flat(RGBA8_UNORM, (u64::from(N), u64::from(N)), 1 | 2 | 0x10, 2);
+    let (n_size, n_align) = m.heap_texture_size(&neighbour).expect("the neighbours' size");
+    let written = |format: u64, size: (u64, u64)| flat(format, size, 1 | 2 | 0x10, 2);
+    for args in [
+        written(R8_UINT, (320, 180)),
+        TextureArgs { usage: 1 | 2 | 4 | 0x10, ..written(R16_UINT, (320, 180)) },
+        written(R8_UNORM, (1, 700)),
+        TextureArgs { levels: 6, ..written(R8_UINT, (257, 131)) },
+        TextureArgs { kind: TWO_ARRAY, layers: 6, levels: 3, ..written(R16_FLOAT, (128, 128)) },
+        TextureArgs { kind: THREE, depth: 9, ..written(R8_UINT, (65, 33)) },
+        TextureArgs { levels: 2, ..written(RG8_UNORM, (640, 360)) },
+    ] {
+        let bytes = 4 / crate::atomic_room::per_word(args.format) as u32;
+        let (own, align) = m.heap_texture_size(&args).expect("a size");
+        let wide = TextureArgs { format: R32_UINT, ..args };
+        let (wide_size, wide_align) = m.heap_texture_size(&wide).expect("its size with 32 bits a texel");
+        let behind = room::behind_any(m, &args, own);
+        assert!(behind >= wide_size && behind >= own * u64::from(4 / bytes), "{args:?}: {behind} behind {own}, {wide_size} wide");
+        assert_eq!(room::behind_any(m, &TextureArgs { usage: 1 | 4 | 0x10, ..args }, own), 0, "no shader writes it");
+        assert_eq!(room::behind_any(m, &wide, wide_size), 0, "32 bits a texel need none");
+
+        // As the pool packs them: no two share a page.
+        let ones = [(n_size, n_align), (own + behind, align.max(wide_align)), (n_size, n_align)];
+        let (at, top) = poolheap::pack(&ones, |_, _| false);
+        // And once more with the texture last, its room the end of the heap.
+        let last = n_size.next_multiple_of(align.max(wide_align));
+        for (places, size) in [([at[0], at[1], at[2]], top), ([0, last, 0], last + own + behind)] {
+            let (heap, heap_size) = m.placement_heap(size).expect("a heap");
+            let put = |offset: u64, args: &TextureArgs| m.placed_texture(heap, offset, args);
+            let before = put(places[0], &neighbour).expect("a neighbour");
+            let after = put(places[2], &neighbour).expect("the other neighbour");
+            let small = put(places[1], &args).expect("the texture");
+            let (light, dark) = (shared(RGBA8_UNORM, 4, (N, N), 0x3c), shared(args.format, bytes, (args.width as u32, args.height as u32), 0x3a));
+            let loud = shared(R32_UINT, 4, (args.width as u32, args.height as u32), 0xee);
+            for h in [before.handle, after.handle] {
+                fill(light.handle, h, &neighbour);
+            }
+            fill(dark.handle, small.handle, &args);
+            // From the texture's start, and from the last place in it Metal lets one start at.
+            for start in [0, (own - 1) / wide_align * wide_align] {
+                let over = put(places[1] + start, &wide).unwrap_or_else(|| panic!("{args:?}: not in {heap_size} bytes from {start}"));
+                assert!(places[1] + start + wide_size <= places[1] + own + behind);
+                fill(loud.handle, over.handle, &wide);
+                for h in [before.handle, after.handle] {
+                    assert!(reads(h, RGBA8_UNORM, 4, (N, N), 0x3c), "{args:?}: a neighbour was written over from {start}");
+                }
+                m.release(over.handle);
+            }
+            // The texture itself still takes and gives back what it is given.
+            fill(dark.handle, small.handle, &args);
+            assert!(reads(small.handle, args.format, bytes, (args.width as u32, args.height as u32), 0x3a), "{args:?}");
+            for h in [before.handle, after.handle, small.handle, light.handle, dark.handle, loud.handle, heap] {
+                m.release(h);
+            }
+        }
+
+        // The counter-test: without the room the same writes do reach a neighbour.
+        let next = own.next_multiple_of(n_align);
+        let (heap, _) = m.placement_heap((next + n_size).max(wide_size)).expect("a heap");
+        let close = m.placed_texture(heap, next, &neighbour).expect("a neighbour right behind it");
+        let over = m.placed_texture(heap, 0, &wide).expect("the texture of 32 bits a texel");
+        let (light, loud) = (shared(RGBA8_UNORM, 4, (N, N), 0x3c), shared(R32_UINT, 4, (args.width as u32, args.height as u32), 0xee));
+        fill(light.handle, close.handle, &neighbour);
+        fill(loud.handle, over.handle, &wide);
+        assert!(wide_size <= next || !reads(close.handle, RGBA8_UNORM, 4, (N, N), 0x3c), "{args:?}: this test sees nothing");
+        for h in [close.handle, over.handle, light.handle, loud.handle, heap] {
+            m.release(h);
+        }
+
+        // Outside the pool: the only one in a heap of its own.
+        let (alone, apart) = room::apart(m, &args).expect("a texture in a heap of its own");
+        let dark = shared(args.format, bytes, (args.width as u32, args.height as u32), 0x3a);
+        fill(dark.handle, alone.handle, &args);
+        assert!(reads(alone.handle, args.format, bytes, (args.width as u32, args.height as u32), 0x3a), "{args:?}, alone");
+        m.release(dark.handle);
+        memory::bury(alone.handle);
+        drop(apart);
+        println!("{:4}x{:3} format {:2}, {} levels, {} slices, {} deep: {own} bytes, {wide_size} with 32 bits a texel, {behind} behind it",
+            args.width, args.height, args.format, args.levels.max(1), args.layers.max(1), args.depth.max(1));
+    }
+    assert_eq!(m.errors(), 0);
+}
+
+/// Every format of 8 or 16 bits a texel that a shader can write is known to `crate::atomic_room`, and none of another size.
+#[test]
+fn every_small_format_a_shader_can_write_gets_room() {
+    let mut small = 0;
+    for dxgi in 1..=191 {
+        let Some((bytes, texels)) = crate::resource::element(crate::resource::pc_format(dxgi)) else { continue };
+        let made = format::pixel(crate::resource::pc_format(dxgi));
+        let wanted = if texels == 1 && bytes < 4 && format::shader_writable(made) { 4 / bytes } else { 0 };
+        assert_eq!(crate::atomic_room::per_word(made), wanted, "DXGI {dxgi}, Metal {made}");
+        small += u32::from(wanted != 0);
+        assert!(!crate::atomic_room::whole(dxgi) || wanted != 0, "DXGI {dxgi}");
+    }
+    assert!(small >= 15, "{small} formats");
+}
+
 /// A buffer made without residency (`WINMAC_METAL_ALIAS_LAZY`'s sections
 /// of the alias pool): zeroed and writable by the CPU at once, and once
 /// made resident (through `memory::resident_now`, which asks the bridge

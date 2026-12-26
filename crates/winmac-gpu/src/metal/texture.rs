@@ -190,6 +190,9 @@ pub(crate) struct MetalTexture {
     reset_orphan: AtomicBool,
     /// mac (`WINMAC_METAL_ALIAS_SHARE`): `(heap, placement, offset, tex_size)`.
     pool: Option<(Arc<super::poolheap::PoolHeap>, u64, u64, u64)>,
+    /// mac (`WINMAC_METAL_ATOMIC_ROOM`): outside the pool, the heap it lies in alone, with room behind it. Let go after the
+    /// texture (its drop comes first).
+    _apart: Option<super::room::Apart>,
     /// Bit flags for `WINMAC_DEPTH_TWIN_DIAG=1`:
     /// bit 0 = twin UAV write seen, bit 1 = twin UAV clear seen,
     /// bit 2 = synced twin->depth, bit 3 = synced depth->twin.
@@ -685,6 +688,7 @@ pub(crate) fn evict_unused(frame: u64) {
     evict_dead_targets(frame);
     evict_stale_pool();
     super::poolheap::frame(frame);
+    super::room::frame(frame);
     let reclaim = super::governor::tex_heaps_reclaim_on();
     if reclaim || super::governor::footprint_brake_on() {
         super::governor::sample_heaps(frame);
@@ -2056,6 +2060,7 @@ fn bare() -> MetalTexture {
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
         pool: None,
+        _apart: None,
         twin_diag_flags: AtomicU8::new(0),
     }
 }
@@ -2477,14 +2482,14 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
             }
         }
     });
-    let (made, pool) = match placed {
-        Some((made, pool)) => (made, Some(pool)),
-        None => match m.texture(args) {
-            Some(made) => (made, None),
+    let (made, pool, apart) = match placed {
+        Some((made, pool)) => (made, Some(pool), None),
+        None => match super::room::texture(m, &args, desc.format) {
+            Some((made, apart)) => (made, None, apart),
             // mac (`WINMAC_HAIR_ATOMIC64`): refused with atomics: without, as ever.
             None => {
                 usage = crate::hair_atomic::refused(&args)?;
-                (m.texture(TextureArgs { usage, ..args })?, None)
+                (m.texture(TextureArgs { usage, ..args })?, None, None)
             }
         },
     };
@@ -2541,6 +2546,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
         pool,
+        _apart: apart,
         twin_diag_flags: AtomicU8::new(0),
     })
 }
@@ -3149,8 +3155,14 @@ impl MetalTexture {
         self.pool.is_some()
     }
 
+    /// The room behind it in a heap of its own (`super::room`), if it has one.
+    #[cfg(test)]
+    pub(crate) fn room_apart(&self) -> Option<u64> {
+        self._apart.as_ref().map(super::room::Apart::room)
+    }
+
     /// Exact `(heap_handle, offset, offset + tex_size)` inside a shared `PoolHeap`, or `None`
-    /// when the texture owns dedicated Metal memory.
+    /// when the texture owns dedicated Metal memory. The room behind it (`super::room`) counts as its own.
     #[inline]
     pub(crate) fn pool_heap_span(&self) -> Option<PoolHeapSpan> {
         let (ref heap, _placement, offset, size) = *self.pool.as_ref()?;
@@ -3914,7 +3926,7 @@ impl MetalTexture {
                 let m = super::metal()?;
                 let mut planes = Vec::with_capacity(formats.len());
                 for &fmt in formats {
-                    let made = m.texture(TextureArgs {
+                    let args = TextureArgs {
                         kind: self.kind,
                         format: fmt,
                         width: u64::from(self.width),
@@ -3926,7 +3938,8 @@ impl MetalTexture {
                         usage: 1 | 2 | 0x10,
                         storage: 2,
                         ..Default::default()
-                    })?;
+                    };
+                    let (made, apart) = super::room::plane(m, &args)?;
                     planes.push(Arc::new(MetalTexture {
                         handle: made.handle,
                         resource_id: made.resource_id,
@@ -3979,6 +3992,7 @@ impl MetalTexture {
                         evicted: AtomicBool::new(false),
                         reset_orphan: AtomicBool::new(false),
                         pool: None,
+                        _apart: apart,
                         twin_diag_flags: AtomicU8::new(0),
                     }));
                 }

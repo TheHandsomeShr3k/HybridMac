@@ -123,6 +123,12 @@ def speicher(e, gb):
             e['WINMAC_METAL_RT_POSITIONS_MB'] = '256'       # so gross wie im Original (rays.sh)
 
 
+def platz_dahinter(gb):
+    """Leerer Speicher hinter Texturen mit 8 und 16 Bit je Punkt, in die Shader schreiben (metal/room.rs): Bis M4 kann die Karte dort hinter das Ende
+    schreiben. '2' nimmt die Zwillinge der Schatten- und Tiefenbilder dazu. Das kostet einige hundert MB, darum nur, wo es auch sonst keine Grenze gibt."""
+    return '2' if gb and gb > 32 else '1'
+
+
 OHNE_ANGABEN = 'a direct call of another program waits'        # damit sagt winmac.exe im Protokoll, dass es sich ohne solche Angaben selbst hilft (pipeline/metal.rs)
 
 
@@ -260,6 +266,7 @@ def bauen(wahl, lage, lauf=None):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
         if familie(lage) < 1010:            # Apple 7 bis 9 behalten die Grenzpruefung in den Shadern. Auf M3 und M4 darf man sie herausnehmen
             e['WINMAC_METAL_BOUNDS'] = '0' if wahl['m5_shaders'] == 'on' else '1'
+            e.setdefault('WINMAC_METAL_ATOMIC_ROOM', platz_dahinter(lage.geraet.get('ram_gib')))
         if familie(lage) == 1009:
             # M3 und M4 leeren die Zwischenspeicher der Karte nur noch, wo Speicher zwei Adressen haben kann. Auf M3 Max und M4 Max stand die Karte nach ein paar
             # Minuten still, auf dem M5 haben wir das nie gesehen. Dass es daran liegt, ist ein Verdacht und nicht bewiesen, darum bleiben alle anderen Chips bei 1

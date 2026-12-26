@@ -19,6 +19,7 @@ pub(crate) mod one_address;
 pub(crate) mod pages;
 pub(crate) mod again;
 pub(crate) mod poolheap;
+pub(crate) mod room;
 pub(crate) mod queue;
 // `WINMAC_M4_ERHOLUNG`: what is put right after a command buffer's error.
 pub(crate) mod recovery;

@@ -134,6 +134,7 @@ class Alle(unittest.TestCase):
         self.assertEqual('WINMAC_FULLSCREEN' in e, wahl['display'] != 'window')
         self.assertEqual(e.get('WINMAC_METAL_BOUNDS'), '1' if lage.familie < M5 else None)
         self.assertEqual(e['WINMAC_M4_VIS_ALIAS'], '2' if lage.familie == M3 else '1')
+        self.assertEqual(e.get('WINMAC_METAL_ATOMIC_ROOM'), None if lage.familie >= M5 else '2' if lage.geraet['ram_gib'] > 32 else '1')
         self.assertEqual(e.get('WINMAC_METAL_FRAME_LEVELS') == '1', wahl['log'] == 'on' and wahl['log_level'] == 'high')
         self.assertEqual(float(e['WINMAC_CROWD_DENSITY']), wahl['pedestrians'])
         self.assertEqual(e.get('WINMAC_METAL_BUDGET_GB'), {24: '12', 16: '7.2', 48: None}[lage.geraet['ram_gib']])
@@ -799,6 +800,28 @@ class Werkstatt(unittest.TestCase):
             self.assertEqual(stelle(), ('2', True, False, False))
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 stelle('3')
+
+    def test_platz_hinter_kleinen_texturen(self):
+        """Nur bis M4 und an fertigen Shadern vorbei: Mit und ohne den Schalter ist die Kennung der Werkstatt dieselbe. M5 und unbekannte Chips bekommen
+        genau die Umgebung von vorher. Wer den Schalter selbst in grundschalter.json schreibt, behaelt seinen Wert"""
+        soll = {'M1 16': '1', 'M2 Max 32': '1', 'M3 Pro 18': '1', 'M4 16': '1', 'M4 Max 48': '2'}
+        self.assertEqual({n: e['WINMAC_METAL_ATOMIC_ROOM'] for n in MACS for e in [u.bauen(o.STANDARD, mac(n))[0]] if 'WINMAC_METAL_ATOMIC_ROOM' in e}, soll)
+        with mock.patch.dict(u.GRUND['grund'], WINMAC_METAL_ATOMIC_ROOM='0'):
+            self.assertEqual(u.bauen(o.STANDARD, mac('M4 Max 48'))[0]['WINMAC_METAL_ATOMIC_ROOM'], '0')
+        spec = importlib.util.spec_from_file_location('werkstatt_kern', HIER.parents[2]/'tools/shader-werkstatt/kern.py')
+        werkstatt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(werkstatt)
+        for name in soll:
+            e = u.bauen(o.STANDARD, mac(name))[0]
+            kennung = {}
+            for wert in (None, '0', '1', '2'):
+                with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WINMAC_WERKSTATT_SCHALTER=d+'/schalter.json'):
+                    (Path(d)/'schalter.json').write_text(json.dumps({**{k: v for k, v in e.items() if k != 'WINMAC_METAL_ATOMIC_ROOM'}, **({'WINMAC_METAL_ATOMIC_ROOM': wert} if wert else {})}))
+                    w = object.__new__(werkstatt.Werkstatt)
+                    w.heim = Path(d)
+                    kennung[wert] = w.schalter_kennung()
+            self.assertIn('WINMAC_METAL_BOUNDS', kennung[None], name)       # dieser zaehlt: er aendert die Shader
+            self.assertTrue(all(k == kennung[None] for k in kennung.values()), name)
 
     def test_was_eine_neuere_fassung_schrieb(self):
         """Geht jemand zu einem aelteren Stand zurueck, kennt der eine neue Option nicht. Alle anderen Einstellungen bleiben."""
