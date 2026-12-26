@@ -9,10 +9,10 @@
 //! the rest: the window's layer, the one fitting to the screen and the blending
 //! of the interface in light (tools/metal/bridge/hdr.h).
 //!
-//! What is left here is which of the title's planes hold PQ codes ([`marks`]).
-//! No title says so in a way that is documented for us, so it follows from two
-//! things together: the title heard yes, and the plane has 10 bits a colour. A
-//! plane of 8 bits is an SDR one, as all of them are without HDR. The first
+//! What is left here is which of the title's planes hold PQ codes ([`pq`]):
+//! the title heard yes, the plane has 10 bits a colour, and its description
+//! does not call it an SDR one ([`colours`]). So a title that heard yes and
+//! goes back to SDR is shown in SDR, whatever its planes are made of. The first
 //! planes of each kind are described in the log, with the numbers the title
 //! hands over beside them.
 //!
@@ -62,30 +62,76 @@ fn ten_bits(format: Option<u32>) -> bool {
     matches!(format, Some(23 | 24))
 }
 
-/// Which of the title's planes is the picture, by their formats: with HDR the
-/// only one of 10 bits a colour. The title hands its planes over the other way
-/// round then, the interface first (seen in the game). `None`: this rule has
-/// nothing to say, and the usual one holds.
-fn picture_of(told: bool, formats: &[Option<u32>]) -> Option<usize> {
-    let mut deep = formats.iter().enumerate().filter(|(_, f)| told && ten_bits(**f)).map(|(i, _)| i);
-    deep.next().filter(|_| deep.next().is_none())
+/// How long the description of one plane is, and where in it the number of its
+/// colours stands. No documentation says so for us, both are read off the lines
+/// [`planes`] writes into the log: there the picture of 10 bits has a 12 and the
+/// interface of 8 bits a 0, which the public `DXGI_COLOR_SPACE_TYPE` calls PQ
+/// with the colours of BT.2020 and ordinary sRGB.
+const PLANE: usize = 0x48;
+const COLOURS_AT: usize = 0x28;
+
+/// One of the title's planes: its DXGI format, and the number of its colours.
+type Said = (Option<u32>, Option<u32>);
+
+/// The number of the colours of each of the `count` planes in `described`. The
+/// planes of one present begin with the same frame token: where that is not so,
+/// the description is not the one known, and none of its numbers is taken.
+fn colours(described: &[u8], count: usize) -> Vec<Option<u32>> {
+    let planes: Vec<&[u8]> = described.chunks_exact(PLANE).take(count).collect();
+    if planes.len() < count || planes.iter().any(|p| p[..8] != planes[0][..8]) {
+        return vec![None; count];
+    }
+    let number = |p: &&[u8]| p[COLOURS_AT..].first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+    planes.iter().map(number).collect()
 }
 
-/// [`picture_of`] the planes of a present, each with its resources.
+/// Whether a plane holds PQ codes. 0 and 17 are the SDR colours, those of
+/// BT.709 and of BT.2020; a plane that says anything else goes by its 10 bits.
+fn pq(told: bool, (format, colours): Said) -> bool {
+    told && ten_bits(format) && !matches!(colours, Some(0 | 17))
+}
+
+/// Which of the title's planes is the picture: with HDR the only one of 10 bits
+/// a colour, or of several the only one in PQ. The title hands its planes over
+/// the other way round then, the interface first (seen in the game). `None`:
+/// this rule has nothing to say, and the usual one holds.
+fn picture_of(told: bool, planes: &[Said]) -> Option<usize> {
+    let only = |is: fn(Said) -> bool| {
+        let mut all = planes.iter().enumerate().filter(|(_, p)| told && is(**p)).map(|(i, _)| i);
+        all.next().filter(|_| all.next().is_none())
+    };
+    only(|(format, _)| ten_bits(format)).or_else(|| only(|p| pq(true, p)))
+}
+
+/// What the title says of the planes of a present, each with its resources, in
+/// the bytes at `described`.
 #[cfg(windows)]
-pub(crate) fn picture(planes: &[Vec<crate::object::This>]) -> Option<usize> {
-    let format = |p: &Vec<crate::object::This>| p.first().and_then(|&r| crate::resource::texture_kind(r)).map(|(_, _, f)| f);
+fn said(described: *const u8, planes: &[Vec<crate::object::This>]) -> (Vec<Kind>, Vec<Said>, Vec<u8>) {
+    let kinds: Vec<Kind> = planes.iter().map(|p| p.first().and_then(|&r| crate::resource::texture_kind(r))).collect();
+    let mut bytes = vec![0u8; planes.len() * PLANE];
+    if !crate::host::read_into(described, &mut bytes) {
+        bytes.clear();
+    }
+    let said = kinds.iter().map(|k| k.map(|(_, _, format)| format)).zip(colours(&bytes, planes.len())).collect();
+    (kinds, said, bytes)
+}
+/// A plane's width, height and DXGI format.
+#[cfg(windows)]
+type Kind = Option<(u64, u32, u32)>;
+
+/// [`picture_of`] the planes of a present.
+#[cfg(windows)]
+pub(crate) fn picture(described: *const u8, planes: &[Vec<crate::object::This>]) -> Option<usize> {
     if !told() {
         return None;
     }
-    picture_of(true, &planes.iter().map(format).collect::<Vec<_>>())
+    picture_of(true, &said(described, planes).1)
 }
 
 /// Which planes hold PQ codes, for the bridge: 1 the picture, 2 the interface
-/// over it. `picture` and `interface` are their formats.
-fn marks(told: bool, picture: Option<u32>, interface: Option<u32>) -> u64 {
-    let pq = |format: Option<u32>| told && ten_bits(format);
-    u64::from(pq(picture)) | u64::from(pq(interface)) << 1
+/// over it.
+fn marks(told: bool, picture: Said, interface: Said) -> u64 {
+    u64::from(pq(told, picture)) | u64::from(pq(told, interface)) << 1
 }
 
 /// The numbers of `bytes` that are not 0, each with its place.
@@ -100,43 +146,38 @@ fn numbers(bytes: &[u8]) -> String {
     all.join(" ")
 }
 
-/// [`marks`] of the two planes of a present, and a line in the log whenever
-/// they change. `described` is where the title describes its planes.
+/// [`marks`] of the planes of a present, of which `shown` is the picture, and a
+/// line in the log whenever they change. 0 without the switch.
 #[cfg(windows)]
-pub(crate) fn planes(
-    frame: u64,
-    count: u32,
-    described: *const u8,
-    picture: Option<crate::object::This>,
-    interface: Option<crate::object::This>,
-) -> u64 {
+pub(crate) fn planes(frame: u64, described: *const u8, planes: &[Vec<crate::object::This>], shown: usize) -> u64 {
     use std::sync::Mutex;
-    type Kind = Option<(u64, u32, u32)>;
-    static LAST: Mutex<(u32, Option<[Kind; 2]>)> = Mutex::new((0, None));
-    let kinds = [picture, interface].map(|p| p.and_then(crate::resource::texture_kind));
-    let format = |k: Kind| k.map(|(_, _, format)| format);
-    let marks = marks(told(), format(kinds[0]), format(kinds[1]));
+    static LAST: Mutex<(u32, Vec<(Kind, Said)>)> = Mutex::new((0, Vec::new()));
+    if !on() {
+        return 0;
+    }
+    let (kinds, said, bytes) = said(described, planes);
+    // Of more than two planes none is laid over the picture.
+    let two: Vec<(Kind, Said)> = [Some(shown), (planes.len() == 2).then(|| 1 - shown)]
+        .into_iter()
+        .map(|i| i.and_then(|i| Some((*kinds.get(i)?, *said.get(i)?))).unwrap_or_default())
+        .collect();
+    let marks = marks(told(), two[0].1, two[1].1);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.1 != Some(kinds) && last.0 < 24 {
-        *last = (last.0 + 1, Some(kinds));
-        let mut bytes = [0u8; 512];
-        let read = [512, 256, 128, 64]
-            .into_iter()
-            .find(|&n| crate::host::read_into(described, &mut bytes[..n]))
-            .unwrap_or(0);
+    if last.1 != two && last.0 < 24 {
         // Under this name every level of the starter's log has it.
         tracing::info!(
             target: "winmac_gpu::metal",
             frame,
             told = told(),
-            planes = count,
-            picture = ?kinds[0],
-            interface = ?kinds[1],
+            planes = planes.len(),
+            picture = ?two[0].0,
+            interface = ?two[1].0,
             picture_is = if marks & 1 != 0 { "PQ" } else { "SDR" },
             interface_is = if marks & 2 != 0 { "PQ" } else { "SDR" },
-            described = numbers(&bytes[..read]),
+            described = numbers(&bytes),
             "HDR: the title's planes as (width, height, DXGI format), and how it describes them (place=number)"
         );
+        *last = (last.0 + 1, two);
     }
     marks
 }
@@ -145,35 +186,69 @@ pub(crate) fn planes(
 mod tests {
     use super::*;
 
+    /// Planes of 10 and of 8 bits, as the title describes them in HDR and in SDR.
+    const PQ: Said = (Some(24), Some(12));
+    const TEN: Said = (Some(24), Some(0));
+    const EIGHT: Said = (Some(28), Some(0));
+    /// Planes with a description that is not the one known.
+    const DEEP: Said = (Some(24), None);
+    const PLAIN: Said = (Some(28), None);
+
     #[test]
     fn only_a_title_that_heard_yes_and_draws_in_10_bits_has_pq_planes() {
-        const TEN: Option<u32> = Some(24);
-        const EIGHT: Option<u32> = Some(28);
-        assert_eq!(marks(true, TEN, EIGHT), 1);
-        assert_eq!(marks(true, TEN, TEN), 3);
-        assert_eq!(marks(true, Some(23), None), 1);
+        for deep in [PQ, DEEP, (Some(23), None)] {
+            assert_eq!(marks(true, deep, EIGHT), 1);
+            assert_eq!(marks(true, deep, deep), 3);
+            assert_eq!(marks(true, deep, (None, None)), 1);
+        }
         // The title stays with SDR, or shows a film or a menu in it.
-        for picture in [EIGHT, Some(87), Some(10), None] {
+        for picture in [EIGHT, PLAIN, (Some(87), None), (Some(10), None), (None, None)] {
             assert_eq!(marks(true, picture, EIGHT), 0);
         }
         // Without a yes nothing the title shows changes anything.
-        for picture in [TEN, EIGHT, None] {
-            assert_eq!(marks(false, picture, TEN), 0);
+        for picture in [PQ, DEEP, EIGHT, (None, None)] {
+            assert_eq!(marks(false, picture, PQ), 0);
         }
     }
 
     #[test]
-    fn with_hdr_the_plane_of_10_bits_is_the_picture_wherever_it_stands() {
-        const TEN: Option<u32> = Some(24);
-        const EIGHT: Option<u32> = Some(28);
+    fn a_plane_of_10_bits_that_is_called_sdr_is_shown_as_sdr() {
+        // The title heard yes, and its player switches HDR off: its planes stay what they are, their colours do not.
+        assert_eq!(marks(true, TEN, EIGHT), 0);
+        assert_eq!(marks(true, (Some(24), Some(17)), EIGHT), 0);
         assert_eq!(picture_of(true, &[EIGHT, TEN]), Some(1));
-        assert_eq!(picture_of(true, &[TEN, EIGHT]), Some(0));
-        assert_eq!(picture_of(true, &[TEN]), Some(0));
-        // Nothing to tell them apart by, or SDR: the usual rule.
-        for formats in [&[TEN, TEN][..], &[EIGHT, EIGHT], &[EIGHT], &[None, EIGHT], &[]] {
-            assert_eq!(picture_of(true, formats), None);
+        // An interface of 10 bits over a picture in PQ, on either side of it.
+        assert_eq!(marks(true, PQ, TEN), 1);
+        assert_eq!(picture_of(true, &[TEN, PQ]), Some(1));
+        assert_eq!(picture_of(true, &[PQ, TEN]), Some(0));
+    }
+
+    #[test]
+    fn with_hdr_the_plane_of_10_bits_is_the_picture_wherever_it_stands() {
+        for (deep, plain) in [(PQ, EIGHT), (DEEP, PLAIN)] {
+            assert_eq!(picture_of(true, &[plain, deep]), Some(1));
+            assert_eq!(picture_of(true, &[deep, plain]), Some(0));
+            assert_eq!(picture_of(true, &[deep]), Some(0));
+            assert_eq!(picture_of(false, &[plain, deep]), None);
         }
-        assert_eq!(picture_of(false, &[EIGHT, TEN]), None);
+        // Nothing to tell them apart by, or SDR: the usual rule.
+        for planes in [&[PQ, PQ][..], &[DEEP, DEEP], &[EIGHT, EIGHT], &[EIGHT], &[(None, None), EIGHT], &[]] {
+            assert_eq!(picture_of(true, planes), None);
+        }
+    }
+
+    #[test]
+    fn a_plane_says_its_colours_where_the_log_showed_them() {
+        let mut two = [0u8; 2 * PLANE];
+        (two[0], two[PLANE]) = (7, 7);
+        two[PLANE + COLOURS_AT] = 12;
+        assert_eq!(colours(&two, 2), [Some(0), Some(12)]);
+        assert_eq!(colours(&two[..PLANE], 1), [Some(0)]);
+        // The second plane does not begin where it should, or nothing could be read.
+        two[PLANE] = 8;
+        assert_eq!(colours(&two, 2), [None, None]);
+        assert_eq!(colours(&[], 2), [None, None]);
+        assert_eq!(colours(&[], 0), []);
     }
 
     #[test]
