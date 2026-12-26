@@ -854,6 +854,17 @@ class LetzteMeldung(MitZweiUpdates):
         self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. The window could not be rebuilt, the old one keeps working\.$')
         self.assertRegex(self.sagt[-2]['text'], r'^The window could not be rebuilt, the old one keeps working: .')
 
+    def test_auch_wenn_es_im_terminal_fragt(self):
+        """Dort fragt es selbst, ob es umschalten soll. Der Satz zum Fenster steht auch dann in der letzten Meldung"""
+        self.neue_version(2, baustoff='gut key2')
+        for zeichen in (signal.SIGTERM, signal.SIGHUP):                     # main stellt sie um
+            self.addCleanup(signal.signal, zeichen, signal.getsignal(zeichen))
+        with mock.patch.object(update, 'REPO', self.repo), mock.patch.object(update.einbauen, '__defaults__', (False, self.repo)), \
+                mock.patch.object(sys, 'stdin', mock.Mock(isatty=lambda: True)), mock.patch('builtins.input', return_value='y'):
+            self.assertEqual(update.main(['--pfade', str(self.w/'heim/pfade.json'), 'install']), 0, self.sagt)
+        self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. Please quit and reopen HybridMac\. Please prepare the shaders again\.$')
+        self.assertEqual((self.fassung(), self.stand()['unfinished']), (git(self.repo, 'rev-parse', '--short=12', 'HEAD'), ''))
+
 
 class Angehalten(MitZweiUpdates):
     """Jemand hielt das Update an, als der Quelltext schon der neue war und nur noch das Fenster und das Umschalten fehlten"""

@@ -604,6 +604,11 @@ def vollenden(orte, repo, kennung, ja=False):
     return umschalten(orte, kennung, ja, repo, fenster)
 
 
+def nehmen(orte, repo, kennung, ja=False):
+    """Eine gebaute Fassung nehmen, die jemand nennt. Fehlt genau sie noch zu einem Update, wird es damit fertig: Dann gehoert das Fenster dazu, und was es dazu zu sagen gibt"""
+    return vollenden(orte, repo, kennung, ja) if kennung == halb(orte, repo) else umschalten(orte, kennung, ja, repo)
+
+
 # --- 2. Der Rueckweg ----------------------------------------------------------------------------------------------------
 # Danach ist alles wie vor dem letzten Update: die gebaute Fassung, der Quelltext und das Fenster. Zuerst entsteht alles daneben, wie beim Update. Das Umstellen
 # selbst dauert Sekunden, und niemand unterbricht es. Faellt dabei der Strom aus, liegt in ABLAGE noch der Zettel, und in TEIL laeuft noch der Starter von
@@ -1098,11 +1103,11 @@ def main(argv=None):
             code = einbauen(orte, a.yes)
             if code == 4 and not a.json and sys.stdin.isatty() and input('Switch now? [y/N] ').strip().lower() in ('y', 'yes'):
                 with lauf.allein(orte):
-                    code = umschalten(orte, max(fassungen(orte), key=lambda x: x['built'])['id'], ja=True)
+                    code = nehmen(orte, REPO, halb(orte, REPO) or fassungen(orte)[0]['id'], ja=True)
             return code
         elif a.tun == 'switch':
             with lauf.allein(orte):
-                return vollenden(orte, REPO, a.id, a.yes) if a.id == halb(orte, REPO) else umschalten(orte, a.id, a.yes)
+                return nehmen(orte, REPO, a.id, a.yes)
         elif a.tun == 'back':
             return zurueck(orte)
         elif a.tun == 'original' and a.was == 'check':
