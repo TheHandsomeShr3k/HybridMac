@@ -935,7 +935,13 @@ extern "system" fn present(
             .flatten()
             .filter(|&o| Some(o) != plane(shown))
             .and_then(crate::metal::texture::texture);
-        crate::metal::queue::present(frame, size, texture, overlay);
+        // `WINMAC_HDR`: which of the two hold PQ codes.
+        let marks = if crate::hdr::on() {
+            crate::hdr::planes(frame, planes, plane_parameters.cast(), plane(shown), (found.len() == 2).then(|| plane(1 - shown)).flatten())
+        } else {
+            0
+        };
+        crate::metal::queue::present(frame, size, texture, overlay, marks);
     }
     #[cfg(all(windows, feature = "diagnostics"))]
     if present_target(frame) {

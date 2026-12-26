@@ -3716,6 +3716,10 @@ static NTSTATUS make_layer(void *p)
 // nearest texel centre for each drawable pixel (composite.rs's rule), plus
 // an optional live FPS HUD pill (disable with WINMAC_METAL_FPS_OVERLAY=0).
 static id<MTLRenderPipelineState> present_pipeline, present_linear_pipeline, present_shrink_pipeline, overlay_pipeline, fps_hud_pipeline, panel_pipeline;
+// HDR output (WINMAC_HDR, tools/metal/bridge/hdr.h): what this picture needs, and its program in the place of a usual one. Under submit_lock.
+enum { HDR_NEAREST, HDR_LINEAR, HDR_SHRINK, HDR_OVERLAY, HDR_HUD, HDR_PANEL, HDR_NOTICE, HDR_PROGRAMS };
+static struct { int on, wide, scene, overlay, table; } hdr_now;
+static id<MTLRenderPipelineState> hdr_or(id<MTLRenderPipelineState> usual, int which);
 // The counter's rows: 0 the frame rate and time,
 // 1 the Mac's CPU and the program's memory, 2 and 3 the shader queue while pipelines are being made, with a bar under
 // them. 32 glyphs a row; a glyph's top bit marks it dim (labels, units), the next one marks it on a chip of its own
@@ -3733,8 +3737,9 @@ struct fps_hud_uniform {
 // thin lines and small letters. So the four around the pixel's middle, each counting by its alpha; at half the size that
 // is their mean. Where all four are empty, most of the picture, one sample says so. The sum is colour times alpha, and
 // alpha. The pass and the compute step that lay the plane over the picture both use it.
-#define OVERLAY_SUM \
-    "float4 overlay_sum(texture2d<float> plane, float2 uv) {\n" \
+#define OVERLAY_SUM OVERLAY_SUM_OF("overlay_sum", "", "texel.rgb")
+#define OVERLAY_SUM_OF(NAME, WITH, COLOUR) \
+    "float4 " NAME "(texture2d<float> plane, float2 uv" WITH ") {\n" \
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n" \
     "    if (plane.sample(s, uv).a == 0.0) return float4(0.0);\n" \
     "    int2 last = int2(plane.get_width(), plane.get_height()) - 1;\n" \
@@ -3746,7 +3751,7 @@ struct fps_hud_uniform {
     "        int2 step = int2(i & 1, i >> 1);\n" \
     "        float4 texel = plane.read(uint2(clamp(first + step, int2(0), last)));\n" \
     "        float2 share = select(1.0 - part, part, step == 1);\n" \
-    "        sum += float4(texel.rgb * texel.a, texel.a) * share.x * share.y;\n" \
+    "        sum += float4(" COLOUR " * texel.a, texel.a) * share.x * share.y;\n" \
     "    }\n" \
     "    return sum;\n" \
     "}\n"
@@ -5163,7 +5168,7 @@ static void hinweis_male3(id<MTLRenderCommandEncoder> e, MTLViewport v)
     if (!a) return;
     [e setViewport:(MTLViewport){ hi_ort.x, hi_ort.y, hi_ort.width, hi_ort.height, 0.0, 1.0 }];
     [e setScissorRect:hi_ort];
-    [e setRenderPipelineState:hi_pipe];
+    [e setRenderPipelineState:hdr_or(hi_pipe, HDR_NOTICE)];
     [e setFragmentBytes:&hi_w length:sizeof hi_w atIndex:0];
     [e setFragmentTexture:a atIndex:0];
     [e setFragmentTexture:b atIndex:1];
@@ -5206,7 +5211,7 @@ static void hinweis_male4(id<MTL4RenderCommandEncoder> e, id<MTL4ArgumentTable> 
     const u64 ort = hi_puffer.gpuAddress + 256 * (u64)w;
     [e setViewport:(MTLViewport){ hi_ort.x, hi_ort.y, hi_ort.width, hi_ort.height, 0.0, 1.0 }];
     [e setScissorRect:hi_ort];
-    [e setRenderPipelineState:hi_pipe];
+    [e setRenderPipelineState:hdr_or(hi_pipe, HDR_NOTICE)];
     [tafel setAddress:ort atIndex:0];
     if (tafel == m4_arg_f) m4_tbl_addr[1][0] = ort;
     [tafel setTexture:hi_tex4[a].gpuResourceID atIndex:0];
@@ -5231,6 +5236,8 @@ static hinweis_danach hinweis_flug(int w, hinweis_danach danach)
 }
 #endif
 // ---- hinweis.inc.m Ende ----
+
+#include "hdr.h"
 
 static NTSTATUS panel(void *p)
 {
@@ -5261,7 +5268,7 @@ static NTSTATUS panel(void *p)
             int want = a->value == 2 ? mfx_fg_env : a->value != 0;
             pthread_mutex_lock(&submit_lock);
             int was = mfx_fg_enabled;
-            mfx_fg_enabled = want && mfx_fg_ok;
+            mfx_fg_enabled = want && mfx_fg_ok && !atomic_load(&hdr_told);
             if (was != mfx_fg_enabled) {
                 // A history starts over; turned off, the snapshots of the frame in hand are not used.
                 atomic_store_explicit(&fg_snap_valid, 0, memory_order_release);
@@ -5284,6 +5291,8 @@ static NTSTATUS panel(void *p)
             fg_clean_on = a->value >= 2 ? fg_clean_env() : a->value != 0;
             a->value = fg_clean_on;
             a->ok = 1;
+        } else if (a->op == 3) {
+            a->ok = hdr_ask(&a->value);
         }
     }
     return 0;
@@ -5308,7 +5317,7 @@ static void draw_panels(id<MTLRenderCommandEncoder> encoder, MTLViewport viewpor
         u.rect[3] = h;
         u.inv_target[0] = tw > 0.0f ? 1.0f / tw : 0.0f;
         u.inv_target[1] = th > 0.0f ? 1.0f / th : 0.0f;
-        [encoder setRenderPipelineState:panel_pipeline];
+        [encoder setRenderPipelineState:hdr_or(panel_pipeline, HDR_PANEL)];
         [encoder setVertexBytes:&u length:sizeof u atIndex:0];
         [encoder setFragmentTexture:t atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
@@ -5492,7 +5501,7 @@ static void cap_present(u64 seq)
 
 static void frame_levels(id<MTLCommandBuffer> commands, id<MTLTexture> plane)
 {
-    id<MTLRenderPipelineState> pipe = present_linear_pipeline ?: present_pipeline;
+    id<MTLRenderPipelineState> pipe = hdr_small(present_linear_pipeline ?: present_pipeline);
     if (!pipe || !plane) return;
     u64 seq = lv_next++;
     unsigned slot = (unsigned)(seq % LV_RING);
@@ -5516,6 +5525,7 @@ static void frame_levels(id<MTLCommandBuffer> commands, id<MTLTexture> plane)
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:pass];
     [enc waitForFence:fence beforeStages:MTLRenderStageFragment];
     [enc setRenderPipelineState:pipe];
+    if (hdr_now.on) [enc setFragmentBuffer:hdr_tables offset:hdr_table_at() atIndex:0];
     [enc setFragmentTexture:plane atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc updateFence:fence afterStages:MTLRenderStageFragment];
@@ -5759,6 +5769,15 @@ static void pres_fertig(double von, double bis)
     }
 }
 
+// The table of this picture (hdr.h), which the programs of the title's planes read.
+static void hdr_bind4(id<MTL4ArgumentTable> table) API_AVAILABLE(macos(26.0))
+{
+    const u64 at = hdr_tables.gpuAddress + hdr_table_at();
+    m4_ensure_resident(hdr_tables);
+    [table setAddress:at atIndex:0];
+    if (table == m4_arg_f) m4_tbl_addr[1][0] = at;
+}
+
 static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, id<MTLTexture> scaled4,
                                   id<MTLTexture> overlay, id<MTLRenderPipelineState> pipe, BOOL fit,
                                   MTLViewport viewport, u64 frame_num, id<CAMetalDrawable> drawable,
@@ -5939,12 +5958,13 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             [re waitForFence:m4_fence beforeEncoderStages:MTLStageFragment];
         }
         [re setArgumentTable:pres_arg_f atStages:MTLRenderStageFragment];
+        if (hdr_now.on) hdr_bind4(pres_arg_f);
         if (pipe && plane) {
             [re setRenderPipelineState:pipe];
             [pres_arg_f setTexture:(scaled4 ?: plane).gpuResourceID atIndex:0];
             [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             if (overlay && overlay_pipeline) {
-                [re setRenderPipelineState:overlay_pipeline];
+                [re setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [pres_arg_f setTexture:overlay.gpuResourceID atIndex:0];
                 [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             }
@@ -5964,7 +5984,7 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
     id<MTLBuffer> lv_out = nil;
     u64 lv_seq = 0;
     if (lv_frame && plane) {
-        id<MTLRenderPipelineState> lpipe = present_linear_pipeline ?: present_pipeline;
+        id<MTLRenderPipelineState> lpipe = hdr_small(present_linear_pipeline ?: present_pipeline);
         if (lpipe) {
             lv_seq = lv_next++;
             unsigned slot = (unsigned)(lv_seq % LV_RING);
@@ -5996,6 +6016,7 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
                 }
                 [lre setArgumentTable:m4_arg_f atStages:MTLRenderStageFragment];
                 [lre setRenderPipelineState:lpipe];
+                if (hdr_now.on) hdr_bind4(m4_arg_f);
                 [m4_arg_f setTexture:plane.gpuResourceID atIndex:0];
                 [lre drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 if (!m4_use_queue_barrier()) [lre updateFence:m4_fence afterEncoderStages:MTLStageFragment];
@@ -6018,6 +6039,7 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             }
         }
     }
+    if (hdr_now.on) on_done = hdr_flight(on_done);
     [cb endCommandBuffer];
 
     if (hin_w >= 0) on_done = hinweis_flug(hin_w, on_done);
@@ -6210,7 +6232,8 @@ static int present_shrinks(id<MTLTexture> plane, MTLViewport v)
     return 1;
 }
 
-// `pipes_left` and `pipes_done`: the PE side's pipeline queue, for the counter's shader rows.
+// `pipes_left` and `pipes_done`: the PE side's pipeline queue, for the counter's shader rows. `refit`: its lowest bit; from bit 8 on
+// which of the planes hold PQ codes (WINMAC_HDR, hdr.h).
 struct present_args { u64 frame, refit, texture, overlay, ok, width, height, cpu_ns, waited_ns, pipes_left, pipes_done; };
 #if defined(__MAC_26_0)
 static _Atomic u64 m4_prof_presents = 0;
@@ -6230,7 +6253,8 @@ static NTSTATUS present(void *p)
     @autoreleasepool {
         if (!layer) return 0;
         u64 start = now_ns();
-        if (a->refit && !event_refit_on()) fit_layer();
+        if ((a->refit & 1) && !event_refit_on()) fit_layer();
+        if (atomic_load(&hdr_told)) hdr_layer_for(a->refit >> 8);
         u64 asked = now_ns();
         mfx_fg_init();
         int want_fg = (mfx_fg_enabled && mfx_fg_ok && a->texture
@@ -6271,6 +6295,8 @@ static NTSTATUS present(void *p)
         u64 m4_present_wait = 0;
         id<MTLTexture> src = a->texture ? OBJ(a->texture) : nil;
         int filter = pipeline ? present_filter() : 0;
+        hdr_begin(a->refit >> 8, src, a->overlay ? OBJ(a->overlay) : nil, target.pixelFormat);
+        if (pipeline) pipeline = hdr_or(pipeline, HDR_NEAREST);
         id<MTLTexture> present_src = src;
         int fg_seeded_this_frame = 0;
         int fg_paced_real = 0;
@@ -6286,10 +6312,11 @@ static NTSTATUS present(void *p)
             if (want_fx && m4_present_skip_1to1() &&
                 plane.width == (NSUInteger)viewport.width && plane.height == (NSUInteger)viewport.height)
                 want_fx = 0;
-            id<MTLTexture> scaled4 = want_fx ? m4_fx_prepare(plane, target.pixelFormat, (NSUInteger)viewport.width, (NSUInteger)viewport.height) : nil;
+            id<MTLTexture> scaled4 = want_fx ? m4_fx_prepare(plane, hdr_scaled(plane, target.pixelFormat), (NSUInteger)viewport.width, (NSUInteger)viewport.height) : nil;
+            if (hdr_now.on && want_fx && !scaled4) { want_fx = 0; filter = 1; }     // no scaler for this format: linear, not texel by texel
             if (!want_fx || scaled4) {
-                id<MTLRenderPipelineState> ppipe = shrink ? present_shrink_pipeline
-                    : (filter == 1 && present_linear_pipeline && !scaled4) ? present_linear_pipeline : pipeline;
+                id<MTLRenderPipelineState> ppipe = shrink ? hdr_or(present_shrink_pipeline, HDR_SHRINK)
+                    : (filter == 1 && present_linear_pipeline && !scaled4) ? hdr_or(present_linear_pipeline, HDR_LINEAR) : pipeline;
                 id<MTLTexture> ov = (a->overlay && overlay_pipeline) ? OBJ(a->overlay) : nil;
                 int lv_frame = frame_levels_on() && pipeline && plane && (!lv_shots_at_set() || lv_shot_window(time(NULL)));
                 if (m4_present_native(target, plane, scaled4, ov, ppipe, fit, viewport, a->frame, drawable, lv_frame, nil)) {
@@ -6617,7 +6644,7 @@ static NTSTATUS present(void *p)
         const int same_size = plane && present_1to1(plane, viewport);
         // Not with frame generation: the made pictures are drawn texel by texel above, and every second one softer would flicker.
         const int shrink = !(mfx_fg_enabled && mfx_fg_ok) && present_shrinks(plane, viewport);
-        id<MTLTexture> scaled = (filter == 2 && plane && !same_size) ? fx_prepare(plane, target.pixelFormat, viewport.width, viewport.height) : nil;
+        id<MTLTexture> scaled = (filter == 2 && plane && !same_size) ? fx_prepare(plane, hdr_scaled(plane, target.pixelFormat), viewport.width, viewport.height) : nil;
 #ifdef WINMAC_HAVE_FSR4
         if (fsr4_requested() && atomic_fetch_add(&fsr4_presents, 1) == 1799 && !atomic_load(&fsr4_encoded))
             fprintf(stderr, "winmac_metal: FSR 4 requested but no neural frame encoded in 1800 presents; check the temporal input path\n");
@@ -6651,12 +6678,13 @@ static NTSTATUS present(void *p)
         // overwrites the presented texture (all untracked).
         [encoder waitForFence:fence beforeStages:MTLRenderStageFragment];
         if (pipeline) {
-            [encoder setRenderPipelineState:shrink ? present_shrink_pipeline
-                : (filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline];
+            if (hdr_now.on) [encoder setFragmentBuffer:hdr_tables offset:hdr_table_at() atIndex:0];
+            [encoder setRenderPipelineState:shrink ? hdr_or(present_shrink_pipeline, HDR_SHRINK)
+                : (filter == 1 && present_linear_pipeline && !scaled) ? hdr_or(present_linear_pipeline, HDR_LINEAR) : pipeline];
             [encoder setFragmentTexture:scaled ?: plane atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             if (a->overlay && overlay_pipeline) {
-                [encoder setRenderPipelineState:overlay_pipeline];
+                [encoder setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [encoder setFragmentTexture:OBJ(a->overlay) atIndex:0];
                 [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             }
@@ -6665,7 +6693,7 @@ static NTSTATUS present(void *p)
             struct fps_hud_uniform hud;
             fill_fps_hud(&hud, (float)viewport.width, (float)viewport.height, mfx_fg_enabled && mfx_fg_ok);
             fg_hud_last = hud; fg_hud_saved = 1;
-            [encoder setRenderPipelineState:fps_hud_pipeline];
+            [encoder setRenderPipelineState:hdr_or(fps_hud_pipeline, HDR_HUD)];
             [encoder setVertexBytes:&hud length:sizeof(hud) atIndex:0];
             [encoder setFragmentBytes:&hud length:sizeof(hud) atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
@@ -6674,6 +6702,10 @@ static NTSTATUS present(void *p)
         hinweis_male3(encoder, viewport);
         [encoder updateFence:fence afterStages:MTLRenderStageFragment];
         [encoder endEncoding];
+        if (hdr_now.on) {
+            const hdr_after over = hdr_flight(nil);
+            [commands addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER over(0, 0, nil); }];
+        }
         int lv_frame = frame_levels_on() && pipeline && plane && (!lv_shots_at_set() || lv_shot_window(time(NULL)));
         if (lv_frame) frame_levels(commands, plane);
         [commands addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER

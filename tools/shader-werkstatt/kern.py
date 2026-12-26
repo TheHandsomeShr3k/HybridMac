@@ -39,7 +39,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|HOST_
                        r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|M4_WEITER|M4_ERHOLUNG\w*|TON_\w+|NATIVE_MSL\w*|'
                        r'PIPELINE_LOG|PREWARM|PREBUILD\w*|WARM_\w+|METAL_IR_ONLY|METAL_COMPILE_MAX|M4_IR_CACHE_CAP|'
                        r'FENCE_SLEEP|OWN_EVENTS|METAL_LAZY_STEP_MB|VIEWED_ROLL|DRAW_LEAN|STREAM_ROOM|'      # weniger Arbeit fuer den Prozessor
-                       r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND|ONE_PAD|NATIVE_PADS|METAL_ATOMIC_ROOM|'
+                       r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_TOP_SOUND|ONE_PAD|NATIVE_PADS|METAL_ATOMIC_ROOM|HDR\w*|'
                        r'RENDER_AT|FRAME_HZ\w*)')      # innere Groesse und Bildrate
 
 # Die Maus, die Zwischenbilder, die 4-KiB-Seiten und die Art der Schranken aendern keinen Shader. In den ersten Fassungen standen ihre Schalter fest auf 0, 0, 0,

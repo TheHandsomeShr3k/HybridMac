@@ -123,6 +123,8 @@ pub mod file_pages;
 mod heap_worker;
 #[cfg(any(windows, test))]
 mod flights;
+// mac: `WINMAC_HDR`, HDR output; the rules are plain std, so their tests run everywhere.
+pub mod hdr;
 // mac: `WINMAC_SUBMIT_HELPERS`; plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod helpers;

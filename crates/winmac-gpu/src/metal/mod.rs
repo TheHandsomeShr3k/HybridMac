@@ -837,6 +837,15 @@ impl Metal {
         }
     }
 
+    /// The brightest a title with HDR may draw, in nits, on the screen its window is on (`crate::hdr`); `None`:
+    /// it stays with SDR, and the bridge says why. A bridge from before HDR answers so too.
+    pub(crate) fn hdr_peak(&self) -> Option<u64> {
+        let mut a = PanelArgs { op: 3, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Panel, &mut a) };
+        (a.ok != 0).then_some(a.value)
+    }
+
     /// The mouse look's input since the last call (`bridge::PollMouseArgs`); `None` until the window's monitor
     /// is in.
     pub(crate) fn poll_mouse(&self) -> Option<bridge::PollMouseArgs> {
@@ -930,8 +939,9 @@ impl Metal {
     }
 
     /// Shows title frame `frame`, whose shown plane is `size` (width,
-    /// height) when known, in WinMac's window.
-    pub(crate) fn present(&self, frame: u64, size: Option<(u32, u32)>, texture: Handle, overlay: Handle) {
+    /// height) when known, in WinMac's window. `marks`: which of the two
+    /// planes hold PQ codes (`crate::hdr`).
+    pub(crate) fn present(&self, frame: u64, size: Option<(u32, u32)>, texture: Handle, overlay: Handle, marks: u64) {
         let mut p = self.presenting.lock().unwrap_or_else(|e| e.into_inner());
         if p.window.is_none() && !self.find_layer(&mut p, size) {
             return;
@@ -956,7 +966,7 @@ impl Metal {
         crate::heapprof::tick();
         let mut args = PresentArgs {
             frame,
-            refit: u64::from(!event_refit() && frame % REFIT == 0),
+            refit: u64::from(!event_refit() && frame % REFIT == 0) | marks << 8,
             texture,
             overlay,
             pipes_left: crate::pipeline::making(),

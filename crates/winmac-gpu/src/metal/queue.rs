@@ -126,6 +126,7 @@ enum SubmitJob {
         size: Option<(u32, u32)>,
         texture: Option<Arc<super::texture::MetalTexture>>,
         overlay: Option<Arc<super::texture::MetalTexture>>,
+        marks: u64,
     },
     Sync(Arc<(Mutex<bool>, Condvar)>),
 }
@@ -923,11 +924,13 @@ fn note_present_on_submit(frame: u64) {
 /// stalls the title's render thread waiting for command-buffer encoding or
 /// drawable acquisition; runs synchronously only when attaching or refitting
 /// the window layer (`macdrv->on_main_thread`) and caps async presents at 1.
+/// `marks`: which of the two hold PQ codes (`crate::hdr`), 0 without HDR.
 pub(crate) fn present(
     frame: u64,
     size: Option<(u32, u32)>,
     texture: Option<Arc<super::texture::MetalTexture>>,
     overlay: Option<Arc<super::texture::MetalTexture>>,
+    marks: u64,
 ) {
     // mac: the auto-exposure's step (`WINMAC_EXPOSURE_REALTIME`), which
     // `queue::present`, that calls this, has taken already.
@@ -951,7 +954,7 @@ pub(crate) fn present(
         note_present_on_submit(frame);
         let tex_h = texture.as_ref().map_or(0, |t| t.handle);
         let ov_h = overlay.as_ref().map_or(0, |t| t.handle);
-        m.present(frame, size, tex_h, ov_h);
+        m.present(frame, size, tex_h, ov_h, marks);
         if began != 0 {
             submit_trace::note(began, Stage::Present, 1, frame, submit_trace::now() - began);
         }
@@ -985,7 +988,7 @@ pub(crate) fn present(
     if began != 0 {
         submit_trace::note(began, Stage::Present, 0, frame, submit_trace::now() - began);
     }
-    enqueue_submit(SubmitJob::Present { frame, size, texture, overlay });
+    enqueue_submit(SubmitJob::Present { frame, size, texture, overlay, marks });
 }
 
 /// Diagnostic (`WINMAC_METAL_SYNC=1`, off by default): each submission
@@ -2222,12 +2225,12 @@ fn workers() {
                             finish_pending(&[pending_id]);
                         }
                     }
-                    SubmitJob::Present { frame, size, texture, overlay } => {
+                    SubmitJob::Present { frame, size, texture, overlay, marks } => {
                         let began = submit_trace::start();
                         note_present_on_submit(frame);
                         let tex_h = texture.as_ref().map_or(0, |t| t.handle);
                         let ov_h = overlay.as_ref().map_or(0, |t| t.handle);
-                        m.present(frame, size, tex_h, ov_h);
+                        m.present(frame, size, tex_h, ov_h, marks);
                         if began != 0 {
                             submit_trace::note(began, Stage::Presented, 0, frame, submit_trace::now() - began);
                         }
@@ -2431,7 +2434,7 @@ mod tests {
         q.push_back(queued(0)); // an empty batch only owes something
         assert_eq!(gather_room(10, &q, 100, false), Err(0));
         q.pop_back();
-        q.push_back(QueuedSubmit { enq_ns: 0, job: SubmitJob::Present { frame: 1, size: None, texture: None, overlay: None } });
+        q.push_back(QueuedSubmit { enq_ns: 0, job: SubmitJob::Present { frame: 1, size: None, texture: None, overlay: None, marks: 0 } });
         assert_eq!(gather_room(10, &q, 100, false), Err(0));
     }
 
@@ -2513,7 +2516,7 @@ mod tests {
         assert_eq!(gather_fold(10, &mut q, 100), 0);
         assert_eq!(kinds(&q), ['b', 's', 'b']);
         // Nor does one pass a present or an empty batch.
-        let present = QueuedSubmit { enq_ns: 0, job: SubmitJob::Present { frame: 1, size: None, texture: None, overlay: None } };
+        let present = QueuedSubmit { enq_ns: 0, job: SubmitJob::Present { frame: 1, size: None, texture: None, overlay: None, marks: 0 } };
         let mut q: VecDeque<_> = [signal(1, 5), present, queued(20)].into();
         assert_eq!(gather_fold(10, &mut q, 100), 0);
         let mut q: VecDeque<_> = [signal(1, 5), queued(0), queued(20)].into();

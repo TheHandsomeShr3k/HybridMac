@@ -142,6 +142,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Upscaler => upscaler_status(),
         Target::FrameGeneration => match live::state(Live::FrameGeneration) {
+            Some((_, true)) if winmac_gpu::hdr::told() => "Off: HDR is on, and made pictures have 8 bits only.".to_owned(),
             Some((_, false)) => "Not on this Mac: needs macOS 26 and a graphics chip MetalFX offers it for.".to_owned(),
             Some((1, true)) => "On: needs the temporal upscaler, and shows while the world is drawn.".to_owned(),
             Some((_, true)) => "Off.".to_owned(),

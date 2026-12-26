@@ -83,6 +83,14 @@
    "sum": "d2c590a598b2",
    "why": "the guard of a made picture for frame generation, from the public WinMac, 667c877"
   },
+  "tools/metal/bridge/hdr-programs.h": {
+   "sum": "86785809c9fc",
+   "why": "our own programs of HDR output: they turn the colours of the present step into light, by the formulas of public standards"
+  },
+  "tools/metal/bridge/hdr.h": {
+   "sum": "a2ea334721b3",
+   "why": "puts the programs of the present step and of HDR output into one text; no program of its own"
+  },
   "tools/metal/bridge/wire-overlay.h": {
    "sum": "68c10470a7db",
    "why": "drawing of thin wires, from the public WinMac v0.1.15"
