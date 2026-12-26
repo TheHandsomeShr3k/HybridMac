@@ -2654,6 +2654,37 @@ class Strahlen(Ausgedacht):
         self.lege(ziel, 64)                                                                                # ein eigener Satz darueber: Setup laesst ihn liegen, und jede Datei darin zaehlt
         self.assertEqual((e.Mac({}).strahlen(), len(Schein().raytracing())), ('eigene', 65))
 
+    def test_neubau_gilt_erst_mit_dem_wechsel(self):
+        """Ein Update baut die Programme neu, und danach besteht es seine Pruefung nicht, oder jemand haelt es an: Neben der Fassung, die weiter laeuft, hat sich nichts
+        geaendert. Sonst muesste sie alle Shader noch einmal vorbereiten, denn wer `basis` noch nicht kennt, zaehlt jede Datei hier in deren Kennung"""
+        ziel, self.ergebnis = self.bauen_lassen(), 'eins'
+        self.setup()
+        inhalt = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in ziel.iterdir()}
+        alte, vorher, erste, fassung = lambda: list(ziel.parent.glob('ersatz.before-*')), inhalt(), e.satz(ziel), self.heim/'fassungen/version1'
+        fassung.mkdir(parents=True)
+        e.schreib_json(fassung/'fassung.json', {})
+        e.schreib_json(self.heim/'pfade.json', dict(v=1, fassung='version0'))
+        self.ergebnis = 'zwei'
+        with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'neu'), mock.patch.object(e, 'fassung_ganz', lambda o: True):
+            for _ in range(2):                                                                             # auch beim naechsten Versuch
+                code, z, _ = self.setup()
+                self.assertEqual((code, any(x.get('schritt') == 'raytracing' for x in z), inhalt() == vorher, alte()), (0, True, True, []), z)
+            rename = os.rename
+
+            def fest(a, b):
+                raise PermissionError(1, 'Operation not permitted', str(a)) if Path(a) == ziel else rename(a, b)
+            with mock.patch.object(os, 'rename', fest), mock.patch.object(e, 'STRAHLEN', 1):               # klemmt nur das, gilt der Wechsel trotzdem
+                code, z, _ = self.setup('version1', tun='switch')
+            self.assertEqual((code, z[-1]['art'], inhalt() == vorher, e.lies_json(self.heim/'pfade.json')['fassung']), (0, 'done', True, 'version1'), z)
+            self.assertIn('the ones you have stay in use', next(x['text'] for x in z if x['art'] == 'you'))
+            code, z, _ = self.setup('version1', tun='switch')
+            self.assertEqual((code, e.Mac({}).strahlen(), e.lies_json(ziel/e.GEBAUT)['basis']['dateien'], len(alte())), (0, 'gebaut', erste, 1), z)
+            self.assertEqual({p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in alte()[0].iterdir()}, vorher)
+        self.assertEqual(sorted(p.name for p in ziel.parent.iterdir()), sorted(['ersatz', alte()[0].name, 'original']))
+        with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'noch neuer'):                          # die laufende Fassung selbst bekommt sie gleich
+            self.ergebnis = 'drei'
+            self.assertEqual((self.setup()[0], e.Mac({}).strahlen()), (0, 'gebaut'))
+
     def test_volle_platte(self):
         """Auch dann wird alles andere fertig, und nichts Halbes bleibt liegen"""
         ziel = self.bauen_lassen()

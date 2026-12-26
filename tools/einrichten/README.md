@@ -90,7 +90,8 @@ Everything lives outside this repository, so nothing of Apple, CodeWeavers or a 
 ## Versions and going back
 
 Each version has its own folder, named after its commit. `build` makes a new one and leaves the one in use alone, `switch` only changes
-`pfade.json`, and the old version and its Wine stay until you `remove` it. An update uses `build` too.
+`pfade.json`, and the old version and its Wine stay until you `remove` it. An update uses `build` too. If it built the ray tracing programs again,
+they wait in `nur-lokal/ersatz.neu` until `switch` puts them in the place of the old ones, so an update that stops halfway changes nothing.
 
 Earlier versions had a second way to run the game: Classic, with everything under Rosetta. New ones do not have it any more. An earlier version keeps it:
 `versions` names it, `switch` goes back to it, and its Wine in `wine/` stays until the last version that needs it is removed.

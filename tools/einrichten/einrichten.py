@@ -98,6 +98,7 @@ WINE_AUS = {'own': 'Wine built here from its source code', 'crossover': 'Wine fr
 GEBAUT = 'gebaut.json'                                                # liegt neben den Raytracing-Programmen, die wir selbst gebaut haben, mit ihren Pruefsummen
 STRAHLEN = 64                                                        # so viele Programme braucht Raytracing, wie im Starter (kern/orte.py, ERSATZ_STRAHLEN)
 SATZ = ('.dxil', '.views', '.interface')                             # nur diese Dateien machen den Satz aus
+WARTET = 'ersatz.neu'                                                # neue Raytracing-Programme bis zum Wechsel auf die Fassung, mit der sie kamen
 HAKEN = '.githooks'
 FSR4_PROBE = REPO/'tools/macos/fsr4/smoke.sh'                         # rechnet sechs kleine Bilder auf der Grafikkarte, ohne Fenster
 FSR4_PROBE_S = 180                                                   # so lange darf sie dauern; hier waren es 10 Sekunden
@@ -1182,9 +1183,11 @@ class Setup:
             (REPO/x['path']).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(neu, REPO/x['path'])
 
-    def weglegen(self, p):
-        """Macht den Platz im privaten Ordner frei, ohne etwas zu loeschen, und sagt, wo das Alte jetzt liegt"""
+    def weglegen(self, p, dafuer=None):
+        """Macht den Platz im privaten Ordner frei, ohne etwas zu loeschen, stellt `dafuer` hin und sagt, wo das Alte jetzt liegt"""
         neu = beiseite(p)
+        if dafuer:
+            os.replace(dafuer, p)
         if neu:
             self.r.sag('note', 'nothing was deleted: the old %s is now %s' % (kurz(p), neu.name))
 
@@ -1314,12 +1317,32 @@ class Setup:
                 # `basis`: Wer alle Shader mit dem Satz von vorher vorbereitet hat, behaelt sie. Neu vorzubereiten sind nur die Programme, die jetzt anders sind
                 basis = satz_basis(ziel)
                 schreib_json(neu/GEBAUT, dict(v=2, stand=stand, dateien=satz(neu), **(dict(basis=basis) if basis else {})))
-                self.weglegen(ziel)
-                os.replace(neu, ziel)
+                shutil.rmtree(ziel.with_name(WARTET), ignore_errors=True)
+                os.replace(neu, ziel.with_name(WARTET))
         try:
             self.schritt('raytracing', 'Building the ray tracing programs for this Mac', tun)
         except ersatz.Fehler as e:
             raise Abbruch(str(e)) from e
+
+    def strahlen_einsetzen(self):
+        """Die neuen Programme kommen erst mit dem Wechsel auf ihre Fassung an ihren Platz. Nach dem Bauen prueft sich ein Update noch, und jemand kann es
+        anhalten. Dann laeuft die Fassung von vorher weiter, und eine ohne `basis` haelt mit anderen Programmen keinen vorbereiteten Shader mehr fuer gueltig."""
+        ziel = self.heim/'nur-lokal/ersatz'
+        neu = ziel.with_name(WARTET)
+        stand = (lies_json(neu/GEBAUT, {}) or {}).get('stand')
+        if stand and stand == self.m.strahlen_stand() and self.m.strahlen() in ('alt', 'fehlt'):
+            try:
+                self.weglegen(ziel, neu)
+            except BrokenPipeError:
+                raise
+            except OSError as e:
+                self.strahlen_fehlen(e)
+
+    def strahlen_fehlen(self, e):
+        """Das Spiel laeuft auch ohne sie. Beim Update liegt der Satz von vorher noch da, und der Starter nimmt ihn weiter"""
+        da = brauchbar(self.heim/'nur-lokal/ersatz') >= STRAHLEN
+        self.r.sag('you', ('The ray tracing programs could not be built again, the ones you have stay in use. %s The next update or Setup tries again.' if da else
+                           'Ray tracing stays off for now. %s Run Setup again to retry.') % als_satz(e), id='raytracing')
 
     def werkzeuge(self):
         """Installiert, was fehlt und erlaubt wurde."""
@@ -1643,6 +1666,7 @@ class Setup:
             d.pop('fsr4', None)
         schreib_json(p, d)
         self.m.pfade = d
+        self.strahlen_einsetzen()
         return shader_neu
 
     def privates(self):
@@ -1811,10 +1835,10 @@ class Setup:
                 self.strahlen_bauen(strahlen)
             except BrokenPipeError:
                 raise
-            except (Abbruch, OSError) as e:                           # das Spiel laeuft auch ohne sie. Beim Update liegt der Satz von vorher noch da, und der Starter nimmt ihn weiter
-                da = brauchbar(self.heim/'nur-lokal/ersatz') >= STRAHLEN
-                self.r.sag('you', ('The ray tracing programs could not be built again, the ones you have stay in use. %s The next update or Setup tries again.' if da else
-                                   'Ray tracing stays off for now. %s Run Setup again to retry.') % als_satz(e), id='raytracing')
+            except (Abbruch, OSError) as e:
+                self.strahlen_fehlen(e)
+            if self.m.pfade.get('fassung') in (None, k):              # sonst erst beim Wechsel
+                self.strahlen_einsetzen()
         return k
 
     def plan(self, k, strahlen, klein={}):
@@ -1826,7 +1850,7 @@ class Setup:
         """Was ein abgebrochener Lauf halb fertig liegen liess (Strom weg, Programm beendet), bis zu 2 GB. Nur Namen, die Setup selbst
         vergibt, und nur unter der Sperre: Dann arbeitet gerade niemand daran."""
         h, original = self.heim, self.heim/'nur-lokal/original'/ersatz.PFAD
-        reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', h/'nur-lokal/fsr4.wird', original.with_name(original.name+'.wird'),
+        reste = [*(p for o in ('fassungen', 'wine', 'wine-arm') for p in (h/o).glob('*.wird')), h/'nur-lokal/ersatz.wird', h/'nur-lokal'/WARTET, h/'nur-lokal/fsr4.wird', original.with_name(original.name+'.wird'),
                  self.m.apple.with_name('lib.wird'), h/'bau.noindex', *h.glob('tmp????????.wird')]
         reste = [p for p in reste if p.is_dir() and not p.is_symlink()]
         for p in reste:
