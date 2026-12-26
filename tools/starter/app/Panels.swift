@@ -31,10 +31,11 @@ struct Card<Corner: View, Content: View>: View {
         let m = Look.Card.self
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: m.gap) {
-                Text(title).lettering(.heading).fixedSize().accessibilityAddTraits(.isHeader)
-                corner
+                // A title that is too long for its card takes two lines and does not push the switch out of it. It is asked first: a badge gives way before that
+                Text(title).lettering(.heading).fixedSize(horizontal: false, vertical: true).layoutPriority(2).accessibilityAddTraits(.isHeader)
+                corner.frame(height: m.title)       // a switch is a little higher than that, and the titles of two cards stay on one line
             }
-            .frame(height: m.title).padding(.bottom, low ? m.belowLow : m.below)       // a switch is a little higher than that, and the titles of two cards stay on one line
+            .frame(minHeight: m.title).padding(.bottom, low ? m.belowLow : m.below)
             VStack(alignment: .leading, spacing: m.gap) { content }
         }
         .fixedSize(horizontal: false, vertical: true)
