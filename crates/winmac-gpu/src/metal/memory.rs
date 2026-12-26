@@ -3447,9 +3447,19 @@ fn reap_cold_steps(m: &super::Metal, frame: u64) {
 /// Waits for the GPU to finish the work submitted so far, however long it
 /// takes: the title reuses unmapped pages for its own data, so work still
 /// to run there would write over it. Stops early only once the GPU has failed
-/// a command buffer since it began (a queue in an error state may not move).
+/// a command buffer since it began (a queue in an error state may not move),
+/// and not at all with `WINMAC_M4_ERHOLUNG` ([`gives_up`]).
 fn wait_for_gpu() {
     wait_for_serial(super::queue::pending_token());
+}
+
+/// Whether a wait that began after an error, `waited` ago, ends although the
+/// GPU has not finished; `another`: one more error was counted meanwhile. Not
+/// when the title goes on after an error (`WINMAC_M4_ERHOLUNG`): the GPU goes
+/// on too and would write over the pages later. A submission that fails counts
+/// as finished, and the bridge ends a process whose GPU stands still.
+fn gives_up(goes_on: bool, another: bool, waited: std::time::Duration) -> bool {
+    !goes_on && (another || waited > std::time::Duration::from_millis(200))
 }
 
 /// Waits until the GPU has finished submission token `token` (with the same
@@ -3465,14 +3475,14 @@ pub(crate) fn wait_for_serial(token: u64) {
         super::queue::advance_finished_tokens();
         return;
     }
-    let (started, errors) = (std::time::Instant::now(), m.errors());
+    let (started, errors, goes_on) = (std::time::Instant::now(), m.errors(), super::recovery::on());
     while m.completed() < serial {
         if m.errors() > 0 {
             // Once Metal enters an error state, encodeSignalEvent does not fire
             // on ignored command buffers even though completion handlers still
             // advance `m.completed()`. Avoid stalling 2 s per unmap.
             std::thread::sleep(std::time::Duration::from_millis(1));
-            if m.errors() != errors || started.elapsed() > std::time::Duration::from_millis(200) {
+            if gives_up(goes_on, m.errors() != errors, started.elapsed()) {
                 break;
             }
             continue;
@@ -3480,7 +3490,7 @@ pub(crate) fn wait_for_serial(token: u64) {
         if m.wait(serial, std::time::Duration::from_secs(2)) >= serial {
             break;
         }
-        if m.errors() != errors {
+        if m.errors() != errors && !goes_on {
             break;
         }
         // A submission that never finishes holds this thread, and with it
@@ -3517,14 +3527,14 @@ pub(crate) fn wait_for_page_completion(token: u64) -> bool {
         return true;
     }
     let mut signalled = false;
-    let (started, errors) = (std::time::Instant::now(), m.errors());
+    let (started, errors, goes_on) = (std::time::Instant::now(), m.errors(), super::recovery::on());
     while m.completed() < serial {
         if m.errors() > 0 {
             // Once Metal enters an error state, encodeSignalEvent does not fire
             // on ignored command buffers even though completion handlers still
             // advance `m.completed()`. Avoid stalling 2 s per unmap.
             std::thread::sleep(std::time::Duration::from_millis(1));
-            if m.errors() != errors || started.elapsed() > std::time::Duration::from_millis(200) {
+            if gives_up(goes_on, m.errors() != errors, started.elapsed()) {
                 break;
             }
             continue;
@@ -3533,7 +3543,7 @@ pub(crate) fn wait_for_page_completion(token: u64) -> bool {
             signalled = true;
             break;
         }
-        if m.errors() != errors {
+        if m.errors() != errors && !goes_on {
             break;
         }
         // A submission that never finishes holds this thread, and with it
@@ -4031,6 +4041,13 @@ pub(crate) fn counts() -> (u64, usize, u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_after_an_error_is_cut_short_unless_the_title_goes_on() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!gives_up(false, false, ms(200)) && gives_up(false, false, ms(201)) && gives_up(false, true, ms(0)));
+        assert!(!gives_up(true, false, ms(60_000)) && !gives_up(true, true, ms(60_000)));
+    }
 
     /// `WINMAC_METAL_LAZY_STEP_MB`: powers of two up to 32, anything else the 32 there always were; the steps cover a commit
     /// without a gap, and as many bytes lie in the ones a range touches as the range needs, rounded to their length.

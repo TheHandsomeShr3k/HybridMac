@@ -14,13 +14,16 @@
 //!   title's (`Owed::lost`);
 //! - a copy of four or eight bytes, by which a title can tell that its work is
 //!   done, is made by the CPU where it only moves a count on ([`Small`]);
+//! - a wait for the GPU before memory is given back is not cut short from then
+//!   on ([`super::memory`]): the GPU goes on, and so may its writes;
 //! - the log says what the submission owed and what it was to write ([`tell`]);
 //! - the bridge resets FSR 4's history and gives FSR 4 up at the third such
 //!   error within less than 3,600 frames of the one before, not at the first.
 //!
-//! `WINMAC_M4_ERHOLUNG_TEST=<serial>[,<serial>...]`, or `/<n>` for every n-th
-//! (the bridge's): submissions are reported as failed that ran as ever, which
-//! takes the way through here without any GPU error.
+//! `WINMAC_M4_ERHOLUNG_TEST` (the bridge's; `<serial>`, `/<n>` for every n-th,
+//! `b<n>` for the n-th that builds ray tracing structures, several with commas):
+//! submissions are reported as failed that ran as ever, which takes the way
+//! through here without any GPU error.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -252,8 +255,8 @@ mod tests {
         assert!(!failed_in(&words, MARK));
     }
 
-    /// Runs with `WINMAC_M4_ERHOLUNG=1 WINMAC_M4_ERHOLUNG_TEST=/1` and a bridge made with `erholung.py`: every submission runs
-    /// as ever and is reported as failed. No GPU error is made.
+    /// Runs with `WINMAC_M4_ERHOLUNG=1 WINMAC_M4_ERHOLUNG_TEST=/1`: every submission runs as ever and is reported as failed. No
+    /// GPU error is made.
     #[test]
     fn a_submission_reported_as_failed_pays_its_marks_and_frees_the_locks() {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
@@ -290,7 +293,7 @@ mod tests {
                 assert!(began.elapsed() < Duration::from_secs(5), "round {round}: the mark was never stored");
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(m.errors() > errors, "round {round}: not reported as failed (the bridge lacks erholung.py?)");
+            assert!(m.errors() > errors, "round {round}: not reported as failed (is it an older bridge?)");
             errors = m.errors();
             // SAFETY: the page the GPU filled; it is done.
             let filled = unsafe { std::slice::from_raw_parts((at + 4096) as *const u8, 4096) };
@@ -301,6 +304,47 @@ mod tests {
             assert_eq!(held, if round == 1 { 2 } else { 0 }, "round {round}: locks held");
             println!("round {round}: errors {errors}, mark, fill and small copy there, locks held {held}");
         }
+    }
+
+    /// Runs with `WINMAC_M4_NOTBREMSE=6 WINMAC_M4_WEITER=5 WINMAC_M4_ERHOLUNG=1 WINMAC_M4_ERHOLUNG_TEST=40`: one submission is
+    /// taken for failed, and the bridge's watcher lets the process live. With `WINMAC_M4_WEITER=0` it ends it with code 97, which
+    /// can only be seen from outside.
+    #[test]
+    fn the_process_outlives_one_error() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        let name = "the_process_outlives_one_error";
+        let played = std::env::var("WINMAC_M4_ERHOLUNG_TEST").unwrap_or_default();
+        if !on() || !crate::switch::on("WINMAC_M4_NOTBREMSE") || !played.starts_with("40") {
+            println!("SKIPPED {name}: needs WINMAC_M4_NOTBREMSE=6 WINMAC_M4_WEITER=5 WINMAC_M4_ERHOLUNG=1 WINMAC_M4_ERHOLUNG_TEST=40");
+            return;
+        }
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        // SAFETY: fresh pages, never freed.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        let wrap = m.wrap(at as *mut u8, 1 << 16).expect("wrap");
+        // SAFETY: an aligned word of ours.
+        let mark = unsafe { AtomicU64::from_ptr(at as *mut u64) };
+        let (began, before) = (Instant::now(), m.errors());
+        for n in 1..=350u64 {
+            let mut segment = Segment::default();
+            segment.stream.fill(wrap.handle, 4096, 4096, n as u8);
+            segment.after = vec![(at as u64, Written::Value(n), 8)];
+            crate::metal::queue::hold(at + 0x300, std::sync::Arc::new(segment));
+            let asked = Instant::now();
+            while mark.load(Ordering::Acquire) != n {
+                assert!(asked.elapsed() < Duration::from_secs(5), "submission {n}: the mark was never stored");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // SAFETY: the page the GPU filled; it is done.
+            let filled = unsafe { std::slice::from_raw_parts((at + 4096) as *const u8, 4096) };
+            assert!(filled.iter().all(|&b| b == n as u8), "submission {n}: the GPU's work is missing");
+            std::thread::sleep(Duration::from_millis(9));
+        }
+        println!("{name}: errors {}, alive after {:.1} s", m.errors() - before, began.elapsed().as_secs_f64());
+        assert_eq!(m.errors() - before, 1);
     }
 
     #[test]

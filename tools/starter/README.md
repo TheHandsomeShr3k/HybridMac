@@ -64,8 +64,13 @@ The FSR 4 runtime names the place of its weights with a full path. The starter c
 1. The checks: your game, Wine, the graphics bridge with its hang protection, free memory and disk space, no second start.
 2. Fresh copies of the Wine profile, your save and the prepared shaders. The game plays only on these copies; `sandbox-exec` closes the
    network and, for writing, everything else on your Mac. For the original WinMac it closes only the network.
-3. The guard watches the graphics chip. If it hangs, the game is closed before the whole Mac freezes, and the starter stays locked until you
-   restart the Mac. This cannot be switched off. Only the original WinMac has no such guard.
+3. The guard watches the graphics chip. If it hangs, the game is closed before the whole Mac freezes. This cannot be switched off. Only the
+   original WinMac has no such guard. If the chip only drops out for a moment and then goes on working, the game goes on too. It is closed when
+   nothing new gets done for six seconds after an error, when the chip drops out more than five times within a minute, or when macOS lets the
+   game do nothing more on the chip. If the lost work was building the ray tracing structures, the game runs without ray tracing until its next
+   start. After the game was closed, the starter looks at the chip. If it is free, you can start the game again right away. If it stays busy or
+   a part of the game is still running, the starter stays locked until you restart the Mac. For test drives, `WINMAC_M4_WEITER=0` before the
+   command of the starter makes every error end the game and lock the starter.
 4. After the game your progress is kept as a copy, with the last ten sessions to go back to. Your original save is never changed.
 
 A save from somewhere else comes in with **Import save…** or `./Start.command saves take "/path/to/it"`: from a folder at any height, a ZIP file, or one of

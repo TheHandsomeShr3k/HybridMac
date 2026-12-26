@@ -19,8 +19,8 @@ from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
-from bausteine import GERAET, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
-from kern import benchmark, bericht, fenster, haengt, kopie, lauf, optionen as o, umstieg, wache, zaun     # noqa: E402
+from bausteine import GERAET, NAMEN, STARTER, bruecke_bauen, mac_bauen, original_bauen, uebrig      # noqa: E402
+from kern import benchmark, bericht, fenster, haengt, kopie, lauf, nachher, optionen as o, umgebung, umstieg, wache, zaun     # noqa: E402
 from kern.lage import Lage, laufzeit                                                    # noqa: E402
 from kern.orte import SCHUTZ, Orte                                                      # noqa: E402
 
@@ -352,6 +352,90 @@ class Lauf(Basis):
         s = json.loads(zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']).read('summary.json'))
         self.assertTrue(s['confirmed_by_log']['console'])
         self.assertEqual(s['settings']['console'], 's')
+
+
+class Weiter(Basis):
+    """Bruecke und Programm kennen WINMAC_M4_WEITER und WINMAC_M4_ERHOLUNG: Ein Fehler, nach dem die Karte weiterarbeitet, beendet das Spiel nicht mehr, und neu
+    starten muss man den Mac nur, wenn sie nicht frei wird. Alle anderen Pruefungen hier laufen ohne, also so streng wie bisher"""
+
+    def setUp(self):
+        super().setUp()
+        bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', namen=(*NAMEN, 'WINMAC_M4_WEITER'))
+        (self.w/'hybrid/probe.exe').write_text('exe WINMAC_CLOCK_START WINMAC_M4_ERHOLUNG')
+        self.neu_lesen()
+        self.karte('0')
+
+    def karte(self, prozent, **mehr):
+        p = mock.patch.dict(os.environ, WINMAC_PRUEFUNG_KARTE=prozent, **mehr)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def schalter(self):
+        return {n: w for n, w in umgebung.bauen(self.wahl, self.lage)[0].items() if n in umgebung.WEITER}
+
+    def test_ein_fehler_und_es_geht_weiter(self):
+        code, zeilen, run = self.starten(art='weiter')
+        self.assertEqual((code, self.art(zeilen, 'end'), self.art(zeilen, 'hang')), (0, ['The game has ended.'], []), zeilen)
+        self.assertEqual(len([z for z in self.art(zeilen, 'note') if 'dropped out for a moment' in z]), 1)
+        self.assertEqual([(z.split(' in this session')[0], 'ray tracing' in z) for z in self.art(zeilen, 'dropout')], [('It dropped out once', False)])
+        self.assertFalse(wache.gesperrt(self.lage.orte))
+        self.assertEqual({n: json.loads((run/'env.json').read_text()).get(n) for n in umgebung.WEITER}, dict(WINMAC_M4_WEITER='5', WINMAC_M4_ERHOLUNG='1'))
+        self.assertIn(wache.WEITER.decode(), (run/'Wache.txt').read_text())
+        self.assertEqual(json.loads((run/'Ende.json').read_text())['wache']['weiter'], 1)
+        self.assertFalse((self.w/'zustand/Gelernt.noindex').exists())       # nach einem Fehler wird nichts gelernt
+        aus = self.rufen('logs', 'pack', '--json')[1]
+        self.assertIn('Dropouts   1 of the graphics chip, the game went on\n', json.loads(aus)['summary']+'\n', aus)
+        self.assertEqual([z.split('.')[0] for z in self.art(zeilen, 'log')], ['The graphics chip dropped out in this session, and the game went on'])
+
+    def test_ohne_strahlen_geht_es_auch_weiter(self):
+        """Der zweite Fehler traf Auftraege, die Strahlenstrukturen bauten: zwei Aussetzer, und danach steht da, dass die Strahlen seitdem fehlten"""
+        code, zeilen, run = self.starten(art='strahlen')
+        self.assertEqual((code, self.art(zeilen, 'end'), self.art(zeilen, 'hang')), (0, ['The game has ended.'], []), zeilen)
+        self.assertEqual([(z.split(' in this session')[0], 'without ray tracing' in z) for z in self.art(zeilen, 'dropout')], [('It dropped out 2 times', True)])
+        w = json.loads((run/'Ende.json').read_text())['wache']
+        self.assertEqual((w['weiter'], w['ohne_strahlen'], w['haenger']), (2, True, None))
+        self.assertIn('Dropouts   2 of the graphics chip, the game went on, from one on without ray tracing', json.loads(self.rufen('logs', 'pack', '--json')[1])['summary'])
+
+    def test_beendet_aber_die_karte_ist_wieder_frei(self):
+        for art in ('bremse', 'karte'):         # die Bruecke beendet es selbst; sie sagt gar nichts mehr, dann tut es die Wache
+            with self.subTest(art=art):
+                code, zeilen, run = self.starten(art=art)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.art(zeilen, 'hang'), [])
+                self.assertIn('you can start the game again right away', self.art(zeilen, 'end')[-1])
+                self.assertNotEqual([z['code'] for z in zeilen if z['art'] == 'end'][-1], 0)        # daran erkennt es die App
+                self.assertIn('can be started again', (run/'Wache.txt').read_text())
+                self.assertEqual(self.starten()[0], 0)
+
+    def test_bleibt_die_karte_beschaeftigt_muss_der_mac_neu_starten(self):
+        self.karte('100')
+        code, zeilen, _ = self.starten(art='bremse')
+        self.assertIn('Please restart your Mac', self.art(zeilen, 'hang')[-1])
+        self.assertEqual(self.starten()[0], wache.GESPERRT)
+
+    def test_nicht_lesbar_oder_noch_da_bleibt_gesperrt(self):
+        run = self.w/'lauf'
+        run.mkdir()
+        gesperrt = lambda last, weg: nachher.nach_haenger(run, time.time(), 'x', weg, last=lambda: last, pause=0)['gesperrt']
+        self.assertEqual([gesperrt(0, True), gesperrt(-1, True), gesperrt(50, True), gesperrt(0, False)], [False, True, True, True])
+
+    def test_streng_bleibt_es_wenn_man_will_oder_ein_teil_aelter_ist(self):
+        self.assertEqual(self.schalter(), umgebung.WEITER)
+        self.karte('0', WINMAC_M4_WEITER='0')
+        self.neu_lesen()
+        self.assertEqual(self.schalter(), {})
+        code, zeilen, run = self.starten(art='weiter')
+        self.assertNotEqual(code, 0)
+        self.assertIn('Please restart your Mac', self.art(zeilen, 'hang')[-1])
+        self.karte('0', WINMAC_M4_WEITER='600')         # von aussen geht es nur strenger
+        self.neu_lesen()
+        self.assertEqual(self.schalter(), umgebung.WEITER)
+        for datei, inhalt in ((self.w/'hybrid/probe.exe', b'exe'), (self.lage.orte.hybrid.so, b'WINMAC_M4_NOTBREMSE')):
+            gut = datei.read_bytes()
+            datei.write_bytes(inhalt)
+            self.neu_lesen()
+            self.assertEqual(self.schalter(), {}, datei)
+            datei.write_bytes(gut)
 
 
 class Abbruch(Basis):
@@ -915,6 +999,47 @@ class Wachen(Basis):
         self.assertEqual((code, kaputt.zeile.call_count), (-signal.SIGKILL, 1))
         self.assertIn('graphics error', w.urteil(code)['haenger'])
         self.assertIn('the benchmark failed: ZeroDivisionError()', (run/'Wache.txt').read_text())
+
+    FEHLER = 'echo "winmac_metal: MTL4 command buffer 7 failed: code 1, Lost"; '
+    WEITER = 'echo "%s (submission 7, code 1, 1 lost; number 1 of this session)"; ' % wache.WEITER.decode()
+
+    def nachsichtig(self, skript, code=None, berichte=(), abbruch=False, urteilt=True):
+        """Eine Bruecke, die selbst urteilt und das am Anfang sagt"""
+        with mock.patch.object(wache, 'kartenberichte', lambda *_: list(berichte)), mock.patch.object(wache, 'NACHSICHT', 1.5):
+            run, ende, w = self.wachen('echo "%s5: ..."; ' % wache.URTEILT.decode()*urteilt+'echo "GPUCLOCK p 1"; '+skript, lambda j: j.pid, 5.)
+            u = w.urteil(ende if code is None else code, abbruch)
+        shutil.rmtree(run)
+        return ende, u, wache.merkdatei(self.lage.orte).exists()
+
+    def test_mehrere_auftraege_aus_einem_fehler_sind_einer(self):
+        ende, u, gesperrt = self.nachsichtig(self.FEHLER+self.WEITER+'sleep .4; '+self.FEHLER+self.WEITER+'sleep 3')
+        self.assertEqual((ende, u['haenger'], u['weiter'], gesperrt), (0, None, 1, False))
+
+    def test_ohne_antwort_zaehlt_ob_die_karte_fertig_wird(self):
+        ende, u, gesperrt = self.nachsichtig(self.FEHLER+'for i in $(seq 15); do echo "GPUCLOCK 4 $i"; sleep .2; done')
+        self.assertEqual((ende, u['haenger'], u['weiter'], gesperrt), (0, None, 1, False))
+
+    def test_eine_bruecke_die_nicht_urteilt(self):
+        """Der Schalter allein genuegt nicht: Sagt die Bruecke nicht, dass sie urteilt, beendet jeder Fehler das Spiel, wie bisher"""
+        ende, u, gesperrt = self.nachsichtig(self.FEHLER+'exec sleep 30', urteilt=False)
+        self.assertEqual((ende, u['fehler'], u['weiter'], gesperrt), (-signal.SIGKILL, True, 0, True))
+
+    def test_ohne_antwort_beendet_es_die_wache(self):
+        ende, u, gesperrt = self.nachsichtig(self.FEHLER+'exec sleep 30')
+        self.assertEqual((ende, u['fehler'], u['weiter'], gesperrt), (-signal.SIGKILL, True, 0, True))
+        self.assertIn('graphics error', u['haenger'])
+
+    def test_zu_ende_bevor_die_bruecke_antwortet(self):
+        ende, u, gesperrt = self.nachsichtig(self.FEHLER+'exit 0')
+        self.assertEqual((ende, gesperrt), (0, True))       # ob es gesperrt bleibt, sagt erst der Blick auf die Karte
+        self.assertIn('graphics error', u['haenger'])
+
+    def test_ein_bericht_von_macos_allein_sperrt_dann_nicht(self):
+        gut = self.FEHLER+self.WEITER
+        for skript, code, abbruch, haengt_ in (('', 0, False, False), ('', 1, True, False), (gut, 5, False, False), ('', 5, False, True)):
+            with self.subTest(skript=skript, code=code, abbruch=abbruch):
+                _, u, gesperrt = self.nachsichtig(skript, code, ['gpuEvent-x.ips'], abbruch)
+                self.assertEqual((bool(u['haenger']), u['nur_bericht'], gesperrt, u['berichte']), (haengt_, haengt_, haengt_, ['gpuEvent-x.ips']))
 
     def test_nicht_vorn_wird_nur_gemeldet(self):
         run, code, w = self.wachen('echo "GPUCLOCK p 1"; for i in $(seq 40); do echo ton; sleep .3; done', lambda j: 1, 4.)

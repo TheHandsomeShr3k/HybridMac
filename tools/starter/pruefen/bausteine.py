@@ -4,6 +4,7 @@
 echte Wine und die Grafikkarte sind nirgends beteiligt.
 Als Programm aufgerufen startet diese Datei den echten Starter, aber ohne das Systemprotokoll zu lesen, ohne Fenster nach vorn
 zu holen und mit einem festen Geraet:   bausteine.py STARTER [Argumente ...]"""
+import functools
 import hashlib
 import json
 import os
@@ -50,6 +51,7 @@ t="${WINMAC_TITLE_PROFILE:-}"; t="${t#Z:}"; t="${t//\\//}"
 c="$WINMAC_METAL_CACHE/metal-cache-v1-f1010"; mkdir -p "$c/ir" "$WINMAC_METAL_CACHE/pipelines"
 echo neu > "$c/pipelines-delta-late-1-2.metallib"; echo neu > "$c/ir/neues"
 l="$WINMAC_METAL_CACHE/pipelines/early-pipelines.txt"; { printf '%032d\n' 7; cat "$l" 2>/dev/null; } > "$l.neu"; mv "$l.neu" "$l"
+[ -z "${WINMAC_M4_WEITER:-}" ] || echo "@URTEILT@$WINMAC_M4_WEITER: after an error of the GPU the game goes on if the GPU does"
 for i in 1 2 3; do echo "GPUCLOCK p $i"; sleep 0.1; done
 bilder() { for i in $(seq $1 $2); do echo "GPUCLOCK p $i $((i*35))000000 $((i*35+1))000000 $((i*35+30))000000 $((i*35+31))000000 1"; done; }
 # Bilder $1 bis $2 mit je $3 Auftraegen: 1 wie im Menue, 5 wie in der Welt
@@ -67,6 +69,11 @@ case "$art" in
   absturz) echo "Fehler im Spiel"; exit 5 ;;
   bremse) echo "WINMAC-NOTBREMSE: Seit 6.0 s ist kein Auftrag fertig geworden"; sleep 0.5; exit 97 ;;
   karte) echo "winmac_metal: Metal 4 frame failed: code 3, Hang"; exec sleep 60 ;;
+  weiter|strahlen) echo "winmac_metal: MTL4 command buffer 7 failed: code 1, Lost"; echo "GPUCLOCK 4 1 1000000 2000000 3000000 4000000 0"; sleep 1
+    echo "@WEITER@ (submission 7, code 1, 1 lost; number 1 of this session): 1.0 s later it is 369 orders further"
+    [ "$art" = weiter ] || { sleep 1; echo "winmac_metal: MTL4 command buffer 0 failed: code 1, Lost"; echo "@OHNE_STRAHLEN@, until the game is started again"; sleep 1
+      echo "@WEITER@ (submission 90, code 1, 2 lost; number 2 of this session): 1.0 s later it is 400 orders further"; }
+    for i in $(seq 30); do echo "GPUCLOCK p $i"; sleep 0.2; done; exit 0 ;;
   laeuft) while :; do echo "GPUCLOCK p 9"; sleep 0.2; done ;;
 esac
 '''
@@ -101,7 +108,10 @@ def programm_bauen(ziel, laedt=('d3d12_xs.dll', 'kernel32.dll'), dll=False, masc
     ziel.write_bytes((b'MZ'.ljust(0x3c, b'\0')+struct.pack('<I', 0x40)+kopf+wahl.ljust(240, b'\0')+abschnitt).ljust(0x400, b'\0')+inhalt)
 
 
-def bruecke_bauen(ziel, prozessor='arm64', namen=(*SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame')):
+NAMEN = *SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame'
+
+
+def bruecke_bauen(ziel, prozessor='arm64', namen=NAMEN):
     """Eine winzige echte Bibliothek, die nur die Namen der Schutzschalter und von FSR 4 enthaelt, fuer einen oder mehrere Prozessoren."""
     quelle = ziel.with_suffix('.c')
     quelle.write_text('const char *namen[] = {%s, "GPUCLOCK %%c"};\n' % ', '.join('"%s"' % n for n in namen))
@@ -160,8 +170,10 @@ def mac_bauen(w, eintrag='hybrid'):
     (w/'fsr4/build/fsr411_1080/bindings.json').write_text('{}')         # aelteres Modell, liegt in jeder ganzen Laufzeit und nennt keine Gewichte
     pfade = dict(v=1, spiel=str(w/'spiel'), spiel_exe='probe_titel.exe', spielstand=str(w/'stand'), laeufe=str(w/'Laeufe.noindex'),
                  fsr4=str(w/'fsr4'), msc=str(w/'msc.dylib'), ersatz=str(w/'ersatz'), titel=str(w/'titel'))
-    from kern import spiel
+    from kern import spiel, wache
     wine = WINE.replace('@STAND@', str(spiel.spielstand_ort(w/'spiel'))).replace('@KOEDER@', KOEDER).replace('@GEHEIM@', str(w/'geheim'))
+    for n in ('URTEILT', 'WEITER', 'OHNE_STRAHLEN'):
+        wine = wine.replace('@%s@' % n, getattr(wache, n).decode())
     f = w/'hybrid'
     for d in ('wine/bin', 'bruecke/aarch64-unix', 'bruecke/x86_64-windows', 'prefix/dosdevices', 'prefix/drive_c/users/crossover', 'prefix/drive_c/users/Public',
               'warm/metal-cache-v1-f1010/ir', 'warm/pipelines', 'warm/images'):
@@ -198,7 +210,10 @@ def uebrig(w):
 
 
 if __name__ == '__main__':
-    from kern import lage, lauf, nebenbei, rohlog
+    from kern import lage, lauf, nachher, nebenbei, rohlog, wache
+    if os.environ.get('WINMAC_PRUEFUNG_KARTE'):         # wie beschaeftigt die Karte nach dem Spiel ist
+        nachher.nach_haenger = functools.partial(nachher.nach_haenger, last=lambda: int(os.environ['WINMAC_PRUEFUNG_KARTE']), pause=0)
+        wache.NACHSICHT = 3
     if os.environ.get('WINMAC_PRUEFUNG_ROHLOG'):
         rohlog.HOECHSTENS, rohlog.KOPF, rohlog.ENDE, rohlog.TAKT = 2**20, 2**18, 2**18, .1
     nebenbei.Fremdlast.pruefung_holen = lambda self: None

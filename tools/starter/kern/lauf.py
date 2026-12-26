@@ -261,7 +261,13 @@ def spielen(run, lage, wahl, e, meta, cmd, server, w, end):
     if haenger:
         wache.sagen('One moment, checking the graphics chip …', 'step')
         with contextlib.suppress(OSError, ValueError):
-            schreiben(run/'Notbremse.json', nachher.nach_haenger(run, seit, haenger))
+            blick = nachher.nach_haenger(run, seit, haenger, w_.nachsicht and job.returncode is not None and not end.get('rest_laeuft'))
+            schreiben(run/'Notbremse.json', blick)
+            end['wache']['gesperrt'] = blick['gesperrt']
+            if not blick['gesperrt']:
+                wache.merkdatei(orte).unlink(missing_ok=True)
+            elif w_.nachsicht:
+                wache.merken(orte, run.name, haenger)       # erst jetzt steht fest, dass es auch die anderen Pakete angeht
     return end
 
 
@@ -363,8 +369,10 @@ def aufheben(run, orte, wahl, meta, end):
         wegwerfen(orte, run/'Spielkopie')
         (run/'fertig').touch()
         if wahl['log'] == 'off':
-            wache.sagen('This session did not end cleanly. You can still save its log%s.' %
-                        ('' if wache.FUER_APP else ': starter.py logs pack'), 'log', offer=str(run))
+            w = end.get('wache') or {}
+            wache.sagen('%s You can still save its log%s.' % (
+                'The graphics chip dropped out in this session, and the game went on.' if w.get('weiter') and not w.get('haenger') else 'This session did not end cleanly.',
+                '' if wache.FUER_APP else ': starter.py logs pack'), 'log', offer=str(run))
 
 
 def nachholen(orte):

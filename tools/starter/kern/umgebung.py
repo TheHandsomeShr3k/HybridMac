@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Aus der Wahl wird die Umgebung und der Befehl, mit dem das Spiel startet. Nichts wird vom Terminal oder von der App
-uebernommen: Wine-, Metal- und Mitschnitt-Schalter von aussen koennten sonst unbemerkt mitlaufen.
+uebernommen: Wine-, Metal- und Mitschnitt-Schalter von aussen koennten sonst unbemerkt mitlaufen. Nur WINMAC_M4_WEITER=0 gilt
+auch von aussen, denn damit wird der Schutz strenger.
 Die Grundwerte in grundschalter.json sind die der Fahrten vom 24.12.2026 (Profil "Standard")."""
 import hashlib
 import json
@@ -16,6 +17,9 @@ from .orte import kennt
 GRUND = json.loads((Path(__file__).resolve().parent/'grundschalter.json').read_text(encoding='utf-8'))
 # Gegen Haenger der Grafikkarte. Immer an, in keiner Oberflaeche abwaehlbar, vor jedem Start noch einmal geprueft.
 SCHUTZ = {'WINMAC_M4_RESID_WARTEN': '5', 'WINMAC_M4_FLUG': '1', 'WINMAC_M4_NOTBREMSE': '6'}
+# Arbeitet die Karte nach einem Fehler weiter, geht auch das Spiel weiter: Die Bruecke urteilt (WEITER, bis zu so viele in einer Minute), und winmac.exe
+# raeumt hinter dem verlorenen Auftrag auf (ERHOLUNG, metal/recovery.rs). Das eine ohne das andere gibt es hier nicht
+WEITER = {'WINMAC_M4_WEITER': '5', 'WINMAC_M4_ERHOLUNG': '1'}
 # Von sich aus nur echte Bilder. Das Original haette Zwischenbilder an, bei ihm bleiben sie immer aus (original.py)
 NUR_ECHTE = {'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0'}
 LOG = ('warn,winmac::hooks=info,winmac_gpu::pipeline=info,winmac_gpu::metal=info,winmac_gpu::pipeline::make=info,'
@@ -136,6 +140,12 @@ def rechenschritte(geholte, exe):
     return '0' if OHNE_ANGABEN in kann and geholte and kennt(geholte, 'barrier_after') else 'direct'
 
 
+def weiter(f):
+    """WEITER, wenn Bruecke und Programm beide es kennen. Mit WINMAC_M4_WEITER=0 beim Aufruf des Starters beendet jeder Fehler das Spiel, wie bisher."""
+    streng = os.environ.get('WINMAC_M4_WEITER') == '0'
+    return WEITER if not streng and f.bruecke and f.exe and kennt(f.so, 'WINMAC_M4_WEITER') and kennt(f.exe, 'WINMAC_M4_ERHOLUNG') else {}
+
+
 def orte_eintragen(e, wahl, lage, lauf, bruecke):
     """Alles, was einen Ort auf diesem Mac nennt. Fehlt ein Ort, fehlt der Schalter."""
     orte, f = lage.orte, lage.orte.hybrid
@@ -237,6 +247,7 @@ def bauen(wahl, lage, lauf=None):
     orte_eintragen(e, wahl, lage, lauf, bruecke)
     e.update(zwischenbilder(wahl))
     e.update(SCHUTZ)
+    e.update(lage.einmal('weiter', lambda: weiter(lage.orte.hybrid)))
     pruefen(e, konsole, wahl['frame_generation'] == 'on')
     return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,

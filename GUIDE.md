@@ -277,7 +277,7 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 | **Start prewarmed** | Starts with the shaders this Mac has already prepared. Leave it on. |
 | **Performance display** | macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge, which counts real frames and names generated ones separately. |
 | **Session log** | Records how a session ran, in one file. Nothing is sent by itself. |
-| **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. |
+| **Hang protection** | Closes the game if the graphics chip hangs, before the whole Mac freezes. Always on. If the chip only drops out for a moment and goes on working, the game goes on too. |
 
 ## Benchmark
 
@@ -337,7 +337,7 @@ In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, 
 | Ray tracing is grey after Setup | Click **Run Setup** on the tab **This Mac** and allow the source of the ray tracing programs. |
 | FSR 4 is grey with Series X, and the reason names title notes | Click **Run Setup** on the tab **This Mac** and allow the files for them. |
 | Coloured specks at the edges of water | Click **Run Setup** on the tab **This Mac** and allow the file with the fixes for water and fog. Then click **Make native** on the tab **Shaders**: it prepares the few shaders they change. Where nothing else was missing, that took about a minute and a half on an M5 Pro. |
-| The game closes by itself and the window says the graphics chip hung | Restart the Mac before you play again. The starter stays locked until then. |
+| The game closes by itself and the window says the graphics chip hung or had an error | If the window says that the chip is free again, you can start the game again right away. If it asks for a restart, restart the Mac before you play again: the starter stays locked until then. |
 | The mouse does nothing in the game | Click into the picture once. **F8** (fn+F8 on a MacBook) gives the pointer back. |
 | The game is slow or has faults | On the tab **Performance** switch the session log on (**Low**, **Medium** or **High**), play, then **Save log**. The result is one file without names and private paths. Nothing is sent by itself. Everyone can read an issue on GitHub, so look into the file before you attach it to one. |
 | You want the version before | **Go back to previous version** on the tab **This Mac**. |

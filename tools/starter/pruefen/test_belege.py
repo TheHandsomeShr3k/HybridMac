@@ -13,7 +13,7 @@ from pathlib import Path
 STARTER = Path(__file__).resolve().parents[1]
 REPO = STARTER.parents[1]
 sys.path.insert(0, str(STARTER))
-from kern import nachher, optionen as o, profile, umgebung as u         # noqa: E402
+from kern import nachher, optionen as o, profile, umgebung as u, wache  # noqa: E402
 from kern.lage import Lage                                      # noqa: E402
 from kern.orte import SCHUTZ, Orte                              # noqa: E402
 
@@ -66,7 +66,8 @@ class Belege(unittest.TestCase):
 
     def test_schutz_steht_in_der_bruecke(self):
         text = lesen('tools/macos', endung='metal-bridge.sh')
-        self.assertEqual([n for n in (*SCHUTZ, 'WINMAC_SHADER_HINWEIS') if n not in text], [])
+        self.assertEqual([n for n in (*SCHUTZ, *u.WEITER, 'WINMAC_SHADER_HINWEIS', *(z.decode() for z in (wache.URTEILT, wache.WEITER, wache.OHNE_STRAHLEN))) if n not in text], [])
+        self.assertIn('WINMAC_M4_ERHOLUNG', lesen('crates/winmac-gpu/src/metal', endung='recovery.rs'))
 
     def test_jeder_kartenfehler_kommt_an(self):
         """Scheitert Arbeit an der Grafikkarte, steht es im Protokoll, sonst merken Notbremse und Wache nichts davon, und das Bild bleibt einfach stehen.
@@ -153,8 +154,8 @@ class Belege(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, soll), (macos, eigene, r.stderr))
 
     def test_kleine_pruefungen_der_bruecke(self):
-        """Mausrad, Fokus und Tasten nach dem Zurueckkommen und der Abstand der Zwischenbilder, ohne Fenster, Zeiger und Karte"""
-        for name in ('mouse-events', 'fg-spacing'):
+        """Mausrad, Fokus und Tasten nach dem Zurueckkommen, der Abstand der Zwischenbilder und was nach einem Fehler der Karte gilt, ohne Fenster, Zeiger und Karte"""
+        for name in ('mouse-events', 'fg-spacing', 'gpu-error'):
             r = sp.run(['/bin/sh', REPO/('tools/macos/tests/%s.sh' % name)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, name+': '+r.stdout+r.stderr)
 

@@ -149,8 +149,9 @@ def letzte_zeilen(protokoll, menge=6):
     return [z[:240] for z in zeilen if z.strip() and not z.startswith('GPUCLOCK')][-menge:]
 
 
-def nach_haenger(run, seit, grund, last=haengt.auslastung, pause=1, blicke=8):
-    """Blick auf die Karte, nur für das Protokoll. Gesperrt bleibt in jedem Fall bis zum Mac-Neustart."""
+def nach_haenger(run, seit, grund, weg=False, last=haengt.auslastung, pause=1, blicke=8):
+    """Blick auf die Karte. `weg`: Vom Spiel läuft nichts mehr, und es gilt Nachsicht (WINMAC_M4_WEITER). Dann darf man wieder starten, sobald die Karte ruhig
+    ist. Sonst ist der Blick nur für das Protokoll, und es bleibt bis zum Mac-Neustart gesperrt."""
     zusatz, ruhig, w = '', 0, -1
     try:
         if re.search(rb'command buffer \d* ?failed|failed: code|Metal 4 GPU error', (run/'Spiel.log').read_bytes()):
@@ -167,10 +168,11 @@ def nach_haenger(run, seit, grund, last=haengt.auslastung, pause=1, blicke=8):
         zusatz = 'it is still busy' if w >= 50 else 'its state is not readable'
     if wache.kartenberichte(run, seit):
         zusatz = 'macOS recorded a crash of the graphics chip'
+    gesperrt = not weg or ruhig < 3
     try:
         with (run/'Wache.txt').open('a', encoding='utf-8') as h:
-            h.write('Look at the graphics chip afterwards: %s. The game stays locked until the Mac is restarted.\n' %
-                    (zusatz or 'it is idle again'))
+            h.write('Look at the graphics chip afterwards: %s. The game %s.\n' % (
+                zusatz or 'it is idle again', 'stays locked until the Mac is restarted' if gesperrt else 'can be started again, the chip is idle'))
     except OSError:
         pass
-    return dict(zeile=grund, frei=not zusatz, grund=zusatz)
+    return dict(zeile=grund, frei=not zusatz, grund=zusatz, gesperrt=gesperrt)

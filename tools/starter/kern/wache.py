@@ -6,7 +6,10 @@
   - 10 s lang kein fertiger Auftrag bei voller Karte (haengt.py),
   - ein Bericht von macOS über einen Fehler der Karte (gpuEvent-*).
 Dann wird das Spiel beendet, und bis zum nächsten Mac-Start startet hier nichts mehr. Kommt nur kein Bild (Laden, Fenster
-verdeckt) oder ist die Lage unklar, sagt die Wache höchstens Bescheid und beendet nichts."""
+verdeckt) oder ist die Lage unklar, sagt die Wache höchstens Bescheid und beendet nichts.
+Kann die Brücke selbst urteilen (WINMAC_M4_WEITER, sie sagt es am Anfang im Protokoll), ist ein Fehler allein noch kein Hänger:
+Sie sieht nach, ob die Karte danach weiterarbeitet, und sagt es oder beendet das Spiel. Neu starten muss man den Mac dann nur, wenn
+die Karte danach nicht frei wird oder vom Spiel etwas übrig bleibt (nachher.py)."""
 import contextlib
 import fcntl
 import json
@@ -28,6 +31,10 @@ SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 NOTBREMSE = 97
 GESPERRT = 78
 KARTE = re.compile(rb'failed: code|a Metal 4 GPU error|host GPU failure|that was a block of ray tracing structures on the second queue')
+# metal-bridge.sh, hf_urteil: dass sie urteilt; dass es weitergeht; dass es ohne Strahlen weitergeht
+URTEILT, WEITER, OHNE_STRAHLEN = (b'winmac_metal: WINMAC_M4_WEITER=', b'winmac_metal: WEITER: the GPU goes on after an error',
+                                  b'winmac_metal: WEITER: rays hit nothing from now on')
+NACHSICHT = 35      # s: Steht die Karte, beendet die Brücke das Spiel nach 6 s, bei verdecktem Fenster nach 30. Danach sieht die Wache selbst nach
 FLUG = re.compile(rb'winmac_metal: FLUG seit [\d.]+ s kein Auftrag fertig, \d+ offen, Karte zu (\d+) %')    # Flugschreiber der Brücke
 # Ab diesem Bild ist die Welt geladen. Das sind Bilder, keine Sekunden, und es stimmt auch mit einer anderen Grenze als 30
 # (frame_rate): Menüs und Laden laufen immer mit 30 je Sekunde, schneller wird es erst in der geladenen Welt und frühestens ab
@@ -86,8 +93,8 @@ def gesperrt(orte):
     return ''
 
 
-def merken(orte, lauf, grund):
-    """Merkdatei für diesen Mac-Start. Der Eintrag in den gemeinsamen Dateien hält auch andere Pakete auf diesem Mac auf."""
+def merken(orte, lauf, grund, allen=True):
+    """Merkdatei für diesen Mac-Start. Der Eintrag in den gemeinsamen Dateien (`allen`) hält auch andere Pakete auf diesem Mac auf."""
     ziel = merkdatei(orte)
     neu = ziel.with_name(ziel.name+'.neu')
     with neu.open('w', encoding='utf-8') as h:
@@ -96,7 +103,7 @@ def merken(orte, lauf, grund):
         h.flush()
         os.fsync(h.fileno())
     os.replace(neu, ziel)
-    for p in orte.neustart_merker:
+    for p in orte.neustart_merker if allen else ():
         try:
             with p.open('a', encoding='utf-8') as h:
                 h.write(time.strftime('%F %T ')+'Starter '+lauf+': '+grund+'\n')
@@ -206,6 +213,8 @@ class Wache(threading.Thread):
     def __init__(self, orte, run, job, beenden, streng=False, takt=1., regel=None, wer=vorn, geduld=15, mit=None):
         super().__init__(name='wache', daemon=True)
         self.mit = mit          # wer sonst noch mitliest: der Benchmark
+        self.nachsicht = 0      # s, die nach einer Fehlerzeile auf die Brücke gewartet wird. 0: Sie urteilt nicht, jeder Fehler beendet das Spiel
+        self.offen, self.weiter, self.ohne_strahlen = None, 0, False       # (seit wann, Fehlerzeile) ohne Antwort; so oft ging es weiter
         self.orte, self.ordner, self.job, self.beenden = orte, run, job, beenden
         self.streng, self.takt, self.wer, self.geduld = streng, takt, wer, geduld
         self.regel = regel or haengt.Haengt()
@@ -246,8 +255,22 @@ class Wache(threading.Thread):
                 jetzt = time.monotonic()
                 self.pause = max(self.pause, jetzt-(self.bild or jetzt))
                 self.bilder, self.bild = self.bilder+1, jetzt
-            if not self.haenger and KARTE.search(zeile):
-                self.haenger = 'graphics error: '+zeile.decode('utf-8', 'replace')[:220]
+            if URTEILT in zeile:
+                self.nachsicht = NACHSICHT
+            elif WEITER in zeile:
+                nummer = re.search(rb'number (\d+) of this session', zeile)      # mehrere Fehler auf einmal sind einer
+                self.geht_weiter(zeile, int(nummer[1]) if nummer else self.weiter+1)
+            elif OHNE_STRAHLEN in zeile:
+                self.ohne_strahlen = True
+                self.merk(zeile.decode('utf-8', 'replace').strip()[:300])
+            elif not self.offen and KARTE.search(zeile):
+                self.offen = time.monotonic(), 'graphics error: '+zeile.decode('utf-8', 'replace')[:220]
+        if self.offen and not self.haenger and time.monotonic()-self.offen[0] >= self.nachsicht:
+            fertig = self.regel.fertig or 0
+            if self.nachsicht and fertig > self.offen[0]+1 and time.monotonic()-fertig < 5:
+                self.geht_weiter(b'no word from the bridge about it, but the graphics chip is getting work done', self.weiter+1)
+            else:
+                self.haenger = self.offen[1]
         if self.regel.bremse and not self.haenger:
             self.haenger = 'emergency stop: '+self.regel.bremse[:260]
 
@@ -259,6 +282,12 @@ class Wache(threading.Thread):
             except Exception as err:
                 self.mit = None
                 self.merk('the benchmark failed: %r' % err)
+
+    def geht_weiter(self, zeile, zahl):
+        """Mitten im Spiel steht das nur im Protokoll und im Terminal, gesagt wird es danach (schlusswort)"""
+        self.offen, self.weiter = None, zahl
+        self.merk(zeile.decode('utf-8', 'replace').strip()[:300])
+        sagen('The graphics chip dropped out for a moment. It went on working, so the game goes on.', 'note')
 
     def spiel_vorn(self):
         return self.wer()[0] == self.job.pid
@@ -313,13 +342,13 @@ class Wache(threading.Thread):
         self.gemerkt = True
         self.merk('HANG: '+self.haenger)
         try:
-            merken(self.orte, self.ordner.name, self.haenger)
+            merken(self.orte, self.ordner.name, self.haenger, not self.nachsicht)      # mit Nachsicht entscheidet nachher.py, ob es dabei bleibt
         except OSError as err:
             self.merk('the restart note could not be written: %r' % err)
 
     def eingreifen(self):
         selbst = bool(self.regel.bremse)
-        sagen('\nThe graphics chip hangs. The game is being closed right away …', 'step')
+        sagen('\nThe graphics chip %s. The game is being closed right away …' % ('had an error' if self.fehler() else 'hangs'), 'step')
         self.festhalten()
         self.weg(4 if selbst else 1)    # die Notbremse beendet es selbst; nach einer Fehlerzeile kommen noch Einzelheiten ins Protokoll
         for _ in range(3):
@@ -333,6 +362,10 @@ class Wache(threading.Thread):
             sichern(self.ordner)
             sagen('\nThe game cannot be closed. Please restart your Mac now (Apple menu, Restart…).\nIf that does not work, hold '
                   'the power button for 10 seconds. Your original save is safe.', 'hang')
+
+    def fehler(self):
+        """War es ein Fehler der Karte und kein Stillstand ohne Fehler?"""
+        return self.haenger.startswith(('graphics error', 'macOS')) or 'liegt ein Fehler' in self.haenger
 
     def weg(self, sek):
         bis = time.monotonic()+sek
@@ -348,12 +381,17 @@ class Wache(threading.Thread):
         self.join(20)
         if not self.haenger and code == NOTBREMSE:
             self.haenger = 'emergency stop (code 97)'
+        if not self.haenger and self.offen:     # zu Ende, bevor die Brücke etwas dazu sagen konnte
+            self.haenger = self.offen[1]
         if not self.haenger and self.verdacht and mitten:
             self.haenger = '%s while the graphics chip hung: %s' % (wie, self.verdacht)
         if not self.haenger and mitten and self.regel.flug and self.voll >= 90:     # auch wenn es ausging, bevor Notbremse und Wache dran waren
             self.haenger = '%s while no work was getting done (graphics chip %d %% busy)' % (wie, self.voll)
         berichte = kartenberichte(self.ordner, self.seit)
         nur_bericht = bool(berichte) and not self.haenger
+        if nur_bericht and self.nachsicht and (self.weiter or code == 0 or abbruch):     # das Spiel ist nicht daran geendet
+            nur_bericht = False
+            self.merk('macOS reports a graphics error, the game did not end because of it: '+', '.join(berichte))
         if nur_bericht:
             self.haenger = 'macOS reports a graphics error: '+', '.join(berichte)
         if self.haenger:
@@ -361,8 +399,17 @@ class Wache(threading.Thread):
         self.merk('ended with code %s: %d frames, %d finished command buffers, longest gap between two frames %.1f s' % (
             code, self.bilder, self.regel.n, self.pause))
         self.buch.close()
-        return dict(haenger=self.haenger, nur_bericht=nur_bericht, berichte=berichte, bilder=self.bilder,
+        return dict(haenger=self.haenger, fehler=bool(self.haenger) and self.fehler(), nur_bericht=nur_bericht, berichte=berichte, weiter=self.weiter,
+                    ohne_strahlen=self.ohne_strahlen, bilder=self.bilder,
                     auftraege=self.regel.n, laengste_pause_s=round(self.pause, 1), schutz_gemeldet=self.regel.schreiber)
+
+
+def ausgesetzt(end):
+    """Was man nach einem Spiel wissen soll, in dem die Karte ausgesetzt hat und es weiterging. Der Benchmark hat einen eigenen Spielstand"""
+    n = end['wache']['weiter']
+    return ('It dropped out %s in this session, and the game went on by itself.%s%s\n\nIf this happens often, please send us the session log. It helps to '
+            'find the reason.' % ('once' if n == 1 else '%d times' % n, '' if 'benchmark' in end else ' Your progress is saved.',
+            ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else ''))
 
 
 def schlusswort(run, end):
@@ -373,14 +420,20 @@ def schlusswort(run, end):
             kartenberichte(run, (run/'Start.json').stat().st_mtime)     # mancher Bericht kommt ein paar Sekunden später
         sichern(run)
         was = ('The graphics chip had an error. macOS reported it.' if wache.get('nur_bericht') else
-               'The graphics chip hung. The game was closed right away so that the Mac does not freeze with it.')
-        sagen('\n'+was+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '
-              'here. Your original save is safe.', 'hang')
+               'The graphics chip %s. The game was closed right away so that the Mac does not freeze with it.' % ('had an error' if wache.get('fehler') else 'hung'))
+        if wache.get('gesperrt', True):
+            sagen('\n'+was+'\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start '
+                  'here. Your original save is safe.', 'hang')
+        else:
+            sagen('\n'+was+'\n\nThe chip is free again, so you can start the game again right away. If this happens again, restart your Mac '
+                  'first. Your original save is safe.', 'end', code=code or 1)
     elif code not in (0, None) and not end.get('abbruch'):
         sagen('\nThe game did not end normally (code %s). According to its log the graphics chip did not hang. You can start it '
               'again right away.' % code, 'end', code=code)
     else:
         sagen('\nThe game has ended.', 'end', code=0)
+        if wache.get('weiter'):
+            sagen(ausgesetzt(end), 'dropout')
 
 
 def klartext(err):

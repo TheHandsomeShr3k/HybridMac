@@ -177,6 +177,7 @@ final class Starter {
                 case "running": work = .playing(since: .now)
                 case "hang": notice = Notice(title: "Please restart your Mac", text: message.text ?? "")
                 case "end" where message.code != 0: notice = Notice(title: "The game did not end normally", text: message.text ?? "")
+                case "dropout": notice = Notice(title: "The graphics chip dropped out", text: message.text ?? "")
                 case "log":
                     openLog = message.log ?? openLog
                     if let offer = message.offer, notice != nil { notice?.unsaved = offer }
