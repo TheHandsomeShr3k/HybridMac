@@ -38,6 +38,7 @@ class Log:
         if self.s.get('format') != FORMAT:
             raise ValueError('%s was written by another version (format %s, this tool knows %d).' % (datei, self.s.get('format'), FORMAT))
         self.s['settings'].setdefault('frame_rate', '30')       # Logs der Fassungen davor kennen die Einstellung nicht, da waren es immer 30
+        self.s['settings'].setdefault('hdr', 'off')             # ebenso
         if self.s['mac'].get('gpu_family') == 1009:             # ebenso, und nur M3 und M4 haben sie
             self.s['settings'].setdefault('m5_shaders', 'off')
 

@@ -22,7 +22,7 @@ sys.path[:0] = [str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
 from kern import fenster, lauf, optionen as o, profile, umgebung as u, umstieg, werkstatt, zaun      # noqa: E402
 from kern.lage import M3, M5, RAM_X, Lage                   # noqa: E402
-from kern.orte import Orte                                  # noqa: E402
+from kern.orte import AELTER, Fassung, Orte                 # noqa: E402
 
 REGLER = {'draw_distance': (0.2, 0.7, 1.0, 1.5), 'pedestrians': (0.0, 0.5, 1.5), 'traffic': (0.0, 1.0, 1.5), 'sharpness': (0, 50, 100)}
 # Chip, GPU-Familie, Klasse, GB
@@ -69,9 +69,9 @@ def werte(x):
 def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht. Ebenso die Groessen
-    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M5 shader speedups" aendert ueberall denselben einen Schalter und hat seine
-    eigene Pruefung."""
-    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id != 'm5_shaders']
+    und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M5 shader speedups" und HDR aendern ueberall denselben einen Schalter und haben
+    ihre eigene Pruefung."""
+    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id not in ('m5_shaders', 'hdr')]
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
     erste = dict(output=('1080p', '1440p'), inner=('1280x720', '1472x828', 'game'), frame_rate=('30',))
     for spaeter, nur in ((False, erste), (True, {n: (o.STANDARD[n],) for n in egal})):
@@ -237,6 +237,33 @@ class Alle(unittest.TestCase):
             aus, an = (u.bauen(o.angepasst(dict(o.STANDARD, m5_shaders=x), lage)[0], lage)[0] for x in ('off', 'on'))
             self.assertEqual({n: (aus.get(n), an.get(n)) for n in {*aus, *an} if aus.get(n) != an.get(n)}, {'WINMAC_METAL_BOUNDS': ('1', '0')} if da else {}, name)
         self.assertFalse([k for k, p in profile.PROFILE.items() if 'm5_shaders' in p['settings']])
+
+    def test_hdr(self):
+        """Von sich aus aus und in keinem Profil, denn es haengt am Bildschirm. An kommt genau ein Schalter dazu, aus steht er gar nicht da. Mit Zwischenbildern geht
+        es nicht, und wer die danach einschaltet, erfaehrt den Grund. Ein aelteres Programm oder eine aeltere Bruecke wuerde den Schalter still uebergehen"""
+        lage = mac()
+        self.assertEqual((o.STANDARD['hdr'], [k for k, p in profile.PROFILE.items() if 'hdr' in p['settings']]), ('off', []))
+        an, grund = dict(o.STANDARD, hdr='on'), 'Not with frame generation: '
+        self.assertEqual((o.fehler(an, lage), o.stand('hdr', 'on', an, lage)[0], profile.profil_von(an)), ([], o.UNTESTED, 'standard'))
+        for wahl in (o.STANDARD, profile.anwenden('compact', o.STANDARD), profile.anwenden('max', o.STANDARD)):
+            aus, ein = (u.bauen(dict(wahl, hdr=x), lage)[0] for x in ('off', 'on'))
+            self.assertEqual({n: (aus.get(n), ein.get(n)) for n in {*aus, *ein} if aus.get(n) != ein.get(n)}, {'WINMAC_HDR': (None, '1')})
+        beide = dict(an, frame_generation='on')
+        self.assertTrue(o.sperre('hdr', 'on', beide, lage).startswith(grund))
+        wahl, saetze = o.angepasst(beide, lage)
+        self.assertEqual((wahl['frame_generation'], wahl['hdr']), ('on', 'off'))
+        self.assertEqual(len(saetze), 1)
+        self.assertTrue(saetze[0].startswith('HDR: Off. '+grund), saetze)
+        with self.assertRaises(ValueError):
+            u.bauen(beide, lage)
+        with tempfile.TemporaryDirectory() as d:
+            exe, so = Path(d)/'winmac.exe', Path(d)/'bruecke/aarch64-unix/winmac_metal.so'
+            so.parent.mkdir(parents=True)
+            for programm, bruecke, soll in ((b'..', b'..', AELTER), (b'WINMAC_HDR', b'..', AELTER), (b'..', b'WINMAC_HDR_SCREEN', AELTER), (b'WINMAC_HDR', b'WINMAC_HDR_SCREEN', '')):
+                exe.write_bytes(programm)
+                so.write_bytes(bruecke)
+                self.assertEqual(Fassung(dict(exe=str(exe), bruecke=str(so.parents[1]))).ohne_hdr(), soll, (programm, bruecke))
+        self.assertEqual(Fassung({}).ohne_hdr(), '')
 
     def test_dieselben_groessen_wie_im_programm(self):
         """hooks.rs prueft das Paar noch einmal selbst. Nimmt es eines nicht, liefe das Spiel still in einer anderen Groesse als im Fenster steht"""

@@ -129,6 +129,11 @@ class Fassung:
         """In einer frueheren Version, zu der jemand zurueckgeht, laufen sie noch an der Notbremse vorbei."""
         return '' if self.bruecke is None or kennt(self.so, 'frame generation makes no frame') else 'The version in use does not have it yet.'
 
+    def ohne_hdr(self):
+        """Dazu gehoeren unser Programm und die Bruecke. Kennt es eines der beiden nicht, bliebe das Bild ohne ein Wort, wie es war."""
+        alt = self.exe and not kennt(self.exe, 'WINMAC_HDR') or self.bruecke and not kennt(self.so, 'WINMAC_HDR_SCREEN')
+        return AELTER if alt else ''
+
     def ohne_groessen(self):
         """Ein aelteres Programm uebergeht einen Schalter, den es nicht kennt, ohne ein Wort. Dann stuende im Fenster eine Groesse, die es nicht gibt."""
         return '' if self.exe is None or kennt(self.exe, 'WINMAC_RENDER_AT') else AELTER

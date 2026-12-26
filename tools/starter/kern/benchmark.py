@@ -20,7 +20,7 @@ SUMME = 'f8a1a05024be51a924f2412870f381014ba732ee53ec2fea6799f35d83aa6553'
 ART = {'x': 'Series X', 's': 'Series S'}
 PROFIL = {'x': 'standard', 's': 'compact'}      # beide: 1280 x 720 auf 1080p, Sichtweite 70 %, Fussgaenger und Verkehr 50 %
 # Die Bildrate bleibt bei den 30, die das Spiel selbst verlangt, egal was sonst eingestellt ist: Nur so passen neue Ergebnisse zu den alten
-FEST = dict(prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off', frame_rate='30')
+FEST = dict(prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off', hdr='off', frame_rate='30')
 FREI = 'version', 'controller'                  # das waehlt jeder selbst, und es steht im Ergebnis
 RESERVE_S = 2
 # Drei Wochen nach dem Speichern faengt das Spiel mit diesem Spielstand woanders an. Kennt winmac.exe den Schalter fuer die Uhr, beginnt der Tag im Spiel immer

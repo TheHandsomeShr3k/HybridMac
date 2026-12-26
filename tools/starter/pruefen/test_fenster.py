@@ -178,7 +178,7 @@ class Fenster(unittest.TestCase):
                         '-module-cache-path', str(w/'cache'), '-o', str(w/'Click'), *quellen, *map(str, HIER.glob('Click*.swift'))], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr[-4000:])
             pfade = mac_bauen(w/'mac')
-            (w/'mac/hybrid/probe.exe').write_text('exe WINMAC_CLOCK_START WINMAC_RENDER_AT WINMAC_FRAME_HZ_NOW')      # kennt auch die neuen Groessen und Bildraten
+            (w/'mac/hybrid/probe.exe').write_text('exe WINMAC_CLOCK_START WINMAC_RENDER_AT WINMAC_FRAME_HZ_NOW WINMAC_HDR')      # kennt auch die neuen Groessen, Bildraten und HDR
             alles = json.loads(pfade.read_text())
             spiel = Path(alles.pop('spiel'))/alles.pop('spiel_exe')         # das Spiel waehlt erst der Klick
             pfade.write_text(json.dumps(alles))

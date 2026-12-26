@@ -110,7 +110,7 @@ def programm_bauen(ziel, laedt=('d3d12_xs.dll', 'kernel32.dll'), dll=False, masc
     ziel.write_bytes((b'MZ'.ljust(0x3c, b'\0')+struct.pack('<I', 0x40)+kopf+wahl.ljust(240, b'\0')+abschnitt).ljust(0x400, b'\0')+inhalt)
 
 
-NAMEN = *SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame'
+NAMEN = *SCHUTZ, 'WINMAC_FSR4_ROOT', 'frame generation makes no frame', 'WINMAC_HDR_SCREEN'
 
 
 def bruecke_bauen(ziel, prozessor='arm64', namen=NAMEN):

@@ -126,6 +126,23 @@ class Belege(unittest.TestCase):
                 self.assertEqual(tuple(ja.get(n) for n in ('output', 'inner', 'frame_rate')), soll, text)
             self.assertNotIn('frame_rate', nachher.belege(p, o.STANDARD)[0])
 
+    def test_hdr_steht_im_protokoll(self):
+        """Nach dem Spiel steht da, ob es HDR gab, und wenn nicht, warum: mit den Worten der Bruecke. Ohne die Option fragt niemand danach"""
+        text, an = (REPO/'tools/metal/bridge/hdr.h').read_text(encoding='utf-8'), dict(o.STANDARD, hdr='on')
+        self.assertIn('"winmac_metal: HDR: off, %s\\n"', text)
+        self.assertRegex(text, r'"winmac_metal: HDR: the window takes %s\\n", wide \? "linear light in 16 bits')
+        ja = 'winmac_metal: HDR: the window takes linear light in 16 bits (BT.2020, 1.0 is white)\n'
+        nein = 'winmac_metal: HDR: off, %s\n'
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'Spiel.log'
+            for inhalt, soll in ((ja, (True, '')), (nein % 'the screen did not answer'+ja, (True, '')), ('x\n', (False, 'the game kept its usual picture')),
+                                 (nein % 'the screen did not answer'+nein % 'the screen shows less than twice white', (False, 'the screen shows less than twice white'))):
+                p.write_text(inhalt)
+                belegt, mehr = nachher.belege(p, an)
+                self.assertEqual((belegt['hdr'], mehr['kein_hdr']), soll, inhalt)
+            belegt, mehr = nachher.belege(p, {n: w for n, w in o.STANDARD.items() if n != 'hdr'})
+            self.assertFalse('hdr' in belegt or 'kein_hdr' in mehr)
+
     def test_zwischenbilder_nur_auf_wunsch(self):
         """Das Menue im Spiel (F10) bietet beide Schalter an, aber von sich aus sind Zwischenbilder ueberall aus: im Startskript, in der Bruecke und im Starter.
         Die Tests in options.rs und settings.rs laufen nur unter Wine (tools/macos/test-wine.sh), dieser jedes Mal."""
@@ -154,8 +171,9 @@ class Belege(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, soll), (macos, eigene, r.stderr))
 
     def test_kleine_pruefungen_der_bruecke(self):
-        """Mausrad, Fokus und Tasten nach dem Zurueckkommen, der Abstand der Zwischenbilder und was nach einem Fehler der Karte gilt, ohne Fenster, Zeiger und Karte"""
-        for name in ('mouse-events', 'fg-spacing', 'gpu-error'):
+        """Mausrad, Fokus und Tasten nach dem Zurueckkommen, der Abstand der Zwischenbilder, was nach einem Fehler der Karte gilt und die Rechnung fuer HDR, ohne
+        Fenster, Zeiger und Karte"""
+        for name in ('mouse-events', 'fg-spacing', 'gpu-error', 'hdr-math'):
             r = sp.run(['/bin/sh', REPO/('tools/macos/tests/%s.sh' % name)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, name+': '+r.stdout+r.stderr)
 

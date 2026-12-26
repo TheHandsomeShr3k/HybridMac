@@ -117,6 +117,10 @@ OPTIONEN = (
     Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS,
            'Less flicker around moving things.',
            (Beleg('WINMAC_METALFX_FG_CLEAN', BRUECKE, 'static int fg_clean_env'),)),
+    Option('hdr', 'HDR', 'picture', AN_AUS,
+           'The sun, the sky and lamps shine brighter than white, on a screen that can show HDR. On any other screen the picture looks as before.',
+           (Beleg('WINMAC_HDR', 'crates/winmac-gpu/src/hdr.rs', 'crate::switch::on("WINMAC_HDR")'),
+            Beleg('', 'tools/metal/bridge/hdr.h', 'static int hdr_ask'))),
     Option('raytracing', 'Ray tracing', 'picture', AN_AUS,
            'Rays on the graphics chip, from M3 on, with the programs that Setup builds on your Mac. Off uses estimated light instead.',
            (Beleg('WINMAC_METAL_RT', 'crates/winmac-gpu/src/mac_switches.rs', 'pub fn metal_rt_only'),
@@ -169,7 +173,7 @@ FRUEHER = {'classic': 'Classic'}                    # bis zum 25.12.2026 gab es 
 
 # So lief der Hybrid am 24.12.2026 ab 11:27. Dort lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
-                fsr4='on', sharpness='game', frame_rate='30', frame_generation='off', frame_generation_cleanup='on', raytracing='on', draw_distance=0.7,
+                fsr4='on', sharpness='game', frame_rate='30', frame_generation='off', frame_generation_cleanup='on', hdr='off', raytracing='on', draw_distance=0.7,
                 pedestrians=0.5, traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='off', log_level='medium')
 
 
@@ -294,6 +298,8 @@ def sperre(name, wert, wahl, lage=None):
             return 'Not with the size the game chooses. ' + EIGENER_SKALIERER
         if wahl['frame_rate'] != '30':
             return 'Only with a frame rate of 30: a higher limit needs the same graphics time for real frames.'
+    if (name, wert, wahl['frame_generation']) == ('hdr', 'on', 'on') and not hier:
+        return 'Not with frame generation: its pictures have only 8 bits per colour.'
     return hier
 
 
@@ -318,7 +324,7 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
-REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'raytracing', 'sharpness', 'controller',
+REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'hdr', 'raytracing', 'sharpness', 'controller',
          'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
@@ -409,6 +415,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Nobody has played with it at this size yet.'
     if (name, wert) == ('frame_generation_cleanup', 'off'):
         return UNTESTED, 'Nobody has turned it off yet.'
+    if (name, wert) == ('hdr', 'on'):
+        return UNTESTED, 'Checked in the game on an M5 Pro, but only in saved pictures. Nobody has seen it on a screen yet.'
     if name == 'raytracing' and wert == 'off':
         return UNTESTED, ('Every run used ray tracing. Some shaders are only needed without it. If they are not prepared yet, the game '
                           'builds them while you play.')

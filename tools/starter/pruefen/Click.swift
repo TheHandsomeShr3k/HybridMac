@@ -265,6 +265,14 @@ struct Click {
         let others = try String(contentsOf: URL(filePath: words[8]), encoding: .utf8).split(separator: "\n").map { try JSONDecoder().decode(Status.self, from: Data($0.utf8)) }
         let bad = others.compactMap { other in faults(other, Lines.pages(Starter(status: other, shaders: nil))).first.map { "\(other.mac.line): \($0)" } }
         check("whatever is grey says why, on other Macs too \(others.count) \(bad.first ?? "")", others.count > 20 && bad.isEmpty)
+        // HDR belongs to no profile, and generated frames switch it off, with the reason
+        starter.set("hdr", to: .name("on"))
+        await wait("HDR is on, and it is still Standard") { starter.status?.choice["hdr"] == .name("on") && starter.status?.profile == "standard" }
+        starter.set("frame_generation", to: .name("on"))
+        await wait("generated frames switch HDR off") { starter.status?.choice["frame_generation"] == .name("on") && starter.status?.choice["hdr"] == .name("off") }
+        check("its card says why", reason("hdr", "on").hasPrefix("Not with frame generation"))
+        starter.use(profile: "standard")
+        await wait("without them it goes again") { starter.status?.choice["frame_generation"] == .name("off") && reason("hdr", "on").isEmpty }
         starter.set("log", to: .name("on"))
         await wait("the log is on") { starter.status?.choice["log"] == .name("on") }
 

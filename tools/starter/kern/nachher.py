@@ -13,6 +13,7 @@ from . import haengt, optionen as o, rohlog, wache
 FARBE = re.compile(rb'\x1b\[[0-9;]*m')
 FERTIG = re.compile(rb'(?m)^(?:GPUCLOCK p \d+ \d+ \d+ (\d+) |'+b'|'.join(map(re.escape, rohlog.LUECKEN))+rb')')
 ERZEUGT = re.compile(rb'(?m)^GPUCLOCK g ')      # Zwischenbilder (Frame generation), nie Teil der Bildrate
+KEIN_HDR = re.compile(rb'(?m)^winmac_metal: HDR: off, (.+)$')
 KEINES = re.compile(rb'(?m)^winmac_metal: frame generation makes no frame: (.+)$')
 AUFTRAG = re.compile(rb'(?m)^GPUCLOCK (\w) \d+ \d+ (\d+) (\d+) \d+ 1$')
 FENSTER, VORRAT = 10*10**9, 256
@@ -111,6 +112,10 @@ def belege(protokoll, wahl):
                 ja['frame_generation'] = bool(ERZEUGT.search(m))
                 keines = KEINES.search(m)
                 mehr['keine_zwischenbilder'] = keines[1].decode('utf-8', 'replace').strip()[:200] if keines and not ja['frame_generation'] else ''
+            if wahl.get('hdr') == 'on':                 # ein Protokoll einer frueheren Fassung kennt die Option nicht
+                ja['hdr'] = da(b'winmac_metal: HDR: the window takes linear light')
+                nein = KEIN_HDR.findall(m)
+                mehr['kein_hdr'] = '' if ja['hdr'] else nein[-1].decode('utf-8', 'replace').strip()[:200] if nein else 'the game kept its usual picture'
             mehr['metalfx_ohne_signatur'] = da(b'MetalFX temporal upscaling is off and spatial is used')
             strahlen = da(b'WINMAC_METAL_RT=only: Metal acceleration structures are built') and da(b'metal rt: builds: bottom ')
             ja['raytracing'] = strahlen if wahl['raytracing'] == 'on' else not strahlen

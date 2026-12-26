@@ -157,6 +157,8 @@ class Lage:
             return self.einmal('bildrate', teile.hybrid.ohne_bildrate)
         if (name, wert) == ('frame_generation', 'on'):
             return self.einmal('zwischenbilder', teile.hybrid.ohne_zwischenbilder)
+        if (name, wert) == ('hdr', 'on'):
+            return self.einmal('hdr', teile.hybrid.ohne_hdr)
         if (name, wert) == ('raytracing', 'on'):
             return self.einmal('ersatz', teile.ersatz_fehlt)
         if (name, wert) == ('controller', 'xbox'):

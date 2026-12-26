@@ -279,6 +279,8 @@ def bauen(wahl, lage, lauf=None):
     if wahl['frame_rate'] != '30':          # 30 verlangt das Spiel selbst, dafuer gibt es keinen Schalter
         e['WINMAC_FRAME_HZ'] = wahl['frame_rate']
         e['WINMAC_LOG'] += LOG_TAKT
+    if wahl['hdr'] == 'on':                 # ohne das steht der Schalter gar nicht da: Die Umgebung bleibt, wie sie war
+        e['WINMAC_HDR'] = '1'
     e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
     if familie(lage):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
@@ -315,6 +317,7 @@ def pruefen(e, konsole, zwischenbilder_gewollt=False):
     muss(innen is None or o.INNEN.get(innen) == (b, h), 'The game cannot render at %s for this output.' % innen)
     muss(takt in (None, '40', '60', 'max'), 'There is no such frame rate: %s.' % takt)
     muss(takt is None or not zwischenbilder_gewollt, 'Generated frames only go with a frame rate of 30.')
+    muss('WINMAC_HDR' not in e or not zwischenbilder_gewollt, 'Generated frames do not go with HDR.')
     fremd = sorted(k for k in e if k.startswith(('WINMAC_OFFSCREEN', 'WINMAC_CODEX_', 'WINMAC_LOCAL_REPLAY', 'DYLD_', 'MTL_CAPTURE',
                                                  'METAL_CAPTURE')) or k in ('WINMAC_KEYS', 'WINMAC_PAD_SCRIPT', 'WINMAC_M4_PROF_TARGETS'))
     muss(not fremd, 'A capture or replay mode is switched on: '+', '.join(fremd))

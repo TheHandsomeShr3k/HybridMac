@@ -157,10 +157,11 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
     else:
         (ab, ah), (ib, ih) = angaben['ausgabe'], angaben['innen']
         ziel = bericht.ziel(wahl)
-        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s%s' % (
+        wache.sagen('%s, %s, %d × %d → %d × %d, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s%s%s' % (
             o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ib, ih, ab, ah, wahl['fsr4'], wahl['raytracing'],
             *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic')),
-            '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', M5 shader speedups on'*(wahl['m5_shaders'] == 'on')))
+            '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', HDR on'*(wahl['hdr'] == 'on'),
+            ', M5 shader speedups on'*(wahl['m5_shaders'] == 'on')))
         wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
     for satz in saetze:
         wache.sagen(satz, 'note')
@@ -301,6 +302,8 @@ def abschluss(run, wahl, end):
             wache.sagen("The game's log confirms the settings (%s)." % ', '.join(o.NACH_ID[n].titel for n in ja), 'note')
         if p.get('keine_zwischenbilder'):
             wache.sagen('Frame generation made no frame. The log says: '+p['keine_zwischenbilder'], 'note')
+        if p.get('kein_hdr'):
+            wache.sagen('There was no HDR picture: %s. The game ran with its usual one.' % p['kein_hdr'], 'note')
         if p.get('zu_klein'):
             wache.sagen('Careful, the game rendered below 1280 × 720 (%d × %d).' % tuple(p['innen']), 'note')
         if p.get('metalfx_ohne_signatur'):
