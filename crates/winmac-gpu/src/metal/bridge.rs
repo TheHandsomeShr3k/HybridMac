@@ -20,7 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
 // Local B.3d wire prototype. Incompatible with stock 35 and upstream 38.
-pub(crate) const ABI: u64 = 3501;
+pub(crate) const ABI: u64 = 3502;
 /// `GraphicsArgs::kind` flag: the bridge's wire coverage fragment program in place of the title's
 /// (`WINMAC_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -245,9 +245,11 @@ pub(crate) struct MemoryArgs {
     pub(crate) residency: u64,
     /// ABI 35 (`WINMAC_FOOTPRINT_BRAKE`): process `TASK_VM_INFO.phys_footprint` bytes.
     pub(crate) phys_footprint: u64,
+    /// ABI 3502: dispatch memory-pressure status (0 normal, 1 warning, 2 critical, 3 unknown).
+    pub(crate) system_pressure: u64,
 }
 
-const _: () = assert!(size_of::<MemoryArgs>() == 104);
+const _: () = assert!(size_of::<MemoryArgs>() == 112);
 
 /// `placed`'s: the title's alias pool as a placement heap
 /// (`super::poolheap`). `op` 0: the size and alignment a private texture of
