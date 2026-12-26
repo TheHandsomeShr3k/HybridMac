@@ -1148,15 +1148,15 @@ class Wachen(Basis):
         self.assertEqual(danach(gut, weg)(), (False, False))
 
     def test_die_zweite_stufe_nur_nach_der_ersten(self):
-        """Mit dem Wert fuer M3 und M4, heute 2 und bald 3, geht es auf die erste Stufe und nie gleich auf die zweite. Auf die zweite nur nach einem Spiel, das schon mit 0 lief,
-        auch bei voller Platte. Danach kommt nichts mehr"""
+        """Mit dem Wert fuer M3 und M4, heute 2 und bald 3, geht es auf die erste Stufe und nie gleich auf die zweite, auch wenn deren Datei noch daliegt. Auf die zweite nur nach
+        einem Spiel, das schon mit 0 lief, auch bei voller Platte. Danach kommt nichts mehr"""
         orte, run = self.lage.orte, self.w/'lauf'
-        def danach(wert, stufe, familie='1009', eigene=None):
+        def danach(wert, stufe, familie='1009', eigene=None, liegt=()):
             shutil.rmtree(run, ignore_errors=True)
             run.mkdir()
             for n in (1, 2):
                 umgebung.alias_aussetzer(orte, n).unlink(missing_ok=True)
-                if n <= stufe:
+                if n <= stufe or n in liegt:
                     umgebung.alias_aussetzer(orte, n).touch()
             umgebung.alias_datei(orte).unlink(missing_ok=True)
             if eigene:
@@ -1175,6 +1175,7 @@ class Wachen(Basis):
             return bool(satz), 'most careful' in satz, ist
         for wert in '23':
             self.assertEqual([danach(wert, n) for n in (0, 1, 2)], [(True, False, 1), (False, False, 1), (False, False, 2)], wert)
+            self.assertEqual((danach(wert, 0, liegt=(2,)), danach('0', 0, liegt=(2,))), ((True, False, 1), (False, False, 0)), wert)
         self.assertEqual([danach('0', n) for n in (0, 1, 2)], [(False, False, 0), (True, True, 2), (False, False, 2)])
         for wert, stufe, familie, eigene in (('0', 1, '1009', '0'), ('0', 1, '1010', None), ('0', 1, None, None), ('1', 1, '1009', None), ('', 1, '1009', None), (None, 1, '1009', None), ('3', 0, '1009', '2')):
             self.assertEqual(danach(wert, stufe, familie, eigene), (False, False, stufe), (wert, stufe, familie, eigene))

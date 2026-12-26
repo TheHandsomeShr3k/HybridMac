@@ -966,6 +966,8 @@ class Werkstatt(unittest.TestCase):
             self.assertEqual(('step' in sagt('2'), 'as you chose' in sagt()), (False, True))
             self.assertIn('VIS_ALIAS=2, the value for this Mac', sagt('auto'))
             self.assertEqual(list(Path(d).glob('vis-alias*')), [])
+            u.alias_aussetzer(lage.orte, 2).touch()     # so laesst es eine Fassung zurueck, die nur die erste Datei kennt: Auch ihr "auto" gilt
+            self.assertIn('VIS_ALIAS=2, the value for this Mac', sagt())
 
     def test_platz_hinter_kleinen_texturen(self):
         """Nur bis M4, unter 24 GB gar nicht, und an fertigen Shadern vorbei: Mit und ohne den Schalter ist die Kennung der Werkstatt dieselbe. M5 und

@@ -143,6 +143,8 @@ def ohne_alias(orte, run):
         if (e.get('WINMAC_M4_VIS_ALIAS') not in {1: umgebung.MIT_BIT, 2: ('0',)}.get(stufe, ()) or e.get('WINMAC_METAL_GPU_FAMILY') != '1009' or erledigt.exists()
                 or umgebung.alias_gewaehlt(orte)):
             return ''
+        if stufe == 1:
+            umgebung.alias_aussetzer(orte, 2).unlink(missing_ok=True)       # von frueher (umgebung.aussetzer_stufe): Sonst waere das gleich die zweite Stufe
         with umgebung.alias_aussetzer(orte, stufe).open('w') as h, contextlib.suppress(OSError):       # leer: Das geht oft noch, wenn die Platte voll ist. Sonst: urteil
             fcntl.fcntl(h.fileno(), fcntl.F_FULLFSYNC)      # der Mac kann im nächsten Augenblick stehen. Bei einer leeren Datei tut fsync nichts
     except (OSError, ValueError, AttributeError):

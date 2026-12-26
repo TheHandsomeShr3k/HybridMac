@@ -247,7 +247,8 @@ def alias_aussetzer(orte, stufe=1):
 
 
 def aussetzer_stufe(orte):
-    return next((n for n in (2, 1) if alias_aussetzer(orte, n).exists()), 0)
+    """Die zweite Datei zaehlt nur neben der ersten: Eine Fassung, die sie noch nicht kennt, laesst sie bei `alias auto` liegen."""
+    return 0 if not alias_aussetzer(orte).exists() else 2 if alias_aussetzer(orte, 2).exists() else 1
 
 
 def alias_stufe(lage):
