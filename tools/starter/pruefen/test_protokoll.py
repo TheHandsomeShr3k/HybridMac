@@ -72,6 +72,23 @@ class Privat(unittest.TestCase):
             self.assertEqual(s(text), soll)
             self.assertEqual(s.reste(s(text)), [])
 
+    def test_wer_wie_sein_mac_heisst(self):
+        """Heisst das Konto oder der Mac nur "MacBook", bleibt das Wort stehen. Der Benutzerordner verschwindet trotzdem, und ein Mac mit einem Namen darin auch."""
+        class Konto:
+            pw_gecos, pw_name = 'MacBook Pro,,,', 'macbook'
+        with mock.patch.object(privat.pwd, 'getpwuid', lambda _: Konto), mock.patch.object(privat, '_aus', lambda *b: 'MacBook-Pro-2.local\n' if '--get' in b else ''):
+            mac = privat.dieser_mac()
+        self.assertEqual((mac['<USER>'], mac['<MAC NAME>']), (['MacBook Pro', 'macbook'], ['MacBook-Pro-2.local']*3))
+        haus = '/Users/'+'macbook'
+        s = privat.Sauber(mac=mac, haus=haus)
+        for text, soll in (('Mac  Apple M4 Max (MacBook Pro 16)', None), ('"model": "MacBook Pro"', None), (haus+'/x', '~/x'), ('C:\\users\\'+'macbook\\x', 'C:~\\x'),
+                           ('Z:'+haus.replace('/', '\\')+'\\y', 'Z:~\\y'), (haus+'2/x', '/Users/<USER>/x')):
+            self.assertEqual(s(text), soll or text)
+            self.assertEqual(s.reste(s(text)), [])
+        s = privat.Sauber(mac={'<USER>': ['Max', 'mini', 'macey', 'Pro'], '<MAC NAME>': ['Karlas MacBook Pro', 'macbook-karla']}, haus=HAUS)
+        for text in ('Max', 'mini', 'macey', 'Pro', 'Karlas MacBook Pro', 'macbook-karla'):
+            self.assertRegex(s('x '+text+' y'), '^x <(USER|MAC NAME)> y$')
+
     def test_spielpfad_in_jeder_schreibweise(self):
         p = str(self.exe)
         for form in (p, 'Z:'+p.replace('/', '\\'), ('Z:'+p.replace('/', '\\')).replace('\\', '\\\\'), p.replace(' ', '%20'), p.upper()):

@@ -27,6 +27,8 @@ MUSTER = (
     (re.compile(r'(?i)((?:/|\\+)Users(?:/|\\+))(?!Shared\b|Public\b|crossover\b|<)[^/\\\s"\':;,)\]]+'), r'\1<USER>'),
     (re.compile(r'(/Volumes/)(?!<)[^/\s"\':;,)\]]+'), r'\1<DISK>'))
 PLATZHALTER = {w.lower() for _, ersatz in MUSTER for w in re.findall(r'<([A-Z]+)>', ersatz)}|{'mac', 'name', 'game', 'exe', 'github'}
+# So heissen das Konto und der Mac bei vielen. Das ist kein Name, und das Wort steht in jedem Protokoll bei den Angaben zum Geraet. Der Benutzerordner wird trotzdem ersetzt
+GERAET = re.compile(r'(?i)(?:apple[\W_]*)?i?mac[\W_]*(?:book)?[\W_]*(?:pro|air|mini|studio)?[\W_]*\d*[\W_]*(?:local)?')
 LANG = 5        # ab so vielen Zeichen steht ein Name kaum zufaellig in einem anderen Wort
 GITHUB = re.compile(r'(?i)(github\.com[/:])([\w.-]+)(?=/)')
 
@@ -51,12 +53,13 @@ def dieser_mac():
     """{Ersatz: [Woerter]}, was auf diesem Mac persoenlich ist."""
     ich = pwd.getpwuid(os.getuid())
     voll = ich.pw_gecos.split(',')[0].strip()
+    teile = [] if GERAET.fullmatch(voll) else [w for w in voll.split() if len(w) > 2]      # "MacBook Pro": auch "Pro" ist dann kein Name
     t = _aus('/usr/sbin/ioreg', '-rd1', '-c', 'IOPlatformExpertDevice')
     try:
         platten = [n for n in os.listdir('/Volumes') if not n.startswith('.') and n != 'Macintosh HD']
     except OSError:
         platten = []
-    return {'<USER>': [voll, *(w for w in voll.split() if len(w) > 2), ich.pw_name], '<DISK>': platten,
+    return {'<USER>': [voll, *teile, ich.pw_name], '<DISK>': platten,
             '<MAC NAME>': [_aus('/usr/sbin/scutil', '--get', n).strip() for n in ('ComputerName', 'LocalHostName', 'HostName')],
             '<ID>': re.findall(r'"IOPlatform(?:SerialNumber|UUID)" = "([^"]+)"', t), '<GITHUB>': [github_name()]}
 
@@ -85,7 +88,8 @@ class Sauber:
         for p, ersatz in wege:
             for form in dict.fromkeys((p, p.replace('/', '\\'), p.replace('/', '\\\\'), p.replace(' ', '%20'))):
                 self.wege.append((re.compile(re.escape(form)+r'(?![\w-])', re.I), ersatz))
-        worte = {unicodedata.normalize(f, w): k for k, liste in self.mac.items() for w in liste for f in ('NFC', 'NFD') if w.lower() not in PLATZHALTER}
+        worte = {unicodedata.normalize(f, w): k for k, liste in self.mac.items() for w in liste for f in ('NFC', 'NFD')
+                 if w.lower() not in PLATZHALTER and not GERAET.fullmatch(w)}
         self.worte = [(wortmuster(w), worte[w]) for w in sorted(worte, key=len, reverse=True)]       # das laengste zuerst, sonst bliebe ein Stueck uebrig
 
     def __call__(self, text):
