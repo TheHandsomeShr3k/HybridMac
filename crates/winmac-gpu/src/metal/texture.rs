@@ -214,8 +214,18 @@ unsafe impl Send for MetalTexture {}
 // SAFETY: as above.
 unsafe impl Sync for MetalTexture {}
 
+mod twin_pool;
+
+pub(super) fn depth_pool_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_DEPTH_TWIN_POOL"))
+}
+
 impl Drop for MetalTexture {
     fn drop(&mut self) {
+        if depth_pool_on() && let Some(Some(twin)) = self.twin.take() {
+            for plane in twin.planes { twin_pool::retire(plane); }
+        }
         if let Ok(mut views) = self.views.write() {
             for (_, v) in views.drain() {
                 if v.handle != 0 {
@@ -366,16 +376,6 @@ fn target_evict_any() -> bool {
     })
 }
 
-/// Marks the targets whose resource the title released at its last frame
-/// reset: from the frame before the reset's first callback (the title gives
-/// its alias pool back ahead of the callbacks) to [`RESET_FRAMES`] after it.
-fn mark_reset_orphans() {
-    let any = target_evict_any();
-    let until = RESET_UNTIL.load(Ordering::Relaxed);
-    if until == 0 && !any {
-        return;
-    }
-    let begin = until.saturating_sub(RESET_FRAMES);
 fn target_release_ready(
     target: bool,
     orphan: bool,
@@ -398,6 +398,16 @@ fn target_release_ready(
 
 const TARGET_EVICT_AGE: u64 = 300;
 
+/// Marks the targets whose resource the title released at its last frame
+/// reset: from the frame before the reset's first callback (the title gives
+/// its alias pool back ahead of the callbacks) to [`RESET_FRAMES`] after it.
+fn mark_reset_orphans() {
+    let any = target_evict_any();
+    let until = RESET_UNTIL.load(Ordering::Relaxed);
+    if until == 0 && !any {
+        return;
+    }
+    let begin = until.saturating_sub(RESET_FRAMES);
     let gone: std::collections::HashSet<(usize, u32, u32)> = {
         let mut released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
         let mut gone = std::collections::HashSet::new();
@@ -448,6 +458,7 @@ fn evict_dead_targets(frame: u64) {
     if old.is_empty() {
         return;
     }
+    let old_count = old.len();
     let dead: Vec<_> =
         old.into_iter().filter(|&(_, memory, width, height)| !crate::resource::texture_stands_at(memory as u64, width, height)).collect();
     let same_size_live = old_count - dead.len();
@@ -459,7 +470,6 @@ fn evict_dead_targets(frame: u64) {
         let mut map = TEXTURES.write().unwrap_or_else(|e| e.into_inner());
         let Some(m) = map.as_mut() else { return };
         for &(k, ..) in &dead {
-    let old_count = old.len();
             // Not one looked up since the list was made (in use again), and not one anything else holds: a heap
             // slot's view of it is used frame after frame with no look-up, and a look-up after it had left the
             // table would make a second texture of the same memory beside the one the slot shows (a session with
@@ -501,16 +511,6 @@ fn evict_dead_targets(frame: u64) {
             }
         }
     }
-    if evicted.is_empty() {
-        return;
-    }
-    {
-        let mut by = BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(bm) = by.as_mut() {
-            for (k, t) in &evicted {
-                if let Some(v) = bm.get_mut(&t.memory) {
-                    v.retain(|x| x != k);
-                    if v.is_empty() {
     if frame.is_multiple_of(1800) {
         tracing::info!(
             frame,
@@ -525,6 +525,16 @@ fn evict_dead_targets(frame: u64) {
             "metal target eviction decisions (WINMAC_METAL_TARGET_EVICT)"
         );
     }
+    if evicted.is_empty() {
+        return;
+    }
+    {
+        let mut by = BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bm) = by.as_mut() {
+            for (k, t) in &evicted {
+                if let Some(v) = bm.get_mut(&t.memory) {
+                    v.retain(|x| x != k);
+                    if v.is_empty() {
                         bm.remove(&t.memory);
                     }
                 }
@@ -540,6 +550,7 @@ fn evict_dead_targets(frame: u64) {
         frame,
         targets = evicted.len(),
         mib = bytes >> 20,
+        finished_frame = finished,
         "metal: render targets the title has done with released (WINMAC_METAL_TARGET_EVICT)"
     );
     drop(evicted);
@@ -550,7 +561,6 @@ fn evict_dead_targets(frame: u64) {
 /// are placed in a heap of the pool's, and how many of an earlier placement
 /// wait to be let go ([`STALE`]).
 pub(super) fn targets_in(ranges: &[(usize, usize)]) -> (usize, usize, usize, usize) {
-        finished_frame = finished,
     let map = TEXTURES.read().unwrap_or_else(|e| e.into_inner());
     let (mut targets, mut inside, mut placed) = (0, 0, 0);
     for t in map.iter().flat_map(|m| m.values()).filter(|t| t.target) {
@@ -753,9 +763,8 @@ pub(crate) fn evict_unused(frame: u64) {
     super::poolheap::frame(frame);
     super::room::frame(frame);
     let reclaim = super::governor::tex_heaps_reclaim_on();
-    if reclaim || super::governor::footprint_brake_on() {
-        super::governor::sample_heaps(frame);
-    }
+    super::governor::sample_heaps(frame);
+    if depth_pool_on() { twin_pool::maintain(frame); }
     let pressure = super::governor::footprint_pressure_level();
     let (unused_high, unused_low, min_age) = evict_thresholds_with_pressure(reclaim, pressure);
     const TOTAL_HIGH: u64 = 3 << 30;
@@ -3356,6 +3365,7 @@ fn trim_free_chunks(keep: usize) {
         }
     }
     if freed_bytes != 0 {
+        super::governor::add(super::governor::STAGE_BYTES, freed_bytes as u64);
         let _ = POOLED_TOTAL_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
             Some(cur.saturating_sub(freed_bytes))
         });
@@ -3365,7 +3375,6 @@ fn trim_free_chunks(keep: usize) {
 
 struct StagingChunk {
     raw: Option<RawChunk>,
-        super::governor::add(super::governor::STAGE_BYTES, freed_bytes as u64);
 }
 
 impl StagingChunk {
@@ -4003,7 +4012,17 @@ impl MetalTexture {
                         storage: 2,
                         ..Default::default()
                     };
-                    let (made, apart) = super::room::plane(m, &args)?;
+                    let pooled = depth_pool_on();
+                    let retired = if pooled { twin_pool::take(&args) } else { None };
+                    let (made, apart, bytes) = if let Some(retired) = retired {
+                        retired
+                    } else {
+                        let (made, apart) = super::room::plane(m, &args)?;
+                        let bytes = if pooled && (apart.is_some() || !super::room::plane_needs_room(fmt)) {
+                            m.heap_texture_size(&args).map_or(0, |(size, _)| size + apart.as_ref().map_or(0, |a| a.room()))
+                        } else { 0 };
+                        (made, apart, bytes)
+                    };
                     planes.push(Arc::new(MetalTexture {
                         handle: made.handle,
                         resource_id: made.resource_id,
@@ -4043,7 +4062,7 @@ impl MetalTexture {
                         listed: AtomicBool::new(false),
                         live_slots: AtomicUsize::new(0),
                         last_used: AtomicU64::new(0),
-                        est_bytes: 0,
+                        est_bytes: bytes,
                         first_view: OnceLock::new(),
                         views: RwLock::new(HashMap::new()),
                         drop: 0,
@@ -4934,6 +4953,20 @@ impl MetalTexture {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reset_target_release_waits_for_gpu_completion_and_exclusive_lifetime() {
+        let ready = |finished, slots, owners, pooled, any| {
+            target_release_ready(true, true, slots, pooled, owners, 300, 10, finished, any)
+        };
+        assert!(ready(11, 0, 1, false, false));
+        assert!(!ready(10, 0, 1, false, false));
+        assert!(!ready(11, 1, 1, false, false));
+        assert!(!ready(11, 0, 2, false, false));
+        assert!(!ready(11, 0, 1, true, true));
+        assert!(ready(11, 0, 1, false, true));
+        assert!(!target_release_ready(true, true, 0, false, 1, 299, 10, 11, false));
+    }
+
     /// The zero-page comparison gives what the full
     /// hash gives, for zero and changed pages of every length up to a page.
     #[test]
@@ -4953,20 +4986,6 @@ mod tests {
                     assert_ne!(expected, 1);
                     assert_eq!(verify_page_hash(&data, 1, true, &mut hits), expected);
                     assert_eq!(verify_page_hash(&data, expected, true, &mut hits), expected);
-    #[test]
-    fn reset_target_release_waits_for_gpu_completion_and_exclusive_lifetime() {
-        let ready = |finished, slots, owners, pooled, any| {
-            target_release_ready(true, true, slots, pooled, owners, 300, 10, finished, any)
-        };
-        assert!(ready(11, 0, 1, false, false));
-        assert!(!ready(10, 0, 1, false, false));
-        assert!(!ready(11, 1, 1, false, false));
-        assert!(!ready(11, 0, 2, false, false));
-        assert!(!ready(11, 0, 1, true, true));
-        assert!(ready(11, 0, 1, false, true));
-        assert!(!target_release_ready(true, true, 0, false, 1, 299, 10, 11, false));
-    }
-
                     data[i] = 0;
                 }
             }

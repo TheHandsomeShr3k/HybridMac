@@ -316,7 +316,7 @@ pub(crate) fn buf_heap_slack() -> u64 {
 /// (at most once every 15 frames) when `WINMAC_TEX_HEAPS_RECLAIM=1` is active,
 /// without enabling `WINMAC_METAL_GOVERNOR` or altering `reset_refusal()`.
 pub(crate) fn sample_heaps(frame: u64) {
-    if (!tex_heaps_reclaim_on() && !footprint_brake_on()) || frame == 0 {
+    if frame == 0 || !(tex_heaps_reclaim_on() || footprint_brake_on() || super::texture::depth_pool_on() || super::memory::idle_wraps_on()) {
         return;
     }
     let prev = LAST_HEAP_FRAME.load(Relaxed);
