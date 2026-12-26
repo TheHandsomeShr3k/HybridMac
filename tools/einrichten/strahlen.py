@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """A guard for every ray in the replacement programs for ray tracing, put in on this Mac before they are compiled.
 
-The published programs leave a ray out only when it is not a number. A ray with an endless or huge origin or direction gets
-through, and it can meet nearly every box of the scene. The console stops such a ray after a fixed number of steps, Apple's
-graphics chips have no such limit: one ray can then walk through everything there is.
+The published programs leave a ray out when it is not a number. Many of them let one with an endless or huge origin or direction
+through, and nothing we know of promises that a graphics chip is done with such a ray at once: it could meet nearly every box of the
+scene. This is a precaution. No hang was traced back to such a ray so far.
 
 This makes a copy of the checked source in which each TraceRayInline takes its ray through one small function. A ray that can
 be used stays as it is, bit for bit. Any other becomes a ray that ends at the first box and hits nothing."""
