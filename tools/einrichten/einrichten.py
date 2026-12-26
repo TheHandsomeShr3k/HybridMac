@@ -1669,7 +1669,8 @@ class Setup:
             d.pop('fsr4', None)
         schreib_json(p, d)
         self.m.pfade = d
-        self.strahlen_einsetzen()
+        if k == baum_kennung():                                       # Auf dem Weg zurueck gehoeren wartende Programme zur anderen Fassung
+            self.strahlen_einsetzen()
         return shader_neu
 
     def privates(self):

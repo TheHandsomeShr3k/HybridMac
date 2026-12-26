@@ -2683,14 +2683,16 @@ class Strahlen(Ausgedacht):
         self.setup()
         inhalt = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in ziel.iterdir()}
         alte, vorher, erste, fassung = lambda: list(ziel.parent.glob('ersatz.before-*')), inhalt(), e.satz(ziel), self.heim/'fassungen/version1'
-        fassung.mkdir(parents=True)
-        e.schreib_json(fassung/'fassung.json', {})
+        for o in (fassung, fassung.with_name('version0')):
+            o.mkdir(parents=True)
+            e.schreib_json(o/'fassung.json', {})
         e.schreib_json(self.heim/'pfade.json', dict(v=1, fassung='version0'))
         self.ergebnis = 'zwei'
-        with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'neu'), mock.patch.object(e, 'fassung_ganz', lambda o: True):
+        with mock.patch.object(e.Mac, 'strahlen_stand', lambda s: 'neu'), mock.patch.multiple(e, fassung_ganz=lambda o: True, baum_kennung=lambda: 'version1'):
             for _ in range(2):                                                                             # auch beim naechsten Versuch
                 code, z, _ = self.setup()
                 self.assertEqual((code, any(x.get('schritt') == 'raytracing' for x in z), inhalt() == vorher, alte()), (0, True, True, []), z)
+            self.assertEqual((self.setup('version0', tun='switch')[0], inhalt() == vorher), (0, True))      # zurueck auf die von vorher: Sie bekommt sie nicht
             rename = os.rename
 
             def fest(a, b):
