@@ -134,12 +134,19 @@ mv "$W/share/wine/wine.inf" "$W/share/wine/nls" "$W/share/wine/fonts" "$DEST/sha
 [[ ! -d $W/share/wine/winmd ]] || mv "$W/share/wine/winmd" "$DEST/share/wine/"
 if [[ $TEXT != --without-freetype ]]; then
   # a copy that finds its own neighbours, so that a later update of Homebrew cannot break the finished Wine
+  # (its neighbours have neighbours too, some named only by @rpath: without one of them FreeType does not load, and Wine draws no text)
+  needs() { otool -L "$1" | awk 'NR > 2 {print $1}' | grep -E "^($BREW|@rpath|@loader_path)/" || true; }
   libs=("$FREETYPE/lib/libfreetype.6.dylib")
-  for lib in $(otool -L "$libs[1]" | awk 'NR > 2 {print $1}' | grep "^$BREW/"); do libs+=("$lib"); done
-  for lib in $libs; do
+  for ((i = 1; i <= $#libs; i++)); do
+    lib=$libs[i]
     install -m 755 "$lib" "$DEST/lib/aarch64/${lib:t}"
     change=()
-    for ref in $(otool -L "$lib" | awk 'NR > 2 {print $1}' | grep "^$BREW/"); do change+=(-change "$ref" "@loader_path/${ref:t}"); done
+    for ref in $(needs "$lib"); do
+      change+=(-change "$ref" "@loader_path/${ref:t}")
+      [[ $ref == $BREW/* ]] || ref=${lib:h}/${ref:t}
+      [[ -f $ref ]] || die "FreeType needs ${ref:t}, which is not in ${ref:h}"
+      (( ${${libs:t}[(Ie)${ref:t}]} )) || libs+=("$ref")
+    done
     install_name_tool -id "@rpath/${lib:t}" "${change[@]}" "$DEST/lib/aarch64/${lib:t}" 2> /dev/null
     codesign -f -s - "$DEST/lib/aarch64/${lib:t}" 2> /dev/null
   done
