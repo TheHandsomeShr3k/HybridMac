@@ -532,7 +532,8 @@ def umschalten(orte, kennung, ja=False, repo=REPO, fenster=''):
         return 4
     with ungestoert():          # das Letzte. Wer jetzt noch "Stop" klickt, liest danach, dass es schon fertig ist
         einrichten(repo, orte, 'umschalten', kennung)
-        merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
+        with contextlib.suppress(OSError):      # Ist die Platte jetzt voll, ist das Update trotzdem fertig, und vorige() findet die Fassung davor auch so
+            merken(orte, previous=alt or None, current=kennung, switched=time.strftime('%Y-%m-%d %H:%M'), left=None, back_to=None)
         melden('done', 'Version %s is in use now.%s%s' % (alle[kennung]['commit'], fenster, ' Please prepare the shaders again.' if neu_bereiten else ''),
                id=kennung, shaders_again=neu_bereiten)
     return 0

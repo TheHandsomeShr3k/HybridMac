@@ -865,6 +865,14 @@ class LetzteMeldung(MitZweiUpdates):
         self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. Please quit and reopen HybridMac\. Please prepare the shaders again\.$')
         self.assertEqual((self.fassung(), self.stand()['unfinished']), (git(self.repo, 'rev-parse', '--short=12', 'HEAD'), ''))
 
+    def test_auch_wenn_der_vermerk_nicht_mehr_passt(self):
+        """Die neue Version ist schon in Benutzung, und erst dann ist die Platte voll: Das Update ist fertig, und der Rueckweg findet die davor trotzdem"""
+        self.neue_version(2)
+        with mock.patch.object(update, 'merken', side_effect=OSError(28, 'voll')):
+            self.assertEqual(update.einbauen(self.orte, repo=self.repo), 0, self.sagt)
+        self.assertRegex(self.sagt[-1]['text'], r'^Version \w+ is in use now\. Please quit and reopen HybridMac\.$')
+        self.assertEqual(self.zurueck(), self.alt)
+
 
 class Angehalten(MitZweiUpdates):
     """Jemand hielt das Update an, als der Quelltext schon der neue war und nur noch das Fenster und das Umschalten fehlten"""
