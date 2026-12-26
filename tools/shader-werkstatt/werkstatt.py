@@ -696,7 +696,7 @@ class Lauf:
         summe, kaputt = ueberlappung.write(self.w.ordner/ueberlappung.NAME, liste), sum(any((a or '').startswith('error') for a in x) for x in arten.values())
         self.w.merke(overlap=kurz(k, datei_kennung(HIER/'ueberlappung.py')))
         return '%s of %s programs are listed as ones the next work need not wait for%s. %s' % (
-            zahl(len(liste)), zahl(len(dateien)), ', %s could not be read' % zahl(kaputt) if kaputt else '', 'The game uses this list.'
+            zahl(len(liste)), zahl(len(dateien)), ', %s could not be read' % zahl(kaputt) if kaputt else '', 'Somebody has looked at this list, so the game can use it.'
             if summe in ueberlappung.PROVEN else 'Nobody has looked at this list yet, so the game does not use it.'), summe
 
     def aufraeumen(self):

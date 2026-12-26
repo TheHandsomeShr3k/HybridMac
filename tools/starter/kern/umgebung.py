@@ -64,6 +64,13 @@ def familie(lage):
     return min(lage.familie, FAMILIE_MAX) if lage.familie else None
 
 
+def schattenliste(lage):
+    """Die Liste fuer WINMAC_M4_SHADOW_LISTEN (orte.ueberlappung). Auf M3 und M4 nur eine eigene: Dort haengt die Grafikkarte auf manchem Mac, und mit der Liste
+    der Werkstatt ist dort noch niemand gefahren."""
+    liste = lage.orte.ueberlappung()
+    return liste if familie(lage) != 1009 or liste == lage.orte.titel_datei('schattenliste.txt') else None
+
+
 def bild(wahl):
     """Schalter fuer Konsole, Ausgabe und innere Groesse. Die Regeln stehen in hooks.rs, render_mode(). Nur ein Paar, das es frueher nicht gab, nennt seine
     Groesse selbst (WINMAC_RENDER_AT). "quality" steht dabei, damit es nicht unter zwei Drittel faellt, falls das Programm sie doch nicht nimmt."""
@@ -175,8 +182,8 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINMAC_TITLE_PROFILE'] = win(orte.notizen)
     if not orte.titel_datei('titel.toml'):
         e['WINMAC_METAL_SERIAL_COMPUTE'] = rechenschritte(orte.geholte_notizen, f.exe)
-    if orte.ueberlappung():
-        e['WINMAC_M4_SHADOW_LISTEN'] = str(orte.ueberlappung())
+    if schattenliste(lage):
+        e['WINMAC_M4_SHADOW_LISTEN'] = str(schattenliste(lage))
     if orte.korrekturen and lage.einmal('korrekturen', f.nimmt_korrekturen):      # Spiel und Werkstatt bekommen beide genau diese Umgebung
         e['WINMAC_CODE_FIXES'] = win(orte.korrekturen)
     if lauf:

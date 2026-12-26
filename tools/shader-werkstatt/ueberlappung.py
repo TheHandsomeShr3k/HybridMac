@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent/'optimierer'))
 from bitstrom import BLOB, C6, FEST, FOLGE, VBR, Z6, Schnell      # noqa: E402
 
-PROVEN = ()                                                        # checksums of lists that were looked at and played with
+PROVEN = ('64227a77dc2654160222842e8a09847a6290b0d043b718d0f2d787d90007095d',)       # checksums of lists that were looked at and played with
 NAME = 'overlap.txt'                                               # beside the finished store of a graphics chip
 KINDS = 'pick', 'depth', 'color'
 MODULE, CONSTANTS, FUNCTION, NAMES, TYPES = 8, 11, 12, 14, 17       # blocks of LLVM bitcode

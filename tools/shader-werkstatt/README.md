@@ -47,7 +47,8 @@ prepared again. A set of your own has no such note: if you change a file in it, 
 writes memory (`WINMAC_M4_SHADOW_OVERLAP`). `werkstatt.py overlap` finds such programs with a rule, among those this Mac has translated already, and writes
 their list beside the store. The rule reads what a program is able to do. It cannot see what two programs do to the same memory, and somebody has to
 look at that once. So the starter uses a list only if its checksum is in `ueberlappung.py`: the same version of the game gives the same list on every
-Mac. No checksum is in there yet, so no list made here is used, and `all` makes none.
+Mac. One is in there, so `all` makes the list at the end, and another version of the game simply waits as before. On an M3 or M4 the starter does not
+use it yet: the graphics chip of some of these Macs hangs in the game, and nobody has played with the list there.
 
 ## How long it takes
 
@@ -62,6 +63,7 @@ beside it:
 | Improving shaders | 6 min 45 s for 13,040 files |
 | Preparing pipelines | 9 min 20 s for 26,890 pipelines |
 | Checking, finishing | 1 min 20 s |
+| Listing the programs the next work need not wait for | 39 seconds for 25,889 programs, new since then |
 
 Together about 27 minutes. The finished store takes about 4 GB, with the intermediate files about 6 GB. No other Mac was measured.
 Where everything is ready but the programs with fixes for water and fog, the rest took 1 min 24 s, measured once with nothing running beside it.

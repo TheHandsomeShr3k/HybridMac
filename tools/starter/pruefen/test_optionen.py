@@ -612,7 +612,8 @@ class Profile(unittest.TestCase):
                 self.assertEqual((len(gesagt), all(satz in s and 'coloured specks' in s for s in gesagt)), (int(bool(satz)), True), gesagt)
 
     def test_liste_zum_ueberlappen(self):
-        """Welche Programme sich ueberlappen duerfen: eine eigene Liste geht vor, die der Werkstatt gilt nur, wenn jemand genau sie angesehen hat"""
+        """Welche Programme sich ueberlappen duerfen: eine eigene Liste geht vor, die der Werkstatt gilt nur, wenn jemand genau sie angesehen hat, und noch
+        nicht auf M3 und M4"""
         sys.path.append(str(HIER.parents[1]/'shader-werkstatt'))
         import ueberlappung
         with tempfile.TemporaryDirectory() as d:
@@ -622,8 +623,8 @@ class Profile(unittest.TestCase):
             eigene.parent.mkdir()
             (eigene.parent/'titel.toml').touch()
 
-            def nimmt():
-                lage = Lage(Orte(dict(hybrid=dict(warmcache=str(liste.parent/'Warmcache'))), d), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            def nimmt(chip='M5 Pro 24'):
+                lage = Lage(Orte(dict(hybrid=dict(warmcache=str(liste.parent/'Warmcache'))), d), dict(geraet=geraet(chip), optionen={}))
                 x = u.bauen(o.STANDARD, lage)[0].get('WINMAC_M4_SHADOW_LISTEN')
                 self.assertEqual([str(p) for p in zaun.darf_lesen(lage, o.STANDARD)[1] if p in (eigene, liste)], [x] if x else [])
                 return x
@@ -631,9 +632,9 @@ class Profile(unittest.TestCase):
             summe = ueberlappung.write(liste, {'a'*16: 'depth', 'b'*16: 'pick'})
             self.assertIsNone(nimmt())
             with mock.patch.object(ueberlappung, 'PROVEN', (summe,)):
-                self.assertEqual(nimmt(), str(liste))
+                self.assertEqual([nimmt(c) for c in MACS], [None if MACS[c][1] == 1009 else str(liste) for c in MACS])
                 eigene.write_text('')
-                self.assertEqual(nimmt(), str(eigene))
+                self.assertEqual({nimmt(c) for c in MACS}, {str(eigene)})
                 eigene.unlink()
                 ueberlappung.write(liste, {'a'*16: 'depth'})
                 self.assertIsNone(nimmt())
