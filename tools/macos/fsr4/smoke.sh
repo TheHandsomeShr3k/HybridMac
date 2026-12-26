@@ -122,7 +122,7 @@ int main() {
             } else {
                 // Repeat with the game's auto-exposure flag while MetalFX
                 // still has a unit-exposure texture attached.
-                CHECK(winmac_fsr4_encode(cb, scaler, n >= 3 ? 0x29 : 0));
+                CHECK(winmac_fsr4_encode(cb, scaler, n >= 3 ? 0x29 : 0x8));
             }
             CHECK(cb.status == MTLCommandBufferStatusNotEnqueued);
             auto after = [cb blitCommandEncoder];

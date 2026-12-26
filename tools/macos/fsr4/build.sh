@@ -447,7 +447,9 @@ int fill_from_scaler(WinMacFSR4Frame &f, id<MTLFXTemporalScaler> scaler, id<MTLF
     f.mvScaleY = scaler.motionVectorScaleY;
     f.preExposure = scaler.preExposure;
     f.reset = scaler.reset;
-    f.depthReversed = scaler.depthReversed;
+    // The bridge gives the scaler this direction from the same flag, right before. The scaler of macOS 27.0.1 cannot be asked for it: the test in
+    // Setup ended there, and FSR 4 was left out.
+    f.depthReversed = !!(flags & 8);
     f.outputResMV = !!(flags & 2);
     f.jitteredMV = !!(flags & 4);
     f.autoExposure = f.exposure == nil;
