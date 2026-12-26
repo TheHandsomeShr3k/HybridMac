@@ -9,9 +9,10 @@ without its instructions:
   pick           a compute program that chooses draws: it counts them with an atomic, writes two texel buffers, samples nothing and reads
                  no texel buffer; and the one that sets such a counter back: it reads nothing and writes the four words 0 1 1 0
 
-What the rule cannot see is what two programs do to the same buffer. Somebody has to look at that, once for each version of the game. So the
-starter takes a list only if its checksum is one of PROVEN: the same programs give the same list on every Mac. Another version of the game
-gives another list, and then the switch does nothing.
+What the rule cannot see is what two programs do to the same buffer. Picking and the geometry of the next pass may begin while pixels of the
+pass before are still being drawn, even behind a barrier of the game. So no pick, vertex or mesh program may write a buffer that a listed pixel
+program reads. Somebody has to look at that, once for each version of the game, and the starter takes a list only if its checksum is one of
+PROVEN: the same programs give the same list on every Mac. Another version of the game gives another list, and then the switch does nothing.
 
   ueberlappung.py FILE    the checksum of a list, and what it holds"""
 import hashlib
