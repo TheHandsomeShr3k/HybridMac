@@ -166,6 +166,17 @@
    "sha256": "74006805958857b6b866003e2dc829917341315d2900d0375bad0b41066e9679",
    "ours": true,
    "why": "The original's file of this name names a program of the game. Ours is an older one that does not; Setup makes title notes from theirs."
+  },
+  {
+   "path": "apps/winmac/src/run.rs",
+   "sha256": "ecb2b054cdd84ac4a57aeba0420184dd69f4e09253971a7ce382c38a6177918a",
+   "ours": true,
+   "why": "The original's file of this name has places in the program of the game. Ours has none of them; Setup makes title notes from theirs."
+  },
+  {
+   "path": "crates/winmac-game/src/prompts.rs",
+   "sha256": "9d5caf8558c28dc682c3b69a4f82f6054cf3cb2992eaef7057873d5de496f074",
+   "why": "It names the game's pictures of a controller's buttons and their numbers. Setup makes title notes from it on every Mac (tools/einrichten/notizen.py)."
   }
  ],
  "words": [

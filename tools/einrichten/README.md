@@ -243,6 +243,6 @@ standard input, and stops when the app is gone. Without it nobody is there, and 
 ```sh
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_einrichten.py
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_korrekturen.py    # the file with the fixes, on a made-up source
-/usr/bin/python3 -I -B tools/einrichten/pruefen/test_notizen.py        # the title notes, on two made-up sources
+/usr/bin/python3 -I -B tools/einrichten/pruefen/test_notizen.py        # the title notes, on five made-up sources
 /usr/bin/python3 -I -B tools/einrichten/pruefen/test_install.py        # the line in the README, with stand-ins for everything it would install
 ```

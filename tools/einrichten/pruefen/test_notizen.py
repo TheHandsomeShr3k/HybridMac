@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Pruefungen fuer notizen.py an drei erfundenen Dateien: Orte, Befehle und Programme darin gibt es in keinem Spiel.
+"""Pruefungen fuer notizen.py an fuenf erfundenen Dateien: Orte, Befehle und Programme darin gibt es in keinem Spiel.
 
   /usr/bin/python3 -I -B tools/einrichten/pruefen/test_notizen.py"""
 import hashlib
@@ -79,6 +79,41 @@ if true; then
   d WINMAC_METAL_BARRIER_AFTER_MORE 2222222222222222
 fi
 '''
+AUFRUF = '''//! Made up for a test.
+#[test]
+fn first() {}
+#[cfg(test)]
+const EARLY: usize = 1;
+fn run() {
+    // prompts::HookOffsets { string_assign: prompts::CodeOffset(0x99999) }
+    let offsets = prompts::HookOffsets {
+        movie_address_builder: prompts::PointerOffset(0x9_1000),
+        string_assign: prompts::CodeOffset(0x18000),
+        class_lookup: prompts::CodeOffset(0x19000),
+        class_lookup_entry: &[0x51, 0x52, 0x53, 0x54, 0x55],
+    };
+}
+'''
+BILDER = '''//! Made up for a test.
+const ICONS: &[(u32, &[PadControl])] = {
+    use PadControl as C;
+    const STICK: &[PadControl] = &[
+        C::LeftStickUp,
+        C::LeftStickLeft,
+    ];
+    &[
+        (1, &[C::A]), // a button
+        (2, STICK),
+        (30, &[C::Up, C::Down]),
+    ]
+};
+#[cfg(test)]
+fn early() {}
+pub(crate) const ICON_CLASS: &[u8] = b"made_up.symbols.Any_Picture_";
+#[cfg(test)]
+mod tests { const ICON_CLASS: &[u8] = b"another.Any_"; }
+'''
+ALLE = KORREKTUREN, SKALIERER, START, AUFRUF, BILDER
 BLAKE3 = '5a'*32
 NOTIZ = '''format = 1
 title = "places from the original WinMac %s"
@@ -92,10 +127,13 @@ allocator_lock = { rva = 0x12000 }
 allocator_unlock = { rva = 0x13000 }
 rain_prepare = { rva = 0x15000, entry = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06] }
 choose_upscaler = { rva = 0x2000, entry = [0x83, 0xc1, 0x05, 0x80, 0x3d, 0x10, 0x20, 0x00, 0x00, 0x01], rip_relative = [5] }
+ui_string_assign = { rva = 0x18000 }
+ui_class_lookup = { rva = 0x19000, entry = [0x51, 0x52, 0x53, 0x54, 0x55] }
 
 [globals]
 allocator_lock_object = 0x90000
 upscaler_features = 0x2002
+ui_movie_address_builder = 0x91000
 
 [patches.free_node]
 sites = [{ rva = 0x14000, old = [0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c], new = [0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26] }]
@@ -121,12 +159,23 @@ to = 4
 
 [compute]
 barrier_after = ["0123456789abcdef"]
+
+[prompts]
+movie_address_builder = "ui_movie_address_builder"
+string_assign = "ui_string_assign"
+class_lookup = "ui_class_lookup"
+icon_class = "made_up.symbols.Any_Picture_"
+icons = [
+    { number = 1, controls = ["A"] },
+    { number = 2, controls = ["LeftStickUp", "LeftStickLeft"] },
+    { number = 30, controls = ["Up", "Down"] },
+]
 ''' % (n.MARKE, BLAKE3)
 
 
 class Umwandeln(unittest.TestCase):
     def test_aus_den_quelltexten(self):
-        t = n.umwandeln(KORREKTUREN, SKALIERER, START, BLAKE3)
+        t = n.umwandeln(*ALLE, BLAKE3)
         kopf, rest = t[:t.index('format')], t[t.index('format'):]
         self.assertEqual(rest, NOTIZ)
         self.assertTrue(all(z.startswith('# ') for z in kopf.splitlines()) and 'stays on this Mac' in kopf and all(p in kopf for p, _, _ in n.QUELLEN), kopf)
@@ -134,9 +183,9 @@ class Umwandeln(unittest.TestCase):
     def test_nur_abschnitte_ohne_shader(self):
         """Die Werkstatt laesst diese Notiz weg (shader-werkstatt/kern.py). Das gilt nur, solange nichts darin einen Shader betrifft: also nie [shaders] oder
         [console_sync], und aus [compute] nur barrier_after. Damit setzt unser Programm beim Spielen eine Schranke mehr (pipeline/metal.rs, ordered_after)."""
-        t = n.umwandeln(KORREKTUREN, SKALIERER, START, BLAKE3)
-        self.assertEqual(re.findall(r'(?m)^\[(\w+)', t), ['image', 'functions', 'globals', 'patches', 'range_fix', 'rain_fix', 'series_x_temporal', 'compute'])
-        self.assertEqual(re.findall(r'(?m)^(\w+) = ', t.split('[compute]')[1]), ['barrier_after'])
+        t = n.umwandeln(*ALLE, BLAKE3)
+        self.assertEqual(re.findall(r'(?m)^\[(\w+)', t), ['image', 'functions', 'globals', 'patches', 'range_fix', 'rain_fix', 'series_x_temporal', 'compute', 'prompts'])
+        self.assertEqual(re.findall(r'(?m)^(\w+) = ', t.split('[compute]')[1].split('[prompts]')[0]), ['barrier_after'])
 
     def test_schranken_aus_dem_startskript(self):
         """Gelesen wird nur die Vorgabe selbst, keine Bemerkung und kein anderer Schalter. Sagt das Skript etwas anderes, wird nicht geraten"""
@@ -148,7 +197,7 @@ class Umwandeln(unittest.TestCase):
                        START.replace('  d WINMAC_METAL_SERIAL_COMPUTE 0\n', ''), START.replace('  d WINMAC_METAL_SERIAL_COMPUTE 0\n', '# d WINMAC_METAL_SERIAL_COMPUTE 0\n')):
             self.assertNotEqual(falsch, START)
             with self.assertRaisesRegex(n.Fehler, 'does not say once which programs need a barrier'):
-                n.umwandeln(KORREKTUREN, SKALIERER, falsch, BLAKE3)
+                n.umwandeln(KORREKTUREN, SKALIERER, falsch, AUFRUF, BILDER, BLAKE3)
 
     def test_was_nicht_passt_wird_nicht_geraten(self):
         """Dateien in einer anderen Form geben einen Satz und keine halbe Notiz"""
@@ -168,7 +217,24 @@ class Umwandeln(unittest.TestCase):
             with self.subTest(satz=satz):
                 self.assertNotEqual((korrekturen, skalierer), (k, s))
                 with self.assertRaisesRegex(n.Fehler, satz):
-                    n.umwandeln(korrekturen, skalierer, START, BLAKE3)
+                    n.umwandeln(korrekturen, skalierer, START, AUFRUF, BILDER, BLAKE3)
+
+    def test_bilder_der_knoepfe(self):
+        """Orte aus der einen Datei, Namen und Nummern aus der anderen. Eine andere Form wird nicht geraten"""
+        orte, erste, name, nummern = n.knoepfe(AUFRUF, BILDER)
+        self.assertEqual((orte, erste, name), ([0x91000, 0x18000, 0x19000], [0x51, 0x52, 0x53, 0x54, 0x55], 'made_up.symbols.Any_Picture_'))
+        self.assertEqual(nummern, [(1, ['A']), (2, ['LeftStickUp', 'LeftStickLeft']), (30, ['Up', 'Down'])])
+        a, b = AUFRUF, BILDER
+        for aufruf, bilder, satz in (
+                ('', b, 'places of the button pictures'), (a+a, b, 'places of the button pictures'), (a.replace('string_assign: prompts::CodeOffset(0x18000),\n', '\n'), b, 'places of the button pictures'),
+                (a.replace('PointerOffset(0x9', 'CodeOffset(0x9'), b, 'places of the button pictures'), (a.replace('0x18000', '0x18'), b, 'string_assign: not 1 number'), (a.replace('0x18000', 'PLACE'), b, 'string_assign: not 1 number'),
+                (a.replace(', 0x55]', ']'), b, 'class_lookup_entry: 4 bytes'), (a.replace('0x55]', '0x155]'), b, 'class_lookup_entry: not 5 numbers'),
+                (a, b.replace('_Picture_"', '_Picture"'), 'not named once'), (a, b.replace('const ICONS', 'const OTHERS'), 'not named once'), (a, b.replace('(2, STICK)', '(2, OTHER)'), 'cannot be read'),
+                (a, b.replace('(2, STICK)', '(1, STICK)'), 'cannot be read'), (a, b.replace('(2, STICK)', '(2, some(STICK))'), 'cannot be read'), (a, b.replace('&[C::A]', '&[]'), 'cannot be read')):
+            with self.subTest(satz=satz):
+                self.assertNotEqual((aufruf, bilder), (a, b))
+                with self.assertRaisesRegex(n.Fehler, satz):
+                    n.knoepfe(aufruf, bilder)
 
     def test_ganze_befehle(self):
         """Unser Programm legt ganze Befehle beiseite, wenigstens fuenf Byte: Eine Stelle im Spiel darin muss es dabei neu ausrechnen"""
@@ -180,14 +246,14 @@ class Umwandeln(unittest.TestCase):
         for abstand, soll in ((0, 6), (0x100, 0x106), (-6, 0)):
             self.assertEqual(n.merkmal(0x5000, b'\x8a\x05'+abstand.to_bytes(4, 'little', signed=True)+b'\x80\xe0\x80'), (0x5000+soll, 0x80))
 
-    def test_nur_die_drei_dateien_mit_dem_einen_ergebnis(self):
+    def test_nur_die_fuenf_dateien_mit_dem_einen_ergebnis(self):
         with tempfile.TemporaryDirectory() as o:
-            q, z = [Path(o)/'a.rs', Path(o)/'b.rs', Path(o)/'c.sh'], Path(o)/'notizen/titel.toml'
-            for p, x in zip(q, (KORREKTUREN, SKALIERER, START)):
+            q, z = [Path(o)/x for x in ('a.rs', 'b.rs', 'c.sh', 'd.rs', 'e.rs')], Path(o)/'notizen/titel.toml'
+            for p, x in zip(q, ALLE):
                 p.write_text(x)
-            summen, gut = [hashlib.sha256(p.read_bytes()).hexdigest() for p in q], n.umwandeln(KORREKTUREN, SKALIERER, START, n.bau())
+            summen, gut = [hashlib.sha256(p.read_bytes()).hexdigest() for p in q], n.umwandeln(*ALLE, n.bau())
             quellen = lambda *summen: unittest.mock.patch.object(n, 'QUELLEN', tuple((p, b, s) for (p, b, _), s in zip(n.QUELLEN, summen)))
-            for s in (('0', '0', '0'), (summen[0], summen[1], '0'), (summen[0], '0', summen[2]), ('0', summen[1], summen[2]), (summen[1], summen[0], summen[2])):
+            for s in (['0']*5, *(summen[:i]+['0']+summen[i+1:] for i in range(5)), [summen[1], summen[0], *summen[2:]]):
                 with quellen(*s), self.assertRaisesRegex(n.Fehler, 'wrong checksum'):
                     n.machen(*q, z)
             with quellen(*summen):
@@ -198,7 +264,7 @@ class Umwandeln(unittest.TestCase):
                     n.machen(*q, z)
                     self.assertEqual(([p.name for p in z.parent.iterdir()], z.read_text()), ([z.name], gut))
                 with self.assertRaisesRegex(n.Fehler, 'wrong checksum'):
-                    n.machen(q[0], q[1], Path(o)/'fehlt', z)
+                    n.machen(*q[:4], Path(o)/'fehlt', z)
 
     def test_die_fassung_des_spiels(self):
         """Sie steht in unserem eigenen Programm, und zwar einmal"""
@@ -215,7 +281,7 @@ class Umwandeln(unittest.TestCase):
             p = Path(o)/'x'
             p.write_text(KORREKTUREN)
             ruf = lambda *w: sp.run([sys.executable, '-I', '-B', str(HIER.parent/'notizen.py'), *map(str, w)], capture_output=True, text=True)
-            for r, satz in ((ruf('make', p, p, p, Path(o)/'y'), 'wrong checksum'), (ruf(), 'make FIXES UPSCALER START TARGET'), (ruf('make', p, p, Path(o)/'y'), 'make FIXES UPSCALER START TARGET')):
+            for r, satz in ((ruf('make', p, p, p, p, p, Path(o)/'y'), 'wrong checksum'), (ruf(), 'make FIXES UPSCALER START RUN PROMPTS TARGET'), (ruf('make', p, p, Path(o)/'y'), 'make FIXES UPSCALER START RUN PROMPTS TARGET')):
                 self.assertEqual((r.returncode, r.stdout, satz in r.stderr, 'Traceback' in r.stderr), (1, '', True, False), r.stderr)
             self.assertFalse((Path(o)/'y').exists())
 
@@ -224,7 +290,7 @@ class Form(unittest.TestCase):
     """Unser Programm lehnt die ganze Notiz ab, sobald ein Name darin nicht stimmt. Darum hier dieselben Namen wie in seinem Quelltext"""
     def test_dieselben_namen_wie_im_programm(self):
         rust = (HIER.parents[2]/'crates/winmac-game/src/profile.rs').read_text(encoding='utf-8')
-        for abschnitt, art in (('range_fix', 'RangeFix'), ('rain_fix', 'RainFix'), ('series_x_temporal', 'SeriesXTemporal')):
+        for abschnitt, art in (('range_fix', 'RangeFix'), ('rain_fix', 'RainFix'), ('series_x_temporal', 'SeriesXTemporal'), ('prompts', 'Prompts')):
             felder = re.findall(r'(?m)^    pub (\w+):', re.search(r'pub struct %s \{\n(.*?)\n\}' % art, rust, re.S)[1])
             hier = re.findall(r'(?m)^(\w+) = ', re.search(r'(?s)\n\[%s\]\n(.*?)(?:\n\n|$)' % abschnitt, NOTIZ)[1])
             self.assertEqual(hier, felder, abschnitt)

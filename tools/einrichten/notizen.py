@@ -6,13 +6,14 @@ crates/winmac-core/src/profile.rs and crates/winmac-game/src/profile.rs).
 
 With Series X the game chooses its upscaler itself. FSR 4 and MetalFX only get a picture if our program changes that choice, and for that
 it has to know places in the game. With every console it helps to know the program after which the game forgets a barrier: then the graphics
-chip only waits where the game asks for it, and every frame is ready a little earlier. This repository contains none of this. The author of
-the original WinMac publishes it in three files of its source (GPL-3.0-or-later). Setup asks, gets the three files, checks their checksums
+chip only waits where the game asks for it, and every frame is ready a little earlier. And to show keys where the game shows the buttons of
+a controller, it has to know where the game looks up those pictures and what it calls them. This repository contains none of this. The author
+of the original WinMac publishes it in five files of its source (GPL-3.0-or-later). Setup asks, gets the five files, checks their checksums
 and writes the notes from them, on this Mac and only here. This program knows how to read them, and nothing that is in them. It never runs
 the third one, a shell script.
 
-  notizen.py make FIXES UPSCALER START TARGET     FIXES, UPSCALER, START: those three files (title_fixes.rs, upscaler.rs,
-                                                  play-main-mac.sh), TARGET: the notes"""
+  notizen.py make FIXES UPSCALER START RUN PROMPTS TARGET     those five files (title_fixes.rs, upscaler.rs, play-main-mac.sh, run.rs,
+                                                              prompts.rs), TARGET: the notes"""
 import hashlib
 import re
 import sys
@@ -27,8 +28,10 @@ ORDNER, DATEI = 'notizen', 'titel.toml'                               # im Ordne
 MARKE = 'v0.1.15'
 QUELLEN = (('apps/winmac/src/title_fixes.rs', 9451, '81638b062e7b1f2781b580d0d0c5338ba18b512e810161c0d63c54d976a91afa'),
            ('crates/winmac-loader/src/upscaler.rs', 30177, 'eb8bdec6133018143e8b368ec1d0b221c5f6ae99ad28561113654a34ffd5d7e2'),
-           ('tools/macos/play-main-mac.sh', 31964, '74006805958857b6b866003e2dc829917341315d2900d0375bad0b41066e9679'))
-ERGEBNIS = 'b84630260302a1133915b4eadc77f2364f3d6168fe2e18943fb1a86aa7eb5ef7'
+           ('tools/macos/play-main-mac.sh', 31964, '74006805958857b6b866003e2dc829917341315d2900d0375bad0b41066e9679'),
+           ('apps/winmac/src/run.rs', 63115, 'ecb2b054cdd84ac4a57aeba0420184dd69f4e09253971a7ce382c38a6177918a'),
+           ('crates/winmac-game/src/prompts.rs', 98436, '9d5caf8558c28dc682c3b69a4f82f6054cf3cb2992eaef7057873d5de496f074'))
+ERGEBNIS = '3f4dfcb112380a1eaf2ca5317aad80d1c3bd59d3592e2be8ab28d2e9633e109a'
 BAU = HIER.parents[1]/'apps/winmac/src/hooks.rs'                      # hier nennt unser Programm die eine Fassung des Spiels, fuer die seine Eingriffe gemacht sind
 SPRUNG = 5                                                            # so viele Byte braucht unser Programm am Anfang einer Funktion (profile.rs, ENTRY_MIN)
 
@@ -94,8 +97,34 @@ def schranken(start):
     return nach[0].split(',')
 
 
-def umwandeln(korrekturen, skalierer, start, blake3):
-    """Der Text der Notiz aus den drei Dateien des Originals"""
+def knoepfe(aufruf, bilder):
+    """(Orte, Anfang der Suche, Name der Bilder, [(Nummer, Bedienelemente)]): wo das Spiel die Bilder fuer die Knoepfe eines Controllers sucht, wie sie heissen
+    und welches was zeigt. Die Orte nennt das Original in run.rs, die Namen in prompts.rs."""
+    a, b = (re.sub(r'//[^\n]*', '', t.split('\nmod tests {')[0]) for t in (aufruf, bilder))      # Pruefungen stehen dort auch mittendrin
+    funde = re.findall(r'\bprompts::HookOffsets\s*\{([^{}]*)\}', a)
+    felder = [] if len(funde) != 1 else re.findall(r'\s*(\w+):\s*(?:prompts::(\w+)\(([^()]*)\)|&\[([^\[\]]*)\])\s*(?:,|$)', funde[0])
+    if [(n, art) for n, art, _, _ in felder] != [('movie_address_builder', 'PointerOffset'), ('string_assign', 'CodeOffset'), ('class_lookup', 'CodeOffset'), ('class_lookup_entry', '')]:
+        raise Fehler('the places of the button pictures are not named once')
+    orte, erste = [ort(wert, n) for n, _, wert, _ in felder[:3]], felder[3][3]
+    erste = zahlen(erste, 'class_lookup_entry', erste.count('0x'))
+    if not SPRUNG <= len(erste) <= 16:
+        raise Fehler('class_lookup_entry: %d bytes' % len(erste))
+    name = re.findall(r'\bconst ICON_CLASS: &\[u8\] = b"(\w+(?:\.\w+)*_)";', b)
+    liste = re.findall(r'\bconst ICONS: &\[\(u32, &\[PadControl\]\)\] = \{(.*?)\n\};', b, re.S)
+    if len(name) != 1 or len(liste) != 1:
+        raise Fehler('the button pictures are not named once')
+    element = lambda t: re.findall(r'\bC::([A-Z][A-Za-z]*)', t)
+    gruppen = {n: element(t) for n, t in re.findall(r'\bconst (\w+): &\[PadControl\] = &\[([^\[\]]*)\];', liste[0])}
+    rest = re.sub(r'\bconst \w+: &\[PadControl\] = &\[[^\[\]]*\];|\buse PadControl as C;', '', liste[0])
+    paare = re.findall(r'\(\s*(\d+),\s*(?:&\[([^\[\]]*)\]|(\w+))\s*,?\s*\)', rest)
+    nummern = [(int(z), element(einzeln) or gruppen.get(gruppe)) for z, einzeln, gruppe in paare]
+    if rest.count('(') != len(paare) or not nummern or not all(c for _, c in nummern) or len({z for z, _ in nummern}) != len(nummern):
+        raise Fehler('the list of button pictures cannot be read')
+    return orte, erste, name[0], nummern
+
+
+def umwandeln(korrekturen, skalierer, start, aufruf, bilder, blake3):
+    """Der Text der Notiz aus den fuenf Dateien des Originals"""
     k, s = ohne_bemerkungen(korrekturen), ohne_bemerkungen(skalierer)
     da = {}
     for name, typ, wert in KONSTANTE.findall(k):
@@ -123,7 +152,8 @@ def umwandeln(korrekturen, skalierer, start, blake3):
     wahl = {name: int(z) for namen, z in re.findall(r'((?:"\w+"\s*\|\s*)*"\w+")\s*=>\s*Ok\((\d+)\)', s) for name in re.findall(r'\w+', namen)}
     if not {'own', 'fsr'} <= set(wahl) or wahl['own'] == wahl['fsr']:
         raise Fehler('the two upscalers are not named')
-    return '''# Made by Setup (tools/einrichten/notizen.py) from three files of the original WinMac %(marke)s: %(dateien)s.
+    (adresse, text, suche), suche_anfang, name, nummern = knoepfe(aufruf, bilder)
+    return '''# Made by Setup (tools/einrichten/notizen.py) from five files of the original WinMac %(marke)s: %(dateien)s.
 # They are GPL-3.0-or-later and say whom their content comes from. This file names places in the game: it stays on this Mac.
 format = 1
 title = "places from the original WinMac %(marke)s"
@@ -137,10 +167,13 @@ allocator_lock = { rva = %(zu)s }
 allocator_unlock = { rva = %(auf)s }
 rain_prepare = { rva = %(regen)s, entry = %(regen_anfang)s }
 choose_upscaler = { rva = 0x%(rva)x, entry = %(anfang)s, rip_relative = %(abstaende)s }
+ui_string_assign = { rva = 0x%(text)x }
+ui_class_lookup = { rva = 0x%(suche)x, entry = %(suche_anfang)s }
 
 [globals]
 allocator_lock_object = %(schloss)s
 upscaler_features = 0x%(merkmal)x
+ui_movie_address_builder = 0x%(adresse)x
 
 [patches.free_node]
 sites = [{ rva = %(knoten)s, old = %(alt)s, new = %(neu)s }]
@@ -166,7 +199,18 @@ to = %(nach)d
 
 [compute]
 barrier_after = [%(schranken)s]
-''' % dict(marke=MARKE, dateien=', '.join(p for p, _, _ in QUELLEN), blake3=blake3, schranken=', '.join('"%s"' % x for x in schranken(start)), slot=stelle('SLOT_ENSURE'), slot_anfang=folge('SLOT_ENSURE_ENTRY', 15), zu=stelle('LOCK'), auf=stelle('UNLOCK'),
+
+[prompts]
+movie_address_builder = "ui_movie_address_builder"
+string_assign = "ui_string_assign"
+class_lookup = "ui_class_lookup"
+icon_class = "%(name)s"
+icons = [
+%(nummern)s
+]
+''' % dict(adresse=adresse, text=text, suche=suche, suche_anfang=kette(suche_anfang), name=name,
+           nummern='\n'.join('    { number = %d, controls = [%s] },' % (z, ', '.join('"%s"' % c for c in cs)) for z, cs in nummern),
+           marke=MARKE, dateien=', '.join(p for p, _, _ in QUELLEN), blake3=blake3, schranken=', '.join('"%s"' % x for x in schranken(start)), slot=stelle('SLOT_ENSURE'), slot_anfang=folge('SLOT_ENSURE_ENTRY', 15), zu=stelle('LOCK'), auf=stelle('UNLOCK'),
            regen=stelle('RAIN_PREPARE'), regen_anfang=folge('RAIN_PREPARE_ENTRY', 6), rva=rva, anfang=kette(code[:laenge]), abstaende=abstaende, schloss=stelle('ALLOCATOR_LOCK_OBJECT'),
            merkmal=ort_merkmal, knoten=stelle('FREE_NODE_HEAD', 'u32'), alt=folge('FREE_NODE_OLD', 9), neu=folge('FREE_NODE_NEW', 9),
            lesungen=', '.join('{ rva = 0x%x, bytes = %s }' % (ort(str(lesungen[i]), 'RAIN_READS'), kette(zahlen(str(lesungen[i+1:i+6]), 'RAIN_READS', 5))) for i in (0, 6)),
@@ -178,11 +222,12 @@ def quellen():
     return QUELLEN
 
 
-def machen(korrekturen, skalierer, start, ziel):
-    """Die Notiz aus den drei Dateien des Originals"""
-    if [summe(p) for p in (korrekturen, skalierer, start)] != [s for _, _, s in QUELLEN]:
+def machen(korrekturen, skalierer, start, aufruf, bilder, ziel):
+    """Die Notiz aus den fuenf Dateien des Originals"""
+    dateien = (korrekturen, skalierer, start, aufruf, bilder)
+    if [summe(p) for p in dateien] != [s for _, _, s in QUELLEN]:
         raise Fehler('A file for the title notes is not the expected one (wrong checksum). It is not used.')
-    b = umwandeln(*(Path(p).read_text(encoding='utf-8') for p in (korrekturen, skalierer, start)), bau()).encode()
+    b = umwandeln(*(Path(p).read_text(encoding='utf-8') for p in dateien), bau()).encode()
     if hashlib.sha256(b).hexdigest() != ERGEBNIS:
         raise Fehler('The title notes did not come out as expected. They are not used.')
     hinstellen(ziel, b)
@@ -190,7 +235,7 @@ def machen(korrekturen, skalierer, start, ziel):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 6 or sys.argv[1] != 'make':
+        if len(sys.argv) != 8 or sys.argv[1] != 'make':
             sys.exit(__doc__)
         machen(*sys.argv[2:])
     except (Fehler, OSError) as e:
