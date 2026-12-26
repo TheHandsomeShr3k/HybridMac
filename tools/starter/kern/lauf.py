@@ -315,15 +315,22 @@ def abschluss(run, wahl, end):
         wache.sagen(LIEGT_NOCH, 'note')
 
 
+def ueberstanden(end):
+    """Die Grafikkarte hat ausgesetzt, und danach ging es bis zum Schluss weiter (wache.py)."""
+    w = end.get('wache') or {}
+    return bool(w.get('weiter')) and not w.get('haenger')
+
+
 def sauber_zu_ende(end):
     p = end.get('protokoll') or {}
     return (not (end.get('wache') or {}).get('haenger') and not end.get('rest_laeuft') and
-            (end.get('game_exit') == 0 or bool(end.get('abbruch'))) and not p.get('fehler_karte') and not p.get('absturz_programm'))
+            (end.get('game_exit') == 0 or bool(end.get('abbruch'))) and (not p.get('fehler_karte') or ueberstanden(end)) and not p.get('absturz_programm'))
 
 
 def lernen(run, lage, wahl, meta, end):
-    """Neu gebaute Grafikprogramme für den nächsten Start, nur nach einem Lauf ohne jeden Fehler. Ein Benchmark lernt nichts, damit der
-    nächste genauso beginnt."""
+    """Neu gebaute Grafikprogramme für den nächsten Start, nur nach einem guten Ende. Hat die Grafikkarte zwischendurch ausgesetzt, gelten sie genauso:
+    Übersetzer und Metal bauen sie auf dem Prozessor, und jede Datei bekommt ihren Namen erst, wenn sie ganz geschrieben ist. Ein Benchmark lernt nichts,
+    damit der nächste genauso beginnt."""
     if (end.get('game_exit') != 0 or not sauber_zu_ende(end) or not end.get('protokoll') or not (meta.get('kopie') or {}).get('vorgewaermt')
             or meta.get('benchmark')):
         return
@@ -355,7 +362,7 @@ def aufheben(run, orte, wahl, meta, end):
         except (OSError, ValueError, sp.SubprocessError) as err:        # dann bleibt die Kopie liegen, nichts geht verloren
             wache.sagen('Your progress could not be saved: %s The session folder stays: %s' % (wache.klartext(err), run), 'note')
             return
-    gut, gepackt = sauber_zu_ende(end), False
+    gut, gepackt = sauber_zu_ende(end) and not ueberstanden(end), False      # nach einem Aussetzer bleibt das Protokoll zum Schicken da
     if wahl['log'] == 'on':
         wache.sagen('Packing the session log …', 'step')
         try:
@@ -372,9 +379,8 @@ def aufheben(run, orte, wahl, meta, end):
         wegwerfen(orte, run/'Spielkopie')
         (run/'fertig').touch()
         if wahl['log'] == 'off':
-            w = end.get('wache') or {}
             wache.sagen('%s You can still save its log%s.' % (
-                'The graphics chip dropped out in this session, and the game went on.' if w.get('weiter') and not w.get('haenger') else 'This session did not end cleanly.',
+                'The graphics chip dropped out in this session, and the game went on.' if ueberstanden(end) else 'This session did not end cleanly.',
                 '' if wache.FUER_APP else ': starter.py logs pack'), 'log', offer=str(run))
 
 

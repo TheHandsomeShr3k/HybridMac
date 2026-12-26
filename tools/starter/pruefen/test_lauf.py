@@ -420,7 +420,8 @@ class Weiter(Basis):
         self.assertEqual({n: json.loads((run/'env.json').read_text()).get(n) for n in umgebung.WEITER}, dict(WINMAC_M4_WEITER='5', WINMAC_M4_ERHOLUNG='1'))
         self.assertIn(wache.WEITER.decode(), (run/'Wache.txt').read_text())
         self.assertEqual(json.loads((run/'Ende.json').read_text())['wache']['weiter'], 1)
-        self.assertFalse((self.w/'zustand/Gelernt.noindex').exists())       # nach einem Fehler wird nichts gelernt
+        gelernt = kopie.gelernt_ordner(self.lage.orte, 1010)                 # danach ging es weiter wie sonst: Die neuen Shader bleiben, und das Protokoll auch
+        self.assertEqual({p.name for p in gelernt.rglob('*') if p.is_file()}, {'early-pipelines.txt', 'neues', 'pipelines-delta-late-1-2.metallib'})
         self.assertEqual(('alias auto' in str(zeilen), (self.w/'zustand/vis-alias-dropout').exists()), (False, False))      # das gibt es nur auf M3 und M4
         aus = self.rufen('logs', 'pack', '--json')[1]
         self.assertIn('Dropouts   1 of the graphics chip, the game went on\n', json.loads(aus)['summary']+'\n', aus)
@@ -793,6 +794,17 @@ class Benchmark(Basis):
         with mock.patch.object(lauf, 'spielen', spielen), mock.patch.object(lauf, 'bereiten'), mock.patch.object(zaun, 'bauen', lambda *a: []), \
                 mock.patch.object(lauf.nebenbei, 'Fremdlast'), mock.patch.object(lauf, 'aufheben'), mock.patch.object(lauf, 'schreiben'), mock.patch.object(wache, 'zeichen_an'), mock.patch.object(wache, 'sagen'):
             self.assertEqual(lauf.starten(self.lage, self.wahl, bench='x'), 97)
+
+    def test_fertig_nach_einem_aussetzer(self):
+        """Die Grafikkarte setzte aus, es ging weiter, und der Benchmark wurde fertig: ein gutes Ende. Sagte niemand, dass es weitergeht, ist es keines"""
+        for weiter, haenger, code in ((1, None, 0), (0, None, 1), (1, 'graphics error: x', 1)):
+            def spielen(*args):
+                args[-1].update(gestartet=True, game_exit=-9, abbruch='15:11:25', wache=dict(bilder=9000, haenger=haenger, weiter=weiter, zurueck=''), protokoll=dict(fehler_karte=True),
+                                benchmark=dict(fertig=True, sekunden=240, average_fps=30., median_fps=30., gpu_ms=29., limited_by='30 FPS limit', vorn_pct=None))
+            with mock.patch.object(lauf, 'spielen', spielen), mock.patch.object(lauf, 'bereiten'), mock.patch.object(zaun, 'bauen', lambda *a: []), \
+                    mock.patch.object(lauf.nebenbei, 'Fremdlast'), mock.patch.object(lauf, 'aufheben'), mock.patch.object(lauf, 'schreiben'), mock.patch.object(wache, 'zeichen_an'), \
+                    mock.patch.object(wache, 'sagen'), mock.patch.object(wache, 'sichern'), mock.patch.object(wache, 'kartenberichte'):
+                self.assertEqual(lauf.starten(self.lage, self.wahl, bench='x'), code, (weiter, haenger))
 
     def test_zu_frueh_beendet(self):
         code, zeilen, s, text = self.fahren('kurz', '--benchmark', 'x')
