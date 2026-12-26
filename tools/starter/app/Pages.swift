@@ -66,6 +66,16 @@ struct PerformancePage: View {
             BenchmarkCard(benchmark: status.benchmark).disabled(status.running || !status.blocked.isEmpty).column(0, ofThree: 0)
             if let display = status.option("hud") { DisplayCard(option: display, fixed: status.fixed).column(0, ofThree: 1) }
             if let log = status.option("log") { LogCard(log: log, options: status.options(on: "log", but: ["log"]), logs: status.logs).column(1, ofThree: 2) }
+            if let memory = status.option("memory") {
+                SwitchCard(option: memory, fixed: status.fixed) {
+                    if memory.applies && starter.value(memory).name == "on" {
+                        ForEach(status.options(on: "memory", but: ["memory"])) { setting in
+                            Line()
+                            OptionRow(option: setting, note: setting.text)
+                        }
+                    }
+                }.column(0, ofThree: 1)
+            }
             GuardCard(hangs: status.guard).columns(1...1, ofThree: 0...2)
         }
         .disabled(starter.busy)

@@ -210,10 +210,9 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # saves: MetalFX upscaler, frame generation, window scaling and frame-rate counter, changed while it runs. With nothing
   # set in the file it changes nothing. 0 turns it off.
   d WINMAC_SETTINGS_MENU 1
-  # A render target the title gave up at its frame reset is released once nothing has looked it up for 300 frames, no
-  # texture of its size stands at its memory and nothing else holds it. Without it targets from before a reset (a
-  # settings change that "resets") stay beside the new ones: render-target heaps 1.76 -> 3.1 GiB at each reset. 0 turns it off.
-  d WINMAC_METAL_TARGET_EVICT 1
+  # Reset-orphan render-target cleanup is experimental; it requires age, absence, exclusive ownership, and completed GPU work.
+  # Keep it off by default. 1 opts in; 0 turns it off.
+  d WINMAC_METAL_TARGET_EVICT 0
   # Frame interpolation gets mended motion vectors (placeholder vectors filled from the nearest-depth neighbour, moving
   # edges widened by a pixel) and the title's own camera (near 0.15, far 10000, 38 degrees) in place of a fixed 0.1,
   # 1000 and 60. "FG motion clean-up" in the settings menu toggles it in play; without frame interpolation it does nothing.

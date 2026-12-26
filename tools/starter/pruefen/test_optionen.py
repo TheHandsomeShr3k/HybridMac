@@ -71,8 +71,10 @@ def kombinationen():
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ohne sie zaehlt der zweite Schalter nicht. Ebenso die Groessen
     und Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. "M3/M4 Experimental Shader Speedup" und HDR aendern ueberall denselben einen Schalter und haben
     ihre eigene Pruefung."""
-    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id not in ('m5_shaders', 'hdr')]
-    egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
+    haupt = [x for x in o.OPTIONEN if x.id not in REGLER
+             and x.id not in ('m5_shaders', 'hdr', 'memory', 'button_layout')
+             and not x.id.startswith('memory_')]
+    egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level', 'button_layout')
     erste = dict(output=('1080p', '1440p'), inner=('1280x720', '1472x828', 'game'), frame_rate=('30',))
     for spaeter, nur in ((False, erste), (True, {n: (o.STANDARD[n],) for n in egal})):
         for i, kombi in enumerate(itertools.product(*(('hybrid',) if x.id == 'version' else nur.get(x.id) or werte(x) for x in haupt))):
@@ -88,6 +90,61 @@ def kombinationen():
 
 
 class Alle(unittest.TestCase):
+    def test_button_layout_defaults_and_environment(self):
+        lage = mac('M5 16')
+        xbox = u.bauen(dict(o.STANDARD), lage)[0]
+        self.assertEqual(o.STANDARD['button_layout'], 'xbox')
+        self.assertEqual([w.id for w in o.NACH_ID['button_layout'].werte], ['xbox', 'playstation'])
+        self.assertNotIn('WINMAC_BUTTON_LAYOUT', xbox)
+        self.assertNotIn('WINMAC_PS_PROMPTS', xbox)
+
+        playstation = u.bauen(dict(o.STANDARD, button_layout='playstation'), lage)[0]
+        self.assertEqual(playstation['WINMAC_BUTTON_LAYOUT'], 'playstation')
+        self.assertEqual(playstation['WINMAC_PS_PROMPTS'], '1')
+
+        old = o.fertig(o.gemerkt({'button_layout': 'automatic'}))
+        self.assertEqual(old['button_layout'], 'xbox')
+
+        with self.assertRaises(ValueError):
+            o.fertig(dict(button_layout='unknown'))
+
+    def test_experimental_memory_defaults_and_environment(self):
+        lage = mac('M5 16')
+        stock = u.bauen(dict(o.STANDARD), lage)[0]
+        for name, _, _, switch, _ in o.MEMORY:
+            if switch == 'WINMAC_METAL_TARGET_EVICT_ANY':
+                self.assertEqual(stock[switch], '0')
+            else:
+                self.assertNotIn(switch, stock)
+        self.assertEqual(stock['WINMAC_METAL_TARGET_EVICT'], '0')
+
+        self.assertEqual(o.STANDARD['memory'], 'off')
+        self.assertTrue(all(o.STANDARD[name] == 'off' for name, *_ in o.MEMORY))
+
+        for name, _, _, switch, _ in o.MEMORY:
+            enabled = dict(o.STANDARD, memory='on', **{name: 'on'})
+            e = u.bauen(enabled, lage)[0]
+            if name == 'memory_background':
+                self.assertEqual(e[switch], '1')
+            else:
+                self.assertEqual(e[switch], '1')
+            if name == 'memory_targets':
+                self.assertEqual(e['WINMAC_METAL_TARGET_EVICT'], '1')
+
+        disabled = dict(o.STANDARD, memory='off', memory_governor='on',
+                        memory_targets='on', memory_wraps='on', memory_depth='on',
+                        memory_background='on')
+        e = u.bauen(disabled, lage)[0]
+        for _, _, _, switch, _ in o.MEMORY:
+            if switch == 'WINMAC_METAL_TARGET_EVICT_ANY':
+                self.assertEqual(e[switch], '0')
+            else:
+                self.assertNotIn(switch, e)
+
+        original = dict(o.STANDARD, version='original', memory='on')
+        self.assertTrue(o.sperre('memory', 'on', original))
+        self.assertTrue(o.sperre('memory_governor', 'on', original))
+
     def test_jede_kombination(self):
         gesamt = {}
         for name, privat in (('M5 Pro 24', True), ('M4 Max 48', True), ('M1 16', True), ('M5 Pro 24', False), ('M5 Pro 24', None)):
@@ -200,19 +257,19 @@ class Alle(unittest.TestCase):
         Platz hinter kleinen Texturen, auf M3 und M4 der andere Umgang mit den Zwischenspeichern der Karte. Die Summen der anderen Macs sind aus der letzten
         Fassung, die "M3/M4 Experimental Shader Speedup" noch nicht kannte"""
         spiel = dict(o.STANDARD, output='1440p', inner='game')
-        for name, privat, wahl, soll in (('M5 Pro 24', True, 'standard', (374, 6098)),
-                                         ('M5 Pro 24', True, 'max', (374, 39722)),
-                                         ('M5 Pro 24', True, 'compact', (376, 21275)),
-                                         ('M5 Pro 24', True, spiel, (374, 435)),
-                                         ('M5 Pro 24', False, 'standard', (372, 93971)),
-                                         ('M5 Pro 24', False, 'compact', (374, 25244)),
-                                         ('M5 Pro 24', False, spiel, (372, 58656)),
-                                         ('M5 Max 64', True, 'max', (373, 62658)),
-                                         ('M4 Max 48', True, 'metalfx-max', (373, 2154)),
-                                         ('M4 16', True, 'metalfx', (381, 68939)),
-                                         ('M3 Pro 18', True, 'metalfx', (381, 19009)),
-                                         ('M2 Max 32', True, 'basic', (344, 67443)),
-                                         ('M1 16', True, 'basic', (349, 87584))):
+        for name, privat, wahl, soll in (('M5 Pro 24', True, 'standard', (374, 85998)),
+                                         ('M5 Pro 24', True, 'max', (374, 65524)),
+                                         ('M5 Pro 24', True, 'compact', (376, 7599)),
+                                         ('M5 Pro 24', True, spiel, (374, 33511)),
+                                         ('M5 Pro 24', False, 'standard', (372, 10618)),
+                                         ('M5 Pro 24', False, 'compact', (374, 98268)),
+                                         ('M5 Pro 24', False, spiel, (372, 95906)),
+                                         ('M5 Max 64', True, 'max', (373, 62202)),
+                                         ('M4 Max 48', True, 'metalfx-max', (373, 97665)),
+                                         ('M4 16', True, 'metalfx', (381, 7792)),
+                                         ('M3 Pro 18', True, 'metalfx', (381, 48020)),
+                                         ('M2 Max 32', True, 'basic', (344, 63959)),
+                                         ('M1 16', True, 'basic', (349, 23064))):
             e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(name, privat=privat))[0]
             self.assertEqual(e.pop('WINMAC_NATIVE_PADS'), 'any')
             familie, gb = MACS[name][1], MACS[name][3]

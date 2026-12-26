@@ -51,6 +51,15 @@ HOOKS, POP = 'apps/winmac/src/hooks.rs', 'crates/winmac-hle/src/population.rs'
 BRUECKE = 'tools/macos/metal-bridge.sh'
 PAD, PADWAHL = 'crates/winmac-hle/src/modules/gameinput.rs', 'crates/winmac-hle/src/modules/gameinput_controller.rs'
 
+METAL = 'crates/winmac-gpu/src/metal/'
+MEMORY = (
+    ('memory_governor', 'Memory governor', 'Reclaim unused allocations near the Metal working-set target.', 'WINMAC_METAL_GOVERNOR', 'governor.rs'),
+    ('memory_targets', 'Continuous target cleanup', 'Release old, unreferenced render targets between scenes.', 'WINMAC_METAL_TARGET_EVICT_ANY', 'texture.rs'),
+    ('memory_wraps', 'Idle buffer eviction', 'Unwrap unused buffer steps under pressure. Their data stays in memory.', 'WINMAC_METAL_EVICT_IDLE_WRAPS', 'memory.rs'),
+    ('memory_depth', 'Depth texture pooling', 'Reuse completed depth planes while the GPU has headroom.', 'WINMAC_DEPTH_TWIN_POOL', 'texture.rs'),
+    ('memory_background', 'Asynchronous cleanup', 'Run the cleanup worker at lower priority in small batches.', 'WINMAC_METAL_REAP_BACKGROUND', 'queue.rs'),
+)
+
 OPTIONEN = (
     Option('version', 'Version', 'game',
            (Wert('hybrid', 'Hybrid', 'Wine and the graphics bridge run natively.'),
@@ -76,6 +85,11 @@ OPTIONEN = (
             Beleg('WINMAC_PAD_RESCUE', PADWAHL, 'fn rescue_on'),
             Beleg('WINMAC_HOST_KEYS', PAD, 'WINMAC_HOST_KEYS'),
             Beleg('WINMAC_MOUSE_PAD', PAD, 'WINMAC_MOUSE_PAD'))),
+    Option('button_layout', 'Button layout', 'game',
+           (Wert('xbox', 'Xbox'), Wert('playstation', 'PlayStation')),
+           'PlayStation symbols for supported DualShock 4 and DualSense prompts. Xbox is the original fallback.',
+           (Beleg('WINMAC_BUTTON_LAYOUT', 'apps/winmac/src/run.rs', 'WINMAC_BUTTON_LAYOUT'),
+            Beleg('WINMAC_PS_PROMPTS', 'apps/winmac/src/run.rs', 'WINMAC_PS_PROMPTS'))),
     Option('display', 'Screen', 'game',
            (Wert('gamemode', 'Full screen, Game Mode'), Wert('fullscreen', 'Full screen'), Wert('window', 'Window')),
            'macOS turns Game Mode on by itself when the game starts from an app, fills the screen and is in front. '
@@ -147,6 +161,10 @@ OPTIONEN = (
            'Click "Make native" once after you turn it on.',
            (Beleg('WINMAC_METAL_BOUNDS', BRUECKE, 'getenv("WINMAC_METAL_BOUNDS")'),
             Beleg('WINMAC_METAL_BOUNDS', 'crates/winmac-gpu/src/mac_switches.rs', 'fn metal_bounds_off_for_family'))),
+    Option('memory', 'Experimental memory optimization', 'memory', AN_AUS, 'Choose memory experiments for the next launch.',
+           (Beleg('', 'tools/starter/kern/umgebung.py', 'o.MEMORY'),)),
+    *(Option(name, title, 'memory', (Wert('off', 'Existing'), Wert('on', 'Background')) if name == 'memory_background' else AN_AUS,
+             description, (Beleg(switch, METAL+source, switch),)) for name, title, description, switch, source in MEMORY),
     Option('hud', 'Performance display', 'footer', (Wert('off', 'Off'), Wert('apple', 'macOS'), Wert('bridge', 'WinMac')),
            "macOS: Apple's Metal HUD. WinMac: the frame counter of the graphics bridge. It counts real frames, generated ones stand next to them.",
            (Beleg('', 'tools/starter/kern/umgebung.py', 'MTL_HUD_ENABLED'),
@@ -171,9 +189,9 @@ STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off', '4K': '4k'}      # so ruft die Sh
 FRUEHER = {'classic': 'Classic'}                    # bis zum 25.12.2026 gab es eine zweite Fassung, alles unter Rosetta. Alte Logs nennen sie noch
 
 # So lief der Hybrid am 24.12.2026 ab 11:27. Dort lief auch die Aufzeichnung mit. Hier ist sie aus, wie bei jedem, der nur spielen will.
-STANDARD = dict(version='hybrid', console='x', controller='dualsense', display='gamemode', output='1080p', inner='1280x720',
+STANDARD = dict(version='hybrid', console='x', controller='dualsense', button_layout='xbox', display='gamemode', output='1080p', inner='1280x720',
                 fsr4='on', sharpness='game', frame_rate='30', frame_generation='off', frame_generation_cleanup='on', hdr='off', raytracing='on', draw_distance=0.7,
-                pedestrians=0.5, traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='off', log_level='medium')
+                pedestrians=0.5, traffic=0.5, memory='off', **{name: 'off' for name, *_ in MEMORY}, prewarmed='on', m5_shaders='off', hud='apple', log='off', log_level='medium')
 
 
 def fertig(wahl, grund=STANDARD):
@@ -222,6 +240,8 @@ def wert_lesen(name, wert):
 
 def gilt(id, wahl):
     """Wirkt diese Option bei dieser Wahl ueberhaupt? Das Original stellt fast alles selbst ein."""
+    if id == 'memory' or id.startswith('memory_'):
+        return wahl['version'] == 'hybrid' and (id == 'memory' or wahl['memory'] == 'on')
     return (wahl['version'] != 'original' or id in ('version', 'console', 'log', 'log_level')) and (
         id != 'log_level' or wahl['log'] == 'on') and (id != 'frame_generation_cleanup' or wahl['frame_generation'] == 'on')
 
@@ -279,6 +299,16 @@ EIGENER_SKALIERER = 'Otherwise the game uses its own upscaler, and MetalFX gets 
 
 def sperre(name, wert, wahl, lage=None):
     """Warum dieser Wert hier nicht geht, '' = er geht. `wahl` ist die uebrige Einstellung, `lage` der Mac (kern/lage.py)."""
+    if name == 'button_layout' and wert == 'playstation' and wahl['version'] != 'hybrid':
+        return 'PlayStation prompts need HybridMac.'
+    if name == 'memory':
+        if wert == 'on' and wahl['version'] == 'original':
+            return 'Memory experiments are only available in HybridMac.'
+        return ''
+    if name.startswith('memory_'):
+        if wert == 'on' and (wahl['version'] != 'hybrid' or wahl['memory'] != 'on'):
+            return 'Turn on Experimental memory optimization to use this setting.'
+        return ''
     s, aus = wahl['console'] == 's', AUSGABE[wahl['output']]
     if name == 'output' and wert != '1080p' and s:
         return 'Series S stops at 1080p: the game has no room for more. Series X goes up to 4K.'
@@ -323,8 +353,8 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann die Ausgabe, dann die innere Groesse
-REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'hdr', 'raytracing', 'sharpness', 'controller',
-         'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
+REIHE = ('version', 'console', 'output', 'inner', 'fsr4', 'frame_rate', 'frame_generation', 'frame_generation_cleanup', 'hdr', 'raytracing', 'sharpness', 'controller', 'button_layout',
+         'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level', 'memory', *(name for name, *_ in MEMORY))
 
 
 def angepasst(wahl, lage=None):
@@ -369,6 +399,10 @@ def probiert(wahl):
 
 def stand(name, wert, wahl, lage=None):
     """(tested | older | untested, Satz dazu) fuer diesen Wert in dieser Einstellung, mit `lage` auch auf diesem Mac."""
+    if name == 'button_layout' and wert != 'xbox':
+        return UNTESTED, 'Experimental. Compatibility is checked before UI icons are replaced.'
+    if (name == 'memory' or name.startswith('memory_')) and wert == 'on':
+        return UNTESTED, 'Experimental. Compare the same drive with session logging enabled.'
     if name == 'version' and wert != 'original' and lage is not None and lage.ungeprueft():
         return UNTESTED, lage.ungeprueft()
     neues_wine = lage is not None and lage.orte.hybrid.eigenes_wine and not EIGENES_WINE_GEFAHREN

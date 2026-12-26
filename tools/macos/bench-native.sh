@@ -13,10 +13,31 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 mem=$(ioreg -r -d 1 -c AGXAccelerator -w0 | grep -o '"In use system memory"=[0-9]*' | cut -d= -f2)
 [ "${mem:-0}" -lt 3000000000 ] || { echo "the GPU still holds $((mem / 1048576)) MiB from an earlier run; wait or reboot" >&2; exit 1; }
 mkdir -p "$REPO/bench-logs"; log="$REPO/bench-logs/$tag.log"
+memory="$REPO/bench-logs/$tag-memwatch.csv"
 kids() { for c in $(pgrep -P "$1"); do kids "$c"; echo "$c"; done; }
+cleaned=0
+cleanup() {
+  [ "$cleaned" -eq 0 ] || return
+  cleaned=1
+  trap '' INT TERM
+  if [ -n "${top:-}" ]; then
+    for p in $(kids "$top" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+    kill "$top" 2>/dev/null || true
+  fi
+  if [ -n "${mempid:-}" ]; then
+    kill "$mempid" 2>/dev/null || true
+  fi
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 "$REPO/tools/macos/repro-native.sh" "$exe" > "$log" 2>&1 &
 top=$!
+"$REPO/tools/macos/memwatch.sh" "$memory" >/dev/null 2>&1 &
+mempid=$!
 sleep "$dur"
-for p in $(kids "$top"); do kill "$p" 2>/dev/null; done; kill "$top" 2>/dev/null
+cleanup
 sleep 5
 "$REPO/tools/macos/score-bench.sh" "$log"

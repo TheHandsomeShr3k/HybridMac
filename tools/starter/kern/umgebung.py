@@ -270,6 +270,12 @@ def bauen(wahl, lage, lauf=None):
     e = dict(GRUND['system'], USER=ich, LOGNAME=ich)
     e.update(GRUND['grund'])
     e.update(GRUND['umbauten'])
+    if wahl['version'] == 'hybrid' and wahl['memory'] == 'on':
+        for name, _, _, switch, _ in o.MEMORY:
+            if wahl[name] == 'on':
+                e[switch] = '1'
+                if switch == 'WINMAC_METAL_TARGET_EVICT_ANY':
+                    e['WINMAC_METAL_TARGET_EVICT'] = '1'
     e.update(bild(wahl))
     e.update(WINMAC_FSR4='412' if wahl['fsr4'] == 'on' else '0', WINMAC_FIDELITYFX_METALFX='temporal')
     if wahl['sharpness'] != 'game':
@@ -288,6 +294,11 @@ def bauen(wahl, lage, lauf=None):
     speicher(e, lage.geraet.get('ram_gib'))
     bruecke = lage.einmal('zusatz', lambda: zusaetze(lage.orte))
     e.update(CONTROLLER[wahl['controller']], WINMAC_HOST_KEYS='1', WINMAC_MOUSE_PAD='1')     # neben dem Controller (WINMAC_ONE_PAD)
+    if wahl['version'] == 'hybrid':
+        if wahl['button_layout'] != 'xbox':
+            e['WINMAC_BUTTON_LAYOUT'] = wahl['button_layout']
+        if wahl['button_layout'] == 'playstation':
+            e['WINMAC_PS_PROMPTS'] = '1'
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
     e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]
