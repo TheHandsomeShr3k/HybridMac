@@ -1,7 +1,11 @@
 # Native FSR 4 for WinMac
 
-This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler on
-Apple GPU family 10 with Metal Performance Primitives. It uses the community
+This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler. On
+Apple GPU family 10 (M5) it uses Metal Performance Primitives, on the families
+7 to 9 (M1 to M4) the port's SIMD path. That one computes the same numbers and
+takes longer. `WINMAC_FSR4_BACKEND=simd` takes it on an M5 too, to test it. It
+also has to be set for `build.sh`, which then checks the shader of that path:
+`fsr411_simd.metal`, which an M5 does not need. The adapter uses the community
 [Metal port at v3.2](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/tree/e9d12070dd9b81dc7ec1725368c71a4d3859a108),
 its release crossover-v4.7, which WinMac installs from v0.1.8 on,
 or [the native port at crossover-v4.8](https://github.com/pikandchute/fsr4-native-macos/tree/crossover-v4.8).
@@ -16,7 +20,7 @@ image sharpening are outside the adapter; frame generation stays MetalFX's.
 
 ## Local build
 
-Use macOS 26 or newer, an M5-class device, Xcode with the macOS SDK, Python 3
+Use macOS 26 or newer, an Apple chip, Xcode with the macOS SDK, Python 3
 and Rosetta for the x86_64 bridge. Supply a trusted, prepared native runtime
 with its model and matching compiled graphs in their original location.
 A bare source checkout lacks the graph cache. The build hashes its source

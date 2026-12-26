@@ -21,7 +21,7 @@ Options for run:
                        Without it: CrossOver Preview if you have it, otherwise the source code. Your choice is remembered.
   --crossover PATH     a CrossOver Preview app that is not in /Applications (optional; HybridMac does not need it)
   --private PATH       your private folder from another Mac (nur-lokal, or a folder around it), if you have one. Most people have none
-  --fsr4 PATH          a prepared FSR 4 runtime folder of your own (optional, M5 or newer)
+  --fsr4 PATH          a prepared FSR 4 runtime folder of your own (optional)
   --title PATH         a private folder with titel.toml of your own (optional, never part of this repository)
   --replacements PATH  a private folder with replacement programs of your own (optional, never part of this repository)
 The programs for ray tracing are built here from the source the author of the original publishes, if you allow the download. The same
@@ -969,7 +969,7 @@ class Setup:
             return
         try:
             if not laufzeit.kennt(o):
-                raise Abbruch('Some of its files were changed.')
+                raise Abbruch(laufzeit.NUR_M5 if laufzeit.nur_ab_m5(o) else 'Some of its files were changed.')
             if not laufzeit.enthalten(o, self.heim/'nur-lokal/fsr4'):
                 self.fsr4_nehmen(o)
                 self.r.sag('note', 'FSR 4 was copied from the WinMac on this Mac (%s). Nothing was changed there.' % kurz(o), id='fsr4')

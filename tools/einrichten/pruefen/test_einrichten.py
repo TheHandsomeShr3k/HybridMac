@@ -46,11 +46,11 @@ class Geraete(unittest.TestCase):
     """Was geht auf welchem Chip? (Chip, GB, macOS) -> Optionen, die NICHT gehen duerfen"""
     NIE = {'native_msl'}                                             # nicht Teil dieses Repos
     LISTE = {
-        'Apple M1,16,27.2.1': {'fsr4', 'hw_raytracing', 'series_x'},
-        'Apple M2 Max,32,27.2.1': {'fsr4', 'hw_raytracing'},
-        'Apple M3 Pro,18,27.2.1': {'fsr4', 'series_x'},
-        'Apple M4,16,27.2.1': {'fsr4', 'series_x'},
-        'Apple M4 Max,48,27.2.1': {'fsr4'},
+        'Apple M1,16,27.2.1': {'hw_raytracing', 'series_x'},
+        'Apple M2 Max,32,27.2.1': {'hw_raytracing'},
+        'Apple M3 Pro,18,27.2.1': {'series_x'},
+        'Apple M4,16,27.2.1': {'series_x'},
+        'Apple M4 Max,48,27.2.1': set(),
         'Apple M5,16,27.2.1': {'series_x'},
         'Apple M5,24,27.2.1': set(),
         'Apple M5 Pro,24,27.2.1': set(),
@@ -640,8 +640,8 @@ class Fehlendes(Ausgedacht):
             (p/datei).write_text('')
             self.assertEqual((list(e.nur_lokal(p)), e.nur_lokal(p)), (teile, orte.privates(p)), datei)
         self.assertEqual(zeile()['text'], 'Private folder found: title notes, ray tracing programs, FSR 4 runtime, files of the original.')
-        for mac, soll in (('Apple M5 Max,64,27.2.1', (p/'fsr4').resolve()), ('Apple M4 Max,64,27.2.1', None)):      # FSR 4 wird nur eingebaut, wo es laeuft
-            self.assertEqual((self.setup(mac=mac)[0], self.mit_fsr4), (0, soll), mac)
+        for mac in ('Apple M5 Max,64,27.2.1', 'Apple M4 Max,64,27.2.1', 'Apple M1,16,27.2.1'):      # FSR 4 wird auf jedem Chip eingebaut, benutzt nur, wer es einschaltet
+            self.assertEqual((self.setup(mac=mac)[0], self.mit_fsr4), (0, (p/'fsr4').resolve()), mac)
 
     def test_eigene_shader(self):
         """nativ/bridge.patch.gz: neu hingelegt oder geaendert heisst neu bauen, sonst nicht"""
@@ -1282,7 +1282,9 @@ class FSR4(Ausgedacht):
         self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
         self.assertEqual(zeile()[0], 'optional')
         self.assertIn('Setup copies the runtime from the WinMac on this Mac', zeile()[1])
-        self.assertEqual(zeile(mac='Apple M4 Max,64,27.2.1'), ('blocked', 'Needs an M5 chip.'))
+        for chip in ('Apple M1,16', 'Apple M2 Max,32', 'Apple M3 Pro,18', 'Apple M4 Max,64'):         # wer es will, bekommt es auch vor dem M5
+            self.assertEqual(zeile(mac=chip+',27.2.1'), zeile(), chip)
+        self.assertEqual(zeile(mac='Apple M5 Pro,24,15.6'), ('blocked', 'Needs macOS 26.'))
         self.lauf()
         self.assertEqual(zeile(), ('ok', 'Your runtime folder is there.'))
         (self.ziel/'src/fsr411_runtime.h').write_text('fremd')
@@ -1320,10 +1322,12 @@ class FSR4(Ausgedacht):
         with redirect_stdout(io.StringIO()), self.assertRaisesRegex(e.Abbruch, r'\(code 3\)'):
             s.rufe(['/bin/sh', '-c', 'exit 3'], dict(e.SYSENV), 'kurz', 20)
 
-    def test_nur_wo_es_laeuft_und_nur_ganze(self):
+    def test_auf_jedem_chip_und_nur_ganze(self):
         self.laufzeit(self.winmac/'fsr4-native-macos-v3.2')
-        for mac in ('Apple M4 Max,64,27.2.1', 'Apple M1,16,27.2.1'):
-            self.assertEqual((self.lauf(mac=mac)[0], self.proben, self.ziel.exists()), (0, [], False), mac)
+        for mac in ('Apple M4 Max,64,27.2.1', 'Apple M1,16,27.2.1'):   # auch vor dem M5, geprobt auf der eigenen Grafikkarte
+            self.assertEqual((self.lauf(mac=mac)[0], self.proben, self.ziel.exists()), (0, ['3.2'], True), mac)
+            e.shutil.rmtree(self.ziel)
+            self.proben.clear()
         e.shutil.rmtree(self.winmac/'fsr4-native-macos-v3.2/build')    # nur der Quelltext
         self.assertEqual((self.lauf()[0], self.proben, self.ziel.exists()), (0, [], False))
 
@@ -1420,8 +1424,9 @@ class FSR4(Ausgedacht):
             code, z, gebaut = self.lauf(str(ort), tun='fsr4')
             self.assertEqual((code, z[-1]['art'], satz in z[-1]['text'], gebaut), (1, 'error', True, []), (ort, z))
             self.assertEqual((self.ziel/'src/fsr411_runtime.h').read_text(), 'meins')
-        code, z, _ = self.lauf(tun='fsr4', mac='Apple M4 Max,64,27.2.1')
-        self.assertEqual((code, z[-1]['text']), (1, 'FSR 4 does not run on this Mac. Needs an M5 chip.'))
+        with mock.patch.object(laufzeit, 'kennt', lambda o: False), mock.patch.object(laufzeit, 'nur_ab_m5', lambda o: True):      # so sagt es ein M4, dem das Programm fehlt
+            code, z, gebaut = self.lauf(str(self.laufzeit(d/'klein', '4.8')), tun='fsr4', mac='Apple M4 Max,64,27.2.1')
+            self.assertEqual((code, z[-1]['text'], gebaut), (1, laufzeit.NUR_M5, []))
         self.geht = False
         code, z, gebaut = self.lauf(str(self.laufzeit(d/'gut', '4.8')), tun='fsr4')
         self.assertEqual((code, gebaut, (self.ziel/'src/fsr411_runtime.h').read_text()), (1, [], 'meins'), z)
@@ -1502,6 +1507,17 @@ class FSR4(Ausgedacht):
         self.assertEqual([ohne.fsr4_passt(f) for f in (dict(fsr4=True), dict(fsr4=False), {})], [False, True, True])
         s.fsr4_neu = True
         self.assertEqual([s.fsr4_passt(f) for f in (dict(fsr4=True, fsr4_laufzeit=hier), dict(fsr4=True))], [True, False])
+
+    def test_nur_ab_m5(self):
+        """Fehlt einem Chip vor dem M5 nur sein Rechenprogramm, sagt es genau das. Auf einem M5 fragt niemand danach"""
+        o = self.laufzeit(self.heim/'dort/x')
+        for satz, soll in (('src/fsr41x/shaders/fsr411_simd.metal', True), ('src/fsr411_simd.metal', True), ('src/fsr411_runtime.h', False)):
+            antwort = e.sp.CompletedProcess([], 1, '', 'WinMac FSR4 needs a verified runtime source for %s\n' % satz)
+            with mock.patch.object(laufzeit, '_pruefen', lambda o: antwort):
+                self.assertEqual((laufzeit.nur_ab_m5(o), KENNT(o)), (soll, False))
+        text = laufzeit.BAU.read_text()
+        self.assertEqual(text.count('fsr411_simd.metal\\n'), 2)       # je Aufbau des Ports einmal, und nur unter before_m5()
+        self.assertLess(text.index('if before_m5():'), text.index('fsr411_simd.metal\\n'))
 
     def test_build_sh_kennt_nur_echte(self):
         """Ohne Ersatz fuer die Pruefung: Eine nachgebaute Laufzeit faellt durch, und ein Ort mit Leerzeichen stoert nicht"""
@@ -1642,8 +1658,8 @@ class EigenerOrdner(Ausgedacht):
             f.write_text(json.dumps(dict(hybrid=True, fsr4=True, eigene_shader=e.pruefsumme(self.ziel/'nativ/bridge.patch.gz'))))
             code, z, _ = self.hole()
             self.assertEqual((z['setup'], 'does not have to run again' in z['text']), (False, True), z)
-            code, z, _ = self.hole(mac='Apple M4 Pro,24,27.2.1')                                  # dieser Chip kann kein FSR 4
-            self.assertIn('FSR 4 stays unused on this Mac. Needs an M5 chip.', z['text'])
+            code, z, _ = self.hole(mac='Apple M4 Pro,24,27.2.1')                                  # auch ein Chip vor dem M5 kann es benutzen
+            self.assertNotIn('FSR 4 stays unused', z['text'])
             with mock.patch.object(e.Mac, 'wine_da', lambda s, art, kennung=None: None):          # das Wine mit dem heutigen Toolkit gibt es noch nicht
                 code, z, _ = self.hole()
             self.assertEqual((z['setup'], "Please run Setup once more: Apple's toolkit has to be built in." in z['text']), (True, True), z)

@@ -29,6 +29,8 @@ TESTED = 'M5 Pro'                                                    # the only 
 ROSETTA = Path('/Library/Apple/usr/libexec/oah/libRosettaRuntime')
 TABLES = ('Metal Feature Set Tables, 23 October 2026', 'https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf')
 BRIDGE = 'tools/macos/metal-bridge.sh'
+FSR4_VOR_M5 = ('Never run on a chip before the M5. These chips compute it in another way, and that takes the graphics chip longer than on an M5. '
+               'If the game gets slower, choose Off.')
 
 
 def code(datei, stelle):
@@ -197,12 +199,13 @@ def optionen(g):
                 'posix_spawnattr_set_4k_page_size_np(), macOS 26.0: Wine must start with 4 KiB pages'),
           measured('CrossArchitecture.framework of Game Porting Toolkit 4.0 beta 4 is built for macOS 27.0 or newer (otool -l, minos 27.0)')])
     dazu('fsr4', 'FSR 4 upscaling',
-         apple_silicon or ('Needs an M5 chip.' if fam < 1010 else '') or ('Needs macOS 26.' if mac < (26,) else ''),
-         'Apple GPU family 10 (M5) and macOS 26',
-         [code(BRIDGE, 'FSR 4.1.2 INT8 requires Apple10 (M5)'),
+         apple_silicon or ('Needs macOS 26.' if mac < (26,) else ''),
+         'any Apple chip and macOS 26',
+         [code(BRIDGE, 'FSR 4.1.2 INT8 requires Apple7 (M1)'), code('tools/macos/fsr4/build.sh', 'fsr411::Backend::Simd'),
           table('M5 is Apple10, M3 and M4 are Apple9'),
           apple('Accelerate your machine learning workloads with the M5 and A19 GPUs',
-                'https://developer.apple.com/videos/play/tech-talks/111432/', 'neural accelerators in every shader core of the M5')])
+                'https://developer.apple.com/videos/play/tech-talks/111432/', 'neural accelerators in every shader core of the M5')],
+         FSR4_VOR_M5 if fam < 1010 else '')
     dazu('metalfx', 'MetalFX upscaling', apple_silicon or ('Needs macOS 15.' if mac < (15,) else ''), 'any Apple chip',
          [table('MetalFX temporal upscaling from Apple7 (M1)'), code(BRIDGE, 'MTLFXTemporalScaler')],
          'Works according to the source, but every run so far used FSR 4.', geprueft=False)

@@ -35,8 +35,7 @@ Measured on one MacBook Pro with M5 Pro. The time for Install is added up from i
 
 ## What you need
 
-- A Mac with Apple Silicon and **macOS 27**. On an older macOS the window says so before it loads anything. FSR 4 needs an M5 or newer, ray tracing an
-  M3 or newer.
+- A Mac with Apple Silicon and **macOS 27**. On an older macOS the window says so before it loads anything. Ray tracing needs an M3 or newer.
 - 24 GB of memory for the Series X profiles, 16 GB for Series S. 20 GB of free disk space for Setup, 2 GB more if Apple's
   developer tools are not there yet, and 15 GB for the shaders.
 - Your own copy of the game on this Mac: the folder with its `.exe` and `shaders.rpf`.
@@ -112,7 +111,7 @@ this Mac has it, otherwise MetalFX. [What else is different then](README.md).
 
 ## FSR 4
 
-FSR 4 needs an M5 or newer and AMD's runtime, which may not be part of this project. If there is a WinMac on this Mac that has FSR 4, there is nothing
+FSR 4 needs AMD's runtime, which may not be part of this project. If there is a WinMac on this Mac that has FSR 4, there is nothing
 to do: Setup and every update copy the runtime from there, test it on your graphics chip in a few seconds and build it in. WinMac itself is not
 changed, and you can delete it later. Only a folder in another place that you once gave Setup with `--fsr4` stays in use without a copy: run
 `./Start.command fsr4 "/path/to/that/folder"` once before you delete that one.
@@ -125,6 +124,11 @@ The game was run with the ones from Setup on 25 Dec 2026, on an M5 Pro: FSR 4 wo
 If nothing is found, the tab **Picture** shows **Choose FSR 4 folder…** below **FSR 4**. Choose the folder of a WinMac that has FSR 4, the runtime itself (a
 folder with `src` and `build` in it), or the private folder of your other Mac. HybridMac knows the runtime in the versions 3.2, 4.7 and 4.8. The
 first and the last were tried, on one M5 Pro.
+
+**On M1 to M4** FSR 4 is off at first, and MetalFX does the upscaling. You can switch it on. These chips compute it in another way: the picture is the
+same bit for bit, but it takes longer. We could only try that way on an M5 Pro, without the game: 2.2 ms for each picture instead of 1.2 ms, and MetalFX
+took 0.5 ms. A smaller chip takes longer than that. Nobody has tried it on an M1 to M4 yet. If the game gets slower with it, switch it off again. The
+runtime needs one more file there, `fsr411_simd.metal`. The port has it, WinMac's own copy does not. If it is missing, Setup says so.
 
 ## The same by hand
 
@@ -266,7 +270,7 @@ to **Screen** are on **Game**, **Output** to **Traffic** on **Picture**, **Start
 | **Screen** | Full screen with Game Mode, full screen without it, or a window. With the Wine that Setup builds, only the window goes without Game Mode. |
 | **Output** | The size of the finished picture: 1080p, or with Series X also 1440p and 4K. 4K is new and ran in short tests only. Only a 4K screen shows all of it. |
 | **Rendered at** | The size the game renders at before upscaling, from 1280 × 720 up to the size of the output, or the game's own choice. The size of the output itself is native: nothing is scaled up, and FSR 4 or MetalFX only smooths the edges. 2560 × 1440 is the most: with native 4K the game quits while it loads. More pixels show more, and every frame takes longer. 1080p begins with 1280 × 720, 1440p and 4K with 1472 × 828. Every other size is new and ran in short tests only, if at all; the window says so, and how many frames per second an M5 Pro made with it. What does not go with the output is grey. Series S always renders at 1280 × 720. Without the title notes Series X has only 1280 × 720 for 1080p and the game's own choice for 1440p. |
-| **FSR 4** | Upscaling with FSR 4. It needs an M5 or newer and AMD's runtime (see "FSR 4" above), and above 1080p a runtime that has the parts for it. Without it MetalFX or the game itself scales the picture. |
+| **FSR 4** | Upscaling with FSR 4. It needs AMD's runtime (see "FSR 4" above), and above 1080p a runtime that has the parts for it. It takes M1 to M4 longer than an M5. Without it MetalFX or the game itself scales the picture. |
 | **Sharpness** | Sharpening after upscaling. The game's own choice is the default. |
 | **Frame rate** | The game itself asks for 30 frames per second. You can raise that limit to 40 or 60, or switch it off. The game's own clock keeps its pace, but nobody has driven a car with more than 30 yet. A higher limit makes nothing faster: how many frames you get depends on your Mac, and you never see more than your screen shows. Menus stay at 30, and so does about the first minute in the world. 40 is only even on a 120 Hz screen. |
 | **Frame generation** | Off in every profile. Only with a frame rate of 30, and not at 4K. On, MetalFX makes one picture between every two real ones. That is meant to look smoother, but the game gets no faster. It costs graphics time and a little input delay, and fast pans can show streaks. In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. It needs an upscaler that knows depth and motion (FSR 4 or MetalFX), so with Series X the title notes. F10 switches it in the game, until the next start. |

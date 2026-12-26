@@ -94,7 +94,8 @@ Setup finds it in Downloads and asks whether to use it. Later you can choose it 
 Nothing translated is ever copied through this repository, and it would not help: compiled shaders only fit the graphics chip they were made on.
 
 **Tested so far: one MacBook Pro with M5 Pro and 24 GB, with macOS 27.** What the other chips can do follows from the source and Apple's documents,
-and the starter says "not tested" where that is so. FSR 4 needs an M5 or newer, ray tracing in hardware an M3 or newer.
+and the starter says "not tested" where that is so. Ray tracing in hardware needs an M3 or newer. FSR 4 runs best on an M5: the chips before it can use
+it too, but take longer for it, and nobody has tried that yet. They start with MetalFX.
 
 **HybridMac does not need CrossOver, and Setup leaves it alone if you have it.** Setup builds its Wine from the published source code, with a small signed start program of
 [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine). That is new since 24 December 2026. On the MacBook above the game ran with it in more

@@ -28,12 +28,27 @@ fi
 # existing fence chain and disallow running graph preparation subprocesses.
 python3 - "$root" "$tmp" <<'PY'
 import hashlib
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 root, out = map(Path, sys.argv[1:])
 check = sys.argv[2] == "--check"
 v5 = (root / "src/fsr41x/fsr411_runtime.h").is_file()
+
+
+def before_m5():
+    """The chips before the M5 take the port's SIMD path. Only they read its shader, so only they need it, and WinMac's own small copy of v4.8
+    comes without it. WINMAC_FSR4_BACKEND=simd takes that path on an M5 too, to test it."""
+    if os.environ.get("WINMAC_FSR4_BACKEND") == "simd":
+        return True
+    name = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout
+    chip = re.match(r"Apple M(\d+)", name)
+    return bool(chip) and int(chip[1]) < 5
+
+
 if v5:
     manifest = """3b5973b4ebf442d5273a77b5e7473bb71093e3cd6f5e2c4f0a5e76862b045bda  src/fsr41x/fsr411_runtime.h
 99c7001a829f382be42b68ccdba2a895888615d5689677061c6c1945407148e5  src/fsr41x/fsr412_session.inc
@@ -94,6 +109,10 @@ afda6b32cd4f3f02ce7d84084e31a46b7a121c4d8191c1c979e1bc08beb3b436  src/fsr411_hel
 44f32758642473dd4e805f5d5ed63096b019de42545a95b47696320f04fd9bcc  src/fsr412_mpp.metal
 71d11f0b8cd73b417500b40368a0e127cf50121be7a9045e4a945070c93c51c1  src/fsr411_mpp.metal
 """
+if before_m5():
+    # The same file in v4.7 and in the v4.8 tag.
+    manifest += ("fc5cfe7ead42348be7ad9950c6c3b3f43799667b650d0d7dd201358a1ec73286  src/fsr41x/shaders/fsr411_simd.metal\n" if v5 else
+                 "8b61da9f478d53cd65b6c236007c91167d11fcdacb9b887e31d0e37ca2a3ac18  src/fsr411_simd.metal\n")
 for line in manifest.splitlines():
     sha, name = line.split()
     try:
@@ -162,6 +181,11 @@ source = source[:start] + """    bool run(NSArray<NSString *> *, std::string &er
         return false;""" + source[end:]
 if "NSTask" in source or "executableURL" in source:
     sys.exit("Unexpected external task runner in native FSR runtime")
+# One place decides which chips compute like an M5 (winmac_apple10 below), so the test switch changes the whole path and not only a part of it.
+apple10 = re.compile(r"\[(\w+) supportsFamily:static_cast<MTLGPUFamily>\(1010\)\]")
+if len(apple10.findall(source)) != 2:
+    sys.exit("WinMac FSR4 encountered an incompatible runtime layout")
+source = apple10.sub(r"winmac_apple10(\1)", source)
 path.write_text(source)
 PY
 [ "$check" = 0 ] || exit 0
@@ -208,8 +232,19 @@ HEADER
     -O2 -fvisibility=hidden -I"$tmp" -c -x objective-c++ - -o "$tmp/adapter.o" <<'SOURCE'
 #include "winmac_fsr4.h"
 #include "winmac_version.h"
+#include <cstdlib>
+#include <cstring>
+
+// The M5 has tensor instructions, the chips before it do not. There the port's SIMD path computes the same numbers and takes longer.
+// WINMAC_FSR4_BACKEND=simd takes that path on an M5 too, to test it. It is read once, a running game never changes the path.
+static bool winmac_apple10(id<MTLDevice> dev) {
+    static const bool simd = [] { const char *e = getenv("WINMAC_FSR4_BACKEND"); return e && !strcmp(e, "simd"); }();
+    return !simd && [dev supportsFamily:static_cast<MTLGPUFamily>(1010)];
+}
+
 #include "fsr411_runtime.h"
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <memory>
 
@@ -229,13 +264,15 @@ struct State {
 #endif
         options.modelLite = true;
         options.profile = fsr411::Profile::Int8Lite;
-        options.backend = fsr411::Backend::Native;
+        // Never Auto: it would fall back to the port's scalar path without a word, and that one takes longer than a whole frame.
+        options.backend = winmac_apple10(d) ? fsr411::Backend::Native : fsr411::Backend::Simd;
     }
 };
 
 std::mutex gate;
 std::unique_ptr<State> active;
 std::atomic<bool> gpuFailed{false};
+bool gaveUp;                // under `gate`: the passes cannot be built here
 
 int skip(const char *reason) {
     if (active) active->view.invalidate();
@@ -259,6 +296,7 @@ bool readable(id<MTLTexture> t) {
 
 int encode_common(id cb, bool is_m4, const WinMacFSR4Frame &f) {
     if (gpuFailed.load()) return skip("GPU command failed");
+    if (gaveUp) return skip("its passes cannot be built here");
     id<MTLDevice> dev = nil;
     if (is_m4) {
         if (!f.owner || !cb) return skip("invalid stream or Metal 4 command buffer");
@@ -352,7 +390,13 @@ int encode_common(id cb, bool is_m4, const WinMacFSR4Frame &f) {
     i.inputContentProperties = i.rw != f.color.width || i.rh != f.color.height;
 
     std::string error;
-    if (!s.runtime.encode(cb, s.view, frame, s.options, error)) return skip(error.c_str());
+    const auto begin = std::chrono::steady_clock::now();
+    if (!s.runtime.encode(cb, s.view, frame, s.options, error)) {
+        // Building the passes takes up to a second. Where that fails it fails every time, and to try it again with every frame would stop the game.
+        static int slow;
+        if (std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(50) && ++slow == 3) gaveUp = true;
+        return skip(error.c_str());
+    }
     static std::string last;
     if (last != s.view.variantKey) {
         last = s.view.variantKey;

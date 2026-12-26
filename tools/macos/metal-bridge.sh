@@ -359,9 +359,11 @@ static void init_cache(void)
 {
     for (gpu_family = 1015; gpu_family > 1001 && ![device supportsFamily:(MTLGPUFamily)gpu_family]; gpu_family--) {}
 #ifdef WINMAC_HAVE_FSR4
-    if (gpu_family < 1010) {
+    // The M5 (Apple10) computes FSR 4.1.2 INT8 with its tensor instructions, the chips before it in another way that takes longer
+    // (fsr4/build.sh, winmac_apple10). No Mac has less than Apple7, the M1.
+    if (gpu_family < 1007) {
         if (fsr4_requested())
-            fprintf(stderr, "winmac_metal: FSR 4.1.2 INT8 requires Apple10 (M5); latching fallback for gpu_family=%d\n", gpu_family);
+            fprintf(stderr, "winmac_metal: FSR 4.1.2 INT8 requires Apple7 (M1); latching fallback for gpu_family=%d\n", gpu_family);
         atomic_store(&fsr4_failed, 1);
     }
 #endif

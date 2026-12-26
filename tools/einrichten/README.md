@@ -130,7 +130,7 @@ are in one folder. Setup, the shader workshop and the starter find them there, a
 | ray tracing programs of your own | Setup builds the 72 programs the original's author publishes, each also in a faster version. Ours has two more, and finer versions of 21 |
 | hand-written programs | the versions made on your Mac do the same work; the graphics chip needs 0.7 to 1 ms more per frame (calculated) |
 | fixes for water and fog | Setup gets the original's and makes the file from them |
-| FSR 4 runtime (M5 or newer) | MetalFX is used |
+| FSR 4 runtime | MetalFX is used |
 
 Setup never deletes anything in this folder. If something is in the way, it gets a new name with the date, such as
 `ersatz.before-20270101-120000`, and Setup says so. If you want replacements built by Setup instead of the ones in `ersatz`, move that folder
@@ -211,7 +211,7 @@ other chip the answers follow from the source and from Apple's documents and are
 | | needs |
 |---|---|
 | HybridMac itself | macOS 27 |
-| FSR 4 | an M5 or newer (Apple GPU family 10) and macOS 26 |
+| FSR 4 | macOS 26. An M5 or newer (Apple GPU family 10) computes it fastest |
 | Ray tracing in hardware | an M3 or newer (Apple GPU family 9) |
 | Series X profile | 24 GB of memory |
 | Series S profile | 16 GB of memory |

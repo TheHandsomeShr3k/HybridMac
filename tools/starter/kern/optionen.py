@@ -96,8 +96,9 @@ OPTIONEN = (
             Beleg('WINMAC_SERIES_X_TEMPORAL', HOOKS, 'fn series_x_temporal_scale'),
             Beleg('WINMAC_TEST_SERIES_X_1440', HOOKS, 'WINMAC_TEST_SERIES_X_1440'))),
     Option('fsr4', 'FSR 4', 'picture', AN_AUS,
-           "Upscaling with FSR 4.1.2. It needs an M5 chip or newer and AMD's runtime, which may not be part of this project. Off uses Apple's MetalFX "
-           "instead. With Series X both also need title notes, numbers from the game that Setup can get: without them the game uses its own upscaler.",
+           "Upscaling with FSR 4.1.2. It needs AMD's runtime, which may not be part of this project. On a chip before the M5 it takes the graphics chip "
+           "longer. Off uses Apple's MetalFX instead. With Series X both also need title notes, numbers from the game that Setup can get: without them "
+           "the game uses its own upscaler.",
            (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
             Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
@@ -377,6 +378,8 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, '20 test runs on 22 and 23 Dec 2026 with an older build that ran through Rosetta, none with this one.'
     if name == 'inner' and wert == 'game':
         return UNTESTED, 'Never run. The game probably uses its own upscaler then instead of FSR 4.'
+    if name == 'fsr4' and wert == 'on' and lage is not None and lage.fsr4_laenger():
+        return UNTESTED, lage.fsr4_laenger()
     if name == 'fsr4' and wert == 'on' and not s and lage is not None and lage.orte.geholte_notizen and not GEHOLTE_NOTIZEN_GEFAHREN:
         return UNTESTED, 'Every run with FSR 4 used title notes of our own. With the ones from Setup it has not been run yet.'
     if name == 'fsr4' and wert == 'off':

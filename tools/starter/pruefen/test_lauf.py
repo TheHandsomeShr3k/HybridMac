@@ -129,7 +129,7 @@ class Lauf(Basis):
         self.neu_lesen()
         self.assertEqual([self.lage.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['', ''])
         m4 = Lage(self.lage.orte, dict(geraet=dict(GERAET, chip='Apple M4 Max', familie=1009), optionen={}))
-        self.assertEqual([m4.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['Needs an M5 chip.', ''])
+        self.assertEqual([m4.sperre(n, 'on', self.wahl) for n in ('fsr4', 'raytracing')], ['', ''])
         plan, soll = nur/'fsr4/build/fsr412_1080/bindings.json', str(nur/'fsr4/build/modell/gewichte.bin')
         code, text = self.rufen('check')
         self.assertEqual(code, 0, text)
@@ -691,8 +691,8 @@ class Benchmark(Basis):
         x, s = a['values']
         self.assertEqual((a['chosen'], a['reason'], s['blocked']), ('s', '', ''))
         self.assertRegex(x['blocked'], r'^Series X: Needs \d+ GB of memory')
-        self.assertIn('FSR 4: Off. Needs an M5 chip.', s['text'])
-        self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['FSR 4 Off', 'Start prewarmed Off'])
+        self.assertNotIn('FSR 4', s['text'])        # auch vor dem M5 dieselben Einstellungen, wenn die Laufzeit da ist
+        self.assertEqual(benchmark.anders('s', o.angepasst(benchmark.wunsch('s', self.wahl), klein)[0]), ['Start prewarmed Off'])
         alt = Lage(self.lage.orte, dict(geraet=GERAET, optionen=dict(metal4=dict(geht='nein', grund='Metal says this Mac has no Metal 4.'))))
         self.assertIn('needs Metal 4', benchmark.anzeige(alt, self.wahl)['reason'])
         self.assertEqual(a['settings'], 'Always the same settings: 1280 × 720 shown at 1920 × 1080, FSR 4, ray tracing, draw distance 70 %, pedestrians and traffic 50 %, at most 30 frames per second.')

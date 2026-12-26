@@ -97,7 +97,7 @@ class Alle(unittest.TestCase):
                 self.assertTrue(privat is not False or wahl['frame_generation'] == 'off' or wahl['console'] == 's', wahl)
         print('allowed combinations: %s' % gesamt)
         # 4 Bildwege (X 1080p, X 1440p in 1472x828, X 1440p nach Wahl des Spiels, S 1080p) mal 3 Controller, 3 Bildschirme,
-        # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; auf dem M5 mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne beides.
+        # 2 vorgewaermt, 3 Anzeigen, 2 Log, 3 Stufen; mal FSR 4 an/aus und Strahlen an/aus; M1 mit 16 GB nur Series S ohne Strahlen.
         # Ohne den privaten Ordner bleiben drei Bildwege, ohne 1472x828 und ohne FSR 4; mit den Angaben zum Spiel, die Setup holt, sind es alle.
         # Dazu die mit Zwischenbildern, mit und ohne Bewegungspflege; nicht, wo das Spiel selbst hochrechnet (1440p nach seiner Wahl, Series X
         # ohne den Ordner)
@@ -106,7 +106,7 @@ class Alle(unittest.TestCase):
         rest, mit = 3*3*2*3*2*3, 2
         neue, raten = 11+1, 3
         voll = 4*rest+3*mit+neue+raten*(4+neue)+7*mit
-        self.assertEqual(gesamt, {'M5 Pro 24': voll*2*2, 'M4 Max 48': voll*2, 'M1 16': rest+mit+raten, 'M5 Pro 24 alone': (3*rest+mit+3*raten)*2,
+        self.assertEqual(gesamt, {'M5 Pro 24': voll*2*2, 'M4 Max 48': voll*2*2, 'M1 16': (rest+mit+raten)*2, 'M5 Pro 24 alone': (3*rest+mit+3*raten)*2,
                                   'M5 Pro 24 with notes from Setup': voll*2*2})
 
     def pruefen(self, wahl, e, a, lage):
@@ -128,7 +128,6 @@ class Alle(unittest.TestCase):
         self.assertTrue(not neu or (e['WINMAC_TEST_SERIES_X_1440'], e['WINMAC_UPSCALER_MODE'], e['WINMAC_SERIES_X_TEMPORAL']) == ('0', 'quality', '1'), wahl)
         self.assertEqual((e.get('WINMAC_FRAME_HZ'), 'winmac_gpu::frame=info' in e['WINMAC_LOG']), (None, False) if wahl['frame_rate'] == '30' else (wahl['frame_rate'], True))
         self.assertEqual(e['WINMAC_FSR4'] == '412', wahl['fsr4'] == 'on')
-        self.assertTrue(wahl['fsr4'] == 'off' or lage.familie >= M5)
         self.assertEqual('WINMAC_METAL_RT' in e, wahl['raytracing'] == 'on')
         self.assertTrue(wahl['raytracing'] == 'off' or lage.familie >= M3)
         self.assertEqual('WINMAC_FULLSCREEN' in e, wahl['display'] != 'window')
@@ -228,21 +227,33 @@ class Regeln(unittest.TestCase):
         self.assertEqual(len(saetze), 1)
 
     def test_was_der_chip_nicht_kann(self):
-        for name, option, wert, satz in (('M4 Max 48', 'fsr4', 'on', 'Needs an M5 chip.'), ('M2 Max 32', 'raytracing', 'on', 'Needs an M3 chip or newer.'),
+        for name, option, wert, satz in (('M2 Max 32', 'raytracing', 'on', 'Needs an M3 chip or newer.'),
                                          ('M5 16', 'console', 'x', 'Needs 24 GB of memory.')):
             self.assertEqual(o.sperre(option, wert, o.STANDARD, mac(name)), satz)
             self.assertNotEqual(o.angepasst(o.STANDARD, mac(name))[0][option], wert)
         for name in ('M5 Pro 24', 'M5 Max 64', 'M6 Max 64'):
             self.assertEqual(o.fehler(o.STANDARD, mac(name)), [])
 
+    def test_fsr4_auf_jedem_chip(self):
+        """Vor dem M5 ist es aus, bis es jemand einschaltet. Dort steht dabei, dass es laenger dauert und niemand es probiert hat"""
+        an = dict(o.STANDARD, console='s', raytracing='off')
+        for name in ('M1 16', 'M2 Max 32', 'M3 Pro 18', 'M4 16', 'M4 Max 48'):
+            m = mac(name)
+            self.assertEqual((o.sperre('fsr4', 'on', an, m), o.angepasst(an, m)[0]['fsr4']), ('', 'on'), name)
+            self.assertEqual(o.stand('fsr4', 'on', an, m), (o.UNTESTED, m.fsr4_laenger()), name)
+            self.assertIn('takes the graphics chip longer', m.fsr4_laenger())
+            self.assertEqual(profile.anwenden(profile.empfehlung(m.geraet)[0], o.STANDARD)['fsr4'], 'off', name)
+        for name in ('M5 Pro 24', 'M5 Max 64', 'M6 Max 64'):
+            self.assertEqual((mac(name).fsr4_laenger(), o.stand('fsr4', 'on', an, mac(name))[0]), ('', o.TESTED), name)
+
     def test_das_fenster_nennt_einen_grund_nur_einmal(self):
         """Neben der Option steht, was diesem Mac fehlt. Oben stehen nur noch die Namen und die Regeln, die man sonst nirgends sieht."""
         m1, m5 = mac('M1 16'), mac('M5 Max 64')
         z = fenster.aufbauen(m1, dict(o.STANDARD, console='x', fsr4='on', raytracing='on'))
-        self.assertEqual(z['notes'][0], 'Not everything you chose is possible here yet: Series X, FSR 4, Ray tracing. The reason is next to each.')
-        self.assertFalse([s for s in z['notes'][1:] if s.startswith(('Console', 'FSR 4', 'Ray tracing'))])
+        self.assertEqual(z['notes'][0], 'Not everything you chose is possible here yet: Series X, Ray tracing. The reason is next to each.')
+        self.assertFalse([s for s in z['notes'][1:] if s.startswith(('Console', 'Ray tracing'))])
         werte_ = {(x['id'], w['id']): w for x in z['options'] for w in x['values']}
-        for paar in (('console', 'x'), ('fsr4', 'on'), ('raytracing', 'on')):
+        for paar in (('console', 'x'), ('raytracing', 'on')):
             self.assertTrue(werte_[paar]['blocked'] and not werte_[paar]['rule'])
         z = fenster.aufbauen(m5, dict(o.STANDARD, console='s', output='1440p'))
         self.assertTrue(z['notes'][0].startswith('Output: 1080p. Series S stops at 1080p'))

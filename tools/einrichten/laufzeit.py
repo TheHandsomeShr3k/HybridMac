@@ -20,6 +20,7 @@ ABLAGE = Path(os.environ.get('WINMAC_HYBRID_LIBRARY') or Path.home()/'Library/Ap
 KOPF = ('src/fsr41x/fsr411_runtime.h', 'src/fsr411_runtime.h')        # an dieser Datei erkennt man die Fassung des Ports: ab 4.7, davor
 GEMERKT = ('target/metal-fsr4/fsr4-root', 'target/metal-arm64-fsr4/fsr4-root')      # hier merkt sich WinMac, welche Laufzeit es benutzt
 MODELL = 'fsr412_model'
+NUR_M5 = 'This FSR 4 runtime only fits an M5 or newer: fsr411_simd.metal, its program for the chips before that, is missing. The port itself has it.'
 
 
 def summe(p):
@@ -45,8 +46,18 @@ def bekannt(o):
     return (fassung(o) or '-') in BAU.read_text(encoding='utf-8')
 
 
+def _pruefen(o):
+    return sp.run(['/bin/sh', BAU, '--check', o], capture_output=True, text=True, check=False, env=dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin'))
+
+
 def kennt(o):
-    return sp.run(['/bin/sh', BAU, '--check', o], capture_output=True, check=False, env=dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin')).returncode == 0
+    return _pruefen(o).returncode == 0
+
+
+def nur_ab_m5(o):
+    """Fehlt hier nur das Rechenprogramm fuer die Chips vor dem M5? WinMacs eigene Kopie ist so. build.sh nennt die erste Datei, die nicht stimmt, und
+    fragt nach dieser zuletzt und nur auf einem solchen Chip."""
+    return _pruefen(o).stderr.strip().endswith('/fsr411_simd.metal')
 
 
 def neueste(orte):
@@ -85,7 +96,7 @@ def beste(orte, name=''):
             continue
         if fertig(o) and kennt(o):
             return o
-        unfertig = unfertig or ('HybridMac does not know this version of the FSR 4 port. It knows 3.2, 4.7 and 4.8.' if fertig(o) else
+        unfertig = unfertig or (NUR_M5 if fertig(o) and nur_ab_m5(o) else 'HybridMac does not know this version of the FSR 4 port. It knows 3.2, 4.7 and 4.8.' if fertig(o) else
                                 'This is the FSR 4 port, but it is not prepared yet: the compiled steps in its folder build are missing. WinMac prepares it with '
                                 'tools/macos/fsr4/install.sh. After that choose it here again.')
     raise Fehler(unfertig or 'There is no FSR 4 runtime in %s. Choose the folder that has src and build in it, a WinMac that has FSR 4, or the private folder of your other Mac.' % (name or 'this folder'))

@@ -28,15 +28,15 @@
    "id": "metalfx-max",
    "name": "MetalFX Max",
    "tested": false,
-   "note": "For M3 Max and M4 Max. MetalFX does the upscaling, FSR 4 needs an M5 chip.",
-   "note_without_title_notes": "For M3 Max and M4 Max. FSR 4 needs an M5 chip, and with Series X MetalFX needs title notes, which are not part of this project: here the game uses its own upscaler. Setup can get them.",
+   "note": "For M3 Max and M4 Max. MetalFX does the upscaling. FSR 4 is possible too, but takes these chips longer.",
+   "note_without_title_notes": "For M3 Max and M4 Max. With Series X MetalFX and FSR 4 need title notes, which are not part of this project: here the game uses its own upscaler. Setup can get them.",
    "settings": {"console": "x", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
    "id": "metalfx",
    "name": "MetalFX",
    "tested": false,
-   "note": "For M3 and M4. Series S with MetalFX, FSR 4 needs an M5 chip.",
+   "note": "For M3 and M4. Series S with MetalFX. FSR 4 is possible too, but takes these chips longer.",
    "settings": {"console": "s", "output": "1080p", "inner": "1280x720", "fsr4": "off", "sharpness": "game", "frame_rate": "30", "frame_generation": "off", "raytracing": "on", "draw_distance": 0.7, "pedestrians": 0.5, "traffic": 0.5}
   },
   {
@@ -54,9 +54,9 @@
    "why_without_title_notes": "These are the settings of our test drives, except for the upscaler."},
   {"profile": "compact", "family_from": 1010, "gb_to": 23, "why": "{gb} GB is not enough for the Series X profile."},
   {"profile": "compact", "family_from": 1010, "why": "Series S suits its graphics chip better than Series X."},
-  {"profile": "metalfx-max", "family_from": 1009, "family_to": 1009, "classes": ["max", "ultra"], "gb_from": 36, "why": "FSR 4 needs an M5 chip, so MetalFX does the upscaling.",
-   "why_without_title_notes": "Its larger graphics chip suits Series X. The game uses its own upscaler here: FSR 4 needs an M5 chip, and MetalFX needs title notes, which are not part of this project: Setup can get them."},
-  {"profile": "metalfx", "family_from": 1009, "family_to": 1009, "why": "FSR 4 needs an M5 chip, and Series S suits this Mac better than Series X."},
+  {"profile": "metalfx-max", "family_from": 1009, "family_to": 1009, "classes": ["max", "ultra"], "gb_from": 36, "why": "FSR 4 takes a chip before the M5 longer, so MetalFX does the upscaling.",
+   "why_without_title_notes": "Its larger graphics chip suits Series X. The game uses its own upscaler here: MetalFX and FSR 4 need title notes, which are not part of this project: Setup can get them."},
+  {"profile": "metalfx", "family_from": 1009, "family_to": 1009, "why": "FSR 4 takes a chip before the M5 longer, and Series S suits this Mac better than Series X."},
   {"profile": "basic", "family_to": 1008, "why": "M1 and M2 have no ray tracing hardware. Expect a very low frame rate."},
   {"profile": "basic", "why": "The starter does not know this chip, so it begins with the lightest profile."}
  ]

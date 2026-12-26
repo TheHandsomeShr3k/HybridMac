@@ -19,7 +19,9 @@ sys.path.append(str(REPO/'tools/einrichten'))
 import laufzeit                                             # noqa: E402
 GERAET = REPO/'tools/einrichten/geraet.py'
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
-M5 = 1010      # Apple10. FSR 4 INT8 gibt es in der Bruecke erst ab hier (metal-bridge.sh, init_cache)
+M5 = 1010      # Apple10. FSR 4 rechnet hier mit den Tensor-Befehlen, davor auf einem laengeren Weg (tools/macos/fsr4/build.sh, winmac_apple10)
+VOR_M5 = ('Never run on a chip before the M5. These chips compute it in another way, and that takes the graphics chip longer than on an M5. '
+          'If the game gets slower, choose Off.')
 M3 = 1009      # Apple9, Strahlen in Hardware
 RAM_X = 24     # GB, kleiner ist die Series X nie gelaufen
 FAMILIE = {1: 1007, 2: 1008, 3: 1009, 4: 1009, 5: 1010}     # nur Ersatz, wenn die Geraetepruefung fehlt
@@ -105,14 +107,16 @@ class Lage:
 
     def _vom_chip(self, name, wert):
         """Was der Chip nicht kann. Unabhaengig davon, ob schon eingerichtet ist."""
-        if self.familie and name == 'fsr4' and wert == 'on' and self.familie < M5:
-            return 'Needs an M5 chip.'
         if self.familie and name == 'raytracing' and wert == 'on' and self.familie < M3:
             return 'Needs an M3 chip or newer.'
         if name == 'console' and wert == 'x' and (self.geraet.get('ram_gib') or RAM_X) < RAM_X:
             return 'Needs %d GB of memory.' % RAM_X
         x = self.pruefung.get(KENNUNG.get((name, wert)), {})
         return (x.get('grund') or 'Does not work on this Mac.') if x.get('geht') == 'nein' else ''
+
+    def fsr4_laenger(self):
+        """Ein Satz, wenn FSR 4 auf diesem Chip den laengeren Weg geht, sonst ''. Verboten ist es dort nicht: Das entscheidet, wer spielt."""
+        return VOR_M5 if self.familie and self.familie < M5 else ''
 
     @property
     def notizen(self):
