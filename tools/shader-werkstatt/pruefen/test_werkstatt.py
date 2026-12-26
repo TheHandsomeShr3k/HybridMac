@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess as sp
 import sys
@@ -101,6 +102,12 @@ class Ablauf(unittest.TestCase):
     def lage(self):
         s = self.stand()
         return s['bereit'], s['klein'], s['fertig'], s['gesamt']
+
+    def um(self, wert):
+        """"M5 shader speedups" umstellen: '1' = aus, '0' = an. Rueckgabe: die Lage danach"""
+        p = self.o/'schalter.json'
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_METAL_BOUNDS=wert)))
+        return self.lage()
 
     def test_korrekturen_nur_der_kleine_rest(self):
         """Alles ist vorbereitet, dann kommen Korrekturen fuer zwei Programme dazu: Es fehlen genau ihre Pipelines, und das steht vorher da. Danach gilt der
@@ -467,10 +474,7 @@ class Ablauf(unittest.TestCase):
     def test_zwei_saetze_nebeneinander(self):
         """Auf M3 und M4 aendert "M5 shader speedups" (WINMAC_METAL_BOUNDS) fast jeden Shader. Wer es einschaltet, dem fehlt alles, nur die Liste der Pipelines gilt
         weiter. Danach liegen beide Saetze da: Zurueck und wieder hin kostet nichts, bis dem Speicher etwas von einem fehlt"""
-        def um(wert):
-            p = self.o/'schalter.json'
-            p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_METAL_BOUNDS=wert)))
-            return self.lage()
+        um = self.um
         um('1')
         self.assertEqual(self.ruf('all')[0], 0)
         self.aufrufe()
@@ -488,6 +492,21 @@ class Ablauf(unittest.TestCase):
         next((self.speicher/'werkstatt').rglob('shaders/*ohne-pruefung/*.dxil')).unlink()
         um('1')
         self.assertEqual((self.ruf('all')[0], self.lage()[0], um('0')[0]), (0, True, False))
+
+    def test_umgestellt_waehrend_sie_arbeitet(self):
+        """Das geht: im Fenster, wenn sie im Terminal laeuft, und mit `start --m5-shaders`. Sie baut den Satz fertig, mit dem sie begonnen hat. Sonst laege von
+        jedem nur ein Teil im Speicher, und der erste gaelte als fertig"""
+        for anfang, danach in ('10', '01'):
+            self.schein(umstellen='')
+            self.um(anfang)
+            self.schein(umstellen=danach)
+            self.assertEqual(self.ruf('all')[0], 0)
+            w = self.speicher/'Warmcache'
+            da = [x for p in w.glob('metal-cache-v1-f*/*.metallib') for x in p.read_text().split()]
+            self.assertEqual((len(da), len(set(da)), all(x.endswith('ohne-pruefung') == (anfang == '0') for x in da)), (90, 90, True))
+            self.assertEqual((self.lage()[0], self.um(anfang)[0]), (False, True))
+            for ordner in (w, self.speicher/'werkstatt'):              # fuer den zweiten Durchgang von vorn
+                shutil.rmtree(ordner)
 
     def test_was_nicht_geht_haelt_nichts_auf(self):
         self.schein(geht_nicht=[hashlib.md5(b'c3').hexdigest(), hashlib.md5(b'g7').hexdigest()])

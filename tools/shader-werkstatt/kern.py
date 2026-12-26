@@ -122,6 +122,7 @@ def geraet():
 
 class Werkstatt:
     """Orte und Stand fuer genau eine Grafikkarte."""
+    fest = None                                                        # waehrend sie arbeitet: die Schalter, mit denen sie begonnen hat (werkstatt.py, los)
 
     def __init__(self, teile=None, karte=None):
         self.heim = heim()
@@ -192,9 +193,11 @@ class Werkstatt:
     def schalter(self):
         """Dieselben Uebersetzungsschalter wie im Spiel. Sie stecken im Schluessel jeder Datei: Weicht einer ab, uebersetzt
         das Spiel beim Start alles neu. Darum gibt es dafuer genau eine Quelle, den Starter."""
-        fest = os.environ.get('WINMAC_WERKSTATT_SCHALTER')      # nur fuer Pruefungen: fertige Umgebung als JSON-Datei
-        if fest:
-            alle = lies_json(fest)
+        if self.fest is not None:
+            return dict(self.fest)
+        datei = os.environ.get('WINMAC_WERKSTATT_SCHALTER')     # nur fuer Pruefungen: fertige Umgebung als JSON-Datei
+        if datei:
+            alle = lies_json(datei)
         else:
             if not STARTER.is_file():
                 raise Abbruch('The starter is missing (tools/starter/starter.py). It defines the settings the shaders are translated with.')

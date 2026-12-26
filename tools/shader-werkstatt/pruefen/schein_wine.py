@@ -69,6 +69,9 @@ elif 'WINMAC_WARM_SHADERS' in E:
 elif E.get('WINMAC_WARM_METAL') == 'part':
     liste, nur_ir = mac(E['WINMAC_WARM_METAL_LIST']).read_text().split(), E.get('WINMAC_METAL_IR_ONLY') == '1'
     aufruf('%s %d' % ('convert' if nur_ir else 'warm', len(liste)))
+    if S.get('umstellen'):                                            # jemand stellt den Schalter um, waehrend sie arbeitet
+        p = HIER.parents[1]/'schalter.json'
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), WINMAC_METAL_BOUNDS=S['umstellen'])))
     ordner, frisch = cache/('metal-cache-v1-f%d' % S['familie']), []
     ordner.mkdir(parents=True, exist_ok=True)
     da = {k for p in ordner.glob('*.metallib') for k in p.read_text().split()}

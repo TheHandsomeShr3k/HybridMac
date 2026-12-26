@@ -619,6 +619,7 @@ class Lauf:
         w.pruefe_programm()
         w.platz(PLATZ_WEITER if self.probe or self.schritt_stand('convert').get('kennung') else PLATZ_NEU)
         self.beweis()
+        w.fest = w.schalter()                                          # bis zum Ende dieselben: Stellt inzwischen jemand "M5 shader speedups" um, mischten sich sonst zwei Saetze
         k, t0 = self.kennungen(), time.monotonic()
         offen = bool(ab)
         for name, titel in SCHRITTE:
