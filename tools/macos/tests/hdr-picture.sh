@@ -113,6 +113,15 @@ static void read_eight(id<MTLTexture> t, NSUInteger x, NSUInteger y, uint8_t out
 static void screen(double now, double possible) { atomic_store(&hdr_room_now, (u64)(now * 1e6)); atomic_store(&hdr_room_possible, (u64)(possible * 1e6)); }
 static void settle(void) { for (int i = 0; i < 40; i++) { usleep(20000); hdr_begin(HDR_SCENE_PQ, nil, nil, MTLPixelFormatRGBA16Float); } }
 
+// A window's layer that notes in which order its format and its colours change.
+static NSMutableString *order;
+@interface Noting : CAMetalLayer
+@end
+@implementation Noting
+- (void)setPixelFormat:(MTLPixelFormat)format { [order appendString:@" format"]; super.pixelFormat = format; }
+- (void)setColorspace:(CGColorSpaceRef)space { [order appendString:@" colours"]; super.colorspace = space; }
+@end
+
 int main(void) { @autoreleasepool {
     const MTLPixelFormat LIGHT = MTLPixelFormatRGBA16Float, TEN = MTLPixelFormatRGB10A2Unorm, EIGHT = MTLPixelFormatBGRA8Unorm;
     device = MTLCreateSystemDefaultDevice();
@@ -282,7 +291,7 @@ int main(void) { @autoreleasepool {
 
     // The layer, with no window around it: wide from the first picture in PQ, and after 120 without as it was, down to a colour space of its own.
     void (^turn)(void) = ^{ [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]]; };
-    layer = [CAMetalLayer layer];
+    layer = [Noting layer];
     layer.device = device; layer.pixelFormat = EIGHT; layer.drawableSize = CGSizeMake(64, 64); layer.maximumDrawableCount = 3;
     CGColorSpaceRef own = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
     for (int k = 0; k < 2; k++) {
@@ -290,6 +299,7 @@ int main(void) { @autoreleasepool {
         for (int i = 0; i < 130; i++) hdr_layer_for(0);
         turn();
         CHECK(layer.pixelFormat == EIGHT && !layer.wantsExtendedDynamicRangeContent && layer.colorspace == (k ? own : NULL), "a title without PQ leaves the layer alone");
+        order = [NSMutableString new];
         hdr_layer_for(HDR_SCENE_PQ); turn();
         CFStringRef name = layer.colorspace ? CGColorSpaceCopyName(layer.colorspace) : NULL;
         CHECK(layer.pixelFormat == LIGHT && layer.wantsExtendedDynamicRangeContent && !layer.EDRMetadata && name && CFEqual(name, kCGColorSpaceExtendedLinearITUR_2020), "the wide layer");
@@ -297,12 +307,16 @@ int main(void) { @autoreleasepool {
         id<CAMetalDrawable> d0 = [layer nextDrawable];
         CHECK(d0 && d0.texture.pixelFormat == LIGHT, "its pictures have 16 bits");
         d0 = nil;
+        // A picture that a thread waits for meanwhile has the old format. If the colours came first, it would have the new ones already.
+        CHECK([order isEqual:@" format colours"], "the order:%s", order.UTF8String);
+        [order setString:@""];
         for (int i = 0; i < 119; i++) hdr_layer_for(0);
         turn();
         CHECK(layer.pixelFormat == LIGHT, "a short film in SDR does not change it");
         hdr_layer_for(0); turn();
         CHECK(layer.pixelFormat == EIGHT && !layer.wantsExtendedDynamicRangeContent && layer.colorspace == (k ? own : NULL) && [layer nextDrawable].texture.pixelFormat == EIGHT, "and back");
         if (@available(macOS 15.0, *)) CHECK([layer.toneMapMode isEqual:CAToneMapModeAutomatic], "and back");
+        CHECK([order isEqual:@" format colours"], "the order on the way back:%s", order.UTF8String);
     }
     printf("  the layer changes for a picture in PQ, and back\n");
     hdr_screen_main();          // the real screen of this Mac, only to say what it is

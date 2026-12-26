@@ -162,13 +162,15 @@ static void hdr_layer_main(int wide)
 {
     static CGColorSpaceRef before;
     if (!layer || (layer.pixelFormat == MTLPixelFormatRGBA16Float) == wide) return;
+    // The format first and the colours second, both ways: a picture that the game's thread waits for right now still has the format
+    // before, and the other way round it would come with the new colours, far too bright.
     if (wide) {
         before = CGColorSpaceRetain(layer.colorspace);
         CGColorSpaceRef light = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearITUR_2020);
         layer.wantsExtendedDynamicRangeContent = YES;
         if (@available(macOS 15.0, *)) layer.toneMapMode = CAToneMapModeNever;       // the table has done it
-        layer.colorspace = light;
         layer.pixelFormat = MTLPixelFormatRGBA16Float;
+        layer.colorspace = light;
         CGColorSpaceRelease(light);
     } else {
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
