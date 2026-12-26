@@ -13758,7 +13758,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         // the option that comes after all work before it, drawing's by such a one at the start of a pass. va_ohne: the stages of the open compute encoder whose work,
         // or work before it, has only met barriers without the option since; the next one with it holds for them too. va_r_ohne: the same of the open pass.
         // With 0 and 1 they stay as they are here, and every barrier is as it always was.
-        int va_c = 1, va_r = 1, va_r_ohne = 0, va_eigen = 0;
+        int va_c = 1, va_r = 1, va_r_ohne = 0, va_eigen = 0, va_pix = 0;
         MTLStages va_ohne = 0;
 
         const MTLStages M4_COMP_STAGES = MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure;
@@ -14834,6 +14834,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                         atomic_fetch_add(&bar_sent, 1);
                     }
                 }
+                if (re4 && va_mit && va_pix) { [re4 barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:M4_VIS]; va_pix = 0; }
                 if (re4 && (render_dirty || (va_mit && va_r_ohne))) {
                     // Metal 4 TBDR render-pass intra-encoder barrier: afterEncoderStages must be geometry stages.
                     const MTL4VisibilityOptions vis = VA_VIS(va_r);
@@ -14841,7 +14842,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                                beforeEncoderStages:M4_RENDER_ALL
                                  visibilityOptions:vis];
                     VA_ZAEHLE(VA_ZEICHNEN, vis);
-                    if (va_r) va_r_ohne = 0;                                    // va_r stays: the pixels of this pass are not behind it
+                    va_r_ohne = !va_r;
                     render_dirty = 0;
                 }
                 if (tbdr_ov && !ce4 && !re4) {
@@ -15836,7 +15837,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 M4_RESET_RENDER_CACHE();
                 if (nb.offen && (!nb_l.eigen || aw_zaun)) { [re4 waitForFence:m4_fence_as beforeEncoderStages:M4_RENDER_ALL]; va_r = 1; }
                 const MTL4VisibilityOptions va_pv = VA_VIS(va_r);
-                va_r_ohne = !va_r;
+                va_r_ohne = !va_r; va_pix = 0;
                 aw_zaun = 0;
                 if (use_qbar) {
                     if (m4_queue_dirty) {
@@ -15896,6 +15897,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                         [re4 waitForFence:m4_fence_r[(m4_r_gen ^ 1) & 1] beforeEncoderStages:MTLStageFragment];
                         if (m4_alias) {
                             // va_r stays: the vertices have not waited for the pixels of the pass before.
+                            va_pix = !va_r;
                             [re4 barrierAfterEncoderStages:M4_RENDER_GEOM beforeEncoderStages:M4_RENDER_ALL visibilityOptions:va_pv];
                             [re4 barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:va_pv];
                             VA_ZAEHLE(VA_ZEICHNEN_ANFANG, va_pv); VA_ZAEHLE(VA_ZEICHNEN_ANFANG, va_pv);
