@@ -57,11 +57,34 @@ pub fn enable() -> Option<[f32; 3]> {
     Some([0.01, peak, peak])
 }
 
+/// R10G10B10A2, typeless and UNORM.
+fn ten_bits(format: Option<u32>) -> bool {
+    matches!(format, Some(23 | 24))
+}
+
+/// Which of the title's planes is the picture, by their formats: with HDR the
+/// only one of 10 bits a colour. The title hands its planes over the other way
+/// round then, the interface first (seen in the game). `None`: this rule has
+/// nothing to say, and the usual one holds.
+fn picture_of(told: bool, formats: &[Option<u32>]) -> Option<usize> {
+    let mut deep = formats.iter().enumerate().filter(|(_, f)| told && ten_bits(**f)).map(|(i, _)| i);
+    deep.next().filter(|_| deep.next().is_none())
+}
+
+/// [`picture_of`] the planes of a present, each with its resources.
+#[cfg(windows)]
+pub(crate) fn picture(planes: &[Vec<crate::object::This>]) -> Option<usize> {
+    let format = |p: &Vec<crate::object::This>| p.first().and_then(|&r| crate::resource::texture_kind(r)).map(|(_, _, f)| f);
+    if !told() {
+        return None;
+    }
+    picture_of(true, &planes.iter().map(format).collect::<Vec<_>>())
+}
+
 /// Which planes hold PQ codes, for the bridge: 1 the picture, 2 the interface
 /// over it. `picture` and `interface` are their formats.
 fn marks(told: bool, picture: Option<u32>, interface: Option<u32>) -> u64 {
-    // R10G10B10A2, typeless and UNORM.
-    let pq = |format: Option<u32>| told && matches!(format, Some(23 | 24));
+    let pq = |format: Option<u32>| told && ten_bits(format);
     u64::from(pq(picture)) | u64::from(pq(interface)) << 1
 }
 
@@ -137,6 +160,20 @@ mod tests {
         for picture in [TEN, EIGHT, None] {
             assert_eq!(marks(false, picture, TEN), 0);
         }
+    }
+
+    #[test]
+    fn with_hdr_the_plane_of_10_bits_is_the_picture_wherever_it_stands() {
+        const TEN: Option<u32> = Some(24);
+        const EIGHT: Option<u32> = Some(28);
+        assert_eq!(picture_of(true, &[EIGHT, TEN]), Some(1));
+        assert_eq!(picture_of(true, &[TEN, EIGHT]), Some(0));
+        assert_eq!(picture_of(true, &[TEN]), Some(0));
+        // Nothing to tell them apart by, or SDR: the usual rule.
+        for formats in [&[TEN, TEN][..], &[EIGHT, EIGHT], &[EIGHT], &[None, EIGHT], &[]] {
+            assert_eq!(picture_of(true, formats), None);
+        }
+        assert_eq!(picture_of(false, &[EIGHT, TEN]), None);
     }
 
     #[test]

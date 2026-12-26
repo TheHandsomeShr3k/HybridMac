@@ -919,7 +919,7 @@ extern "system" fn present(
     #[cfg(windows)]
     let found = plane_resources(planes, plane_parameters);
     #[cfg(windows)]
-    let shown = shown_plane(&found);
+    let shown = crate::hdr::picture(&found).unwrap_or_else(|| shown_plane(&found));
     #[cfg(windows)]
     log_planes(frame, planes, &found, shown);
     #[cfg(windows)]
