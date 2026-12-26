@@ -34,6 +34,11 @@ EMPFOHLEN = {'M1 16': 'basic', 'M2 Max 32': 'basic', 'M3 Pro 18': 'metalfx', 'M4
              'M5 24': 'compact', 'M5 Pro 24': 'standard', 'M5 Max 36': 'max', 'M5 Max 64': 'max', 'M6 Max 64': 'max', 'unknown': 'basic'}
 
 
+def platz(gb):
+    """WINMAC_METAL_ATOMIC_ROOM bis M4"""
+    return '2' if gb > 32 else '1' if gb >= 24 else '0'
+
+
 def geraet(name):
     chip, familie, klasse, gb = MACS[name]
     return dict(chip=chip, familie=familie, klasse=klasse, ram_gib=gb, macos='27.2.1', modell_kurz='MacBook Pro')
@@ -134,7 +139,7 @@ class Alle(unittest.TestCase):
         self.assertEqual('WINMAC_FULLSCREEN' in e, wahl['display'] != 'window')
         self.assertEqual(e.get('WINMAC_METAL_BOUNDS'), '1' if lage.familie < M5 else None)
         self.assertEqual(e['WINMAC_M4_VIS_ALIAS'], '2' if lage.familie == M3 else '1')
-        self.assertEqual(e.get('WINMAC_METAL_ATOMIC_ROOM'), None if lage.familie >= M5 else '2' if lage.geraet['ram_gib'] > 32 else '1')
+        self.assertEqual(e.get('WINMAC_METAL_ATOMIC_ROOM'), None if lage.familie >= M5 else platz(lage.geraet['ram_gib']))
         self.assertEqual(e.get('WINMAC_METAL_FRAME_LEVELS') == '1', wahl['log'] == 'on' and wahl['log_level'] == 'high')
         self.assertEqual(float(e['WINMAC_CROWD_DENSITY']), wahl['pedestrians'])
         self.assertEqual(e.get('WINMAC_METAL_BUDGET_GB'), {24: '12', 16: '7.2', 48: None}[lage.geraet['ram_gib']])
@@ -211,7 +216,7 @@ class Alle(unittest.TestCase):
             e = u.bauen(profile.anwenden(wahl, o.STANDARD) if isinstance(wahl, str) else wahl, mac(name, privat=privat))[0]
             self.assertEqual(e.pop('WINMAC_NATIVE_PADS'), 'any')
             familie, gb = MACS[name][1], MACS[name][3]
-            self.assertEqual(e.pop('WINMAC_METAL_ATOMIC_ROOM', None), None if familie >= M5 else '2' if gb > 32 else '1', name)
+            self.assertEqual(e.pop('WINMAC_METAL_ATOMIC_ROOM', None), None if familie >= M5 else platz(gb), name)
             self.assertEqual(e['WINMAC_M4_VIS_ALIAS'], '2' if familie == 1009 else '1', name)
             e['WINMAC_M4_VIS_ALIAS'] = '1'
             e = {n: 'Ort' if v[:2] == 'Z:' or v.startswith('/') else v for n, v in e.items() if n not in ('USER', 'LOGNAME')}
@@ -817,9 +822,9 @@ class Werkstatt(unittest.TestCase):
                 stelle('3')
 
     def test_platz_hinter_kleinen_texturen(self):
-        """Nur bis M4 und an fertigen Shadern vorbei: Mit und ohne den Schalter ist die Kennung der Werkstatt dieselbe. M5 und unbekannte Chips bekommen
-        genau die Umgebung von vorher. Wer den Schalter selbst in grundschalter.json schreibt, behaelt seinen Wert"""
-        soll = {'M1 16': '1', 'M2 Max 32': '1', 'M3 Pro 18': '1', 'M4 16': '1', 'M4 Max 48': '2'}
+        """Nur bis M4, unter 24 GB gar nicht, und an fertigen Shadern vorbei: Mit und ohne den Schalter ist die Kennung der Werkstatt dieselbe. M5 und
+        unbekannte Chips bekommen genau die Umgebung von vorher. Wer den Schalter selbst in grundschalter.json schreibt, behaelt seinen Wert"""
+        soll = {'M1 16': '0', 'M2 Max 32': '1', 'M3 Pro 18': '0', 'M4 16': '0', 'M4 Max 48': '2'}
         self.assertEqual({n: e['WINMAC_METAL_ATOMIC_ROOM'] for n in MACS for e in [u.bauen(o.STANDARD, mac(n))[0]] if 'WINMAC_METAL_ATOMIC_ROOM' in e}, soll)
         with mock.patch.dict(u.GRUND['grund'], WINMAC_METAL_ATOMIC_ROOM='0'):
             self.assertEqual(u.bauen(o.STANDARD, mac('M4 Max 48'))[0]['WINMAC_METAL_ATOMIC_ROOM'], '0')

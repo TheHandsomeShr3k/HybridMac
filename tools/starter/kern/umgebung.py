@@ -125,8 +125,9 @@ def speicher(e, gb):
 
 def platz_dahinter(gb):
     """Leerer Speicher hinter Texturen mit 8 und 16 Bit je Punkt, in die Shader schreiben (metal/room.rs): Bis M4 kann die Karte dort hinter das Ende
-    schreiben. '2' nimmt die Zwillinge der Schatten- und Tiefenbilder dazu. Das kostet einige hundert MB, darum nur, wo es auch sonst keine Grenze gibt."""
-    return '2' if gb and gb > 32 else '1'
+    schreiben. '2' nimmt die Zwillinge der Schatten- und Tiefenbilder dazu und kostet mit ihnen rund 0,7 GB (gemessen), darum nur, wo es auch sonst keine
+    Grenze gibt. '1' kostet etwa die Haelfte (gerechnet). Unter 24 GB ist selbst das zu viel: Dort bleibt es, wie es war."""
+    return '2' if gb and gb > 32 else '1' if gb and gb >= 24 else '0'
 
 
 OHNE_ANGABEN = 'a direct call of another program waits'        # damit sagt winmac.exe im Protokoll, dass es sich ohne solche Angaben selbst hilft (pipeline/metal.rs)
