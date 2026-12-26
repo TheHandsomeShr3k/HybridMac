@@ -159,6 +159,9 @@ close the window, or restart the Mac, and go on later. Best plugged in, and with
 This is needed once per Mac, and after an update once more for what is new (see "Updates"). Results from another Mac do not help, because they only fit
 the graphics chip they were made on.
 
+At its end it also looks for programs that write no memory, and makes a list of them (39 seconds on an M5 Pro). Behind them the graphics chip need not
+wait before it goes on. On that Mac this took about 0.4 ms off each picture, measured in one drive. On an M3 or M4 the list is not used yet.
+
 ## Playing
 
 The profile that suits this Mac is already chosen. The game opens full screen in Game Mode.

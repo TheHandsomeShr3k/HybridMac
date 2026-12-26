@@ -19,7 +19,7 @@ The one save in here was made by playing. It is for the benchmark only, so that 
 3. Click **Install**. The window lists every download before it starts, does the work, and says when it is your turn.
 
 **You already have HybridMac?** Do not download it again. Open it and click **Check for updates**, then **Update**. The download only sets HybridMac up;
-where that is done, it opens the version that is there. Since the second version of 26 December 2026 it also looks by itself when you open it, and says
+where that is done, it opens the version that is there. Since the fifth version of 26 December 2026 it also looks by itself when you open it, and says
 what changed and whether that is recommended for your chip. It never installs an update by itself, and [you can switch the search off](GUIDE.md#updates).
 
 It needs a Mac with Apple silicon, **macOS 27** and 16 GB of memory (24 GB for Series X). Up to 25 December 2026 there was a second version, Classic,

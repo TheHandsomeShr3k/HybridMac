@@ -1,9 +1,11 @@
 {"v": 1, "updates": [
- {"id": "2026-12-26-2",
+ {"id": "2026-12-26-5",
   "changes": [
    {"text": "The window fits itself to its size: no tab has to be scrolled any more.", "chips": "all"},
+   {"text": "HybridMac looks for updates when you open it, and shows what changed. It never installs one by itself, and you can switch that off.", "chips": "all"},
    {"text": "Series S says why it has one size, and a button switches to Series X.", "chips": "all"},
-   {"text": "M3 and M4: a new switch, M5 shader speedups, may make the game faster. We recommend it, but nobody has tested it there yet.", "chips": ["M3", "M4"]},
-   {"text": "HybridMac looks for updates when you open it, and shows what changed. It never installs one by itself, and you can switch that off.", "chips": "all"}],
-  "recommended": {"chips": ["M3", "M4"], "why": "It brings a setting that may make the game faster on your chip."}}
+   {"text": "The graphics chip waits less: about 0.4 ms for each picture, measured on one M5 Pro. Click Make native once for it.", "chips": ["M1", "M2", "M5"]},
+   {"text": "M3 and M4: the window shows you M5 shader speedups once, the switch that may make the game faster.", "chips": ["M3", "M4"]},
+   {"text": "Ray tracing programs get a small guard. Setup builds them again, then click Make native once.", "chips": ["M3", "M4", "M5"]}],
+  "recommended": {"chips": "all", "why": "The window fits every size now, and you hear about the next update by yourself."}}
 ]}
