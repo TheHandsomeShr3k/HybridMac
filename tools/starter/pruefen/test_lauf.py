@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import pty
+import re
 import resource
 import shutil
 import signal
@@ -448,6 +449,54 @@ class Weiter(Basis):
         gewaehlt.unlink()
         self.assertEqual(lauf_mit(), ('2', [1], True))
         self.assertEqual(lauf_mit(), ('0', [0], True))
+
+    def test_die_zweite_stufe(self):
+        """Auf M3 und M4: Setzt die Karte auch mit 0 aus, beginnt das naechste Spiel mit den vorsichtigsten Einstellungen. Der Satz dazu kommt einmal und bittet um das Protokoll,
+        und jedes Protokoll und jeder Bericht nennt die Stufe, mit der dieses Spiel lief"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        normal, ist = {n: {**umgebung.GRUND['umbauten'], **umgebung.GRUND['strahlen']}[n] for n in umgebung.VORSICHTIG}, []
+        for _ in range(4):
+            code, zeilen, _ = self.starten('--log', 'on', art='weiter')
+            self.assertEqual(code, 0, zeilen)
+            with zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']) as paket:
+                s, text = json.loads(paket.read('summary.json')), paket.read('summary.txt').decode()
+            satz, = self.art(zeilen, 'dropout')
+            ist.append((s['guard']['step'], s['switches']['WINMAC_M4_VIS_ALIAS'], {n: s['switches'][n] for n in normal}, re.findall('Precaution (.*)', text)[0].split(',')[0],
+                        [satz.count(x) for x in ('may be the reason', 'most careful settings', 'share the session log', 'send us the session log')],
+                        sorted(p.name for p in (self.w/'zustand').glob('vis-alias*'))))
+        eins, zwei = 'vis-alias-dropout', 'vis-alias-dropout-2'
+        self.assertEqual(ist, [(0, '2', normal, 'step 0 of 2: WINMAC_M4_VIS_ALIAS=2', [1, 0, 0, 1], [eins]),
+                               (1, '0', normal, 'step 1 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 1, 1, 0], [eins, zwei]),
+                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 1], [eins, zwei]),
+                               (2, '0', umgebung.VORSICHTIG, 'step 2 of 2: WINMAC_M4_VIS_ALIAS=0', [0, 0, 0, 1], [eins, zwei])])
+        self.assertIn('Precaution step 2 of 2: WINMAC_M4_VIS_ALIAS=0, WINMAC_M4_RT_QUEUE2=0, WINMAC_M4_RT_NEBEN=0, WINMAC_M4_RT_TOPS=0, WINMAC_M4_RT_KETTE=0, WINMAC_METAL_BUF_HEAP_MB=64\n', text)
+        (self.w/'zustand/vis-alias').write_text('1')    # selbst gewaehlt: Das geht vor, und keine Stufe wirkt
+        code, zeilen, run = self.starten('--log', 'off', art='weiter')
+        e = json.loads((run/'env.json').read_text())
+        self.assertEqual((e['WINMAC_M4_VIS_ALIAS'], {n: e[n] for n in normal}, json.loads((run/'Start.json').read_text())['angaben']['vorsicht']), ('1', normal, 'own'))
+
+    def test_die_zweite_stufe_nach_einem_haenger_und_nach_einer_abgerissenen_sitzung(self):
+        """Wie bei der ersten: Es gilt auch, wenn das Spiel beendet werden musste, und stand gleich der ganze Mac, holt es der naechste Start nach und laeuft schon damit"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        eins, zwei = (umgebung.alias_aussetzer(self.lage.orte, n) for n in (1, 2))
+        eins.touch()
+        code, zeilen, run = self.starten(art='karte')
+        self.assertEqual((json.loads((run/'env.json').read_text())['WINMAC_M4_VIS_ALIAS'], zwei.exists(), str(zeilen).count('most careful settings')), ('0', True, 1), zeilen)
+        zwei.unlink()
+        self.drehbuch('laeuft')
+        p = sp.Popen(self.befehl('start', '--for-app'), stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, start_new_session=True)
+        while '"running"' not in p.stdout.readline():
+            pass
+        os.killpg(p.pid, signal.SIGKILL)                # der Strom ist weg
+        p.communicate()
+        uebrig(self.w)
+        self.assertFalse(zwei.exists())
+        code, zeilen, run = self.starten(art='weiter')
+        e = json.loads((run/'env.json').read_text())
+        self.assertEqual((code, zwei.exists(), {n: e[n] for n in umgebung.VORSICHTIG}), (0, True, umgebung.VORSICHTIG), zeilen)
+        self.assertEqual([len([z for z in self.art(zeilen, a) if 'most careful settings for an M3 or M4' in z]) for a in ('note', 'dropout')], [1, 0])
 
     def test_ohne_das_alias_bit_auch_nach_mehreren_und_nach_einem_absturz(self):
         """Mit "M5 shader speedups" zusammen steht jeder Satz genau einmal da: nach zwei Aussetzern, und wenn das Spiel danach aus einem anderen Grund endet"""
@@ -1096,6 +1145,38 @@ class Wachen(Basis):
         self.assertEqual(ist, (True, True))
         weg = mock.Mock(ordner=self.w/'gibt es nicht')
         self.assertEqual(danach(gut, weg)(), (False, False))
+
+    def test_die_zweite_stufe_nur_nach_der_ersten(self):
+        """Mit dem Wert fuer M3 und M4, heute 2 und bald 3, geht es auf die erste Stufe und nie gleich auf die zweite. Auf die zweite nur nach einem Spiel, das schon mit 0 lief,
+        auch bei voller Platte. Danach kommt nichts mehr"""
+        orte, run = self.lage.orte, self.w/'lauf'
+        def danach(wert, stufe, familie='1009', eigene=None):
+            shutil.rmtree(run, ignore_errors=True)
+            run.mkdir()
+            for n in (1, 2):
+                umgebung.alias_aussetzer(orte, n).unlink(missing_ok=True)
+                if n <= stufe:
+                    umgebung.alias_aussetzer(orte, n).touch()
+            umgebung.alias_datei(orte).unlink(missing_ok=True)
+            if eigene:
+                umgebung.alias_datei(orte).write_text(eigene)
+            (run/'env.json').write_text(json.dumps(dict(WINMAC_M4_VIS_ALIAS=wert, WINMAC_METAL_GPU_FAMILY=familie)))
+            voll, grenze = wert == '0', resource.getrlimit(resource.RLIMIT_FSIZE)
+            if voll:
+                resource.setrlimit(resource.RLIMIT_FSIZE, (0, grenze[1]))       # wie eine volle Platte: Anlegen geht, Schreiben nicht
+            try:
+                satz, ist = wache.ohne_alias(orte, run), umgebung.aussetzer_stufe(orte)
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, grenze)
+            if ist > stufe:                             # einmal je Lauf: Wer es zuruecknimmt, will es so, auch wenn der Ordner der Sitzung noch daliegt
+                umgebung.alias_aussetzer(orte, ist).unlink()
+                self.assertEqual((wache.ohne_alias(orte, run), umgebung.aussetzer_stufe(orte)), ('', stufe))
+            return bool(satz), 'most careful' in satz, ist
+        for wert in '23':
+            self.assertEqual([danach(wert, n) for n in (0, 1, 2)], [(True, False, 1), (False, False, 1), (False, False, 2)], wert)
+        self.assertEqual([danach('0', n) for n in (0, 1, 2)], [(False, False, 0), (True, True, 2), (False, False, 2)])
+        for wert, stufe, familie, eigene in (('0', 1, '1009', '0'), ('0', 1, '1010', None), ('0', 1, None, None), ('1', 1, '1009', None), ('', 1, '1009', None), (None, 1, '1009', None), ('3', 0, '1009', '2')):
+            self.assertEqual(danach(wert, stufe, familie, eigene), (False, False, stufe), (wert, stufe, familie, eigene))
 
     def wachen(self, skript, wer, grenze, mit=None):
         run = self.w/'lauf'

@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import random
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -325,6 +326,19 @@ class Benchmark(MitLauf):
             self.assertEqual('please note: the game was in front for only %s %% of the time' % anteil in t, gesagt)
             self.assertNotIn('winmac', t.lower())
         self.assertEqual(bericht.nicht_vorn(dict(front_pct=0)), 'the game was never in front, and Game Mode needs that')
+
+    def test_womit_auf_m3_und_m4_gefahren_wurde(self):
+        """Die Stufe des Selbstschutzes steht in der Zusammenfassung und im Bericht, mit den Schaltern dazu. Auf anderen Chips und in Logs von frueher steht nichts davon"""
+        s, zahlen = protokoll.lesen(Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path']))[0], bericht.zaehlen([(i, int(i*4e7), 40., 39., 1., 0, 5, 0) for i in range(7200)])
+        schalter = dict(WINMAC_M4_VIS_ALIAS='0', WINMAC_M4_RT_QUEUE2='0', WINMAC_METAL_BUF_HEAP_MB='64')
+        for stufe, soll in ((None, ''), (0, 'step 0 of 2: VIS_ALIAS=0'), (1, 'step 1 of 2: VIS_ALIAS=0'), ('own', 'chosen by hand: VIS_ALIAS=0'),
+                            (2, 'step 2 of 2: VIS_ALIAS=0, RT_QUEUE2=0, METAL_BUF_HEAP_MB=64')):
+            neu = dict(s, guard=dict(s['guard'], step=stufe), switches=dict(s['switches'], **schalter))
+            t, kurz = bericht.text(neu, zahlen, 'world'), protokoll.als_text(neu)
+            self.assertEqual((re.findall('precautions against hangs, (.*)', t), re.findall('Precaution (.*)', kurz.replace('WINMAC_M4_', '').replace('WINMAC_', ''))), ([soll]*bool(soll),)*2)
+            self.assertNotIn('winmac', t.lower())
+        alt = dict(s, guard={n: x for n, x in s['guard'].items() if n != 'step'})
+        self.assertEqual((s['guard']['step'], 'against hangs' in bericht.text(alt, zahlen, 'world'), 'Precaution' in protokoll.als_text(alt)), (None, False, False))
 
     def test_eine_andere_grenze(self):
         """Erkannt wird nur die eingestellte. Ohne Grenze gibt es keine des Spiels mehr, dafuer die des Bildschirms, bei 60 oder 120 und nur, wenn die Karte Zeit hat."""

@@ -233,24 +233,39 @@ that when a barrier asks for it (`MTL4VisibilityOptionResourceAlias`), and then 
 No barrier is left out with `2`, and none is moved. Only the request is missing where it is not needed. `0` also takes away the barriers that `1` and `2` add at the
 start of every pass.
 
-**Why M3 and M4 get `2`:** on an M3 Max and an M4 Max the graphics chip stood still for about half a second after some minutes, and macOS ended the work in
+**Why M3 and M4 get `2`:** on an M3 Max and on an M4 Max the graphics chip stood still for about half a second after some minutes, and macOS ended the work in
 flight. Another project reported the same message on M3 and M4 chips, and no more of them with this request off, but two other settings had changed along with
 it. So the request is **suspected, not proven**. We have no M3 or M4 here: nobody has measured yet whether `2` helps there. On our M5 Pro we never had this
 hang, not with `1` either.
 
 If your M3 or M4 still hangs with `2`, that does not clear the request yet, because part of the barriers keep it. So the launcher does the next step by itself: once
-the chip dropped out or hung with `2`, or a session with it was cut off, the game starts with `0` on that Mac, and a sentence says so. `alias auto` goes back to
-`2`. To compare, you can also choose a value yourself, and the launcher then leaves it alone. Each command holds from the next start on, also for the app, and
-changes no file in this folder:
+the chip dropped out or hung with `2`, or a session with it was cut off, the game starts with `0` on that Mac, and a sentence says so. That is step 1.
+
+**If it happens again with `0`**, the request alone is not the reason. Then step 2 follows, again by itself and with a sentence: from the next start on the game
+also gets the most careful settings we have for these chips. **Nobody knows yet if they help**: no M3 or M4 has run with them.
+
+| Step 2 also sets | Why | Cost on an M5 Pro |
+|---|---|---|
+| `WINMAC_M4_RT_QUEUE2=0` | One command queue. On an M3 Max the first work that macOS ended was the part that waits for the second one | 0.7 to 1.2 ms a frame, measured |
+| `WINMAC_M4_RT_NEBEN=0`, `WINMAC_M4_RT_TOPS=0` | The chip builds the ray tracing structures alone, with nothing drawn beside them and every barrier in place, as in the original | 0.1 to 0.2 ms, measured |
+| `WINMAC_M4_RT_KETTE=0` | Without the ones above it has nothing left to do | about 0.4 ms, measured with an earlier value |
+| `WINMAC_METAL_BUF_HEAP_MB=64` | Heaps of this size for buffers, not 32 MB: all our sessions with the four settings above had them | about 0.06 GB more memory that stays empty, measured |
+
+Together that is 1.2 to 1.8 ms a frame (calculated, not measured in one session). These five ran together in 69 sessions of earlier versions on our M5 Pro, with `1`
+and never with `0`. In one of them the chip had an error, after a measuring tool had halted the game for two seconds. Without ray tracing only the last one changes
+anything.
+
+`alias auto` takes back both steps. To compare, you can also choose a value yourself: that always goes first, sets only this one variable, and the launcher then
+leaves it alone. Each command holds from the next start on, also for the app, and changes no file in this folder:
 
 ```bash
 ./Start.command alias 0        # or 1, or 2
-./Start.command alias          # says which value the next start uses
+./Start.command alias          # says which value the next start uses, which step that is and why
 ./Start.command alias auto     # back to what this Mac gets
 ```
 
-Shaders stay valid. The session log has a line a minute, `winmac_metal: barriers with ResourceAlias in 60 s`, with how many asked for it and how many did not. If
-you report a hang, please say which value was set.
+Shaders stay valid, with both steps. The session log has a line a minute, `winmac_metal: barriers with ResourceAlias in 60 s`, with how many asked for it and how
+many did not. Its summary says which step the game ran with (`Precaution step 2 of 2`), and so does the report. If you report a hang, please send that log.
 
 Without the launcher, the variable is not set and nothing asks for it. `WINMAC_M4_VIS_ALIAS_ALT=<seconds>:<beat>` is for measuring in one run: the value for that
 many seconds, then in turn with the value below it, `beat` seconds each. `tools/macos/tests/resource-alias.sh` checks `1` and `2` on this Mac without the game.

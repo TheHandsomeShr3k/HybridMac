@@ -46,6 +46,9 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|HOST_
 # 1 und 1 und zaehlten so mit. So zaehlen sie weiter, gleich was der Starter heute dazu sagt: Sonst muesste nach einem Update jeder Mac alle Shader noch einmal vorbereiten.
 WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0', 'WINMAC_METALFX_FG': '0', 'WINMAC_METALFX_FG_CLEAN': '0', 'WINMAC_WATCH_SUBPAGES': '1',
                'WINMAC_M4_VIS_ALIAS': '1'}
+# Ebenso wenig, wo und in welcher Folge die Karte die Raytracing-Strukturen baut und wie gross die Haufen fuer Puffer sind. Auf M3 und M4 stellt der Starter das nach zwei
+# Aussetzern um (umgebung.py, VORSICHTIG). Hier nur, wo es den Schalter gibt: Ohne Raytracing fehlen die ersten vier, und so zaehlten sie auch
+WIE_SONST = {'WINMAC_M4_RT_QUEUE2': '1', 'WINMAC_M4_RT_NEBEN': '1', 'WINMAC_M4_RT_TOPS': '1', 'WINMAC_M4_RT_KETTE': '59', 'WINMAC_METAL_BUF_HEAP_MB': '32'}
 
 
 STILLE = 900         # Sekunden: Sagt unser Programm so lange nichts, haengt es und wird beendet
@@ -253,6 +256,7 @@ class Werkstatt:
         die Raytracing-Programme neu gebaut, steht hier weiter der Satz von vorher: Was seitdem anders ist, zaehlt einzeln (raytracing)."""
         aus = {}
         alles = {**self.schalter(), **WIE_FRUEHER}
+        alles.update({n: v for n, v in WIE_SONST.items() if n in alles})
         if 'WINMAC_METAL_SERIAL_COMPUTE' in alles and 'WINMAC_TITLE_PROFILE' not in alles:
             alles['WINMAC_METAL_SERIAL_COMPUTE'] = '1'      # auch die Reihenfolge der Rechenschritte zaehlt wie frueher: Ohne eigene Angaben zum Spiel stand sie auf 1
         for n, v in {**alles, **anders}.items():

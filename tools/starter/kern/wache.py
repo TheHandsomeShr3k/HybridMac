@@ -134,21 +134,25 @@ def zurueck(orte, run):
 
 
 def ohne_alias(orte, run):
-    """Lief das Spiel hier mit dem Wert für M3 und M4 (WINMAC_M4_VIS_ALIAS=2)? Damit tragen die Schranken, die es brauchen können, das verdächtige Bit noch
-    (docs/tuning.md). Von jetzt an beginnt es ganz ohne, und zurück kommt der Satz dazu, zum Anhängen. '' = nein. Eine eigene Wahl mit `alias` bleibt.
-    Einmal je Lauf, wie oben: Wer danach `alias auto` sagt, will es so."""
+    """Lief das Spiel hier mit dem Wert für M3 und M4 (umgebung.py, MIT_BIT)? Damit tragen die Schranken, die es brauchen können, das verdächtige Bit noch
+    (docs/tuning.md). Von jetzt an beginnt es ganz ohne. Lief es schon ohne, kommen die vorsichtigsten Einstellungen dazu (VORSICHTIG). Zurück kommt der Satz
+    dazu, zum Anhängen, '' = nichts davon. Eine eigene Wahl mit `alias` bleibt. Einmal je Lauf, wie oben: Wer danach `alias auto` sagt, will es so."""
     erledigt = run/'alias_aus'
     try:
-        e = json.loads((run/'env.json').read_text(encoding='utf-8'))
-        if (e.get('WINMAC_M4_VIS_ALIAS'), e.get('WINMAC_METAL_GPU_FAMILY')) != ('2', '1009') or erledigt.exists() or umgebung.alias_gewaehlt(orte) \
-                or umgebung.alias_aussetzer(orte).exists():
+        e, stufe = json.loads((run/'env.json').read_text(encoding='utf-8')), umgebung.aussetzer_stufe(orte)+1
+        if (e.get('WINMAC_M4_VIS_ALIAS') not in {1: umgebung.MIT_BIT, 2: ('0',)}.get(stufe, ()) or e.get('WINMAC_METAL_GPU_FAMILY') != '1009' or erledigt.exists()
+                or umgebung.alias_gewaehlt(orte)):
             return ''
-        with umgebung.alias_aussetzer(orte).open('w') as h, contextlib.suppress(OSError):       # leer: So geht es auch, wenn die Platte voll ist
+        with umgebung.alias_aussetzer(orte, stufe).open('w') as h, contextlib.suppress(OSError):       # leer: So geht es auch, wenn die Platte voll ist
             fcntl.fcntl(h.fileno(), fcntl.F_FULLFSYNC)      # der Mac kann im nächsten Augenblick stehen. Bei einer leeren Datei tut fsync nichts
     except (OSError, ValueError, AttributeError):
         return ''
     with contextlib.suppress(OSError):
         erledigt.touch()
+    if stufe == 2:
+        return (' This happened although the game had started without the setting we suspect. So from now on it also starts with our most careful settings for an M3 or M4. '
+                'That costs some speed (one of them took 0.7 to 1.2 ms a frame on an M5 Pro), and nobody knows yet if it helps. Please share the session log: it shows '
+                'that the setting alone is not the reason. "./Start.command alias auto" goes back.')
     return (' From now on the game starts without a setting that may be the reason on an M3 or M4. Parts of the picture may flicker then. '
             '"./Start.command alias auto" brings the setting back.')
 
@@ -450,11 +454,11 @@ class Wache(threading.Thread):
 
 def ausgesetzt(end):
     """Was man nach einem Spiel wissen soll, in dem die Karte ausgesetzt hat und es weiterging. Der Benchmark hat einen eigenen Spielstand"""
-    n = end['wache']['weiter']
-    return ('It dropped out %s in this session, and the game went on by itself.%s%s%s\n\nIf this happens often, please send us the session log. It helps to '
-            'find the reason.' % ('once' if n == 1 else '%d times' % n, '' if 'benchmark' in end else ' Your progress is saved.',
-            ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else '',
-            end['wache'].get('zurueck', '')))
+    n, zurueck = end['wache']['weiter'], end['wache'].get('zurueck', '')
+    return 'It dropped out %s in this session, and the game went on by itself.%s%s%s%s' % (
+        'once' if n == 1 else '%d times' % n, '' if 'benchmark' in end else ' Your progress is saved.',
+        ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else '', zurueck,
+        '' if 'share the session log' in zurueck else '\n\nIf this happens often, please send us the session log. It helps to find the reason.')
 
 
 def schlusswort(run, end):

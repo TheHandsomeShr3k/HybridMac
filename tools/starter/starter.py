@@ -249,13 +249,22 @@ def alias_waehlen(args):
     datei = umgebung.alias_datei(lage.orte)
     if args.value == 'auto':
         datei.unlink(missing_ok=True)
-        umgebung.alias_aussetzer(lage.orte).unlink(missing_ok=True)
+        for stufe in (2, 1):
+            umgebung.alias_aussetzer(lage.orte, stufe).unlink(missing_ok=True)
     elif args.value:
         datei.parent.mkdir(parents=True, exist_ok=True)
         datei.write_text(args.value+'\n', encoding='utf-8')
-    wert = umgebung.bauen(auswahl_lesen(lage), lage)[0]['WINMAC_M4_VIS_ALIAS']
-    sagen('The next start uses WINMAC_M4_VIS_ALIAS=%s, %s.' % (wert, 'as you chose' if umgebung.alias_gewaehlt(lage.orte) else
-          'because the graphics chip dropped out before or a session was cut off' if umgebung.alias_ohne(lage) else 'the value for this Mac'))
+    e, angaben = umgebung.bauen(auswahl_lesen(lage), lage)
+    stufe = angaben['vorsicht']
+    sagen('The next start uses WINMAC_M4_VIS_ALIAS=%s, %s.' % (e['WINMAC_M4_VIS_ALIAS'], 'as you chose' if stufe == 'own' else
+          'because the graphics chip dropped out before or a session was cut off' if stufe else 'the value for this Mac'))
+    if stufe == 1:
+        sagen('This is step 1 of 2. If it happens again, more careful settings join in by themselves.')
+    elif stufe == 2:
+        sagen('This is step 2 of 2: It happened with step 1 too, so our most careful settings are on as well: %s. They cost some speed, and nobody knows yet if they help.' %
+              ', '.join('%s=%s' % (n, e[n]) for n in umgebung.VORSICHTIG if n in e))
+    if stufe in (1, 2):
+        sagen('"./Start.command alias auto" goes back to the value for this Mac.')
     return 0
 
 

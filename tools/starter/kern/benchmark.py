@@ -129,7 +129,8 @@ def dazu(lage, angaben):
     Korrekturen von Setup, nichts Eigenes, alle Shader vorbereitet."""
     return [satz for satz, da in (('no title notes', not angaben['titel']), ('own title notes', angaben['titel'] and not lage.orte.geholte_notizen),
                                   ('no fixes for water and fog', not angaben['korrekturen']), ('own hand-written shaders', angaben['eigene_shader']),
-                                  ('own packed shader file', angaben['paket'])) if da]+ohne_shader(lage.orte)
+                                  ('own packed shader file', angaben['paket']),
+                                  ('most careful settings against hangs', angaben['vorsicht'] == 2)) if da]+ohne_shader(lage.orte)
 
 
 def anzeige(lage, eigener):

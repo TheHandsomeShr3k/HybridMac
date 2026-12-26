@@ -7,11 +7,12 @@ der Mensch davor. Gezaehlt wird jedes echte Bild, im eingebauten Benchmark (benc
 dem Laden bis zum Ende. Ausgesucht wird nichts."""
 import csv
 import io
+import re
 import statistics as st
 import urllib.parse
 import zipfile
 
-from . import optionen as o, privat, profile, wache
+from . import optionen as o, privat, profile, umgebung, wache
 from .kopie import muss
 
 QUELLE = 'https://github.com/TheHandsomeShr3k/HybridMac'
@@ -211,6 +212,7 @@ def text(s, b, szene, notiz=''):
     z += ['ray tracing: '+strahlen,
           'settings: "%s", version %s, %s, %s%s%s' % (s['profile'], s['version']['name'], o.zeigen('display', w['display']).lower(), 'prepared shaders' if w['prewarmed'] == 'on' else 'empty shader cache',
                                                       ', HDR on'*(w.get('hdr') == 'on'), ', M5 shader speedups on'*(w.get('m5_shaders') == 'on')),
+          *['precautions against hangs, '+re.sub('WINMAC_(M4_)?', '', x) for x in [umgebung.stufe_text(s['guard'].get('step'), s['switches'])] if x],
           'duration=%dm n=%d min=%s p5=%s p10=%s med=%s mean=%s >=20:%d%% >=25:%d%% >=30:%d%%' % (
               MESSEN_S//60 if fest else b['seconds']//60, f['n'], f['min'], f['p5'], f['p10'], f['median'], f['mean'], f['from_20_pct'], f['from_25_pct'], f['from_30_pct']),
           'native_fps=%s median_fps=%s frame_ms=%s gpu_ms=%s | %d frames in %d s' % (b['average_fps'], b['median_fps'], b['median_ms'], b['gpu_ms'], b['frames'], b['seconds']),

@@ -217,6 +217,14 @@ def ohne_eigene(lage):
 
 
 ALIAS = ('0', '1', '2')      # was WINMAC_M4_VIS_ALIAS kann (metal-bridge.sh, m4_vis_alias_now; docs/tuning.md)
+MIT_BIT = ('2',)              # Werte fuer M3 und M4, mit denen ein Teil der Schranken das verdaechtige Bit noch traegt
+# Setzt die Karte auf M3 und M4 auch ohne das Bit aus, kommt das dazu. Ob es hilft, weiss niemand. Die fuenf Werte sind auf einem M5 Pro so zusammen gefahren, auf M3 und M4 noch nie
+VORSICHTIG = {
+    'WINMAC_M4_RT_QUEUE2': '0',         # eine Warteschlange: Auf einem M3 Max brach macOS einen Auftrag ab, der als erster auf die zweite wartet. So einen gibt es dann nicht
+    'WINMAC_M4_RT_NEBEN': '0',          # die Karte baut die Raytracing-Strukturen allein und zeichnet nicht daneben, wie im Original
+    'WINMAC_M4_RT_TOPS': '0',           # zwischen zwei Bauten steht wieder jede Schranke, wie im Original
+    'WINMAC_M4_RT_KETTE': '0',          # wirkt ohne die ersten beiden nicht und fuehrte nur Listen
+    'WINMAC_METAL_BUF_HEAP_MB': '64'}   # so gross waren die Haufen fuer Puffer in allen Fahrten mit den vier darueber. Leer blieben im Mittel 0,22 GB, mit 32 sind es 0,16 (gemessen)
 
 
 def alias_datei(orte):
@@ -232,14 +240,25 @@ def alias_gewaehlt(orte):
     return wert if wert in ALIAS else None
 
 
-def alias_aussetzer(orte):
+def alias_aussetzer(orte, stufe=1):
     """Gibt es sie, hat die Karte mit dem Wert fuer M3 und M4 schon ausgesetzt, oder der Mac ging im Spiel aus (wache.py, ohne_alias). Dann gilt dort 0, bis
-    `starter.py alias auto`."""
-    return orte.ordner/'vis-alias-dropout'
+    `starter.py alias auto`. Die zweite Datei: Es geschah auch mit 0, und VORSICHTIG kommt dazu."""
+    return orte.ordner/('vis-alias-dropout'+'-2'*(stufe == 2))
 
 
-def alias_ohne(lage):
-    return familie(lage) == 1009 and not alias_gewaehlt(lage.orte) and alias_aussetzer(lage.orte).exists()
+def aussetzer_stufe(orte):
+    return next((n for n in (2, 1) if alias_aussetzer(orte, n).exists()), 0)
+
+
+def alias_stufe(lage):
+    """Womit ein M3 oder M4 startet: 0 = der Wert fuer den Chip, 1 = ohne das Bit, 2 = dazu VORSICHTIG. 'own' = selbst gewaehlt, das geht immer vor. None = ein anderer Chip."""
+    return 'own' if alias_gewaehlt(lage.orte) else aussetzer_stufe(lage.orte) if familie(lage) == 1009 else None
+
+
+def stufe_text(stufe, schalter):
+    """Fuer Protokoll und Bericht, damit man sofort sieht, womit gefahren wurde. '' = ein anderer Chip oder ein Log von frueher"""
+    namen = 'WINMAC_M4_VIS_ALIAS', *(VORSICHTIG if stufe == 2 else ())
+    return '' if stufe is None else '%s: %s' % ('chosen by hand' if stufe == 'own' else 'step %d of 2' % stufe, ', '.join('%s=%s' % (n, schalter[n]) for n in namen if n in schalter))
 
 
 def bauen(wahl, lage, lauf=None):
@@ -282,6 +301,7 @@ def bauen(wahl, lage, lauf=None):
     if wahl['hdr'] == 'on':                 # ohne das steht der Schalter gar nicht da: Die Umgebung bleibt, wie sie war
         e['WINMAC_HDR'] = '1'
     e['WINMAC_SHADER_HINWEIS'] = '1'        # kleine Mitteilung, solange Shader gebaut werden, statt eines ganzen Bildschirms
+    vorsicht = alias_stufe(lage)
     if familie(lage):
         e['WINMAC_METAL_GPU_FAMILY'] = str(familie(lage))
         if familie(lage) < 1010:            # Apple 7 bis 9 behalten die Grenzpruefung in den Shadern. Auf M3 und M4 darf man sie herausnehmen
@@ -290,7 +310,9 @@ def bauen(wahl, lage, lauf=None):
         if familie(lage) == 1009:
             # M3 und M4 leeren die Zwischenspeicher der Karte nur noch, wo Speicher zwei Adressen haben kann. Auf M3 Max und M4 Max stand die Karte nach ein paar
             # Minuten still, auf dem M5 haben wir das nie gesehen. Dass es daran liegt, ist ein Verdacht und nicht bewiesen, darum bleiben alle anderen Chips bei 1
-            e['WINMAC_M4_VIS_ALIAS'] = '0' if alias_ohne(lage) else '2'
+            e['WINMAC_M4_VIS_ALIAS'] = '0' if vorsicht in (1, 2) else '2'
+            if vorsicht == 2:
+                e.update({n: w for n, w in VORSICHTIG.items() if n in e})       # ohne Strahlen fehlen die ersten vier
     e['WINMAC_M4_VIS_ALIAS'] = alias_gewaehlt(lage.orte) or e['WINMAC_M4_VIS_ALIAS']
     orte_eintragen(e, wahl, lage, lauf, bruecke)
     e.update(zwischenbilder(wahl))
@@ -299,7 +321,7 @@ def bauen(wahl, lage, lauf=None):
     pruefen(e, konsole, wahl['frame_generation'] == 'on')
     return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.AUSGABE[wahl['output']], ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
-                   korrekturen='WINMAC_CODE_FIXES' in e, jeder_controller='WINMAC_NATIVE_PADS' in e)
+                   korrekturen='WINMAC_CODE_FIXES' in e, jeder_controller='WINMAC_NATIVE_PADS' in e, vorsicht=vorsicht)
 
 
 def pruefen(e, konsole, zwischenbilder_gewollt=False):
@@ -332,11 +354,12 @@ def befehl(wahl, orte, konsole):
 def unterschiede(lage, angaben):
     """Was hier trotz gleicher Einstellung anders ist als in unseren Testfahrten."""
     saetze = [lage.ungeprueft()] if lage.ungeprueft() else []
-    if alias_gewaehlt(lage.orte):
+    if angaben['vorsicht'] == 'own':
         saetze.append('You have set WINMAC_M4_VIS_ALIAS to %s yourself. "./Start.command alias auto" goes back to what this Mac gets.' % alias_gewaehlt(lage.orte))
-    elif alias_ohne(lage):
-        saetze.append('The graphics chip dropped out on this Mac before, or a session was cut off, so the game now starts with WINMAC_M4_VIS_ALIAS=0. Parts of '
-                      'the picture may flicker. "./Start.command alias auto" goes back.')
+    elif angaben['vorsicht']:
+        saetze.append('The graphics chip dropped out on this Mac before, or a session was cut off, so the game now starts with WINMAC_M4_VIS_ALIAS=0%s. Parts of '
+                      'the picture may flicker. "./Start.command alias auto" goes back.' % (
+                          ' and, because it happened again, with our most careful settings. They cost some speed' if angaben['vorsicht'] == 2 else ''))
     x = angaben['konsole'] == 'series-x'
     if lage.orte.da and not angaben['titel']:
         saetze.append('Without title notes (numbers from the game, not part of this project) '+(
