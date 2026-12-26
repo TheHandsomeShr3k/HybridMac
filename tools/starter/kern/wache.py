@@ -309,6 +309,7 @@ class Wache(threading.Thread):
         """Mitten im Spiel steht das nur im Protokoll und im Terminal, gesagt wird es danach (schlusswort)"""
         self.offen, self.weiter = None, zahl
         self.merk(zeile.decode('utf-8', 'replace').strip()[:300])
+        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)      # dieses Spiel läuft damit weiter, das nächste ohne
         sagen('The graphics chip dropped out for a moment. It went on working, so the game goes on.', 'note')
 
     def spiel_vorn(self):
@@ -367,7 +368,7 @@ class Wache(threading.Thread):
             merken(self.orte, self.ordner.name, self.haenger, not self.nachsicht)      # mit Nachsicht entscheidet nachher.py, ob es dabei bleibt
         except OSError as err:
             self.merk('the restart note could not be written: %r' % err)
-        self.zurueck = zurueck(self.orte, self.ordner)
+        self.zurueck = self.zurueck or zurueck(self.orte, self.ordner)
 
     def eingreifen(self):
         selbst = bool(self.regel.bremse)
@@ -430,9 +431,10 @@ class Wache(threading.Thread):
 def ausgesetzt(end):
     """Was man nach einem Spiel wissen soll, in dem die Karte ausgesetzt hat und es weiterging. Der Benchmark hat einen eigenen Spielstand"""
     n = end['wache']['weiter']
-    return ('It dropped out %s in this session, and the game went on by itself.%s%s\n\nIf this happens often, please send us the session log. It helps to '
+    return ('It dropped out %s in this session, and the game went on by itself.%s%s%s\n\nIf this happens often, please send us the session log. It helps to '
             'find the reason.' % ('once' if n == 1 else '%d times' % n, '' if 'benchmark' in end else ' Your progress is saved.',
-            ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else ''))
+            ' Since then it ran without ray tracing. The next start brings it back.' if end['wache'].get('ohne_strahlen') else '',
+            end['wache'].get('zurueck', '')))
 
 
 def schlusswort(run, end):

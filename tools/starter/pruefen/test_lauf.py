@@ -422,6 +422,15 @@ class Weiter(Basis):
         self.assertIn('Dropouts   1 of the graphics chip, the game went on\n', json.loads(aus)['summary']+'\n', aus)
         self.assertEqual([z.split('.')[0] for z in self.art(zeilen, 'log')], ['The graphics chip dropped out in this session, and the game went on'])
 
+    def test_nach_einem_aussetzer_ist_m5_shader_speedups_aus(self):
+        """Auf M3 und M4: Dieses Spiel läuft damit weiter, das nächste ohne, und danach steht es einmal da"""
+        os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py
+        self.addCleanup(os.environ.pop, 'WINMAC_PRUEFUNG_M4')
+        code, zeilen, run = self.starten('--m5-shaders', 'on', art='weiter')
+        self.assertEqual((code, self.art(zeilen, 'hang')), (0, []), zeilen)
+        self.assertEqual([z.count('"M5 shader speedups" was on. It is off again now.') for z in self.art(zeilen, 'dropout')], [1])
+        self.assertEqual(json.loads((self.w/'zustand/auswahl.json').read_text())['m5_shaders'], 'off')
+
     def test_ohne_strahlen_geht_es_auch_weiter(self):
         """Der zweite Fehler traf Auftraege, die Strahlenstrukturen bauten: zwei Aussetzer, und danach steht da, dass die Strahlen seitdem fehlten"""
         code, zeilen, run = self.starten(art='strahlen')
