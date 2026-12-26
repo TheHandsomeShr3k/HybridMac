@@ -64,8 +64,8 @@ Frame generation is there too, and off until you choose it: MetalFX then makes o
 In one test drive on an M5 Pro the screen showed 49 pictures per second instead of 27, and 25 of them were real. Fast pans showed streaks.
 
 HDR is a switch on the tab **Picture**, off until you choose it. The game then draws for an HDR screen, and lamps, the sun and the sky can shine brighter
-than the white of macOS. Signs and menus are blended as light, and the picture follows what your screen can show at the moment. It has not been seen in the
-game yet, only with test pictures. It does not go together with frame generation.
+than the white of macOS. Menus and signs over the picture keep the usual white, and the picture follows what your screen can show at the moment. It was checked in the
+game on one M5 Pro, but only in saved pictures: nobody has seen it on a screen yet. It does not go together with frame generation.
 
 New on the tab **Picture**: with Series X a picture of up to 4K and the size the game renders at, native for 1080p and 1440p, and with both consoles a frame
 rate above the 30 the game asks for itself. Leave them alone, and everything stays as it was. So far they ran in short tests only, with nobody at the

@@ -4,6 +4,7 @@
    {"text": "The window fits itself to its size. No tab has to be scrolled any more.", "chips": "all"},
    {"text": "HybridMac looks for updates when you open it and says what changed. You can switch that off.", "chips": "all"},
    {"text": "Series S says why it has one size. A button switches to Series X.", "chips": "all"},
+   {"text": "HDR, a new switch on the tab Picture: on an HDR screen the sun, the sky and lamps shine brighter than white. Off until you choose it.", "chips": "all"},
    {"text": "After Make native the graphics chip waits less: 0.4 ms on our M5 Pro.", "chips": ["M1", "M2", "M5"]},
    {"text": "M3 and M4: the window shows you M5 shader speedups once.", "chips": ["M3", "M4"]},
    {"text": "Ray tracing programs get a small guard. Click Make native once for it.", "chips": ["M3", "M4", "M5"]}],
