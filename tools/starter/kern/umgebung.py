@@ -270,6 +270,7 @@ def bauen(wahl, lage, lauf=None):
     e = dict(GRUND['system'], USER=ich, LOGNAME=ich)
     e.update(GRUND['grund'])
     e.update(GRUND['umbauten'])
+    e.update(GRUND['ton'])      # liest der Tontreiber (80-sound.patch). Ohne sie setzte der Ton auf AirPods etwa jede Sekunde aus
     e.update(bild(wahl))
     e.update(WINMAC_FSR4='412' if wahl['fsr4'] == 'on' else '0', WINMAC_FIDELITYFX_METALFX='temporal')
     if wahl['sharpness'] != 'game':

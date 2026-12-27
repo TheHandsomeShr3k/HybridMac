@@ -1012,7 +1012,7 @@ class Hybrid(Basis):
         code, zeilen, run = self.starten(art='absturz')
         self.assertEqual(code, 5, zeilen)
         self.assertTrue(json.loads((run/'Start.json').read_text())['command'][3].endswith('/wine/bin/wine-app'))
-        self.assertNotIn('WINMAC_TON_TAKT', json.loads((run/'env.json').read_text()))
+        self.assertLessEqual(umgebung.GRUND['ton'].items(), json.loads((run/'env.json').read_text()).items())
         self.eingezaeunt(run)
         self.assertEqual(self.starten()[0], 0)
 
