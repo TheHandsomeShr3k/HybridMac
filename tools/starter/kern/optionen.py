@@ -9,11 +9,12 @@ Alles, was ein Mensch zu sehen bekommt, ist Englisch."""
 from typing import NamedTuple, Optional, Tuple
 
 TESTED, OLDER, UNTESTED = 'tested', 'older', 'untested'
-KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, gleich mit welcher Wahl
+KLEINSTES_BILD = (1280, 720)     # innen nie kleiner, ausser jemand waehlt eine aus KLEINE
+KLEINE = ('960x544', '992x560', '1120x624')      # 50, 52 und 58 % je Seite. Nur mit Series S bei 1080p, so lief es im Original. Dieselbe Regel steht in hooks.rs, render_at_on
 GEHOLTE_NOTIZEN_GEFAHREN = True       # lief FSR 4 bei Series X schon mit den Angaben zum Spiel, die Setup holt? Ja, am 25.12.2026 auf einem M5 Pro
 EIGENES_WINE_GEFAHREN = False    # ist das ARM64-Wine, das Setup selbst baut, im Spiel so gut geprueft wie das aus CrossOver? Bis dahin sagt es der Starter dazu
 AUSGABE = {'1080p': (1920, 1080), '1440p': (2560, 1440), '4k': (3840, 2160)}
-INNEN = {'%dx%d' % p: p for p in ((1280, 720), (1472, 828), (1664, 936), (1920, 1080), (2560, 1440))}      # dieselbe Liste wie in hooks.rs, render_at
+INNEN = {'%dx%d' % p: p for p in ((960, 544), (992, 560), (1120, 624), (1280, 720), (1472, 828), (1664, 936), (1920, 1080), (2560, 1440))}      # dieselbe Liste wie in hooks.rs, render_at
 VORGABE_INNEN = {'1080p': '1280x720', '1440p': '1472x828', '4k': '1472x828'}      # solange niemand eine andere waehlt. Bei 4K die billigste
 REDSTONE_GEFAHREN = ('1080p', '1280x720')     # nur so lief AMD Redstone im Spiel, darum empfehlen wir es nur dort. Rechnen kann es jede Ausgabe aus jeder Groesse, die hier steht
 REDSTONE_ZEIT = {'1080p': '2.0', '1440p': '3.2', '4k': '6.5'}      # ms je gemachtem Bild, gemessen am 28.12.2026 auf einem M5 Pro mit gemalten Bildern, ohne Spiel
@@ -107,7 +108,7 @@ OPTIONEN = (
            (Beleg('WINMAC_OUTPUT', 'crates/winmac-loader/src/resolution.rs', 'pub const SWITCH: &str = "WINMAC_OUTPUT"'),)),
     Option('inner', 'Rendered at', 'picture',
            (*(Wert(n, '%d × %d' % p) for n, p in INNEN.items()), Wert('game', "The game's choice")),
-           'The size the game renders at before upscaling, never below 1280 × 720 and never above the output. The size of the output itself is native: nothing is '
+           'The size the game renders at before upscaling, never above the output. Below 1280 × 720 only with Series S at 1080p: that looks softer. The size of the output itself is native: nothing is '
            'scaled up, and FSR 4 or MetalFX only smooths the edges. More pixels show more and cost time: 1920 × 1080 has 2.25 times as many as 1280 × 720, and '
            "2560 × 1440 has 4 times as many. That is the game's own largest size, native 4K makes it quit while it loads. Its own choice is two thirds of the output.",
            (Beleg('WINMAC_RENDER_AT', HOOKS, 'fn render_at'),
@@ -335,6 +336,8 @@ def sperre(name, wert, wahl, lage=None):
     if name == 'inner':
         if wert == 'game' and wahl['output'] == '1080p':
             return 'At 1080p the game chooses 1280 × 720 anyway.'
+        if wert in KLEINE and not (s and wahl['output'] == '1080p'):
+            return 'Only with Series S at 1080p.'
         if wert != 'game' and not paar(aus, INNEN[wert]):
             return 'Larger than the output.' if INNEN[wert] > aus else 'Too small for 4K.'
     hier = lage.sperre(name, wert, wahl) if lage else ''

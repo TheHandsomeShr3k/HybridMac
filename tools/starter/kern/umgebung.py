@@ -105,7 +105,8 @@ def gerechnet(e, konsole):
     x = unser and konsole == 'series-x' and e.get('WINMAC_SERIES_X_TEMPORAL') == '1'
     if x or unser and konsole == 'series-s':
         innen = o.INNEN.get(e.get('WINMAC_RENDER_AT'))
-        if innen and (b, h) in o.AUSGABE.values() and o.paar((b, h), innen):
+        klein = e.get('WINMAC_RENDER_AT') in o.KLEINE         # nur mit Series S bei 1080p
+        if innen and (b, h) in o.AUSGABE.values() and o.paar((b, h), innen) and (not klein or not x and (b, h) == o.AUSGABE['1080p']):
             return innen
     if x:
         if (b, h) == (1920, 1080):
@@ -628,7 +629,8 @@ def pruefen(e, konsole, gewollt='off'):
     muss(e.get('WINMAC_METALFX_FG') == str(int(gewollt == 'on')) and e.get('WINMAC_METALFX_FG_EXPLICIT') == '1' and
          e.get('WINMAC_REDSTONE_FG', '0') == str(int(gewollt == 'redstone')), 'Generated frames are not switched the way you chose.')
     b, h = gerechnet(e, konsole)
-    muss(b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
+    gewaehlt = e.get('WINMAC_RENDER_AT') in o.KLEINE and (b, h) == o.INNEN[e['WINMAC_RENDER_AT']]
+    muss(gewaehlt or b >= o.KLEINSTES_BILD[0] and h >= o.KLEINSTES_BILD[1], 'The game would render below 1280 × 720 (%d × %d).' % (b, h))
     innen, takt = e.get('WINMAC_RENDER_AT'), e.get('WINMAC_FRAME_HZ')
     muss(innen is None or o.INNEN.get(innen) == (b, h), 'The game cannot render at %s for this output.' % innen)
     muss(takt in (None, '40', '60', 'max'), 'There is no such frame rate: %s.' % takt)

@@ -126,19 +126,20 @@ class Alle(unittest.TestCase):
         # Spaeter kamen dazu: mit Series X elf Bildwege (drei bei 1080p, vier bei 1440p, vier bei 4K) und 4K nach Wahl des Spiels, mit Series S dieselben und
         # 1440p in 1472x828, dazu drei Bildraten fuer jeden Weg, die alten eingeschlossen. Zwischenbilder nicht bei 4K, also bei 7 und 8 der neuen.
         # Ohne den privaten Ordner bleibt FSR 4 aus, und mit Series X gibt es nur 1080p und 1440p nach Wahl des Spiels, ohne Zwischenbilder; mit den
-        # Angaben zum Spiel, die Setup holt, sind es alle. 4K braucht 24 GB Speicher, auf dem M1 mit 16 fehlen also die fuenf Wege dorthin
+        # Angaben zum Spiel, die Setup holt, sind es alle. 4K braucht 24 GB Speicher, auf dem M1 mit 16 fehlen also die fuenf Wege dorthin.
+        # Zuletzt mit Series S die drei Groessen unter 1280 x 720 bei 1080p, alle auch mit Zwischenbildern
         rest, raten = 3*3*2*3*2*3, 3
 
         def zahl(alte, neue, alte_mit, neue_mit):
             """Bildwege einer Konsole, dann dieselben mit Zwischenbildern"""
             return alte*rest+alte_mit+neue+neue_mit+raten*(alte+neue+alte_mit+neue_mit)
-        x, s = zahl(3, 11+1, 2, 7), zahl(2, 12+1, 2, 8)
-        self.assertEqual(gesamt, {'M5 Pro 24': (x+s)*2*2, 'M4 Max 48': (x+s)*2*2, 'M1 16': zahl(2, 12+1-5, 2, 8)*2, 'M5 Pro 24 alone': (zahl(2, 0, 0, 0)+s)*2,
+        x, s = zahl(3, 11+1, 2, 7), zahl(2, 12+1+3, 2, 8+3)
+        self.assertEqual(gesamt, {'M5 Pro 24': (x+s)*2*2, 'M4 Max 48': (x+s)*2*2, 'M1 16': zahl(2, 12+1+3-5, 2, 8+3)*2, 'M5 Pro 24 alone': (zahl(2, 0, 0, 0)+s)*2,
                                   'M5 Pro 24 with notes from Setup': (x+s)*2*2})
 
     def pruefen(self, wahl, e, a, lage):
         b, h = a['innen']
-        self.assertTrue(b >= 1280 and h >= 720, (wahl, a))
+        self.assertTrue(b >= 1280 and h >= 720 or wahl['inner'] in o.KLEINE and (wahl['console'], wahl['output']) == ('s', '1080p'), (wahl, a))
         self.assertEqual((e['WINMAC_M4_RESID_WARTEN'], e['WINMAC_M4_FLUG'], e['WINMAC_M4_NOTBREMSE']), ('5', '1', '6'))
         self.assertEqual(e['WINMAC_SHADER_HINWEIS'], '1')
         self.assertEqual([e['WINMAC_METALFX_FG'+n] for n in ('', '_CLEAN')], [str(int(wahl['frame_generation'] == 'on')), '1'])      # der zweite immer
@@ -428,7 +429,7 @@ class Alle(unittest.TestCase):
             with self.assertRaises(ValueError, msg=(art, falsch)):
                 u.pruefen({**redstone, **falsch}, 'series-x', art)
         for aus, innen in itertools.product(o.AUSGABE.values(), o.INNEN):       # Redstone geht mit jedem Paar, das es hier gibt
-            if o.paar(aus, o.INNEN[innen]):
+            if o.paar(aus, o.INNEN[innen]) and innen not in o.KLEINE:
                 u.pruefen(dict(redstone, WINMAC_OUTPUT='%dx%d' % aus, WINMAC_RENDER_AT=innen), 'series-x', 'redstone')
 
     def test_die_umgebung_von_vorher_bleibt(self):
@@ -566,13 +567,13 @@ def texte(datei):
 
 class Regeln(unittest.TestCase):
     def test_series_s_kann_dieselben_groessen(self):
-        """Wer die Konsole wechselt, behaelt Ausgabe und innere Groesse, und keine ist bei der einen gesperrt und bei der anderen nicht."""
+        """Wer die Konsole wechselt, behaelt Ausgabe und innere Groesse, und keine ab 1280 x 720 ist bei der einen gesperrt und bei der anderen nicht."""
         wahl = dict(profile.anwenden('max', o.STANDARD), console='s')
         self.assertEqual((wahl['output'], wahl['inner'], o.angepasst(wahl, mac('M5 Max 64'))), ('1440p', '1472x828', (wahl, [])))
         for aus in o.AUSGABE:
             for name in ('output', 'inner'):
                 x, s = (o.moeglich(name, dict(o.STANDARD, console=k, output=aus), mac()) for k in 'xs')
-                self.assertEqual(x, s, (aus, name))
+                self.assertEqual(x, [w for w in s if w not in o.KLEINE], (aus, name))
         self.assertEqual({(a, i) for a in o.AUSGABE for i in o.INNEN if not o.neue_groesse(dict(o.STANDARD, console='s', output=a, inner=i))}, {('1080p', '1280x720')})
 
     def test_was_der_chip_nicht_kann(self):
@@ -616,7 +617,7 @@ class Regeln(unittest.TestCase):
             x, s = (optionen(console=k, output=aus, inner=innen) for k in 'xs')
             self.assertEqual({z['instead'] for z in (*x.values(), *s.values())}, {None})
             for name in ('output', 'inner'):
-                self.assertEqual(*([(w['id'], w['blocked']) for w in z[name]['values']] for z in (x, s)), (aus, name))
+                self.assertEqual(*([(w['id'], w['blocked']) for w in z[name]['values'] if w['id'] not in o.KLEINE] for z in (x, s)), (aus, name))
             self.assertEqual(o.stand('inner', innen, dict(o.STANDARD, console='s', output=aus, inner=innen))[0], o.TESTED if aus == '1080p' else o.UNTESTED, aus)
 
     def test_groessen_auf_einem_mac_der_nur_series_s_kann(self):
@@ -797,7 +798,8 @@ class Regeln(unittest.TestCase):
                                    (dict(console='s', output='1440p', inner='game'), '', None), (dict(console='s', output='4k', inner='game'), '', None),
                                    (dict(fsr4='off'), fsr, 'on'), (dict(console='s', fsr4='off'), fsr, 'on'), (dict(frame_rate='60'), '', None), (dict(frame_rate='max', fsr4='off'), fsr, 'on'),
                                    (dict(output='1440p', inner='1472x828', fsr4='off'), fsr, 'on'), (dict(output='4k', inner='1472x828', fsr4='off'), fsr, 'off'),
-                                   *((dict(console=k, output=a, inner=i), '', None) for k in 'xs' for a in o.AUSGABE for i in o.INNEN if o.paar(o.AUSGABE[a], o.INNEN[i]))):
+                                   *((dict(console=k, output=a, inner=i), '', None) for k in 'xs' for a in o.AUSGABE for i in o.INNEN if o.paar(o.AUSGABE[a], o.INNEN[i])
+                                     and (i not in o.KLEINE or (k, a) == ('s', '1080p')))):
             wahl = dict(o.STANDARD, frame_generation='redstone', **mehr)
             ist = o.sperre('frame_generation', 'redstone', wahl, voll)
             self.assertTrue(ist.startswith(grund) and bool(ist) == bool(grund), (mehr, ist))
@@ -882,7 +884,8 @@ class Regeln(unittest.TestCase):
     def test_welche_groessen_zusammen_gehen(self):
         """Nie groesser als die Ausgabe, je Seite weniger als dreifach vergroessert, die Wahl des Spiels nur ueber 1080p"""
         frei = lambda **mehr: o.moeglich('inner', dict(o.STANDARD, **mehr), mac())
-        alle = [*o.INNEN]
+        self.assertEqual([*o.INNEN][:3], [*o.KLEINE])
+        alle = [*o.INNEN][3:]
         self.assertEqual(alle, ['1280x720', '1472x828', '1664x936', '1920x1080', '2560x1440'])
         self.assertEqual({a: frei(output=a) for a in o.AUSGABE}, {'1080p': alle[:4], '1440p': [*alle[:5], 'game'], '4k': [*alle[1:], 'game']})
         self.assertEqual({p: o.neue_groesse(dict(o.STANDARD, output=p[0], inner=p[1])) for p in o.ALTE_PAARE}, dict.fromkeys(o.ALTE_PAARE, False))
@@ -894,6 +897,46 @@ class Regeln(unittest.TestCase):
             namen = {w.id: o.wertname('inner', w, dict(o.STANDARD, output=aus)) for w in o.NACH_ID['inner'].werte}
             self.assertEqual([n for n, x in namen.items() if x.endswith(', native')], nativ)
         self.assertEqual(o.wertname('output', o.NACH_ID['output'].werte[0], o.STANDARD), '1080p')
+
+    KLEINE = {'960x544': (960, 544), '992x560': (992, 560), '1120x624': (1120, 624)}      # 50, 52 und 58 % je Seite, wie im Original
+
+    def test_kleine_groessen_nur_mit_series_s_bei_1080p(self):
+        """Kleiner als 1280 x 720 geht es nur dort, wo es im Original lief. Vorgabe bleibt 1280 x 720"""
+        s = dict(o.STANDARD, console='s')
+        self.assertEqual(o.moeglich('inner', s, mac())[:4], [*self.KLEINE, '1280x720'])
+        for n, (b, h) in self.KLEINE.items():
+            for wahl in (o.STANDARD, dict(s, output='1440p'), dict(s, output='4k')):
+                self.assertEqual(o.sperre('inner', n, wahl, mac()), 'Only with Series S at 1080p.')
+            klein = dict(s, inner=n)
+            self.assertEqual(o.angepasst(klein, mac()), (klein, []))
+            self.assertEqual(o.angepasst(dict(klein, console='x'), mac())[0]['inner'], '1280x720')
+            self.assertEqual(o.mitziehen(dict(klein, output='1440p'), dict(output='1440p'), mac(), klein)['inner'], '1472x828')
+            self.assertEqual(fenster.groessentext(klein), 'Rendered at %d × %d, shown at 1920 × 1080' % (b, h))
+
+    def test_kleine_groessen_kommen_beim_spiel_an(self):
+        """Die Umgebung nennt die Groesse, und die letzte Pruefung laesst nur diese unter 1280 x 720 durch, nicht als Series X und nicht bei 1440p"""
+        for n, groesse in self.KLEINE.items():
+            e, angaben = u.bauen(dict(o.STANDARD, console='s', inner=n), mac())
+            self.assertEqual((e['WINMAC_RENDER_AT'], e['WINMAC_OUTPUT'], angaben['innen']), (n, '1920x1080', groesse))
+            for konsole, falsch in (('series-x', dict(WINMAC_SERIES_X_TEMPORAL='1')), ('series-s', dict(WINMAC_OUTPUT='2560x1440')),
+                                    ('series-s', dict(WINMAC_RENDER_AT='960x540')), ('series-s', dict(WINMAC_FIDELITYFX_METALFX='0'))):
+                with self.assertRaises(ValueError, msg=(n, konsole, falsch)):
+                    u.pruefen({**e, **falsch}, konsole)
+        with self.assertRaisesRegex(ValueError, 'below 1280 × 720'):         # ungefragt nie
+            u.pruefen({**{k: w for k, w in e.items() if k != 'WINMAC_RENDER_AT'}, 'WINMAC_UPSCALER_MODE': '58%'}, 'series-s')
+
+    def test_kleine_groessen_brauchen_ein_programm_das_sie_kennt(self):
+        """Ein winmac.exe von davor nimmt WINMAC_RENDER_AT, aber keine dieser Groessen, und spielte still in einer anderen"""
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d).resolve()/'winmac.exe'
+            davor, satz = b'MZ WINMAC_RENDER_AT path as a Series S ', 'a size below 1280x720 goes with Series S and an output of 1920x1080 only'
+            self.assertIn(satz, (HIER.parents[2]/o.HOOKS).read_text(encoding='utf-8'))
+            for programm, soll in ((davor, 'The version in use does not know this yet. Run Setup once.'), (davor+satz.encode(), '')):
+                exe.write_bytes(programm)
+                lage = Lage(Orte(dict(hybrid=dict(exe=str(exe))), Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+                s = dict(o.STANDARD, console='s')
+                self.assertEqual({o.sperre('inner', n, s, lage) for n in self.KLEINE}, {soll})
+                self.assertEqual(o.sperre('inner', '1472x828', s, lage), '')
 
     def test_was_eine_groesse_gekostet_hat(self):
         """Bilder je Sekunde stehen nur bei einem Paar, das gefahren wurde, und nur so, wie es gefahren wurde. Geprueft heisst es damit noch nicht"""

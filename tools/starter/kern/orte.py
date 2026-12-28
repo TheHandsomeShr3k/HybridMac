@@ -201,6 +201,10 @@ class Fassung:
         Mit Series S gibt es die Groessen etwas spaeter als mit Series X. Den Schalter kannte das Programm davor schon, den Satz dazu nicht."""
         return '' if self.exe is None or kennt(self.exe, 'path as a Series S' if series_s else 'WINMAC_RENDER_AT') else AELTER
 
+    def ohne_kleine_groessen(self):
+        """Die Groessen unter 1280 x 720 kamen spaeter als die anderen. Ein Programm davor liesse sie weg und spielte in seiner eigenen"""
+        return '' if self.exe is None or kennt(self.exe, 'a size below 1280x720 goes with Series S') else AELTER
+
     def nur_dualsense(self):
         """Ein aelteres Programm nimmt mit der Wahl "Controller" allein einen DualSense, und ein anderer taete ohne ein Wort nichts."""
         return self.exe is not None and not kennt(self.exe, 'WINMAC_NATIVE_PADS')

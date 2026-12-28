@@ -175,6 +175,15 @@ class Belege(unittest.TestCase):
                 self.assertEqual(tuple(ja.get(n) for n in ('output', 'inner', 'frame_rate')), soll, text)
             self.assertNotIn('frame_rate', nachher.belege(p, o.STANDARD)[0])
 
+    def test_kleine_groesse_im_protokoll(self):
+        """Wer 992 x 560 selbst gewaehlt hat, bekommt keine Warnung. Kam es ungefragt, schon"""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'Spiel.log'
+            p.write_text('winmac_fsr4: first FSR 4 frame encoded in the frame 992x560 -> 1920x1080\n')
+            for innen, soll in (('992x560', (True, False)), ('1280x720', (False, True))):
+                ja, mehr = nachher.belege(p, dict(o.STANDARD, console='s', inner=innen))
+                self.assertEqual((ja['inner'], mehr['zu_klein']), soll, innen)
+
     def test_hdr_steht_im_protokoll(self):
         """Nach dem Spiel steht da, ob es HDR gab, und wenn nicht, warum: mit den Worten der Bruecke. Ohne die Option fragt niemand danach"""
         text, an = (REPO/'tools/metal/bridge/hdr.h').read_text(encoding='utf-8'), dict(o.STANDARD, hdr='on')
