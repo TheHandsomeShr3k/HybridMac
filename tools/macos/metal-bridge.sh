@@ -3491,6 +3491,21 @@ static void screen_steps_main(void)
     atomic_store(&screen_least_ns, (u64)llround(fmax(0, screen.minimumRefreshInterval) * 1e9));
 }
 
+// WINMAC_METAL_FOLLOW_WINDOW=1 (off unless set). Wine 11.23 resizes a client view with its window only once win32u has
+// been told the view is in use (use_window_client_surface), which winemac cannot call for ours: it keeps the size the
+// window had when the layer was made, and so does the picture. This gives it the window's client area. On the main thread.
+static void follow_window_main(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WINMAC_METAL_FOLLOW_WINDOW"); on = e && *e && strcmp(e, "0") != 0; }
+    NSView *view = (__bridge NSView *)metal_view;
+    if (!on || ![view isKindOfClass:[NSView class]]) return;
+    NSView *client = view.superview, *content = view.window.contentView;
+    if (!content || client.superview != content) return;
+    if (!NSEqualRects(client.frame, content.bounds)) client.frame = content.bounds;
+    if (!NSEqualRects(view.frame, client.bounds)) view.frame = client.bounds;
+}
+
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
 static CGSize fit_layer_main(void)
 {
@@ -3500,6 +3515,7 @@ static CGSize fit_layer_main(void)
     if (layer.maximumDrawableCount < 3)
         layer.maximumDrawableCount = 3;
     screen_steps_main();
+    follow_window_main();
     CGSize points = layer.bounds.size;
     CGFloat scale = window_scale();
     if (layer.contentsScale != scale) layer.contentsScale = scale;
