@@ -227,6 +227,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # The window is drawn at the display's own pixels (two a point on a Retina display) instead of macOS doubling a
   # drawable of one pixel a point. Black screens with it were reported on one Mac: 0 turns it off.
   d WINMAC_METAL_RETINA 1
+  # In a window the picture takes the window's new size when it is resized or maximized. 0 turns it off.
+  d WINMAC_METAL_FOLLOW_WINDOW 1
   # Left off: WINMAC_WATCH_TAKE_MANY, WINMAC_WATCH_BATCHES, WINMAC_METAL_UNMAP_BATCH and WINMAC_METAL_PUMP_WRAP_CACHE
   # (no frame rate gained, three times the write faults) and WINMAC_WATCH_READ_AHEAD (it opened no block ahead).
   # A copy that names a mip level WINMAC_METAL_TEX_MIP_DROP left out goes on with the texture made again whole, where the

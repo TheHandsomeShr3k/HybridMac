@@ -1,4 +1,8 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-28-3",
+  "changes": [
+   {"text": "In a window, the picture now takes the new size when you resize or maximize the window.", "chips": "all"}],
+  "recommended": {"chips": [], "why": "It only matters if you play in a window."}},
  {"id": "2026-12-28-2",
   "changes": [
    {"text": "The game starts in English now. A save you import brings its own language along.", "chips": "all"}],
