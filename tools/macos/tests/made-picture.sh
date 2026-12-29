@@ -5,6 +5,7 @@
 # Neural Engine is not there; and if it is, as long as that is not set to 1, and with WINMAC_REDSTONE_CLEAN=1. Then the way over the Neural Engine (tools/metal/bridge/fg-neural.h) with a title that goes on drawing meanwhile, by a clock that goes by itself: nobody reads or writes a texture ahead of
 # who had it before, each made picture shows between the two it belongs between, and the title's own picture keeps its time whatever the Neural Engine does: late, broken or never back.
 # The clock of these goes slowly, and they all run at once: a minute or two.
+# With WINMAC_FG_LATE=1 (late-picture.sh): these again, and the window is asked only when there is something to show in it (tools/metal/bridge/fg-late.h).
 # WINMAC_MADE_PICTURE=<name>: that one alone, with its log.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -99,6 +100,35 @@ static void sizes(void)
     for (ChipTexture *t in @[ planes[0], planes[1], displays, rs_depth[0], rs_depth[1], rs_motion, fg_depth_r32f, fg_motion_snap ]) t->title = 1;
     numbers = chip_texture(@"numbers", 1, 1, MTLPixelFormatR16Float, all);
 }
+// With WINMAC_FG_LATE=1 present() gets pictures of the bridge's own, and a thread asks the window when they are drawn (fg-late.h). Each is followed from there: as which it was named, for when, and when it showed.
+static NSMutableArray<ChipShown *> *asks;               // what that got
+static void follow(void)
+{
+    static char mine;
+    const SEL born = @selector(initAt:), named = @selector(presentAtTime:), over = @selector(isOver);
+    IMP const was_born = method_getImplementation(class_getInstanceMethod(WinMacLate.class, born)), was_named = method_getImplementation(class_getInstanceMethod(WinMacLate.class, named)),
+              was_over = method_getImplementation(class_getInstanceMethod(WinMacLate.class, over));
+    chip_swap(WinMacLate.class, born, NO, ^id(WinMacLate *l, int where) {
+        l = ((id (*)(id, SEL, int))was_born)(l, born, where);
+        ChipShown *const s = [ChipShown new];
+        [asks addObject:s];
+        objc_setAssociatedObject(l, &mine, s, OBJC_ASSOCIATION_RETAIN);
+        atomic_fetch_add(&chip_open, 1);
+        [l addPresentedHandler:^(id<MTLDrawable> d) { s->time = d.presentedTime; atomic_fetch_sub(&chip_open, 1); }];
+        return l;
+    });
+    chip_swap(WinMacLate.class, named, NO, ^(WinMacLate *l, CFTimeInterval t) {
+        ChipShown *const s = objc_getAssociatedObject(l, &mine);
+        s->turn = -1;
+        s->wanted = t;
+        ((void (*)(id, SEL, CFTimeInterval))was_named)(l, named, t);
+    });
+    chip_swap(WinMacLate.class, over, NO, ^(WinMacLate *l) {
+        ChipShown *const s = objc_getAssociatedObject(l, &mine);
+        if (s && s->turn < 0) s->turn = atomic_load(&chip_turns);          // the window has just heard of the one it was copied to
+        ((void (*)(id, SEL))was_over)(l, over);
+    });
+}
 // One picture of the title: it draws to all it has, hands that over, and presents.
 static void picture(double chip)
 {
@@ -129,13 +159,14 @@ static void picture(double chip)
     struct seen *s = &seen[frame];
     s->called = now_ns() * 1e-9;
     window->gave = nil;
+    asks = fl_on() ? [NSMutableArray new] : nil;
     present(&a);
     s->back = now_ns() * 1e-9;
     if (no_clock && !stopped) {                         // while its thread is in the network: then nobody but the clock and the title can do it
         while (!atomic_load(&works) && atomic_load(&fn_last->job.is) == RT_OPEN) usleep(50);
         if (atomic_load(&works) && atomic_load(&fn_last->job.is) == RT_OPEN) dispatch_suspend(stopped = fn_last->clock);
     }
-    NSArray<ChipShown *> *const gave = window->gave;
+    NSArray<ChipShown *> *const gave = asks ?: window->gave;
     IS((a.ok & 255) == 1 && gave.count, "picture %llu was not shown", frame);
     s->real = gave.lastObject;
     s->made = gave.count > 1 ? gave[0] : nil;
@@ -230,6 +261,7 @@ int main(int argc, char **argv)
     if (hdr) { setenv("WINMAC_HDR", "1", 1); setenv("WINMAC_HDR_FG", "1", 1); setenv("WINMAC_HDR_SCREEN", "4:8", 1); }
     window = chip_begin();
     window->wide = 2880; window->high = 1620;
+    follow();
     chip_takes = ^double(NSString *on, NSString *order) { return cost ?: [on hasPrefix:@"order"] ? 0.0004 : chance(0.0002, 0.0008); };
     mfx_fg_init();
     mfx_fg_snap_pipeline(0);
@@ -309,7 +341,7 @@ int main(int argc, char **argv)
         // One that was left out is told once, by whoever does it first. Told twice, the title's own behind it is never waited for, and the next made one has nothing before it.
         IS(fg_told.after_n > 60 && fg_told.before_n >= fg_told.after_n - 1, "of %d made ones the log knows how long after the title's own they came for %d", fg_told.after_n, fg_told.before_n);
         IS(made > 64 && made < 77 && late < 0.006, "%d made ones shown, %.1f ms behind", made, late * 1e3);
-        IS(to_screen < 0.060, "%.1f ms from the call to the screen", to_screen * 1e3);
+        IS(to_screen < (fl_on() ? 0.075 : 0.060), "%.1f ms from the call to the screen", to_screen * 1e3);     // asked late, a made one has all of the title's time, not half of it
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);             // the window itself lets go after a second
         done(name, from, made, late, held);
     } else if (!strcmp(name, "pace")) {                 // a scene so fast that there is no time for both networks, for more than the two seconds the chip has it then at the least: it makes those, and nobody sees it change
@@ -319,12 +351,12 @@ int main(int argc, char **argv)
         IS(by_chip == 0, "%u by the chip at 30 a second", by_chip);
         run(130, 0.018, 0.008);
         const unsigned fast = by_chip;
-        IS(fast > 120, "%u by the chip at 55 a second", fast);
+        IS(fl_on() ? !fast : fast > 120, "%u by the chip at 55 a second", fast);       // asked late, there is time for both at that pace as well
         run(60, 0.0333, 0.012);
         IS(by_chip - fast < 8, "%u by the chip when it is slow again", by_chip - fast);
         const int made = (chip_rest(), shown(from, &late, &held));
         const char *log = heard();
-        IS(count(log, "computes on the graphics chip for now: both networks take ") == 1 && count(log, "has time for the Neural Engine again: ") == 1 && !strstr(log, "graphics chip again"), "each change is told once");
+        IS(fl_on() || count(log, "computes on the graphics chip for now: both networks take ") == 1 && count(log, "has time for the Neural Engine again: ") == 1 && !strstr(log, "graphics chip again"), "each change is told once");
         IS(made > 220 && late < 0.010, "%d made ones shown, %.1f ms behind", made, late * 1e3);
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);
         done(name, from, made, late, held);
@@ -379,6 +411,41 @@ int main(int argc, char **argv)
         IS(count(log, "for good: the Neural Engine says: a made-up reason") == 1, "and why");
         IS(made > 100 && late < 0.006, "%d made ones shown, %.1f ms behind", made, late * 1e3);
         done(name, from, made, late, held);
+    } else if (!strcmp(name, "bound")) {                // the graphics chip has all it can do, and nothing but present() holds the title up: how far does that run ahead of the screen? First the chip makes them, then the Neural Engine
+        lay = 2;
+        double ahead[2] = { 0, 0 }, pace[2];
+        for (int by = 0; by < 2; by++) {
+            engine = by;
+            const u64 since = frame + 11;               // the first ten only fill the line
+            run(50, 0, 0.030);
+            chip_rest();
+            for (u64 i = since; i <= frame; i++) ahead[by] += (seen[i].real->time - seen[i].called) / (frame - since + 1);
+            pace[by] = (seen[frame].real->time - seen[since].real->time) / (frame - since);
+        }
+        const int made = shown(from, &late, &held);
+        IS(by_chip >= 48, "%u by the chip", by_chip);
+        IS(ahead[0] < 0.075 && ahead[1] < 0.080, "%.1f ms from the call to the screen where the chip makes them, and %.1f where the Neural Engine does", ahead[0] * 1e3, ahead[1] * 1e3);
+        IS(!fl_on() || (pace[0] < 0.035 && pace[1] < 0.035), "a picture every %.1f ms and %.1f, and the chip could do one every 32", pace[0] * 1e3, pace[1] * 1e3);
+        done(name, from, made, late, held);
+        printf("    from the call to the screen %.1f ms where the chip makes them, %.1f where the Neural Engine does; a picture every %.1f ms and %.1f\n", ahead[0] * 1e3, ahead[1] * 1e3, pace[0] * 1e3, pace[1] * 1e3);
+    } else if (!strcmp(name, "long")) {                 // as at 3840x2160: both networks take 20 ms of the 33. Only where the window is asked late is there time for that
+        lay = 2;
+        takes[0] = 0.007; takes[1] = 0.013;
+        tested = 0.020;
+        run(150, 0.0333, 0.012);
+        const int made = (chip_rest(), shown(from, &late, &held));
+        double uneven = 0, most = 0;
+        int n = 0;
+        for (u64 i = 60; i <= frame; i++) if (seen[i].made && seen[i].made->time > 0) {
+            const double off = fabs((seen[i].real->time - seen[i].made->time) - (seen[i].made->time - seen[i - 1].real->time));
+            uneven += off; most = fmax(most, off); n++;
+        }
+        IS(by_chip == 0, "%u by the chip", by_chip);
+        IS(made > 138 && late < 0.006, "%d made ones shown, %.1f ms behind", made, late * 1e3);
+        IS(n > 80 && uneven / n < 0.004, "the two gaps differ by %.1f ms, %.1f at most", uneven / n * 1e3, most * 1e3);
+        IS(to_screen < 0.080 && held < 0.010, "%.1f ms from the call to the screen, and the title was held up for %.1f", to_screen * 1e3, held * 1e3);
+        done(name, from, made, late, held);
+        printf("    the two gaps differ by %.1f ms, %.1f at most\n", uneven / n * 1e3, most * 1e3);
     } else if (!strcmp(name, "changes")) {              // sizes, who makes them, how it is scaled, and a title so fast that the next picture is drawn while the last is on its way
         atomic_store(&fg_over_on, 1);
         chip_takes = ^double(NSString *on, NSString *order) { return cost ?: [on hasPrefix:@"order"] ? 0.0004 : chance(0, 1) < 0.05 ? 0.03 : chance(0.0002, 0.0008); };       // now and then an act stands behind something long
@@ -399,7 +466,7 @@ int main(int argc, char **argv)
         const int made = (chip_rest(), shown(from, &late, &held));
         IS(made > 150, "%d made ones shown", made);
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);             // it takes 12 and 20 for a picture
-        IS(to_screen < 0.050, "%.1f ms from the call to the screen", to_screen * 1e3);
+        IS(to_screen < (fl_on() ? 0.070 : 0.050), "%.1f ms from the call to the screen", to_screen * 1e3);
         done(name, from, made, late, held);
     } else IS(0, "no such test: %s", name);
     if (getenv("WINMAC_MADE_PICTURE")) for (const char *line = strtok(heard(), "\n"); line; line = strtok(NULL, "\n")) if (strncmp(line, "GPUCLOCK", 8)) puts(line);
@@ -408,6 +475,8 @@ int main(int argc, char **argv)
 TEST
 one() { LOG="$work/$1.log" "$work/check" "$@"; }
 if [ -n "${WINMAC_MADE_PICTURE:-}" ]; then WINMAC_REDSTONE_NEURAL=1 one "$WINMAC_MADE_PICTURE" "$work/text"; exit; fi
+names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes"
+if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long"; else        # who asks the window when is nothing that comes call for call
 one calls "$work/without"                               # each in a shell of its own: what is set ahead of a function stays set behind it
 (WINMAC_REDSTONE_NEURAL=1 one calls "$work/with")
 "$work/check" same "$work/without" "$work/with"
@@ -418,9 +487,10 @@ one calls "$work/there" there                           # nobody asked for the N
 (WINMAC_REDSTONE_CLEAN=1 one calls "$work/clean")       # the bridge's own last step looks at what is the next picture's by then
 (WINMAC_REDSTONE_CLEAN=1 WINMAC_REDSTONE_NEURAL=1 one calls "$work/clean-with" there)
 "$work/check" same "$work/clean" "$work/clean-with"
+fi
 export WINMAC_REDSTONE_NEURAL=1
 wrong=0
-for name in planned hdr unplanned sixty late pace limited hangs clock broken changes; do { one $name > "$work/$name.says" || : > "$work/$name.wrong"; } & done
+for name in $names; do { one $name > "$work/$name.says" || : > "$work/$name.wrong"; } & done
 wait
-for name in planned hdr unplanned sixty late pace limited hangs clock broken changes; do cat "$work/$name.says"; [ ! -e "$work/$name.wrong" ] || wrong=1; done
+for name in $names; do cat "$work/$name.says"; [ ! -e "$work/$name.wrong" ] || wrong=1; done
 [ $wrong = 0 ] && echo "made-picture: right"

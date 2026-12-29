@@ -72,6 +72,7 @@ struct rt {
     int never, lines;
     int tight, paces;                               // the title is too fast for it now; and how often the log heard of that
     double needs, nets, keeps;                      // what both networks took in Setup's test and take in this title lately (0: nobody asked), and until when that counts while the chip has it
+    int late;                                       // the window is asked for its pictures only when they are drawn (fg-late.h), so both networks may take longer
     double stays, stay, back;                       // until when the chip has it at the least once the title is too fast, how long that was the last time, and when the Neural Engine had it again
     struct rt_sum sum;
 };
@@ -266,8 +267,8 @@ static int rt_fits(struct rt *t, double now, double needs, double took, char *li
 {
     if (!(needs > 0)) return 1;
     if (t->needs != needs || (t->tight && now >= t->keeps)) t->nets = t->needs = needs;      // another size, or time to try again
-    const double take = fmax(needs, t->nets);
-    const int tight = take > rs_spare(took) + (t->tight ? 0 : RT_OVER) || (t->tight && now < t->stays);
+    const double take = fmax(needs, t->nets), spare = t->late ? rs_spare_late(took) : rs_spare(took);
+    const int tight = take > spare + (t->tight ? 0 : RT_OVER) || (t->tight && now < t->stays);
     if (tight != t->tight) {
         t->tight = tight;
         if (tight) {
@@ -283,7 +284,7 @@ static int rt_fits(struct rt *t, double now, double needs, double took, char *li
         if (t->paces++ >= RT_PACES) return !tight;
         if (!tight) snprintf(line, room, "AMD Redstone has time for the Neural Engine again: the title takes %.1f ms for a picture", took * 1e3);
         else snprintf(line, room, "AMD Redstone computes on the graphics chip for now: both networks take %.1f ms on the Neural Engine (%.1f in Setup's test), and while the title takes %.1f ms for a picture there is time for %.1f",
-                      take * 1e3, needs * 1e3, took * 1e3, fmax(0, rs_spare(took)) * 1e3);
+                      take * 1e3, needs * 1e3, took * 1e3, fmax(0, spare) * 1e3);
     }
     return !tight;
 }

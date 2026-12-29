@@ -25,6 +25,7 @@ static int fn_on(void)
     id<MTLCommandBuffer> acts[2];                   // the second act, and the third with the drawing
     id<MTLFence> fence;                             // between the last step and the drawing. One of its own: an update that was never handed over would hold up who waits for it later
     id<CAMetalDrawable> made, real;                 // until the window hears of them
+    id<CAMetalDrawable> onto;                       // with fg-late.h what the made one is drawn to, until the last act is over: somebody else gets it then. nil: it is one of the window's, which wants it back whatever becomes of the acts
     double made_at, real_at;                        // when they are to show; 0: at once
     const void *before, *now;                       // the two pictures it goes between, for fn_apart
     NSMutableArray *keep;                           // and what is to be let go of when it is over
@@ -111,7 +112,7 @@ static void fn_made(void *who, int shows)
     WinMacAhead *const a = (__bridge WinMacAhead *)who;
     id<CAMetalDrawable> const d = a->made;
     a->made = nil;                                  // the window has it back with the last who knows it
-    if (!shows) return;
+    if (!shows) { if (fl_is(d)) [(WinMacLate *)(id)d leftOut]; return; }
     if (a->made_at > 0) [d presentAtTime:a->made_at]; else [d present];
     atomic_store(&fn_shown, now_ns());
 }
@@ -158,6 +159,7 @@ static void fn_part(WinMacAhead *a)
     char line[900];
     rt_told(&fn_turn, &a->job, a->from[0], act, fn_now(), line, sizeof line);
     fn_says(line);
+    a->onto = nil;
 }
 static void *fn_thread(void *none)
 {
@@ -264,6 +266,7 @@ static int fn_takes(id<MTLTexture> displays, id<MTLTexture> whole)
     os_unfair_lock_lock(&spacing_lock);
     const double took = fmax(fn_pace, fg_plan.limit);           // a title that waits for its own limit has that time as well, whoever holds it up meanwhile
     os_unfair_lock_unlock(&spacing_lock);
+    fn_turn.late = fl_on();
     const int takes = redstone_neural() && rt_takes(&fn_turn, fn_now(), fn_on() == 2 ? 0 : redstone_neural_takes(), took, line, sizeof line);
     fn_says(line);
     if (!takes) return 0;
@@ -370,8 +373,19 @@ static int fn_plan(FGPair *pair, u64 frame, u64 called, u64 held, int fresh)
     os_unfair_lock_lock(&spacing_lock);
     const double half = 0.5 * fn_pace, room = fmax(0, half - fg_plan.least);           // the title's own shows half a picture later
     os_unfair_lock_unlock(&spacing_lock);
-    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, half), rt_done(&fn_turn, called * 1e-9, fn_now(), room, half), rt_front(&fn_turn), fn_pace };
+    const double most = fl_on() ? 0.9 * fn_pace : half;                                 // of the time behind the first act. Where the window holds nobody up it is only to be over before the next one
+    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace };
     return fg_plan_pair(pair, frame, called, held, 0, fresh, &by);
+}
+// From here on the pictures come to the window in another way (fg-late.h): what is known of the times, and of late ones, is that of the one before.
+static void fn_anew(void)
+{
+    os_unfair_lock_lock(&fn_turn.lock);
+    fn_turn.fronts = fn_turn.behinds = fn_turn.seen = 0;
+    fn_turn.looks = 0;
+    fn_turn.row = 0;
+    fn_turn.rests = fn_turn.again = 0;
+    os_unfair_lock_unlock(&fn_turn.lock);
 }
 // The chip makes this one, and `cb` is its order. What the plan knows of the chip's pace is that of pictures it did not make.
 static int fn_went;
@@ -406,9 +420,11 @@ static void fn_times(WinMacAhead *a, u64 called, const FGPair *pair, double gap)
         a->real_at = fmax(plan_ask(pair, pair->real), a->made_at + 0.7 * least);
         a->job.last = fmin(pair->real - pair->shift - least - way, a->real_at - 0.001);         // from done to the screen, and a picture of the screen's for itself
     } else {
-        // Nobody knows the screen, or there is nothing to choose: the made one at once, the title's own when it is surely there and a little later.
+        // Nobody knows the screen, or there is nothing to choose: the made one at once, the title's own when it is surely there and a little later. Where the window holds nobody up that is half a picture.
+        const int late = fl_on();
+        if (late) gap = fmax(gap, 0.5 * fn_pace);
         a->made_at = fn_after(0, gap);
-        a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, fmax(0.004, fn_pace - 2 * gap)), a->made_at) + gap;
+        a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, late ? 0.9 * fn_pace : fmax(0.004, fn_pace - 2 * gap)), a->made_at) + gap;
         a->job.last = a->real_at - 0.5 * gap;
     }
     fn_shows = a->real_at;

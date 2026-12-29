@@ -342,6 +342,7 @@ static void chip_step(id<MTLCommandBuffer> cb, NSString *what, id<MTLFence> fenc
 - (void)presentDrawable:(ChipDrawable *)d afterMinimumDuration:(CFTimeInterval)t { chip_says(@"%@ shows %@ after %.6f", name, d, t); [self shows:d at:0 after:t]; }
 - (void)shows:(ChipDrawable *)d at:(double)t after:(double)w { [after addObject:[^(id o) { d->shown->wanted = t; [d present]; } copy]]; }
 - (void)waitUntilCompleted { while (is < MTLCommandBufferStatusCompleted) usleep(50); }
+- (void)waitUntilScheduled { }                          // it is with the chip once commit is over. Whoever asks that here waits for no event
 - (void)commit
 {
     chip_says(@"%@ is committed", name);
@@ -415,6 +416,7 @@ static ChipQueue *chip_queue(NSString *name)
 }
 
 // ---- The window ---------------------------------------------------------------------------------------------------------------
+static _Atomic int chip_turns;                          // so many pictures the window was told to show
 @implementation ChipDrawable
 - (instancetype)init { if ((self = [super init])) { forms = @[ @"CAMetalDrawable", @"MTLDrawable" ]; after = [NSMutableArray new]; shown = [ChipShown new]; } return self; }
 - (id<MTLTexture>)texture { return (id)picture; }
@@ -422,11 +424,11 @@ static ChipQueue *chip_queue(NSString *name)
 - (CFTimeInterval)presentedTime { return shown->time; }
 - (void)addPresentedHandler:(void (^)(id))h { chip_says(@"%@ is to tell when it is shown", name); @synchronized (self) { [after addObject:[h copy]]; } }
 - (void)presentAtTime:(CFTimeInterval)t { shown->wanted = t; [self present]; }
+- (void)presentAfterMinimumDuration:(CFTimeInterval)t { (void)t; [self present]; }
 - (void)present
 {
     // On the screen at the time asked for, and behind the one before it, which the window has back then.
     ChipLayer *const l = of;
-    static _Atomic int turns;
     pthread_mutex_lock(&chip_lock);
     const int drawn = picture->writer != 0;
     pthread_mutex_unlock(&chip_lock);
@@ -434,7 +436,7 @@ static ChipQueue *chip_queue(NSString *name)
         atomic_fetch_add(&chip_races, 1);
         if (chip_said++ < 12) fprintf(stderr, "race: the window hears of %s before the order that draws it is with the chip\n", name.UTF8String);
     }
-    @synchronized (l) { shown->turn = atomic_fetch_add(&turns, 1) + 1; [l->due addObject:shown]; }
+    @synchronized (l) { shown->turn = atomic_fetch_add(&chip_turns, 1) + 1; [l->due addObject:shown]; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         const double now = chip_clock(0) * 1e-9;
         if (!atomic_load(&chip_set) && self->shown->wanted > now) usleep((useconds_t)((self->shown->wanted - now) * 1e6));
@@ -493,7 +495,7 @@ static ChipQueue *chip_queue(NSString *name)
     d->picture->name = [NSString stringWithFormat:@"window%d's", asked];
     d->picture->wide = wide; d->picture->high = high; d->picture->format = format; d->picture->use = MTLTextureUsageRenderTarget;
     chip_says(@"the window gives %@", d);
-    gave = gave ? [gave arrayByAddingObject:d->shown] : @[ d->shown ];
+    if (pthread_main_np()) gave = gave ? [gave arrayByAddingObject:d->shown] : @[ d->shown ];          // to the title. The bridge may have a thread that asks as well (fg-late.h)
     return d;
 }
 @end

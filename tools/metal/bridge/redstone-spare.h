@@ -9,5 +9,8 @@
 
 // took: what the title takes for a picture of its own. All in seconds: 9 ms at 30 a second, 11 at 25, 14 at 20.
 static inline double rs_spare(double took) { return 0.3 * took - 0.001; }
+// Where the window is asked for its pictures only when they are drawn (fg-late.h) the gaps stay even however long it takes, and both pictures show later instead. Then all that counts is that the Neural Engine
+// is through with one before the next: it has one at a time. 7 ms go to the three acts of the graphics chip and the ways between. 26 ms at 30 a second, 9.7 at 60.
+static inline double rs_spare_late(double took) { return took - 0.007; }
 // And the other way round: up to how many pictures a second there is time for networks that take `needs`.
 static inline double rs_paces(double needs) { return 0.3 / (needs + 0.001); }

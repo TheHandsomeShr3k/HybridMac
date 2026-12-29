@@ -5143,6 +5143,15 @@ static int fg_pacing(void)
     if (on < 0) { const char *e = getenv("WINMAC_METALFX_FG_PACING"); on = !e || strcmp(e, "0") != 0; }
     return on;
 }
+// WINMAC_FG_LATE=1 (off unless set): the window is asked for a picture only when there is something to show in it (fg-late.h). Only while AMD Redstone makes pictures in between.
+// 2: that way and the usual one in turn, FL_TURN seconds each, to compare the two in one session.
+enum { FL_TURN = 10 };
+static int fl_on(void)
+{
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("WINMAC_FG_LATE"); mode = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "2") ? 2 : 0; }
+    return mode && mfx_fg_enabled == 2 && mfx_fg_ok && (mode == 1 || now_ns() / (FL_TURN * NSEC_PER_SEC) % 2);
+}
 // Ahead of asking the window for its pictures. 1: for a made one too. 0: for the real one alone. -1: nothing is planned.
 static int fg_plan_two(u64 now)
 {
@@ -5158,6 +5167,7 @@ static int fg_plan_two(u64 now)
     os_unfair_lock_lock(&spacing_lock);
     const int new = fg_plan.least != least || fg_plan.fine != fine;
     if (new) fg_plan = (FGPlan){ .least = least, .fine = fine, .limit = limit, .nr = fg_plan.nr };
+    fg_plan.own = fl_on();
     const int two = plan_two(&fg_plan, now * 1e-9);
     os_unfair_lock_unlock(&spacing_lock);
     if (new) fprintf(stderr, "winmac_metal: frame generation: even gaps, planned for a screen that shows a picture for %.2f ms at least, in steps of %.2f ms\n", least * 1e3, fine * 1e3);
@@ -7355,6 +7365,7 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
     [ienc endEncoding];
     return hdr_now.on ? hdr_flight(nil) : nil;
 }
+#include "fg-late.h"
 #include "fg-neural.h"
 
 static NTSTATUS present(void *p)
@@ -7382,10 +7393,15 @@ static NTSTATUS present(void *p)
                        && atomic_load_explicit(&fg_prev_ready, memory_order_acquire));
         if (fn_on() && !fn_free()) want_fg = 0;                     // not while the last one is still on its way over the Neural Engine
         const int fg_two = want_fg ? fg_plan_two(asked) : -1;       // 1 a made one too, 0 the real one alone, -1 not planned
-        id<CAMetalDrawable> drawable_interp = want_fg && fg_two ? [layer nextDrawable] : nil;
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        const int late = fl_on();                                   // both are drawn to textures of the bridge's own, and the window is asked when they are (fg-late.h)
+        static int was_late = -1;
+        if (late != was_late && was_late >= 0) fn_anew();
+        was_late = late;
+        const u64 lets = late ? fl_lets() : (fl_drain(), 0);        // it is held up as by the window; or what went the other way comes first
+        id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next() : [layer nextDrawable];
+        id<CAMetalDrawable> drawable = late ? fl_next() : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
-        if (fn_on()) fn_paced(asked, a->waited_ns);
+        if (fn_on()) fn_paced(asked, a->waited_ns - lets);          // that part is never longer than the chip has work for, so it says nothing of the title's own pace
         al_got(a->frame, asked, asked + a->waited_ns);
         atomic_fetch_add(&m4_pres_draw_wait_ns, a->waited_ns);
         if (!drawable) {
@@ -7677,6 +7693,9 @@ static NTSTATUS present(void *p)
                                     fn_times(ahead, asked, &pair, half_dt);
                                     fn_first(ahead, cb_interp);
                                     ahead->made = drawable_interp;
+                                    ahead->onto = fl_is(drawable_interp) ? drawable_interp : nil;
+                                    fl_first(cb_interp);
+                                    fl_drawn_by(drawable_interp, ahead->acts[1]);
                                     al_sends(a->frame, 0);
                                     tm_alt(cb_interp, 'k', a->frame, fg_wait);
                                     hg_commit(cb_interp, fg_wait);
@@ -7702,8 +7721,8 @@ static NTSTATUS present(void *p)
                                 al_sends(a->frame, 0);
                                 tm_alt(cb_interp, 'g', a->frame, fg_wait);
                                 const double made_at = fn_after(pair.planned ? plan_ask(&pair, pair.made) : 0, half_dt);
-                                if (made_at > 0) [cb_interp presentDrawable:drawable_interp atTime:made_at];
-                                else [cb_interp presentDrawable:drawable_interp];
+                                fl_drawn_by(drawable_interp, cb_interp);
+                                fl_show(cb_interp, drawable_interp, made_at, 0);
                                 hg_commit(cb_interp, fg_wait);
                                 fg_note_shown();
                                 }
@@ -7876,10 +7895,9 @@ static NTSTATUS present(void *p)
         }
         // With a frame made in between, the real one follows it by half a frame's time.
         if (!fg_paced_real) spacing_slow = 0;
+        fl_drawn_by(drawable, commands);
         if (ahead) fn_goes(ahead, commands, drawable);
-        else if ((fg_real_at = fn_after(fg_real_at, fg_paced_real ? fg_pace_dt : 0.004)) > 0) [commands presentDrawable:drawable atTime:fg_real_at];
-        else if (fg_paced_real) [commands presentDrawable:drawable afterMinimumDuration:fg_pace_dt];
-        else [commands presentDrawable:drawable];
+        else fl_show(commands, drawable, fn_after(fg_real_at, fg_paced_real ? fg_pace_dt : 0.004), fg_paced_real ? fg_pace_dt : 0);
 #if defined(__MAC_26_0)
         if (metal4_active()) m4_finish_m3_handoff(commands);
 #endif

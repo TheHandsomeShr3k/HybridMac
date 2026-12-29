@@ -65,6 +65,7 @@ typedef struct {
     double pair, pairs[6]; unsigned chip_n;     // what the chip takes from one pair to the next, and the last six of them
     double need;                // from having the window's pictures until the chip is done, with nothing else in its way
     double miss_call, miss_chip; int by_chip;   // by how much the two guesses were wrong lately, and whether the chip's pace is the better one
+    int own;                    // both are drawn to textures of the bridge's own, and the window is asked for its pictures when they are (fg-late.h): so the next pair never waits for these to show
     double sure, sure_took;     // told ahead of plan_pair by who knows better (anti-lag.h): when the chip will be done with this pair, and what it takes from one to the next. 0: nobody
 } FGPlan;
 typedef struct {
@@ -80,6 +81,7 @@ typedef struct {
 enum { PLAN_COARSE = 90 };
 #define PLAN_DONE 0.0005        // sooner after the chip is done than this a screen that waits for it shows nothing: 0.96 ms was the least of 16,000 on an M5 Pro
 #define PLAN_SPARE 0.0025       // and so long before its time a picture is to be done on one that does not
+#define PLAN_OWN 0.004          // where the next pair waits for nothing (FGPlan.own) there is room to show both much later. That much of it is taken for even gaps, as there was before: it all adds to what the player waits
 
 static double plan_middle(double a, double b, double c) { return fmax(fmin(a, b), fmin(fmax(a, b), c)); }
 static double plan_slot(FGPlan *s, double due, double step)
@@ -191,12 +193,12 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
     const double step = p->step = fine ? s->fine : s->least;
     if (s->coarse > 0) s->coarse--;
     // From when the real one shows until the next made one can: the window gives a picture back, the pair is made, and it goes to the screen
-    const double room = s->need + fmax(0, fmin(s->way + s->back, 0.0045)) + 0.001 + 0.25 * step;
+    const double room = s->own ? 0.001 : s->need + fmax(0, fmin(s->way + s->back, 0.0045)) + 0.001 + 0.25 * step;
     // A picture shown at a time of its own gives the one ahead back later than one shown at once. On a screen of 60 that can hold a title at three of its pictures, which
     // cannot be halved anyway, while the graphics chip has nothing to do for part of each.
     if (s->idle >= 8 && s->least > 0.012 && s->fine > s->least * 0.9 && took < 3.3 * s->least) { s->loose = called + 10; s->idle = 0; }
     if (low < s->least + room || took < 2.75 * s->least || s->until || called < s->loose) { s->due = 0; return 0; }
-    const double half = fmax(s->least, fmin(took * 0.5, low - room)), most = fmax(0, low - half - room);
+    const double half = fmax(s->least, fmin(took * 0.5, low - room)), most = fmin(fmax(0, low - half - room), s->own ? PLAN_OWN : 1);
     const double soonest = (chip ? p->guess_chip : p->guess_call) + s->way;
     double due = s->due ? s->due + took : soonest;
     const double slack = due - soonest, want = sure ? fmin(0.5 * most, 0.003) : chip ? fmin(0.5 * most, fmax(step, 0.004)) : fmin(most, fmax(step, 0.002));
