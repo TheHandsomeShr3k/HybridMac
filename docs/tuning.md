@@ -799,7 +799,7 @@ cause, and our M5 Pro does it far too rarely for us to look for it here. If your
 see whether it matters.
 
 ```bash
-./Start.command trial compare    # or whole-passes, overlap, no-wait, wait, wait-gpu, one-queue, full-waits, part-waits, mesh-passes, counts, clean, as-before, alias, one-address, tables, rules, no-wake, no-check, locks, atomic64, layers, soft, let-go, keep-all, checks, single-reads, neural, late, lamps, wires-9x1, wires-5x4, wires-3x8, wires-5x8
+./Start.command trial compare    # or whole-passes, overlap, no-wait, wait, wait-gpu, one-queue, full-waits, part-waits, mesh-passes, counts, clean, as-before, alias, one-address, tables, rules, no-wake, no-check, locks, atomic64, layers, soft, let-go, keep-all, checks, single-reads, neural, old-pacing, lamps, wires-9x1, wires-5x4, wires-3x8, wires-5x8
 ./Start.command trial            # says what holds, and what there is to try
 ./Start.command trial off        # back to what this Mac gets
 ```
