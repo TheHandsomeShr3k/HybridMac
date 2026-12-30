@@ -44,7 +44,7 @@ from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
-from kern import f10, gesetzt, karte_voll, optionen as o, popups, profile, spiel, umgebung, umstieg     # noqa: E402
+from kern import f10, gesetzt, karte_voll, optionen as o, passt, popups, profile, spiel, umgebung, umstieg     # noqa: E402
 from kern.lage import Lage                                    # noqa: E402
 from kern.orte import Orte                                    # noqa: E402
 
@@ -207,7 +207,7 @@ def starten(args):
         wache.FUER_APP = args.for_app
         for satz in umstieg.saetze(lage, wunsch):       # gleich hier: Gespeichert ist der Umstieg schon, aber der Start kann noch scheitern
             wache.sagen(satz, 'note')
-        return lauf.starten(lage, *o.angepasst(wunsch, lage), melden=args.for_app, ohne_native=args.skip_native, gesetzt=von_hand)
+        return lauf.starten(lage, *o.angepasst(wunsch, lage), melden=args.for_app, ohne_native=args.skip_native, gesetzt=von_hand, gewarnt=args.warned)
     if args.set:
         raise ValueError('The benchmark runs with the same switches on every Mac, so --set does not go with it.')
     if args.profile or args.version == 'original' or any(getattr(args, n, None) is not None for n in o.NACH_ID if n not in benchmark.FREI):
@@ -393,6 +393,15 @@ def controller_zeigen(args):
     sagen(blatt['blocked'] or blatt['note'])
     if stand:
         sagen('With * you have changed it. ./Start.command controller reset takes everything back.')
+    return 0
+
+
+def platz_zeigen(args):
+    """Fragt die App beim Klick auf "Start game": Passt das Spiel noch in den Speicher? `popup`: das Fenster, das es sonst sagt (kern/passt.py), null = es passt. Mit --never will es niemand mehr sehen"""
+    lage = Lage.lesen(args.pfade)
+    if args.never:
+        passt.nie_wieder(lage.orte)
+    json_zeile(dict(popup=None if args.never else passt.fenster(lage, wuenschen(argparse.Namespace(profile=None), lage)[1])))
     return 0
 
 
@@ -657,6 +666,7 @@ def parser(hilfe=False):
             q.add_argument('--skip-native', action='store_true', help='start even if this version needs "Make native" first (./Start.command shaders all). To look for an error or for a '
                            'test: the game makes the missing shaders while you play, and that can stutter')
             q.add_argument('--for-app', action='store_true', help=argparse.SUPPRESS)
+            q.add_argument('--warned', choices=passt.WARNUNG, help=argparse.SUPPRESS)        # das Fenster hat vorher gefragt (room)
     u.add_parser('ready').set_defaults(los=eingerichtet)
     q = u.add_parser('state')         # ohne Hilfetext: nur für die App, steht nicht in der Liste
     q.add_argument('--json', action='store_true')
@@ -671,6 +681,10 @@ def parser(hilfe=False):
     q.add_argument('--pad', metavar='KIND.KEY=VALUE', action='append')
     q.add_argument('--pad-reset', metavar='KIND', nargs='?', const='')
     q.set_defaults(los=lage_zeigen)
+    q = u.add_parser('room')          # ebenso
+    q.add_argument('--json', action='store_true')
+    q.add_argument('--never', action='store_true')
+    q.set_defaults(los=platz_zeigen)
     q = u.add_parser('renew')
     q.add_argument('pid', type=int)
     q.add_argument('since')

@@ -726,7 +726,7 @@ class Lauf(Basis):
     def test_die_grenze_steht_in_der_uebersicht(self):
         """Nur wenn sie eine andere ist als die des Spiels."""
         for rate, ende in (('30', 'traffic 50 %'), ('40', 'traffic 50 %, frame limit 40 FPS'), ('60', 'traffic 50 %, frame limit 60 FPS'), ('max', 'traffic 50 %, no frame limit')):
-            with mock.patch.object(wache, 'sagen') as s, mock.patch.object(lauf.nebenbei, 'grosse_programme', lambda: []), mock.patch.object(lauf.nebenbei, 'speicher_knapp', lambda: False):
+            with mock.patch.object(wache, 'sagen') as s, mock.patch.object(lauf.passt, 'hinweis', lambda lage, wahl: None), mock.patch.object(lauf.nebenbei, 'speicher_knapp', lambda: False):
                 lauf.uebersicht(self.lage, dict(self.wahl, frame_rate=rate), dict(ausgabe=(1920, 1080), innen=(1280, 720)), [])
             self.assertTrue(s.call_args_list[0][0][0].endswith(ende), s.call_args_list[0])
 
@@ -736,7 +736,7 @@ class Lauf(Basis):
                            (dict(output='1440p', inner='960x544'), '960 × 544 → 2560 × 1440')):
             wahl = dict(self.wahl, **mehr)
             weg = dict(ausgabe=lauf.o.AUSGABE[wahl['output']], skaliert=lauf.o.AUSGABE[lauf.o.skaliert_auf(wahl)], innen=lauf.o.INNEN[wahl['inner']])
-            with mock.patch.object(wache, 'sagen') as s, mock.patch.object(lauf.nebenbei, 'grosse_programme', lambda: []), mock.patch.object(lauf.nebenbei, 'speicher_knapp', lambda: False):
+            with mock.patch.object(wache, 'sagen') as s, mock.patch.object(lauf.passt, 'hinweis', lambda lage, wahl: None), mock.patch.object(lauf.nebenbei, 'speicher_knapp', lambda: False):
                 lauf.uebersicht(self.lage, wahl, weg, [])
             self.assertIn(', %s, FSR 4' % soll, s.call_args_list[0][0][0])
 
@@ -794,11 +794,31 @@ class Weiter(Basis):
 
     def test_der_grafikspeicher_war_voll(self):
         """Lief der Speicher des Grafikchips voll, sagt es ein Satz nach dem Spiel, und sonst keiner. Was andere Programme belegen, ist eine andere Sache mit einem eigenen Satz"""
-        with mock.patch.dict(os.environ, WINMAC_PRUEFUNG_OFFEN='Something Big'):          # siehe bausteine.py
+        with mock.patch.dict(os.environ, WINMAC_PRUEFUNG_OFFEN='Something Big=9.5'):          # siehe bausteine.py
             for art, mal in (('voll', 1), ('gut', 0)):
                 code, zeilen, run = self.starten(art=art)
                 self.assertEqual([sum(z.startswith(satz) for z in self.art(zeilen, 'note')) for satz in
-                                  ('The graphics memory was full, and the graphics chip dropped work.', 'Still open: Something Big (1.5 GB). The game is short of that memory.')], [mal, 1], zeilen)
+                                  ('The graphics memory was full, and the graphics chip dropped work.', 'The game needs about 15 GB, and that does not fit next to what is open: Something Big (9.5 GB).')], [mal, 1], zeilen)
+
+    def test_vor_dem_start_ist_der_speicher_voll(self):
+        """Was die App beim Klick auf "Start game" fragt, und was davon danach im Protokoll steht: nie ein Name"""
+        fragen = lambda *mehr: json.loads(self.rufen('room', '--json', *mehr)[1])['popup']
+        self.assertIsNone(fragen())
+        with mock.patch.dict(os.environ, WINMAC_PRUEFUNG_OFFEN='Secret Diary=5.5,Something Big=4'):
+            p = fragen()
+            self.assertEqual((p['id'], [a['name'] for a in p['memory']['apps']], [b['id'] for b in p['buttons']]), ('memory-before', ['Secret Diary', 'Something Big'], ['quit', 'anyway', 'no', 'never']))
+            for was, satz in ((None, None), ('quit', 'and some of them were quit then'), ('anyway', 'said before the start that it would not fit')):
+                code, zeilen, _ = self.starten(*('--warned', was)*bool(was), '--log', 'on', art='gut')
+                self.assertEqual((code, len([z for z in self.art(zeilen, 'note') if 'does not fit next to' in z])), (0, 0 if was else 1), zeilen)      # im Fenster stand es gerade erst
+                with zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']) as paket:
+                    alles, text = [paket.read(n).decode('utf-8', 'replace') for n in paket.namelist()], paket.read('summary.txt').decode()
+                    self.assertEqual(json.loads(paket.read('summary.json'))['other_programs'].get('memory_warning'), was)
+                self.assertFalse([t for t in alles if 'Secret Diary' in t])
+                self.assertEqual((satz or 'would not fit') in text, bool(was), text)
+            self.assertIsNone(fragen('--never'))
+            self.assertIsNone(fragen())                         # nie wieder
+            code, zeilen, run = self.starten(art='gut')
+            self.assertEqual([z for z in self.art(zeilen, 'note') if 'does not fit' in z and 'Secret Diary (5.5 GB), Something Big (4.0 GB)' in z][1:], [])      # im Terminal steht es weiter, einmal
 
     def test_ein_fehler_des_spiels_und_es_geht_weiter(self):
         """Kehrt das Spiel aus einem Aufruf zurueck, der es sonst beendet haette (WINMAC_TRAP_RETURNS), erfaehrt der Spieler es, und das Protokoll bleibt da, auch wenn er keins bestellt hat"""

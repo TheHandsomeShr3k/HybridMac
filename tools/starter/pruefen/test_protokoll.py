@@ -2522,16 +2522,15 @@ PID    MEM    CMPRS
 '''
         sagt = lambda *b, zeit=8: ps if b[0] == '/bin/ps' else top if b[0] == '/usr/bin/top' else ''
         with mock.patch.object(nebenbei, 'ausgabe', sagt), mock.patch.object(nebenbei.Fremdlast, 'pruefung_holen'), mock.patch.object(nebenbei.wache, 'sagen'):
-            self.assertEqual(nebenbei.grosse_programme(), [(4., 'Google Chrome'), (2., 'Secret Diary')])         # mit dem, was gepresst ist, und alle Teile einer App zusammen
             hat = nebenbei.belegt()
-            self.assertEqual(hat['Windows programs', 'wine'], [8, 6])
+            self.assertEqual((hat['browsers', 'Google Chrome'], hat['apps', 'Secret Diary'], hat['Windows programs', 'wine']), ([4, 2.5], [2, 1], [8, 6]))        # mit dem, was gepresst ist, und alle Teile einer App zusammen
             fremd = nebenbei.Fremdlast().ergebnis()
         kurz = fremd['memory']
         self.assertEqual(kurz, dict(kinds={
             'Windows programs': dict(GB=8., compressed_GB=6., largest_GB=8.), 'browsers': dict(GB=4.5, compressed_GB=3., largest_GB=4.), 'macOS': dict(GB=2.5, compressed_GB=.5, largest_GB=1.5),
             'apps': dict(GB=2., compressed_GB=1., largest_GB=2.), 'others': dict(GB=.3, compressed_GB=0., largest_GB=.2)}, macos=dict(WindowServer=1.5, kernel_task=1.)))
         with mock.patch.object(nebenbei, 'ausgabe', lambda *b, zeit=8: ''):
-            self.assertEqual((nebenbei.belegt(), nebenbei.belegt_kurz({}), nebenbei.grosse_programme(), speicher.halter_text({}), speicher.halter_text(None)), ({}, {}, [], '', ''))
+            self.assertEqual((nebenbei.belegt(), nebenbei.belegt_kurz({}), speicher.halter_text({}), speicher.halter_text(None)), ({}, {}, '', ''))
         run = self.lauf(bilder=900)
         start = json.loads((run/'Start.json').read_text(encoding='utf-8'))
         (run/'Start.json').write_text(json.dumps(dict(start, fremdlast=dict(fremd, programme={'Secret Diary': 2.}))), encoding='utf-8')

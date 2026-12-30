@@ -242,18 +242,24 @@ final class Starter {
         }
     }
 
-    func play() { start([]) }
+    func play() { start([], before: .room) }
+
+    /// After the window about the memory. `warned`: what was done there, for the log. `never`: it is not to come again
+    func play(warned: String, never: Bool) { start([], warned: ["--warned", warned], before: never ? .notAgain : nil) }
 
     /// Its save and its settings come with HybridMac. Yours are not touched.
     func play(benchmark console: String) { start(["--benchmark", console]) }
 
-    private func start(_ more: [String]) {
+    /// What the core is asked before the game starts: whether it fits into the memory (Memory.swift), or not to ask that again
+    enum Before { case room, notAgain }
+
+    private func start(_ more: [String], warned: [String] = [], before: Before? = nil) {
         guard popup == nil, !mustPrepare else { return }        // nothing starts under a popup or before "Make native", whatever key got here
         Task {
             saving?.cancel()
             (photos, played) = (nil, nil)
             await save()
-            await perform(.starting, .starter, ["start"] + more + ["--for-app"]) { [self] message in
+            await perform(.starting, .starter, ["start"] + more + warned + ["--for-app"], before: before) { [self] message in
                 switch message.art {
                 case "running": work = .playing(since: .now)
                 case "hang": wait(with: Notice(title: "Please restart your Mac", text: message.text ?? ""), now: message.now == true)
@@ -529,10 +535,17 @@ final class Starter {
 
     // MARK: Running a command of the core
 
-    private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], each: @escaping (Message) -> Void = { _ in }) async {
+    private func perform(_ kind: Work, _ script: Core.Script, _ words: [String], before: Before? = nil, each: @escaping (Message) -> Void = { _ in }) async {
         guard let core, !busy, installer.page == .none else { return }
         (work, messages, progress, stopping) = (kind, [], nil, false)
         await stopLooking()
+        if let before {
+            let window = await room(never: before == .notAgain)
+            if window != nil || stopping {         // it opens instead
+                (work, popup) = (.none, stopping ? nil : window)
+                return
+            }
+        }
         do {
             let (job, lines) = try core.run(script, words, more: kind == .setup ? ["WINMAC_HYBRID_WINDOW": "1"] : [:])
             self.job = job

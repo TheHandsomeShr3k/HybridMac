@@ -3144,7 +3144,7 @@ class MitAuswahl(unittest.TestCase):
         """Ein Aufruf des Starters, jeder mit frischem Blick auf den Mac. Das Spiel startet nie, `gestartet` ist die Wahl, mit der es losginge"""
         lage, self.gestartet = Lage(Orte(self.angaben, self.d), dict(geraet=geraet(self.mac), optionen={})), None
 
-        def start(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None):
+        def start(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None, gewarnt=None):
             self.gestartet = wahl
             print(*saetze, sep='\n')
             return 0

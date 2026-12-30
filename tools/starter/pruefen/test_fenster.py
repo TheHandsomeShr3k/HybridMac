@@ -59,6 +59,14 @@ if 'report' in sys.argv and os.path.exists(buch) and 'report' in lesen():       
     merken(dict(b, answers=b['answers']+[['report', os.path.basename(sys.argv[sys.argv.index('report')+1]), sys.argv[sys.argv.index('--scene')+1]]]))
     print(json.dumps(b['report']), flush=True)
     sys.exit(0)
+if {'room', 'start'} & {*sys.argv} and os.path.exists(buch) and 'open' in lesen():         # was neben dem Spiel offen ist, und was der Kern dazu hoerte (ClickMemory.swift)
+    b = lesen()
+    merken(dict(b, answers=b['answers']+[[w for w in sys.argv[1:] if w in ('room', '--never', 'start', '--warned', 'quit', 'anyway')]]))
+    if b['open'] == 'old':
+        if 'room' in sys.argv:
+            sys.exit("starter.py: error: argument what: invalid choice: 'room'")
+    else:
+        os.environ['WINMAC_PRUEFUNG_OFFEN'] = b['open']
 rufen = [sys.executable, '-I', '-B', '-S', '-u', %r, %r, *sys.argv[1:]]
 if 'state' in sys.argv and os.path.exists(buch):         # nur die Fenster kommen aus dem Drehbuch, der Rest ist echt
     b = lesen()
@@ -295,6 +303,12 @@ class Neustart(Klicks):
     """Auch fuer sich"""
     def test_nach_einem_update_macht_es_dem_neuen_platz(self):
         self.klicken('renewal')
+
+
+class Gepaeck(Klicks):
+    """Das Fenster vor dem Start, wenn der Speicher voll ist"""
+    def test_es_passt_nicht_neben_das_was_offen_ist(self):
+        self.klicken('memory')
 
 
 class Bildwahl(Klicks):

@@ -28,6 +28,7 @@ struct Script: Codable {
     var checks = 0, slow = false            // how often it has looked for updates, and whether that takes long
     var found: Popup?                       // what it finds then
     var report: Report?                     // the text about a session, ready made
+    var open: String?                       // what is open beside the game (ClickMemory.swift)
 }
 
 extension Click {

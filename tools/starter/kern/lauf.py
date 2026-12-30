@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import benchmark, bericht, controller, f10, gesetzt as von_hand, haengt, karte_voll, kopie, lesefehler, loslassen, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
+from . import benchmark, bericht, controller, f10, gesetzt as von_hand, haengt, karte_voll, kopie, lesefehler, loslassen, nachher, nebenbei, optionen as o, original, passt, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
 from .kopie import muss
 from .monitor import Monitor, uhr_ns
 from .orte import bauart, neural_stand
@@ -176,7 +176,7 @@ def bereiten(run, lage, wahl, bench=None):
     return aus
 
 
-def uebersicht(lage, wahl, angaben, saetze, bench=None):
+def uebersicht(lage, wahl, angaben, saetze, bench=None, gewarnt=None):
     if bench:
         wache.sagen('Benchmark, '+benchmark.ART[bench])
     if wahl['version'] == 'original':
@@ -194,11 +194,10 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
         saetze = [*filter(None, [*lage.orte.hybrid.starter_zu_alt(), von_hand.satz(angaben.get('gesetzt'))]), *saetze, *filter(None, [not bench and f10.satz(lage.orte)])]
     for satz in saetze:
         wache.sagen(satz, 'note')
-    gross = nebenbei.grosse_programme()
-    if gross and (lage.geraet.get('ram_gib') or 0) <= 32:
-        wache.sagen('Still open: %s. The game is short of that memory. Quit with Cmd+Q.' % ', '.join('%s (%s GB)' % (n, v) for v, n in gross),
-                    'note')
-    if nebenbei.speicher_knapp():
+    eng = '' if gewarnt else passt.satz(passt.hinweis(lage, wahl))      # hat das Fenster gerade erst danach gefragt, sagt es hier niemand noch einmal
+    if eng:
+        wache.sagen(eng, 'note')
+    elif not gewarnt and nebenbei.speicher_knapp():
         wache.sagen('Memory is short already. Please quit other programs first.', 'note')
 
 
@@ -584,9 +583,10 @@ def neural_bereiten(lage, wahl, e, angaben):
         wache.sagen('AMD Redstone stays on the graphics chip: %s.' % (warum.rstrip('.') or 'Setup could not prepare it for the Neural Engine'), 'note')
 
 
-def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None):
+def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None, gewarnt=None):
     """Rückgabe: 0 = gutes Ende, 78 = gesperrt bis zum Mac-Neustart, 79 = erst "Make native", sonst der Code des Spiels. `bench`: 'x' oder 's', der eingebaute Benchmark.
-    `ohne_native`: auch ohne "Make native" starten, für die Fehlersuche und für Prüfungen. `gesetzt`: Schalter von Hand (gesetzt.py), nur für diesen Start."""
+    `ohne_native`: auch ohne "Make native" starten, für die Fehlersuche und für Prüfungen. `gesetzt`: Schalter von Hand (gesetzt.py), nur für diesen Start.
+    `gewarnt`: Das Fenster hat gerade gesagt, dass es nicht in den Speicher passt, und das tat der Spieler dann (passt.WARNUNG)."""
     wache.FUER_APP = melden
     stille()
     wache.zeichen_an()
@@ -613,7 +613,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, 
         wahl = dict(wahl, frame_multiplier=umgebung.mehrfach(e)) if eigene else wahl        # ein Versuch geht der Wahl vor, und auch das steht dann im Protokoll
         if bench and benchmark.feste_uhr(lage):
             e[benchmark.UHR] = str(benchmark.gespeichert()+3600)        # im Spiel ist es immer eine Stunde nach dem Speichern
-        uebersicht(lage, wahl, angaben, saetze, bench)
+        uebersicht(lage, wahl, angaben, saetze, bench, gewarnt)
         neural_bereiten(lage, wahl, e, angaben)
         run.mkdir(mode=0o700, parents=True)
         schreiben(run/'Start.json', dict(starter=WIR))      # so erkennt ihn der nächste Start als unseren, falls gleich der Strom ausfällt
@@ -646,7 +646,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, 
                 baum = original.baum(orte)
                 cmd, server, w = original.befehl(orte), zaun.nur_netz()+['/usr/bin/env', 'WINEPREFIX=%s' % (baum/'target/wineprefix-play'),
                                                                          str(baum/'target/wine-cx/bin/wineserver')], baum
-            meta['fremdlast'] = neben.ergebnis()
+            meta['fremdlast'] = dict(neben.ergebnis(), **dict(memory_warning=gewarnt) if gewarnt else {})
             platz(orte)
             seit = time.time()
             spielen(run, lage, wahl, e, meta, cmd, server, w, end)

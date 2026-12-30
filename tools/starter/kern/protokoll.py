@@ -20,7 +20,7 @@ import zipfile
 from bisect import bisect_right
 from pathlib import Path
 
-from . import bericht, gesetzt, karte_voll, langsam, lesefehler, menue, mitrechner, mitte, optionen as o, original, privat, profile, quelle, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, wache, zeittafel
+from . import bericht, gesetzt, karte_voll, langsam, lesefehler, menue, mitrechner, mitte, optionen as o, original, passt, privat, profile, quelle, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, wache, zeittafel
 from .kopie import SYSENV, muss
 from .nachher import FARBE
 from .orte import dieses_update, nummer
@@ -692,7 +692,7 @@ def als_text(s):
             k['peak_GB'], k['device_GB'], k['swap_GB'], k['seconds_under_pressure']), 'Heat level of macOS: %d at most (0 = normal)' % s['thermal_max']]
     else:
         z.append('Memory: graphics chip up to %.1f GB. %s' % (k['device_GB'], bericht.nicht_gemessen(s)))
-    z += ['Memory of the '+t for t in ['Mac '+speicher.knapp_text(k.get('short'))]*bool(k.get('short'))+['Mac: '+t for t in [speicher.halter_text((s.get('other_programs') or {}).get('memory'))] if t]
+    z += ['Memory of the '+t for t in ['Mac '+speicher.knapp_text(k.get('short'))]*bool(k.get('short'))+['Mac: '+t+passt.gewarnt((s.get('other_programs') or {}).get('memory_warning')) for t in [speicher.halter_text((s.get('other_programs') or {}).get('memory'))] if t]
           + ['game '+t for t in [speicher.text(k.get('growth'))] if t]]
     z += ['Power: '+t for t in [bericht.strom_text(s)] if t]
     if s.get('chip_shared'):

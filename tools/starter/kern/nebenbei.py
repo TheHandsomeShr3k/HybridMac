@@ -58,11 +58,6 @@ def belegt_kurz(summe, ab=.5):
     return dict(kinds={n: {k: round(x, 1) for k, x in a.items()} for n, a in sorted(arten.items(), key=lambda x: -x[1]['GB'])}, macos=macos) if arten else {}
 
 
-def grosse_programme(ab=1.5):
-    """Offene Apps, die zusammen viel Arbeitsspeicher belegen: [(GB, Name)]"""
-    return sorted(((round(gb, 1), name) for (art, name), (gb, _) in belegt().items() if art in ('apps', 'browsers') and gb >= ab), reverse=True)
-
-
 def speicher_knapp():
     """macOS meldet 1 = genug, 2 = knapp, 4 = sehr knapp."""
     t = ausgabe('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level').strip()

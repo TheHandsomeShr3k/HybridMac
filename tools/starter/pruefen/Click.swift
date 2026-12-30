@@ -104,6 +104,10 @@ struct Click {
         var noBrowser = Outside()
         noBrowser.browse = { opened.append($0) }
         noBrowser.hand = { handed.append($0) }
+        noBrowser.leave = { names in
+            left.append(names)
+            return names.intersection(stubborn)
+        }
         noBrowser.kept = { name in settings.withLock { $0[name] } }
         noBrowser.keep = { name, value in settings.withLock { $0[name] = value } }
         let starter = Starter(core: Core(repo: URL(filePath: words[1]), paths: words[2]), installer: Installer(noBrowser))
@@ -145,6 +149,13 @@ struct Click {
         }
         if words.last == "renewal" {        // another one (Neustart)
             try await renewal(starter.core!, check: check) { await wait($0, until: $1) }
+            return print("everything works")
+        }
+        if words.last == "memory" {         // this one too (Gepaeck)
+            await starter.load()
+            starter.choose(game: game)
+            await wait("the game is chosen") { starter.status?.start.ok == true }
+            try await memory(starter, act: script, check: check) { await wait($0, until: $1) }
             return print("everything works")
         }
         if words.last == "shapes" {         // and one more (Bildwahl)

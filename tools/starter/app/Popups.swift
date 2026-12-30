@@ -20,6 +20,7 @@ extension Status {
         var shapes: Shapes?     // of the one with the screens (Shapes.swift)
         var frames: Frames?     // of the one with the dial (Dial.swift)
         var ride: Ride?         // of the ticket after a long session or a crash (Ticket.swift)
+        var memory: Memory?     // of the one right before the game (Memory.swift). It never comes by itself
     }
 
     /// Right after an update the files are newer than the window that is still open. If it cannot read these, it goes on without them.
@@ -158,6 +159,8 @@ struct PopupSheet: View {
             ShapeSheet(popup: popup, shapes: shapes)
         } else if let frames = popup.frames {
             FramesSheet(popup: popup, frames: frames)
+        } else if let memory = popup.memory {
+            MemorySheet(popup: popup, memory: memory)
         } else if let ride = popup.ride {
             TicketSheet(popup: popup, ride: ride, now: popup.log == played)
         } else {

@@ -24,6 +24,7 @@ struct Outside: Sendable {
     /// From the run loop, never from inside a task: there the app would wait for `Closing`, and `Closing` for the end of that task.
     var quit: @MainActor @Sendable () -> Void = { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
 
+    var leave: @MainActor @Sendable (Set<String>) async -> Set<String> = { await Outside.leave($0) }        // quits other apps that somebody has picked for it (Memory.swift)
     var browse: @MainActor @Sendable (URL) -> Void = { NSWorkspace.shared.open($0) }       // a page in the browser
     /// A file for that page: ⌘V puts it there, and from Finder it can be dragged there, if the browser does not take it that way
     var hand: @MainActor @Sendable (URL) -> Void = { file in
