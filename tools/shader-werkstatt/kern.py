@@ -62,7 +62,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|PAD_S
                        r'METALFX_MOTION_SHARP\w*|'     # wie scharf MetalFX zeigt, was sich bewegt: ein eigenes Programm der Bruecke, das hier nicht vorbereitet wird
                        r'METALFX_DROPS\w*|'            # was MetalFX von Regentropfen erfaehrt: ein eigenes Programm der Bruecke, das hier nicht vorbereitet wird
                        r'METALFX_DIRECT\w*|'           # auf welcher Schlange MetalFX rechnet
-                       r'WIRE_(GUARD|OVERLAY_SEEN)|'                  # was Leitungen die Karte kosten duerfen, die noch einmal gezeichnet werden: eigene Programme der Bruecke, die hier nicht vorbereitet werden
+                       r'WIRE_(GUARD|AA|OVERLAY_SEEN)|'               # was Leitungen die Karte kosten duerfen, die noch einmal gezeichnet werden: eigene Programme der Bruecke, die hier nicht vorbereitet werden
                        r'MOUSE_SENS|MOUSE_UPDOWN|MOUSE_AIM|KEY_BINDINGS|PAD_SETTINGS|'       # wie schnell die Maus ist und welche Taste was tut
                        r'HEAT_HAZE|DISTANCE_BLUR|DEPTH_OF_FIELD|AIR_FULL_PICTURE|VIGNETTE|'      # welche Weichzeichner des Spiels aufgezeichnet werden und aus welchem Bild, nicht wie ihre Programme aussehen
                        r'CLOUD_MOTION\w*|'             # was der Hochrechner von den Wolken weiss

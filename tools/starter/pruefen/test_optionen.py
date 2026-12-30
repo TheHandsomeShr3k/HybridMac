@@ -2554,7 +2554,9 @@ class Werkstatt(unittest.TestCase):
                           'let-go': {'WINMAC_METAL_TARGET_EVICT': '1'}, 'keep-all': {'WINMAC_METAL_TARGET_EVICT': 'count'},
                           'checks': {'WINMAC_METAL_BOUNDS': '1'}, 'single-reads': {'WINMAC_M5_WIDE_WINDOW': '0', 'WINMAC_M5_ADDR_WIDE_V2': '0', 'WINMAC_M5_RAW_COALESCE_V2': '0', 'WINMAC_M5_GATHER_OPT': '6'},
                           'neural': {'WINMAC_REDSTONE_NEURAL': '1'}, 'late': {'WINMAC_FG_LATE': '1'},
-                          'three': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3'}, 'four': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}})
+                          'three': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3'}, 'four': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'} **{'wires-'+w: {'WINMAC_WIRE_AA': w} for w in ('9x1', '9x4', '5x8', '9x8')}})
+        rust = (HIER.parents[2]/'crates/winmac-gpu/src/metal/wire_overlay.rs').read_text(encoding='utf-8')
+        self.assertEqual({'wires-'+w for w in re.findall(r'(?m)^        "(\d+x\d+)" => \(', rust)}, {n for n in u.VERSUCHE if n.startswith('wires-')})      # winmac.exe kennt genau diese
         self.assertEqual({n for n in u.LESEN if n != 'WINMAC_METAL_BOUNDS'}, {*u.VERSUCHE['single-reads'][0]})
         kein = re.search(r'(?m)^LESEN = (\{.*\})$', (HIER.parents[2]/'tools/shader-werkstatt/werkstatt.py').read_text(encoding='utf-8'))[1]
         self.assertEqual(dict(ast.literal_eval(kein), WINMAC_METAL_BOUNDS='0'), u.LESEN)      # was die Werkstatt fuer "kein Versuch" haelt, haelt auch der Starter dafuer
@@ -2569,7 +2571,7 @@ class Werkstatt(unittest.TestCase):
                     e, a = u.bauen(wahl, lage)
                     return list(e.items()), a['versuch'], [s for s in u.unterschiede(lage, a) if 'trial' in s], [s for s in benchmark.dazu(lage, a) if 'trial' in s], aus.getvalue()
                 *vorher, text = stelle()
-                self.assertEqual((vorher[1:], text.startswith('Nothing is on trial.\n'), [n+' ' in text for n in u.VERSUCHE]), (['', [], []], True, [True]*31), name)
+                self.assertEqual((vorher[1:], text.startswith('Nothing is on trial.\n'), [n+' ' in text for n in u.VERSUCHE]), (['', [], []], True, [True]*3133), name)
                 self.assertEqual({z.split()[2]: x[1] for z in text.split('\n') for x in [re.search(r' Only for ([^.]*)\.', z)] if x}, {n: x[1] for n, x in u.NUR_FUER.items() if x[1]})
                 self.assertEqual([dict(vorher[0]).get(n) for n in ('WINMAC_M4_K_DRAIN_EVENT', 'WINMAC_M4_RT_QUEUE2')], ['0', '1' if strahlen == 'on' else None])
                 # Was ein Mac ohnehin hat, was es ohne Raytracing nicht gibt und was nur fuer andere Chips ist, aendert nichts, und der Satz sagt es
@@ -2606,7 +2608,7 @@ class Werkstatt(unittest.TestCase):
                     self.assertEqual([nichts.get(versuch, was) in s and ('Click "Make native" once' in s) == (voll != versuch) for s in fenstersatz], [True])
                     self.assertIn('against '+{'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for',
                                                 **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'), 'checks': 'dark rooms that suddenly turn bright red',
-                                                 'single-reads': 'dark rooms that suddenly turn bright red'}.get(versuch, 'dropouts of the graphics chip')+': ', fenstersatz[0])
+                                                 'single-reads': 'dark rooms that suddenly turn bright red', **{n: 'power lines that break into pieces' for n in u.VERSUCHE if n.startswith('wires-')}}.get(versuch, 'dropouts of the graphics chip')+': ', fenstersatz[0])
                     self.assertEqual(text, fenstersatz[0]+'\nThis counts from the next start of the game.\n')
                     self.assertTrue(stelle()[-1].startswith(fenstersatz[0]+'\n\n'))
                     da = ['%s=%s' % (n, dict(e)[n]) for n in schalter if n in dict(e)]

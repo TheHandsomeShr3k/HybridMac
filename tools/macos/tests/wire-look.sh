@@ -57,6 +57,15 @@ template<class T, int A> struct depth2d {
     uint get_height() const { return uint(h); }
     float read(uint2 p) const { assert(int(p.x) < w && int(p.y) < h); return at[size_t(p.y) * size_t(w) + p.x]; }
 };
+// What a pixel with several samples has: where they are, and how the depth of the triangle that is drawn goes on beside it.
+static std::vector<float2> places{ { 0.5f, 0.5f } };
+static float2 slopes{ 0, 0 };
+static uint get_num_samples() { return uint(places.size()); }
+static float2 get_sample_position(uint i) { return places.at(i); }
+static float dfdx(float) { return slopes.x; }
+static float dfdy(float) { return slopes.y; }
+static uint popcount(uint v) { return uint(__builtin_popcount(v)); }
+using std::max;
 static bool gone;
 static void discard_fragment() { gone = true; }
 #define fragment static
@@ -101,6 +110,31 @@ int main()
         assert(std::fabs(now(10.5f, 14.5f) - 0.25f * free) < 1e-6f && before(10.5f, 14.5f) == 0);
         // With the depth for made pictures a pixel is the wire's when it has half of it, or it is not in there at all.
         assert(whole(10.5f, 14.5f) == (free < 0.5f ? 0 : now(10.5f, 14.5f)));
+    }
+    // Several samples a pixel (WINMAC_WIRE_AA). With one in the middle it is the same program. With more it looks where the wire is, and gets the depth that the wire has there: its middle may be
+    // beside it, and be nearer or farther than all of it.
+    {
+        static const float sixteenths[8][2] = { { 9, 5 }, { 7, 11 }, { 13, 9 }, { 5, 3 }, { 3, 13 }, { 1, 7 }, { 11, 15 }, { 15, 1 } };
+        Look l(true, 0, { 0.5f, 0.5f });
+        l.put(5, 7, true);
+        WireIn in; in.pos.x = 10.5f; in.pos.y = 14.5f; in.pos.z = 0.1f;
+        assert(winmac_wire_samples(in, 1, l.a).r == l(10.5f, 14.5f));
+        places.clear();
+        for (auto &s : sixteenths) places.push_back({ s[0] / 16, s[1] / 16 });
+        for (uint on = 1; on < 256; on++) for (float2 slope : { float2{ 0, 0 }, float2{ 0.3f, -0.2f }, float2{ -4, 5 } }) {
+            float2 at{ 0, 0 };
+            for (uint i = 0; i < 8; i++) if (on >> i & 1) at = at + places[i];
+            at = at / float2(float(popcount(on))) - float2(0.5f);
+            slopes = slope;
+            const float deep = 0.1f;                                                                // the wire's own, where it is met
+            in.pos.z = deep - slope.x * at.x - slope.y * at.y;
+            gone = false;
+            const half4 c = winmac_wire_samples(in, on, l.a);
+            slopes = { 0, 0 };
+            assert(std::fabs((gone ? 0 : c.r) - l(10.5f + at.x, 14.5f + at.y)) < 1e-5f);
+            assert(std::fabs(c.a - deep) < 1e-5f);
+        }
+        places = { { 0.5f, 0.5f } };
     }
     // It fades with the distance as before.
     { Look l(true, 0, { 0.5f, 0.5f }); l.a.fade = 1.25f; assert(std::fabs(l(10.5f, 14.5f) - 0.25f * 0.4f) < 1e-6f); }

@@ -33,6 +33,8 @@
 //! - `WINMAC_WIRE_OVERLAY=1`: on (off by default; unset or `0`: off).
 //! - `WINMAC_WIRE_OVERLAY_COLOR=r,g,b` (or one value): linear colour wires darken toward (0.05).
 //! - `WINMAC_WIRE_OVERLAY_SAMPLES=1|4|9`: draws per wire at sub-pixel offsets (9, a 3x3 grid).
+//! - `WINMAC_WIRE_AA=9x1|9x4|5x8|9x8`: so many draws per wire with so many samples a pixel each, in places that lie better than the grid's ([`Pattern`];
+//!   off by default). Without what it needs, and with [`keeps_depth`] where a mean of depths would be none, a picture is drawn with the grid.
 //! - `WINMAC_WIRE_OVERLAY_GAIN`: coverage multiplier (0.85).
 //! - `WINMAC_WIRE_OVERLAY_BIAS`: relative depth tolerance (0.01).
 //! - `WINMAC_WIRE_OVERLAY_SEEN=0`: one near depth of the four around a pixel hides a wire in all of it, as before; otherwise each hides its part.
@@ -61,6 +63,52 @@ struct Config {
     /// Each of the four depths around a pixel hides its part of a wire (else one of them all of it).
     parts: bool,
     samples: Vec<(f32, f32)>,
+    aa: Option<Pattern>,
+}
+
+/// `WINMAC_WIRE_AA`: where a wire is looked for in a pixel of the output. Each draw is moved by one of `draws` (output pixels) and has `samples` places
+/// in a pixel, which the chip draws at once: 1, 4 or 8, where Metal has them.
+#[derive(Clone, Debug, PartialEq)]
+struct Pattern {
+    draws: Vec<(f32, f32)>,
+    samples: u32,
+}
+
+/// The pattern `name`. A thin wire is whole where it meets a sample in every pixel that it goes through. The grid of nine has only three heights, so a
+/// wire that is nearly level is missed by all of them for many pixels in a row. `9x1` has nine heights and nine columns for the same nine draws. In the
+/// others the places of the draws turn around the middle, so that those of the chip fall between each other. By our own calculation, in all directions
+/// and in those of up to 7 degrees beside level and upright, a wire of a tenth of a pixel is missed in so many of 100 pixels along it: the grid 27 and 58,
+/// `9x1` 27 and 18, `9x4`, `5x8` and `9x8` none.
+fn pattern(name: &str) -> Option<Pattern> {
+    let turned = |of: &[(f32, f32)], unit: f32| {
+        let mut draws = vec![(0.0, 0.0)];
+        for &(x, y) in of {
+            draws.extend([(x, y), (-y, x), (-x, -y), (y, -x)].map(|(x, y)| (x / unit, y / unit)));
+        }
+        draws
+    };
+    let (draws, samples) = match name {
+        "9x1" => ([1, 6, 0, 4, 7, 2, 3, 8, 5].iter().enumerate().map(|(x, &y)| ((x as f32 - 4.0) / 9.0, (y as f32 - 4.0) / 9.0)).collect(), 1),
+        "9x4" => (turned(&[(16.0, 6.0), (10.0, -5.0)], 36.0), 4),
+        "5x8" => (turned(&[(16.0, 2.0)], 40.0), 8),
+        "9x8" => (turned(&[(25.0, 22.0), (24.0, 1.0)], 72.0), 8),
+        _ => return None,
+    };
+    Some(Pattern { draws, samples })
+}
+
+/// How many samples a pixel of the tile picture has that `WINMAC_WIRE_AA` wants, if it wants one and there may be one.
+pub(crate) fn samples() -> Option<u32> {
+    config().aa.as_ref().map(|p| p.samples).filter(|&n| n > 1 && !keeps_depth())
+}
+
+/// What a picture is drawn with, and into which tile picture if it has several samples a pixel: `WINMAC_WIRE_AA`'s if all `items` can, else the grid.
+fn drawn_with<'a>(grid: &'a [(f32, f32)], aa: Option<&'a Pattern>, whole: bool, all: bool, tile: impl FnOnce(u32) -> Option<Handle>) -> (&'a [(f32, f32)], Option<(u32, Handle)>) {
+    match aa {
+        Some(p) if p.samples == 1 => (&p.draws, None),
+        Some(p) if !whole && all => tile(p.samples).map_or((grid, None), |t| (&p.draws, Some((p.samples, t)))),
+        _ => (grid, None),
+    }
 }
 
 fn env_f32(name: &str) -> Option<f32> {
@@ -92,11 +140,13 @@ fn config() -> &'static Config {
             jitter: env_f32("WINMAC_WIRE_OVERLAY_JITTER").map_or(1.0, |j| j.clamp(-1.0, 1.0)),
             parts: std::env::var_os("WINMAC_WIRE_OVERLAY_SEEN").is_none_or(|v| v != "0"),
             samples: sample_offsets(n),
+            aa: std::env::var("WINMAC_WIRE_AA").ok().and_then(|v| pattern(v.trim())),
         };
         if c.on {
             tracing::info!(
                 color = ?c.color,
                 samples = c.samples.len() as u64,
+                aa = ?c.aa.as_ref().map(|p| (p.draws.len(), p.samples)),
                 gain = c.gain,
                 bias = c.bias,
                 fade = c.fade,
@@ -393,6 +443,37 @@ fn flags(reversed: bool, parts: bool, whole: bool) -> u32 {
     u32::from(reversed) | u32::from(!parts) << 1 | u32::from(whole) << 2
 }
 
+/// The picture of `n` samples a pixel that the wires are drawn into for an output size. It is in tile memory only, so it takes no other.
+fn tile(m: &Metal, n: u32, w: u32, h: u32) -> Option<Handle> {
+    static TEX: Mutex<Option<([u32; 3], Option<Handle>)>> = Mutex::new(None);
+    let mut t = TEX.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((of, made)) = *t
+        && of == [n, w, h]
+    {
+        return made;
+    }
+    let made = m.texture(TextureArgs {
+        kind: 4, // MTLTextureType2DMultisample
+        format: format(),
+        width: u64::from(w),
+        height: u64::from(h),
+        depth: 1,
+        layers: 1,
+        levels: 1,
+        samples: u64::from(n),
+        usage: 4,   // render target
+        storage: 3, // memoryless
+        ..Default::default()
+    });
+    if made.is_none() {
+        tracing::warn!(samples = n, w, h, "WINMAC_WIRE_AA: no picture in tile memory, wires are drawn as without it");
+    }
+    // The answer stays for this size, also a no.
+    let made = made.map(|o| o.handle);
+    *t = Some(([n, w, h], made));
+    made
+}
+
 fn put_f32(b: &mut [u8], at: usize, v: f32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
@@ -408,8 +489,8 @@ pub(crate) fn replay((caps, looks): &(Vec<Kept>, Vec<Looks>), t: &Target) -> Opt
         .iter()
         .filter_map(|k| {
             let c = &*k.wire;
-            let [pipeline, counts] = c.pipeline.wire_overlay()?;
-            Some(Item { pipeline, counts, raster: c.pipeline.raster, viewports: &c.viewports, args: &c.args, draw: &c.draw, looks: k.looks })
+            let [pipeline, counts, several] = c.pipeline.wire_overlay()?;
+            Some(Item { pipeline, counts, several, raster: c.pipeline.raster, viewports: &c.viewports, args: &c.args, draw: &c.draw, looks: k.looks })
         })
         .collect();
     DROPPED.fetch_add((caps.len() - items.len()) as u64, Ordering::Relaxed);
@@ -433,11 +514,12 @@ pub(crate) fn replay((caps, looks): &(Vec<Kept>, Vec<Looks>), t: &Target) -> Opt
     Some(s)
 }
 
-/// One wire draw to replay: its overlay pipeline, the one that is counted with (0: none), raster state, the title's viewports (render
+/// One wire draw to replay: its overlay pipeline, the one that is counted with (0: none), the one with several samples a pixel (0: none), raster state, the title's viewports (render
 /// size), its arguments and its draw.
 pub(crate) struct Item<'a> {
     pub(crate) pipeline: Handle,
     pub(crate) counts: Handle,
+    pub(crate) several: Handle,
     pub(crate) raster: Raster,
     pub(crate) viewports: &'a [[f32; 6]],
     pub(crate) args: &'a Stream,
@@ -517,7 +599,8 @@ fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item], looks: &[Looks]
     let sy = oh as f32 / t.input[1] as f32;
     // The upscaler's output has no jitter.
     let shift = [-cfg.jitter * t.jitter[0] * sx, -cfg.jitter * t.jitter[1] * sy];
-    let weight = 1.0 / cfg.samples.len() as f32;
+    let (places, tile) = drawn_with(&cfg.samples, cfg.aa.as_ref(), keeps_depth(), items.iter().all(|it| it.several != 0), |n| tile(m, n, ow, oh));
+    let weight = 1.0 / places.len() as f32;
     // struct WireArgs (wire-overlay.h): depth, scale, offset, k, near, fade, weight, flags.
     let mut frag = [0u8; 48];
     frag[..8].copy_from_slice(&t.depth_resource_id.to_le_bytes());
@@ -531,22 +614,26 @@ fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item], looks: &[Looks]
     put_f32(&mut frag, 36, weight);
     frag[40..44].copy_from_slice(&flags(t.reversed, cfg.parts, keeps_depth()).to_le_bytes());
     let clear = Attachment { texture: cov.handle, level: 0, slice: 0, load: 1, store: 0 };
-    s.pass(&[(clear, [0.0; 4])], None, None, (ow, oh), 1, 1);
+    let pass = s.pass(&[(clear, [0.0; 4])], None, None, (ow, oh), tile.map_or(1, |t| t.0), 1);
+    if let Some((_, tile)) = tile {
+        s.pass_draws_into(pass, tile);
+    }
     let mut current = None;
     let mut draws = 0u64;
     let mut vps: Vec<[f32; 6]> = Vec::new();
     for (i, it) in items.iter().enumerate() {
-        if current != Some(it.pipeline) {
-            s.render_pipeline(it.pipeline, 0);
+        let pipeline = if tile.is_some() { it.several } else { it.pipeline };
+        if current != Some(pipeline) {
+            s.render_pipeline(pipeline, 0);
             s.args(RenderStage::Fragment, (0, 0), &frag);
             s.scissors(&[[0, 0, ow, oh]]);
-            current = Some(it.pipeline);
+            current = Some(pipeline);
         }
         let r = it.raster;
         s.raster(r.cull, r.winding, r.fill, [0.0; 3], r.clip);
         s.append(it.args);
         let told = numbers.as_ref().and_then(|n| n[i]);
-        for &(ox, oy) in &cfg.samples {
+        for &(ox, oy) in places {
             it.viewports(t.input, [sx, sy], [shift[0] + ox, shift[1] + oy], &mut vps);
             s.viewports(&vps);
             match told {
@@ -597,7 +684,7 @@ mod tests {
         mesh.draw_mesh([5, 1, 1], [128, 1, 1]);
         indirect.indirect(super::super::stream::Indirect::Mesh { threads: [1; 3] }, (7, 0x40), 12, 1, None, 1);
         let view = [[0.0, 0.0, 1280.0, 720.0, 0.0, 1.0]];
-        let item = |draw| Item { pipeline: 21, counts: 22, raster: Raster { cull: 2, ..Default::default() }, viewports: &view, args: &args, draw, looks: (40, 3) };
+        let item = |draw| Item { pipeline: 21, counts: 22, several: 0, raster: Raster { cull: 2, ..Default::default() }, viewports: &view, args: &args, draw, looks: (40, 3) };
         let items = [item(&mesh), item(&indirect), item(&mesh)];
         let looks = [Looks { heap: 77, first: 40, slots: vec![8, 6, 7] }];
         let mut s = Stream::default();
@@ -666,6 +753,84 @@ mod tests {
         assert_eq!(p.keep(&wire(7, &[2])), MOST / 2);
         p.note();
         assert_eq!((p.wires.len(), p.fresh, p.wires[MOST / 2].looks.1), (MOST / 2 + 1, MOST / 2 + 1, 1));
+    }
+
+    #[test]
+    fn patterns_lie_around_the_middle_and_fall_back_to_the_grid() {
+        for (name, draws, samples) in [("9x1", 9, 1), ("9x4", 9, 4), ("5x8", 5, 8), ("9x8", 9, 8)] {
+            let p = pattern(name).unwrap();
+            assert_eq!((p.draws.len(), p.samples), (draws, samples), "{name}");
+            let sum = p.draws.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+            assert!(sum.0.abs() < 1e-6 && sum.1.abs() < 1e-6, "{name}: {sum:?}");
+            // No draw goes to where the neighbour's middle is nearer, and no two are the same.
+            assert!(p.draws.iter().all(|d| d.0.abs() < 0.5 && d.1.abs() < 0.5), "{name}");
+            assert!((0..draws).all(|i| (0..i).all(|k| p.draws[i] != p.draws[k])), "{name}");
+        }
+        let rows = |p: &[(f32, f32)]| p.iter().map(|d| d.1.to_bits()).collect::<std::collections::HashSet<_>>().len();
+        assert_eq!((rows(&sample_offsets(9)), rows(&pattern("9x1").unwrap().draws)), (3, 9));
+        assert!(["", "0", "9", "8x8", "5X8", "24x1"].iter().all(|n| pattern(n).is_none()));
+
+        let grid = sample_offsets(9);
+        let (one, many) = (pattern("9x1").unwrap(), pattern("5x8").unwrap());
+        let never = |_: u32| -> Option<Handle> { panic!("no tile picture is wanted") };
+        assert_eq!(drawn_with(&grid, None, false, true, never), (&grid[..], None));
+        // One sample a pixel needs nothing, and nothing is averaged: it also goes with the depth.
+        assert_eq!(drawn_with(&grid, Some(&one), true, false, never), (&one.draws[..], None));
+        // Several are for no picture that keeps the depth, and for none with a wire that cannot do it.
+        assert_eq!(drawn_with(&grid, Some(&many), true, true, never), (&grid[..], None));
+        assert_eq!(drawn_with(&grid, Some(&many), false, false, never), (&grid[..], None));
+        assert_eq!(drawn_with(&grid, Some(&many), false, true, |_| None), (&grid[..], None));
+        assert_eq!(drawn_with(&grid, Some(&many), false, true, |n| Some(u64::from(n) + 90)), (&many.draws[..], Some((8, 98))));
+
+        let mut s = Stream::default();
+        let pass = s.pass(&[(Attachment { texture: 7, level: 0, slice: 0, load: 1, store: 0 }, [0.0; 4])], None, None, (64, 32), 8, 1);
+        s.pass_draws_into(pass, 98);
+        let c = commands(&s);
+        assert_eq!((c[0].0, &c[0].1[..7], c[0].1[50]), (5, &[7, 0, 1 | 1 << 63, 0, 0, 0, 98][..], 8));
+    }
+
+    /// In how many of the pixels along a wire of width `w` (output pixels) no sample of `p` meets it, over directions of up to `upto` degrees beside
+    /// level and upright.
+    fn missed(p: &Pattern, w: f32, upto: f32) -> f32 {
+        // Where Metal has the samples of a pixel if nobody says anything else, in sixteenths of it.
+        let own: &[(f32, f32)] = match p.samples {
+            4 => &[(6.0, 2.0), (14.0, 6.0), (2.0, 10.0), (10.0, 14.0)],
+            8 => &[(9.0, 5.0), (7.0, 11.0), (13.0, 9.0), (5.0, 3.0), (3.0, 13.0), (1.0, 7.0), (11.0, 15.0), (15.0, 1.0)],
+            _ => &[(8.0, 8.0)],
+        };
+        let at: Vec<(f32, f32)> = p.draws.iter().flat_map(|d| own.iter().map(|o| (o.0 / 16.0 - 0.5 - d.0, o.1 / 16.0 - 0.5 - d.1))).collect();
+        let (mut none, mut all) = (0, 0);
+        for a in 0..160 {
+            let slope = ((a / 4) as f32 / 40.0 * upto).to_radians().tan() * if a & 1 == 0 { 1.0 } else { -1.0 };
+            let half = w / 2.0 * (1.0 + slope * slope).sqrt();
+            for place in 0..64 {
+                for column in 0..8 {
+                    // Some row has the sample within the wire if its middle, seen from there, is no further than that from a whole number.
+                    let meets = |&(x, y): &(f32, f32)| {
+                        let (x, y) = if a & 2 == 0 { (x, y) } else { (y, x) };
+                        let d = slope * (column as f32 + x) + (place as f32 + 0.3) / 64.0 - y;
+                        (d - d.round()).abs() < half
+                    };
+                    none += usize::from(!at.iter().any(meets));
+                    all += 1;
+                }
+            }
+        }
+        none as f32 / all as f32
+    }
+
+    #[test]
+    fn a_thin_wire_is_missed_less_often_than_with_the_grid() {
+        let grid = Pattern { draws: sample_offsets(9), samples: 1 };
+        let of = |p: &Pattern| [45.0, 7.0].map(|upto| missed(p, 0.1, upto));
+        let [all, level] = of(&grid);
+        assert!(all > 0.24 && level > 0.5, "the grid: {all} {level}");
+        let [all, level] = of(&pattern("9x1").unwrap());
+        assert!(all < 0.3 && level < 0.25, "9x1: {all} {level}");
+        for name in ["9x4", "5x8", "9x8"] {
+            let [all, level] = of(&pattern(name).unwrap());
+            assert!(all < 0.01 && level < 0.01, "{name}: {all} {level}");
+        }
     }
 
     #[test]

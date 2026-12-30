@@ -535,9 +535,10 @@ impl Metal {
     /// `WINMAC_WIRE_OVERLAY`: a vertex (or, with `mesh`, a mesh) program (a DXIL container carrying its
     /// root signature) with the bridge's wire coverage fragment program (kind flag [`bridge::WIRE_OVERLAY`]):
     /// one target ([`wire_overlay::format`]) with additive blending, in its alpha the nearest depth, no depth buffer.
-    /// `counts`: the one whose samples `WINMAC_WIRE_GUARD` counts, into R8Unorm and without a test of its own.
+    /// `samples` of each pixel. 0: the one whose samples `WINMAC_WIRE_GUARD` counts, into R8Unorm and without a test of its own.
     #[cfg(windows)]
-    pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64, counts: bool) -> Result<Handle, String> {
+    pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64, samples: u32) -> Result<Handle, String> {
+        let counts = samples == 0;
         let one = 1; // MTLBlendFactorOne
         let mut colors = [0; 8];
         colors[0] = if counts { format::mtl::R8_UNORM } else { wire_overlay::format() };
@@ -554,7 +555,7 @@ impl Metal {
             colors,
             depth: 0,
             stencil: 0,
-            samples: 1,
+            samples: u64::from(samples.max(1)),
             alpha_to_coverage: 0,
             topology,
             blend,
@@ -634,7 +635,10 @@ impl Metal {
         if desc.ok == 0 {
             return None;
         }
-        crate::view_kinds::made(desc.resource_id, desc.kind, desc.format);
+        // One in tile memory only has none: no program can read it.
+        if desc.resource_id != 0 {
+            crate::view_kinds::made(desc.resource_id, desc.kind, desc.format);
+        }
         Some(Object { handle: desc.handle, resource_id: desc.resource_id })
     }
 

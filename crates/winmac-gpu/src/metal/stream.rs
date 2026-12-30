@@ -1192,6 +1192,13 @@ impl Stream {
         self.words[pass + 2] |= 1 << 62; // WIRE_SEES
     }
 
+    /// The render pass that began last ([`Stream::pass`] gave `pass`), with one colour target and several samples a pixel, draws into `tile`, and
+    /// that target gets the mean of them when it ends.
+    pub(crate) fn pass_draws_into(&mut self, pass: usize, tile: Handle) {
+        self.words[pass + 2] |= 1 << 63; // WIRE_TILE
+        self.words[pass + 6] = tile;
+    }
+
     /// `WINMAC_WIRE_GUARD`: the draws that follow in this pass are wire `which`'s, and their samples are counted.
     pub(crate) fn wire_count(&mut self, which: usize) {
         self.push(Kind::WireGuard, &[0, which as u64]);

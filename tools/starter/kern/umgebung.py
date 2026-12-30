@@ -547,12 +547,16 @@ VERSUCHE = {
     'late': ({'WINMAC_FG_LATE': '1'}, 'with AMD Redstone as frame generation, the window is asked for a picture only when there is one to show in it. So a made picture may take most of the time between two real '
              'ones, and the Neural Engine can make them at 4K too, and with an M3 or M4', '0.2 to 0.5 ms for each picture that shows (measured in the game on an M5 Pro)'),
     **{n: ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': str(k)}, 'with AMD Redstone as frame generation, up to %s made pictures show ahead of each real one, as many as your screen has room for: at 120 Hz %s. The window is asked for '
-           'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K), and a real picture shows a few ms later')
-       for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))}}
+           'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K)# Wie genau die Bruecke Leitungen in voller Groesse nachzeichnet (WINMAC_WIRE_AA, metal/wire_overlay.rs): Zeichnungen je Leitung x Stellen je Bildpunkt
+    'wires-9x1': ({'WINMAC_WIRE_AA': '9x1'}, 'power lines are drawn as often as always, but at nine heights in a pixel instead of three, so level ones have fewer gaps', None),
+    'wires-9x4': ({'WINMAC_WIRE_AA': '9x4'}, 'power lines are drawn as often as always, and the graphics chip looks at four places of each pixel at once', None),
+    'wires-5x8': ({'WINMAC_WIRE_AA': '5x8'}, 'power lines are drawn five times instead of nine, and a real picture shows a few ms later')
+       for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))}the graphics chip looks at eight places of each pixel at once', None),
+    'wires-9x8': ({'WINMAC_WIRE_AA': '9x8'}, 'power lines are drawn as often as always, and the graphics chip looks at eight places of each pixel at once', None)}
 # Wogegen ein Versuch ist, wenn nicht gegen Aussetzer
 GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for',
          **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'),
-         **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red')}
+         **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red'), **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), 'power lines that break into pieces')}
 # Manche sind nur fuer manche Chips, und die Fassung muss es koennen: Familien, fuer wen, und woran man es winmac.exe oder der Bruecke ansieht (hair_atomic.rs sagt, wem es das nicht gibt)
 # Zaehlen kann ein winmac.exe erst, seit es dieses Wort kennt (ended.rs): Davor hiesse 'count' dasselbe wie 1, und bis 2026-12-29 tat auch die 1 nichts
 ZAEHLT = (1007, 1008, 1009, 1010, None), '', lambda f: kennt(f.exe, 'WINMAC_METAL_TARGET_EVICT=count')
@@ -564,6 +568,7 @@ NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start8')),
             'neural': ((*range(1007, 1100), None), '', lambda f: not f.ohne_neural()),
             'late': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_LATE')),
             **dict.fromkeys(('three', 'four'), ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_PICTURES'))),
+            **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), ((*range(1007, 1100), None), '', lambda f: kennt(f.exe, 'WINMAC_WIRE_AA'))),
             'let-go': ZAEHLT, 'keep-all': ZAEHLT, **dict.fromkeys(('checks', 'single-reads'), (range(1010, 1100), 'M5 and later', None))}
 VON_DER_BRUECKE = 'compare', 'neural', 'late', 'three', 'four'          # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
 # Was Bruecke, Programm und Werkstatt von selbst tun, wenn einer der Schalter aus VERSUCHE nicht in der Umgebung steht. None: Das haengt am Chip, und den kennt der Starter dann nicht. So stellt ihn
@@ -571,7 +576,7 @@ VON_DER_BRUECKE = 'compare', 'neural', 'late', 'three', 'four'          # die ka
 VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES': '0', 'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_M4_ROW_WAIT': '1', 'WINMAC_M4_COUNTS_CLEAR': '1', 'WINMAC_M4_GROUP_CHECK': '2', 'WINMAC_M4_ALTE_LUECKEN': '1', 'WINMAC_RT_FENCE_SPLIT': '1', 'WINMAC_M4_MARKS_AFTER_ERROR': '10', 'WINMAC_M4_SLOW_PASSES': '3',
               'WINMAC_METALFX_FG_DISPLAYS': '1', 'WINMAC_METALFX_FG_MARKS': '1', 'WINMAC_METALFX_FG_PACING': '1', 'WINMAC_METALFX_MOTION_SHARP': '1', 'WINMAC_METALFX_DROPS': '1', 'WINMAC_METALFX_DIRECT': None, 'WINMAC_METALFX_EXPOSURE': '0.05',
               'WINMAC_M4_MESH_OWN_COUNT': '1', 'WINMAC_METAL_WHOLE_PRIMITIVES': '1', 'WINMAC_METAL_ATOMIC_LAYERS': '1', 'WINMAC_M4_LODBIAS': '0', 'WINMAC_SECOND_LODBIAS': '0', 'WINMAC_ANISOTROPY': '0',
-              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0', 'WINMAC_WIRE_GUARD': '1'}
+              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0', 'WINMAC_WIRE_GUARD': '1', 'WINMAC_WIRE_AA': ''}
 # Und was es nur mit Raytracing gibt: Ohne stellt ein Versuch das nicht um
 NUR_MIT_STRAHLEN = {'WINMAC_M4_RT_ECKEN': '0', 'WINMAC_M4_TRIAL': '', 'WINMAC_M4_TRIAL_OUT': '3'}
 # Und nur ohne: das Ersatzlicht und wie viel Himmel es im Schatten draussen bekommt (ambient_estimate_set.rs)

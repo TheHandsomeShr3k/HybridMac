@@ -136,7 +136,7 @@ pub(crate) struct MetalPipeline {
     /// ([`MetalPipeline::wire_overlay`]); taken when that is made.
     #[cfg_attr(not(windows), allow(dead_code))]
     overlay_src: std::sync::Mutex<Option<Box<OverlaySrc>>>,
-    overlay: std::sync::OnceLock<Option<[Handle; 2]>>,
+    overlay: std::sync::OnceLock<Option<[Handle; 3]>>,
     /// `WINMAC_BIND_PLAN`: each stage's plan ([`MetalPipeline::plan`]).
     plans: std::sync::OnceLock<Box<[Option<super::plan::StagePlan>]>>,
 }
@@ -526,9 +526,10 @@ impl MetalPipeline {
 
     /// `WINMAC_WIRE_OVERLAY`: this wire pipeline's first program with the bridge's coverage fragment program,
     /// drawing into one `R16Float` target with additive blending; made at its first replay. Beside it the one whose
-    /// samples are counted ahead of that (`WINMAC_WIRE_GUARD`; 0: nothing is counted).
+    /// samples are counted ahead of that (`WINMAC_WIRE_GUARD`; 0: nothing is counted), and the one with several samples a pixel
+    /// (`WINMAC_WIRE_AA`; 0: none is wanted, or it was refused).
     #[cfg(windows)]
-    pub(crate) fn wire_overlay(&self) -> Option<[Handle; 2]> {
+    pub(crate) fn wire_overlay(&self) -> Option<[Handle; 3]> {
         if let Some(h) = self.overlay.get() {
             return *h;
         }
@@ -542,11 +543,13 @@ impl MetalPipeline {
         };
         let started = std::time::Instant::now();
         let both = |m: &crate::metal::Metal| {
-            let made = |counts| m.wire_overlay_pipeline(&src.first, src.mesh, src.topology, counts);
-            let counts = if crate::metal::wire_overlay::guards() { made(true)? } else { 0 };
-            Ok([made(false).inspect_err(|_| crate::metal::memory::bury(counts))?, counts])
+            let made = |samples| m.wire_overlay_pipeline(&src.first, src.mesh, src.topology, samples);
+            let counts = if crate::metal::wire_overlay::guards() { made(0)? } else { 0 };
+            let one = made(1).inspect_err(|_| crate::metal::memory::bury(counts))?;
+            let several = crate::metal::wire_overlay::samples().map(|n| made(n).inspect_err(|error| tracing::warn!(%error, "WINMAC_WIRE_AA: refused")));
+            Ok([one, counts, several.and_then(Result::ok).unwrap_or(0)])
         };
-        let h: Option<[Handle; 2]> = match crate::metal::metal().map(both) {
+        let h: Option<[Handle; 3]> = match crate::metal::metal().map(both) {
             Some(Ok(h)) => {
                 tracing::info!(
                     first = %self.stages.first().map_or("", |(s, _)| s.hash.as_str()),

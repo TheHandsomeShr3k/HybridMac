@@ -199,7 +199,7 @@ int main(void)
     for (int mesh = 0; mesh < 2; mesh++) {
         char why[256] = "";
         id<MTLFunction> f = [l newFunctionWithName:mesh ? @"groups" : @"points"];
-        id<MTLRenderPipelineState> d = wire_overlay_pipeline(f, mesh, 3, threads, MTLPixelFormatR16Float, add, why, sizeof why), c = wire_overlay_pipeline(f, mesh, 3, threads, MTLPixelFormatR8Unorm, plain, why, sizeof why);
+        id<MTLRenderPipelineState> d = wire_overlay_pipeline(f, mesh, 3, threads, MTLPixelFormatR16Float, add, 1, why, sizeof why), c = wire_overlay_pipeline(f, mesh, 3, threads, MTLPixelFormatR8Unorm, plain, 1, why, sizeof why);
         if (!d || !c) { printf("cannot start: %s\n", why); return 2; }
         p_draws[mesh] = hand_out(d); p_counts[mesh] = hand_out(c);
     }

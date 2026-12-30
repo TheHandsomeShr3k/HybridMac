@@ -2450,6 +2450,7 @@ static u64 m4_tbl_vstride[25];
 static MTL4RenderPassDescriptor *m4_rp_reuse API_AVAILABLE(macos(26.0));
 static uint32_t m4_rp_att_mask;
 static int m4_rp_sees;                          // the last pass had a buffer for the results of a visibility test (WIRE_SEES)
+static int m4_rp_tile;                          // the last pass gave the mean of its samples to another texture (WIRE_TILE)
 static NSHashTable *m4_res_known;
 
 #include "tight-memory.h"
@@ -9127,7 +9128,7 @@ static NTSTATUS make_graphics(void *p)
             }
             if (a->kind == 2) three(json, "num_threads", a->threads);
             id<MTLRenderPipelineState> pipeline = wire_overlay_pipeline(first, a->kind == 2, a->topology, a->threads,
-                                                                        a->colors[0], a->blend[0], a->err, sizeof(a->err));
+                                                                        a->colors[0], a->blend[0], a->samples, a->err, sizeof(a->err));
             a->convert_us = (now_ns() - t) / 1000;
             if (!pipeline) return 0;
             a->handle = hand_out(pipeline);
@@ -18633,6 +18634,12 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     if (pass.visibilityResultBuffer) m4_ensure_resident(pass.visibilityResultBuffer);
                     m4_rp_sees = 1;
                 } else if (m4_rp_sees) { pass.visibilityResultBuffer = nil; m4_rp_sees = 0; }
+                if (o[2] & WIRE_TILE) {
+                    pass.colorAttachments[0].resolveTexture = pass.colorAttachments[0].texture;
+                    pass.colorAttachments[0].texture = OBJ(o[6]);
+                    pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                    m4_rp_tile = 1;
+                } else if (m4_rp_tile) { pass.colorAttachments[0].resolveTexture = nil; m4_rp_tile = 0; }
                 if (prof_slot >= 0) {
                     prof_r_s = m4_prof_stamp(prof_slot, m4_cb); prof_r_ops = 0; prof_r_pipe = 0;
                     prof_r_npipes = 0; prof_r_pipes_ovf = 0;
@@ -21682,6 +21689,11 @@ static NTSTATUS submit(void *p)
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
                 if (o[51] > 1) pass.renderTargetArrayLength = o[51];
                 wire_sees = (o[2] & WIRE_SEES) && (pass.visibilityResultBuffer = wire_guard_begins());
+                if (o[2] & WIRE_TILE) {
+                    pass.colorAttachments[0].resolveTexture = pass.colorAttachments[0].texture;
+                    pass.colorAttachments[0].texture = OBJ(o[6]);
+                    pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                }
                 if (gt_sb && gt_n < GT_MAX) {
                     pass.sampleBufferAttachments[0].sampleBuffer = gt_sb;
                     pass.sampleBufferAttachments[0].startOfVertexSampleIndex = 2 * gt_n;
@@ -23049,6 +23061,9 @@ static NTSTATUS make_texture(void *p)
     struct texture_args *a = p;
     @autoreleasepool {
         if (atomics_refused(a->format, a->usage, a->samples)) return 0;
+        // In tile memory only (WINMAC_WIRE_AA): there is nothing of it that could be resident, and no program can read it.
+        const int tile = a->storage == MTLStorageModeMemoryless;
+        if (tile && ![device supportsTextureSampleCount:a->samples ? a->samples : 1]) return 0;
         MTLTextureDescriptor *d = [MTLTextureDescriptor new];
         d.textureType = (MTLTextureType)a->type;
         d.pixelFormat = (MTLPixelFormat)a->format;
@@ -23071,8 +23086,8 @@ static NTSTATUS make_texture(void *p)
         }
         if (!t) t = [device newTextureWithDescriptor:d];
         if (!t) return 0;
-        if (!pooled) { make_resident(t); atomic_fetch_add(&mem_tex, (long long)t.allocatedSize); }
-        a->resource_id = t.gpuResourceID._impl;
+        if (!pooled && !tile) { make_resident(t); atomic_fetch_add(&mem_tex, (long long)t.allocatedSize); }
+        a->resource_id = tile ? 0 : t.gpuResourceID._impl;
         a->handle = hand_out(t);
         a->ok = 1;
     }

@@ -13,9 +13,12 @@
 // of 1.5 leaves 25 to 45 % less of a wire on what covers all of the pixel, and is no worse otherwise. K_WIRE_RESOLVE then darkens the upscaled output by
 // the coverage. A target with an alpha keeps the wire's depth there (the caller blends for the nearest), and the
 // resolve can list every pixel of a wire with it: AMD Redstone gets the whole wires that way (redstone.h).
+// WINMAC_WIRE_AA: the same with 4 or 8 samples for each pixel of a draw, into a picture that is in tile memory only. The render pass has WIRE_TILE and that
+// picture beside the coverage target, which gets the mean of them when it ends.
 // Ahead of all that, K_WIRE_GUARD sees to it that these draws cannot hold the graphics chip (below).
 
 #define WIRE_OVERLAY (1ull << 34)
+#define WIRE_TILE (1ull << 63)              // on the actions of the first target of a pass: it gets the mean of what is drawn into the texture in the place word of the second target
 
 static const char *WIRE_OVERLAY_SOURCE =
     "#include <metal_stdlib>\n"
@@ -45,20 +48,30 @@ static const char *WIRE_OVERLAY_SOURCE =
     // Redstone moves a pixel with the wire as a whole or not at all (flags bit 2).
     "    return (a.flags & 4u) != 0u && seen < 0.5f ? 0.0f : seen;\n"
     "}\n"
-    "fragment half4 winmac_wire_overlay(WireIn in [[stage_in]], constant WireArgs &a [[buffer(2)]]) {\n"
-    "    float z = in.pos.z;\n"
-    "    float seen = wire_seen(a, in.pos.xy, z);\n"
+    "static inline half4 wire_covers(constant WireArgs &a, float2 at, float z) {\n"
+    "    float seen = wire_seen(a, at, z);\n"
     "    if (seen <= 0.0f) discard_fragment();\n"
     "    float w = a.weight * seen;\n"
     "    if (a.fade > 0.0f && z > 0.0f) w *= saturate((a.fade - a.near_z / z) / (0.5f * a.fade));\n"
     "    return half4(half(w), 0.0h, 0.0h, half(z));\n"
     "}\n"
+    "fragment half4 winmac_wire_overlay(WireIn in [[stage_in]], constant WireArgs &a [[buffer(2)]]) {\n"
+    "    return wire_covers(a, in.pos.xy, in.pos.z);\n"
+    "}\n"
+    // The middle of the pixel may lie beside the wire here, and a side of a cable that is seen edge on is much nearer or farther there than on the cable. So this
+    // looks at the middle of the samples that are on it. How deep a triangle is goes evenly, so the slopes say it exactly.
+    "fragment half4 winmac_wire_samples(WireIn in [[stage_in]], uint on [[sample_mask]], constant WireArgs &a [[buffer(2)]]) {\n"
+    "    float2 at = float2(0.0f);\n"
+    "    for (uint i = 0u; i < get_num_samples(); i++) if ((on >> i & 1u) != 0u) at = at + get_sample_position(i);\n"
+    "    at = at / float(max(popcount(on), 1u)) - 0.5f;\n"
+    "    return wire_covers(a, in.pos.xy + at, in.pos.z + dfdx(in.pos.z) * at.x + dfdy(in.pos.z) * at.y);\n"
+    "}\n"
     "fragment half4 winmac_wire_seen() { return half4(1.0h); }\n";
 
-// `counts`: the one for the small picture in which the guard counts (K_WIRE_GUARD).
-static id<MTLFunction> wire_overlay_fragment(int counts, char *err, size_t errlen)
+// `which`: 1 is the one for the small picture in which the guard counts (K_WIRE_GUARD), 2 the one for several samples a pixel.
+static id<MTLFunction> wire_overlay_fragment(int which, char *err, size_t errlen)
 {
-    static id<MTLFunction> fns[2];
+    static id<MTLFunction> fns[3];
     static dispatch_once_t once;
     static char why[200];
     dispatch_once(&once, ^{
@@ -68,20 +81,22 @@ static id<MTLFunction> wire_overlay_fragment(int counts, char *err, size_t errle
         id<MTLLibrary> lib = [device newLibraryWithSource:@(WIRE_OVERLAY_SOURCE) options:o error:&e];
         fns[0] = lib ? [lib newFunctionWithName:@"winmac_wire_overlay"] : nil;
         fns[1] = lib ? [lib newFunctionWithName:@"winmac_wire_seen"] : nil;
-        if (!fns[0] || !fns[1]) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
+        fns[2] = lib ? [lib newFunctionWithName:@"winmac_wire_samples"] : nil;
+        if (!fns[0] || !fns[1] || !fns[2]) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
     });
-    if (!fns[counts]) snprintf(err, errlen, "%s", why);
-    return fns[counts];
+    if (!fns[which]) snprintf(err, errlen, "%s", why);
+    return fns[which];
 }
 
 // The overlay's render pipeline: `first` (a vertex program, or a mesh program when `mesh`) with the coverage
 // fragment program, one target (the caller's colors[0] and blend[0]: R16Float, or RGBA16Float to keep the depth), no
-// depth. R8Unorm is the target the guard counts in. Built directly, never through binary archives or the Metal 4 compiler.
+// depth. R8Unorm is the target the guard counts in. `samples`: of each pixel (WIRE_TILE). Built directly, never through binary archives or the Metal 4 compiler.
 static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, int mesh, u64 topology,
-                                                        const u64 threads[3], u64 color, u64 blend,
+                                                        const u64 threads[3], u64 color, u64 blend, u64 samples,
                                                         char *err, size_t errlen)
 {
-    id<MTLFunction> fragment = wire_overlay_fragment(color == MTLPixelFormatR8Unorm, err, errlen);
+    if (samples > 1 && ![device supportsTextureSampleCount:samples]) { snprintf(err, errlen, "wire overlay pipeline: this chip has no %llu samples", samples); return nil; }
+    id<MTLFunction> fragment = wire_overlay_fragment(color == MTLPixelFormatR8Unorm ? 1 : samples > 1 ? 2 : 0, err, errlen);
     if (!fragment) return nil;
     NSError *e = nil;
     id<MTLRenderPipelineState> pipeline = nil;
@@ -101,7 +116,7 @@ static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, i
         d.vertexFunction = first;
         d.fragmentFunction = fragment;
         target(d.colorAttachments[0]);
-        d.rasterSampleCount = 1;
+        d.rasterSampleCount = samples > 1 ? samples : 1;
         d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)topology;
         pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
     } else {
@@ -109,7 +124,7 @@ static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, i
         d.meshFunction = first;
         d.fragmentFunction = fragment;
         target(d.colorAttachments[0]);
-        d.rasterSampleCount = 1;
+        d.rasterSampleCount = samples > 1 ? samples : 1;
         u64 mx = threads[0], my = threads[1] ? threads[1] : 1, mz = threads[2] ? threads[2] : 1;
         u64 n = mx * my * mz;
         if (n) {
