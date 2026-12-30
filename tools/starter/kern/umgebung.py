@@ -432,6 +432,8 @@ WARTEN = ABGEBEN.partition(':')[0]
 # WIRE_AA        Leitungen zeichnet unser Programm in voller Groesse noch einmal (metal/wire_overlay.rs): bisher neunmal mit je einer Stelle im Bildpunkt, mit 3x8 dreimal mit je acht. Eine Leitung von einem
 #                Zehntel Bildpunkt fehlt so an 3 statt 29 von 100 Punkten, und auf dem M5 Pro kostet es bei 1080p gleich viel (0,46 statt 0,52 ms bei 88 Leitungen, bei 4K 0,97 statt 0,73, gemessen mit eigenen
 #                Leitungen). Auf M1 bis M4 lief es noch nie, darum gibt es das dort erst als Versuch ('wires-3x8')
+# M4_GRID_LAYERS Welche Lampe welches Feld des Bildes erreicht, rechnen alle Kerne der Karte aus und nicht nur zwei: Jede Zeichnung kommt auf eine von 16 Ebenen (lamp-grid.h). Was herauskommt, ist Bit fuer
+#                Bit dasselbe. Auf M1 bis M4 lief es noch nie, darum gibt es das dort erst als Versuch ('lamps')
 KARTE = {
     #                                        M1, M2   M3, M4   M5, M6
     'WINMAC_METAL_DIRECT_INDIRECT_COMPUTE': ('1',     '1',     '1'),
@@ -453,7 +455,8 @@ KARTE = {
     'WINMAC_ANISOTROPY':                    ('4',     '8',     '16'),
     'WINMAC_METAL_TARGET_EVICT':            ('count', 'count', '1'),
     'WINMAC_METALFX_DIRECT':                ('0',     '1',     '1'),
-    'WINMAC_WIRE_AA':                       (None,    None,    '3x8')}
+    'WINMAC_WIRE_AA':                       (None,    None,    '3x8'),
+    'WINMAC_M4_GRID_LAYERS':                (None,    None,    '16')}
 
 
 # Eine Adresse fuer jedes Byte kostet Grafikspeicher: Mit allem, was ein M4 bekommt (auch dem Platz hinter kleinen Texturen), mussten auf einem M5 Pro 0,5 GB mehr bereitliegen, das
@@ -496,7 +499,7 @@ DAVOR = {'WINMAC_M4_VIS_ALIAS': '2', 'WINMAC_DRAIN_BEFORE': ABGEBEN, 'WINMAC_MET
                           'WINMAC_METALFX_FG_DISPLAYS', 'WINMAC_METALFX_FG_MARKS', 'WINMAC_METALFX_FG_PACING',
                           'WINMAC_M4_MESH_OWN_COUNT', 'WINMAC_METAL_WHOLE_PRIMITIVES', 'WINMAC_METAL_ATOMIC_LAYERS', 'WINMAC_M4_LODBIAS', 'WINMAC_SECOND_LODBIAS', 'WINMAC_ANISOTROPY',
                           'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_M4_RAY_START_AFTER_ERROR', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_HAIR_ORDER',
-                          'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_WIRE_GUARD', 'WINMAC_WIRE_AA', 'WINMAC_AMBIENT_OPEN'), '0')}
+                          'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_WIRE_GUARD', 'WINMAC_WIRE_AA', 'WINMAC_M4_GRID_LAYERS', 'WINMAC_AMBIENT_OPEN'), '0')}
 VERSUCHE = {
     'compare': ({'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'},
                 'every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short, which most hangs in a small test of mine '
@@ -554,13 +557,14 @@ VERSUCHE = {
     **{n: ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': str(k)}, 'with AMD Redstone as frame generation, up to %s made pictures show ahead of each real one, as many as your screen has room for: at 120 Hz %s. The window is asked for '
            'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K), and a real picture shows a few ms later')
        for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))},
+    'lamps': ({'WINMAC_M4_GRID_LAYERS': '16'}, 'all cores of the graphics chip work out which lamp lights which part of the picture, not only two of them', 'nothing, it saves time (docs/tuning.md)'),
     # Wie genau die Bruecke Leitungen in voller Groesse nachzeichnet (WINMAC_WIRE_AA, metal/wire_overlay.rs): Zeichnungen je Leitung x Stellen je Bildpunkt
     'wires-9x1': ({'WINMAC_WIRE_AA': '9x1'}, 'power lines are drawn as often as always, but at nine heights in a pixel instead of three, so level ones have fewer gaps', 'nothing'),
     'wires-5x4': ({'WINMAC_WIRE_AA': '5x4'}, 'power lines are drawn five times instead of nine, and the graphics chip looks at four places of each pixel at once', 'next to nothing at 1080p and 0.3 ms a frame at 4K'),
     'wires-3x8': ({'WINMAC_WIRE_AA': '3x8'}, 'power lines are drawn three times instead of nine, and the graphics chip looks at eight places of each pixel at once', 'nothing at 1080p and 0.2 ms a frame at 4K'),
     'wires-5x8': ({'WINMAC_WIRE_AA': '5x8'}, 'power lines are drawn five times instead of nine, and the graphics chip looks at eight places of each pixel at once', '0.3 ms a frame at 1080p and 1 ms at 4K')}
 # Wogegen ein Versuch ist, wenn nicht gegen Aussetzer
-GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for',
+GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for', 'lamps': 'what lamps cost the graphics chip',
          **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'),
          **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red'), **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), 'power lines that break into pieces')}
 # Manche sind nur fuer manche Chips, und die Fassung muss es koennen: Familien, fuer wen, und woran man es winmac.exe oder der Bruecke ansieht (hair_atomic.rs sagt, wem es das nicht gibt)
@@ -573,16 +577,17 @@ NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start8')),
             'layers': ((1007, 1008, 1009), 'M1 to M4', None),
             'neural': ((*range(1007, 1100), None), '', lambda f: not f.ohne_neural()),
             'late': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_LATE')),
+            'lamps': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_M4_GRID_LAYERS')),
             **dict.fromkeys(('three', 'four'), ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_PICTURES'))),
             **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), ((*range(1007, 1100), None), '', lambda f: kennt(f.exe, 'WINMAC_WIRE_AA'))),
             'let-go': ZAEHLT, 'keep-all': ZAEHLT, **dict.fromkeys(('checks', 'single-reads'), (range(1010, 1100), 'M5 and later', None))}
-VON_DER_BRUECKE = 'compare', 'neural', 'late', 'three', 'four'          # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
+VON_DER_BRUECKE = 'compare', 'neural', 'late', 'three', 'four', 'lamps'          # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
 # Was Bruecke, Programm und Werkstatt von selbst tun, wenn einer der Schalter aus VERSUCHE nicht in der Umgebung steht. None: Das haengt am Chip, und den kennt der Starter dann nicht. So stellt ihn
 # ein Versuch auf jeden Fall um
 VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES': '0', 'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_M4_ROW_WAIT': '1', 'WINMAC_M4_COUNTS_CLEAR': '1', 'WINMAC_M4_GROUP_CHECK': '2', 'WINMAC_M4_ALTE_LUECKEN': '1', 'WINMAC_RT_FENCE_SPLIT': '1', 'WINMAC_M4_MARKS_AFTER_ERROR': '10', 'WINMAC_M4_SLOW_PASSES': '3',
               'WINMAC_METALFX_FG_DISPLAYS': '1', 'WINMAC_METALFX_FG_MARKS': '1', 'WINMAC_METALFX_FG_PACING': '1', 'WINMAC_METALFX_MOTION_SHARP': '1', 'WINMAC_METALFX_DROPS': '1', 'WINMAC_METALFX_DIRECT': None, 'WINMAC_METALFX_EXPOSURE': '0.05',
               'WINMAC_M4_MESH_OWN_COUNT': '1', 'WINMAC_METAL_WHOLE_PRIMITIVES': '1', 'WINMAC_METAL_ATOMIC_LAYERS': '1', 'WINMAC_M4_LODBIAS': '0', 'WINMAC_SECOND_LODBIAS': '0', 'WINMAC_ANISOTROPY': '0',
-              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0', 'WINMAC_WIRE_GUARD': '1', 'WINMAC_WIRE_AA': ''}
+              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0', 'WINMAC_WIRE_GUARD': '1', 'WINMAC_WIRE_AA': '', 'WINMAC_M4_GRID_LAYERS': '0'}
 # Und was es nur mit Raytracing gibt: Ohne stellt ein Versuch das nicht um
 NUR_MIT_STRAHLEN = {'WINMAC_M4_RT_ECKEN': '0', 'WINMAC_M4_TRIAL': '', 'WINMAC_M4_TRIAL_OUT': '3'}
 # Und nur ohne: das Ersatzlicht und wie viel Himmel es im Schatten draussen bekommt (ambient_estimate_set.rs)
