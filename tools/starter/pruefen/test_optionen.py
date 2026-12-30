@@ -1357,6 +1357,8 @@ class Regeln(unittest.TestCase):
                     self.assertEqual(o.angepasst(wahl, lage), (dict(wahl, frame_multiplier='2'), ['Frame multiplier: 2×. '+soll]) if soll else (wahl, []))
                     self.assertEqual(o.sperre('frame_multiplier', '3', wahl, lage), soll)
                     self.assertEqual(o.angepasst(dict(wahl, frame_generation='on'), lage)[1], [])          # ohne AMD Redstone sagt niemand etwas davon
+                    # Auch im Fenster steht der Satz ganz da. "The reason is next to each" waere falsch: Die Option ist dort dann nicht zu sehen
+                    self.assertEqual([s for s in fenster.aufbauen(lage, wahl)['notes'] if 'multiplier' in s or 'next to each' in s], ['Frame multiplier: 2×. '+soll]*bool(soll))
         self.assertEqual(Fassung({}).ohne_vielfaches(), '')
 
     def von_hand(self, d, exe=b'', so=b''):

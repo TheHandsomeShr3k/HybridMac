@@ -109,8 +109,8 @@ def aufbauen(lage, wunsch, updates=None, neu=None):
     wahl, saetze = o.angepasst(wunsch, lage)
     orte, g = lage.orte, lage.geraet
     fuer_original = wahl['version'] == 'original'
-    # Fehlt etwas auf diesem Mac, steht der Grund meist schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen
-    daneben = [x for x in o.OPTIONEN if wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl) and o.sperre(x.id, wunsch[x.id], wahl, lage)]
+    # Fehlt etwas auf diesem Mac, steht der Grund meist schon neben der Option. Oben genuegt dann ein Satz fuer alle zusammen. Was hier gar nicht zu sehen ist, sagt seinen Grund weiter selbst
+    daneben = [x for x in o.OPTIONEN if lage.bietet(x.id, wunsch) and wunsch[x.id] != wahl[x.id] and not o.sperre(x.id, wunsch[x.id], wahl) and o.sperre(x.id, wunsch[x.id], wahl, lage)]
     if daneben:
         def heisst(x):          # "60" oder "No limit" allein sagte niemandem etwas
             wert = o.zeigen(x.id, wunsch[x.id], wunsch)
