@@ -1589,7 +1589,7 @@ class Benchmark(MitLauf):
         for schalter, an in (({}, False), (dict(WINMAC_M4_PASS_PROFILE='0'), False), (umgebung.HANGLOG, True)):
             neu = dict(s, switches=dict(s['switches'], **schalter))
             self.assertEqual((re.findall('(?m)^Hang log   (.*)$', protokoll.als_text(neu)), re.findall('(?m)^hang log: (.*)$', bericht.text(neu, zahlen, 'world'))),
-                             (['on, it costs roughly 3 ms a frame (estimated)']*an,)*2)
+                             (['on, it costs about 1 ms a frame while you drive (measured)']*an,)*2)
 
     def test_fsr4_gemessen(self):
         """Was Setup auf diesem Chip ueber die Wege durch FSR 4 gemessen hat, steht in jedem Log: So lernen wir die Zeiten der Chips, die wir nicht haben"""
@@ -2260,9 +2260,9 @@ class Zeittafel(MitLauf):
         self.assertAlmostEqual(alle, sum(20/i for i in range(1, 101)), 2)
         self.assertAlmostEqual(rest, sum(20/i for i in range(41, 101)), 1)
         # Der Verweis in Zusammenfassung und Bericht, mit dem Hinweis, dass die Bilder je Sekunde darunter leiden
-        self.assertIn('Speed log  on, it costs roughly 5 ms a frame (estimated); gpu-times.txt in the log file has the table\n', teile['summary.txt'])
+        self.assertIn('Speed log  on, it costs roughly 3 ms a frame (calculated); gpu-times.txt in the log file has the table\n', teile['summary.txt'])
         text = bericht.machen(Path(a['path']), self.orte, '')['text']
-        self.assertIn('\nspeed log: on, it costs roughly 5 ms a frame (estimated), so this Mac is faster without it; gpu-times.txt in the log file has the table\n', text)
+        self.assertIn('\nspeed log: on, it costs roughly 3 ms a frame (calculated), so this Mac is faster without it; gpu-times.txt in the log file has the table\n', text)
         self.assertNotIn('ang log', text+teile['summary.txt'])
         self.assertNotIn('winmac', text.lower())
         self.auswerten(a['path'])

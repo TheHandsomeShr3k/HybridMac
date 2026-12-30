@@ -298,7 +298,7 @@ def stufe_text(stufe, schalter):
 # Fuer jemanden, dessen Grafikkarte ab und zu stehen bleibt: Jeder Durchgang bekommt am Anfang und am Ende eine Zeitmarke, und nach einem Fehler steht im Protokoll, in
 # welchem die Karte stand. Das kostet Zeit, darum geht es nie von selbst an. Die Statistik dieses Zeitnehmers alle 5 s bleibt aus
 HANGLOG = {'WINMAC_M4_PASS_PROFILE': '1', 'WINMAC_M4_PROF_LOG': '0'}
-HANGLOG_KOSTET = 'roughly 3 ms a frame (estimated)'     # geschaetzt: So viel kosteten feinere Marken auf einem M5 Pro, in frueheren Fassungen. Diese hier hat noch niemand gemessen
+HANGLOG_KOSTET = 'about 1 ms a frame while you drive (measured)'     # 1,1 bis 1,3 ms (Fehler 0,5): M5 Pro mit den Einstellungen eines M4, zwei Minuten Fahrt, Marken alle zwei Sekunden an und aus. Im Stand ist nichts davon zu sehen
 # Dazu schreibt die Bruecke zu jedem Auftrag, in dem die Karte steht, eine Datei in den Ordner aus diesem Schalter (tools/metal/bridge/hang-dump.h). Jeder Start hat seinen eigenen
 HANGORDNER, HANG = 'WINMAC_M4_DUMP_DIR', 'hang'
 
@@ -340,7 +340,7 @@ def mit_hanglog(schalter):
 # Fuer jemanden, dessen Mac langsamer ist, als er sein sollte: Aus denselben Zeitmarken wird eine Tafel, was auf der Karte wie lange dauert (zeittafel.py). Jedes 31. Bild misst die
 # Bruecke Programm fuer Programm, dabei laeuft nichts nebeneinander. HANGLOG steckt ganz darin: Bleibt die Karte stehen, sagt das Protokoll auch hier, wo
 SPEEDLOG = dict(HANGLOG, WINMAC_M4_PROF_TABLE='31')
-SPEEDLOG_KOSTET = 'roughly 5 ms a frame (estimated)'     # geschaetzt: die 3 ms von oben, dazu ein 31. Teil der 44 ms, um die ein Bild auf einem M5 Pro laenger wird, wenn es Programm fuer Programm gemessen wird
+SPEEDLOG_KOSTET = 'roughly 3 ms a frame (calculated)'     # gerechnet: die 1,3 ms von oben, dazu ein 31. Teil der 44 ms, um die ein Bild auf einem M5 Pro laenger wird, wenn es Programm fuer Programm gemessen wird
 
 
 def speedlog_datei(orte):

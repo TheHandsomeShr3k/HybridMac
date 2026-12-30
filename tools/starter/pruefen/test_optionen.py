@@ -2501,7 +2501,7 @@ class Werkstatt(unittest.TestCase):
                     self.assertEqual(b1, ['the speed log, it costs '+u.SPEEDLOG_KOSTET]*bool(neu))
                     t2, e2, f2, b2 = sagt('hanglog', 'on')
                     self.assertEqual(e2, {**e0, **(u.HANGLOG if kennt_hang else {}), **neu}, name)
-                    self.assertEqual((b2, 'log is on' in f2, f2.count('It costs roughly')), ([(b1 or ['the hang log, it costs '+u.HANGLOG_KOSTET])[0]] if kennt_hang else [], True, int(kennt_hang)), f2)
+                    self.assertEqual((b2, 'log is on' in f2, sum(f2.count('It costs '+x) for x in (u.HANGLOG_KOSTET, u.SPEEDLOG_KOSTET))), ([(b1 or ['the hang log, it costs '+u.HANGLOG_KOSTET])[0]] if kennt_hang else [], True, int(kennt_hang)), f2)
                     self.assertEqual((u.mit_hanglog(e2), u.mit_speedlog(e2)), (kennt_hang and not neu, bool(neu)))
                     t3, e3, _, b3 = sagt('speedlog', 'off')
                     self.assertEqual((e3, b3), ({**e0, **(u.HANGLOG if kennt_hang else {})}, ['the hang log, it costs '+u.HANGLOG_KOSTET]*kennt_hang), name)

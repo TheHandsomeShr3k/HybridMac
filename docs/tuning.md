@@ -388,9 +388,9 @@ The session log has a line a minute, `winmac_metal: barriers with ResourceAlias 
 ```
 
 Every pass then gets a time mark at its begin and at its end. If the chip stops, `game.log` says in lines with `[winmac-hang]` which pass surely ended last and which
-ones behind it have no end. This costs roughly 3 ms a frame, so it is off until someone turns it on, and the tab **This Mac** says so while it is on. That number is an
-estimate: finer marks cost that much on an M5 Pro in earlier versions, these have not been measured yet. They also shift the timing a little, so a hang that stays
-away while the hang log is on is not proven gone. A mark that is missing was not written, no more than that: a pass behind the ones named may have begun too, and one
+ones behind it have no end. This costs about 1 ms a frame while you drive, so it is off until someone turns it on, and the tab **This Mac** says so while it is on (1.3 ms, give or
+take 0.5: an M5 Pro with the settings of an M4, a drive of two minutes with the marks on and off in turns of two seconds; nothing of it can be seen while the player stands
+still). They also shift the timing a little, so a hang that stays away while the hang log is on is not proven gone. A mark that is missing was not written, no more than that: a pass behind the ones named may have begun too, and one
 with nothing but programs that memory told to run zero groups lacks the mark at its end although it is done (measured on an M5 Pro). By hand: `WINMAC_M4_PASS_PROFILE=1` and
 `WINMAC_M4_PROF_LOG=0` (without the second one, sums are printed every five seconds).
 
@@ -956,7 +956,7 @@ chip the passes cover.
 
 On an M3 or M4 the one frame in 31 that is measured program by program also makes a dropout likelier, by what was counted above about one in 32,000 frames of play (worked out).
 
-It costs roughly 5 ms a frame. That is an estimate, nobody has measured it on an M3 or M4. So the frames per second of such a benchmark are too low, and the result says so:
+It costs roughly 3 ms a frame. That is calculated from what its parts cost on an M5 Pro, nobody has measured it on an M3 or M4. So the frames per second of such a benchmark are too low, and the result says so:
 switch it off again to play. It is never on by itself. It goes together with the hang log: both use the same time marks, and with both on they cost what the speed log costs
 alone. By hand: `WINMAC_M4_PASS_PROFILE=1`, `WINMAC_M4_PROF_LOG=0` and `WINMAC_M4_PROF_TABLE=31` (every how many frames one is measured program by program, `1`: none). Without the
 last one nothing is added up.
