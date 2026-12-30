@@ -221,7 +221,7 @@
    "why": "our own programs around AMD's frame generation: they bring depth and motion to one measure, find the camera and put whole wires in; nothing of AMD's is in it"
   },
   "tools/metal/bridge/redstone-times.h": {
-   "sum": "95bd02b769b9",
+   "sum": "4b3ca1b49d9c 95bd02b769b9",
    "why": "the three steps for pictures at other times than the middle, written for this repository: it reads the numbers that the networks leave behind and the pictures, nothing of AMD's or the title's is in it"
   },
   "tools/macos/tests/wire-guard.sh": {
