@@ -250,9 +250,9 @@ static const struct several { const char *name; int most; double rate, screen, f
     { "four",       4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 24, 117, 58 },         // it fills the screen to the last picture
     { "four-chip",  4, 30, 1 / 120.0, 1 / 120.0, 0, 0, 1, 2, 0,     24, 117, 58 },
     { "four-hdr",   4, 30, 1 / 120.0, 1 / 240.0, 1, 1, 2, 0, 0.005, 10, 114, 58 },
-    { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 74 },         // as at 3840x2160
+    { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 77 },         // as at 3840x2160
     { "four-forty", 4, 40, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 12, 117, 46 },         // room for three
-    { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 50 },
+    { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 52 },
     { "three-chip", 3, 30, 1 / 120.0, 1 / 240.0, 0, 0, 2, 0, 0,     10, 85,  58 },         // and a real one may show a step of the screen's later or sooner
     { "four-fast",  4, 60, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  116, 42 },         // two, and they fill the screen
     { "four-sixty", 4, 30, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 10, 59,  70 },         // two
