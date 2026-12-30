@@ -201,6 +201,7 @@ static void processor_waited(void);
 @implementation Event - (u64)signaledValue { return 0; } @end
 OBJC
     sed -n '/^enum {$/,/^};$/{/K_DISPATCH = 1,/,/^};$/p;}' "$bridge" | sed '1s/^/enum { /'
+    sed -n '/^enum { WIRE_COUNT, /p' "$root/tools/metal/bridge/wire-overlay.h"
     sed -n '/^struct clamp_job {/,/^};/p' "$bridge"
     cat "$root/tools/metal/bridge/group-counts.h"
     echo 'static int gk_on(void);'

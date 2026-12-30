@@ -65,6 +65,7 @@ static int alone;                                                    // numbers 
 #define mach_vm_read_overwrite(...) (alone++, mach_vm_read_overwrite(__VA_ARGS__))
 OBJC
     sed -n '/^enum {$/,/^};$/{/K_DISPATCH = 1,/,/^};$/p;}' "$bridge" | sed '1s/^/enum { /'
+    sed -n '/^enum { WIRE_COUNT, /p' "$root/tools/metal/bridge/wire-overlay.h"
     sed -n '/^struct clamp_job {/,/^};/p' "$bridge"
     cat "$root/tools/metal/bridge/group-counts.h" "$root/tools/metal/bridge/group-check.h" "$root/tools/metal/bridge/indirect-row.h"
     cat <<'OBJC'
