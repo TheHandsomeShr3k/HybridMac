@@ -2343,12 +2343,28 @@ fn decommit_step(at: usize, len: usize) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
     /// The allocator's state is the process's: the tests that use it take turns.
     static TURN: Mutex<()> = Mutex::new(());
+
+    /// For tests of other modules: `[base, base + size)` is the arena, and nothing lies across an edge of its steps. Its memory is
+    /// the caller's.
+    pub(crate) fn arena_at(base: usize, size: usize) -> impl Drop {
+        struct Until(#[expect(dead_code)] std::sync::MutexGuard<'static, ()>);
+        impl Drop for Until {
+            fn drop(&mut self) {
+                ARENA[1].store(0, Relaxed);
+            }
+        }
+        let until = Until(TURN.lock().unwrap_or_else(|e| e.into_inner()));
+        CROSSING.iter().for_each(|c| c.store(0, Relaxed));
+        ARENA[0].store(base, Relaxed);
+        ARENA[1].store(size, Relaxed);
+        until
+    }
     static STEPS_COMMITTED: AtomicUsize = AtomicUsize::new(0);
     static STEPS_GONE: AtomicUsize = AtomicUsize::new(0);
 

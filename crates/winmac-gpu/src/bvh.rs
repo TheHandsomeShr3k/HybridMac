@@ -134,6 +134,10 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
     }
 }
 
+/// What [`packed_indices`] adds behind the furthest block's first index: a triangle's three corners are up to 127 indices behind it,
+/// and which of them a block has is not looked at. Most of it is behind the buffer's end.
+pub(crate) const PACKED_RESERVE: u64 = 256 + 4;
+
 /// The header and block-record arithmetic of [`packed_indices`], pure: the length of a
 /// packed index buffer with header dwords `d0`, `d1` and its block records read (empty where
 /// there are none or they could not be read, in which case the furthest placement is the
@@ -151,7 +155,7 @@ fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
     if records.is_empty() {
         furthest = 0x1FFFF;
     }
-    indices + 2 * furthest + 256 + 4
+    indices + 2 * furthest + PACKED_RESERVE
 }
 
 /// Set once the four are in place.

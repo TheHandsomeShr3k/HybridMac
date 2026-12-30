@@ -314,6 +314,34 @@ impl Geometry {
     }
 }
 
+/// mac (`WINMAC_M4_VIS_ALIAS=3`): of the `len` bytes of a packed index buffer at `ib`, those in its step of the pager's arena.
+///
+/// `len` ends with a reserve ([`crate::bvh::PACKED_RESERVE`]). Where such a buffer is the last thing in its step, the reserve alone
+/// ran over the edge, and for these few bytes both steps (64 MiB) got one more Metal buffer over them. With it all of that memory
+/// had a second GPU address, for as long as the steps stood, while what had been given before still had the first. So 45 to 150
+/// barriers a frame needed `MTL4VisibilityOptionResourceAlias` from then on ([`crate::metal::given`]), after 1 to 28 minutes, by
+/// where the title's meshes came to lie. (Counted in the logs of players: of 253 places that clashed, 154 were in the arena, and
+/// all of these in two steps over which such a buffer had been made before.)
+///
+/// The arena knows what it handed out: if nothing lies across the edge, neither does this buffer, and what is behind the edge is
+/// somebody else's. The pass that unpacks the indices reads nothing behind the Metal buffer it is given, so an index that would
+/// be there is 0. A length that is wrong by more than the reserve is of a damaged header. It is cut as well, if wraps hold all of
+/// it; if they do not, the geometry is refused, as before.
+pub(crate) fn in_its_step(ib: u64, len: u64) -> u64 {
+    if !crate::metal::given::on() {
+        return len;
+    }
+    let from = ib as usize;
+    let edge = crate::pager::within_step(from, from, from.saturating_add(len as usize)).1 as u64;
+    cut_at(ib, len, edge, || crate::metal::memory::first_gap(ib, len).is_none())
+}
+
+/// [`in_its_step`]: `edge` is where the arena says the memory of `ib` ends, or the end of the range.
+fn cut_at(ib: u64, len: u64, edge: u64, whole: impl FnOnce() -> bool) -> u64 {
+    let over = ib.saturating_add(len).saturating_sub(edge);
+    if over > 0 && edge > ib && (over <= crate::bvh::PACKED_RESERVE || whole()) { edge - ib } else { len }
+}
+
 /// The geometry description at `g` with what a build needs of it ([`describe`], the lengths
 /// of its buffers, its transform's bytes now), with the decode passes as their switch has
 /// them.
@@ -358,7 +386,7 @@ pub(crate) fn geometry_with(g: u64, decode: bool) -> Result<Geometry, Refusal> {
         42 => u64::from(described.indices) * 4,
         53 => match crate::bvh::packed_indices(described.ib) {
             0 => return Err(Refusal::Unreadable),
-            len => len,
+            len => in_its_step(described.ib, len),
         },
         _ => 0,
     };
@@ -523,7 +551,7 @@ fn finish_geometry(described: Described, decode: bool) -> Result<Geometry, Refus
         42 => u64::from(described.indices) * 4,
         53 => match crate::bvh::packed_indices(described.ib) {
             0 => return Err(Refusal::Unreadable),
-            len => len,
+            len => in_its_step(described.ib, len),
         },
         _ => 0,
     };
@@ -1049,6 +1077,72 @@ mod tests {
         // A packed buffer whose header cannot be read.
         let b = desc(0, 0, 0, (53, 6), (30, 100), 0x10, 0x2000, 12);
         assert_eq!(geometry_with(at(&b), true), Err(Refusal::Unreadable));
+    }
+
+    /// An index buffer at the end of its step keeps all its bytes and loses the reserve behind the edge, against a list of what is
+    /// handed out: nothing of a buffer is ever cut off, an edge nothing lies across is never crossed, and where something does lie
+    /// across it, or the length ends before it, the length stays.
+    #[test]
+    fn a_packed_index_buffer_ends_with_its_step_where_nothing_lies_across_the_edge() {
+        const STEP: u64 = 32 << 20;
+        const BASE: u64 = 0x90_0000_0000;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut roll = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        let (mut cut, mut across, mut damaged) = (0, 0, 0);
+        for _ in 0..600 {
+            // Hand-outs one behind the other: most stay in their step, some are longer than one.
+            let mut all: Vec<(u64, u64)> = Vec::new();
+            let mut at = 0;
+            while at < 8 * STEP {
+                let long = roll(12) == 0;
+                let len = if long { STEP + (1 + roll(256)) * (64 << 10) } else { (1 + roll(128)) * (64 << 10) };
+                if !long && at / STEP != (at + len - 1) / STEP {
+                    // (The allocator would look for another place.)
+                    all.push((at, (at / STEP + 1) * STEP));
+                    at = (at / STEP + 1) * STEP;
+                    continue;
+                }
+                all.push((at, at + len));
+                at += len;
+            }
+            let clean = |edge: u64| !all.iter().any(|&(from, to)| from < edge && edge < to);
+            for &(from, to) in &all {
+                // A buffer with the end of its hand-out, or a little before, or over an edge inside it: its bytes, and what is worked out
+                // from its header.
+                let inside = (from / STEP + 1) * STEP;
+                let end = if inside < to { (inside + 4 * roll(100)).min(to) } else { to - roll(3) * roll(200) * 4 };
+                let bytes = (64 + 4 * roll(4000)).min(end - from);
+                let ib = BASE + end - bytes;
+                let len = bytes - roll(bytes.min(257)) + crate::bvh::PACKED_RESERVE;
+                assert!(len >= bytes);
+                let edge = BASE + ((ib - BASE) / STEP + 1) * STEP;
+                let ends = if clean(edge - BASE) { edge.min(ib + len) } else { ib + len };
+                let got = cut_at(ib, len, ends, || unreachable!("no more than the reserve is behind the edge"));
+                assert!(got >= bytes && got <= len, "{ib:#x} {bytes} {len}: {got}");
+                match (ib + len > edge, clean(edge - BASE)) {
+                    (true, true) => {
+                        assert_eq!(ib + got, edge);
+                        cut += 1;
+                    }
+                    (over, _) => {
+                        assert_eq!(got, len);
+                        across += u64::from(over);
+                    }
+                }
+                // A header that is none: as long as it says where not all of that is mapped, and the structure is refused.
+                if clean(edge - BASE) {
+                    let wrong = edge - ib + crate::bvh::PACKED_RESERVE + 1 + roll(200 << 20);
+                    assert_eq!((cut_at(ib, wrong, edge, || false), cut_at(ib, wrong, edge, || true)), (wrong, edge - ib));
+                    damaged += 1;
+                }
+            }
+        }
+        assert!(cut > 500 && across > 20 && damaged > 500, "{cut} {across} {damaged}");
     }
 
     #[test]

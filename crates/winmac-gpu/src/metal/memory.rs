@@ -5300,6 +5300,66 @@ mod tests {
         free_steps(base);
     }
 
+    /// What happened on the Macs of players after 1 to 28 minutes: the indices of a mesh are the last thing in a step of the pager's
+    /// arena, and the reserve behind them runs over the edge. Then both steps had another address from the next root view on, and
+    /// what had been given before still had the old one.
+    #[test]
+    fn packed_indices_at_the_end_of_a_step_leave_both_steps_their_one_address() {
+        kept_or_not(packed_indices_at_the_end_of_a_step);
+    }
+
+    fn packed_indices_at_the_end_of_a_step() {
+        use super::super::given;
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        const STEP: usize = 32 << 20;
+        if super::super::metal().is_none() {
+            println!("SKIPPED packed_indices_at_the_end_of_a_step_leave_both_steps_their_one_address: no Metal bridge");
+            return;
+        }
+        let _one = given::alone();
+        // SAFETY: new memory.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 2 * STEP, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        let arena = crate::pager::tests::arena_at(base, 2 * STEP);
+        for k in 0..2 {
+            wrap(base + k * STEP, STEP);
+        }
+        let va = |at: usize| (base + at) as u64;
+        // The next step begins with something a program writes.
+        let written = translate(va(STEP), 0x4000).expect("wrapped");
+        given::mark(written.gpu, 0x4000, given::Use::ViewWrites);
+        // One block record, nine triangles, 24 indices: they end where the step does.
+        let ib = va(STEP - 0x70);
+        // SAFETY: ours.
+        unsafe { (ib as *mut [u32; 7]).write([1, 9, 0, 0, 0, 0, 0]) };
+        let len = crate::bvh::packed_indices(ib);
+        assert_eq!(len, 12 + 16 + 36 + 260);
+        let read = |len: u64| {
+            let p = translate(ib, len).expect("wrapped");
+            assert!(p.left as u64 >= len);
+            given::mark(p.gpu, len, given::Use::Rays);
+            p
+        };
+        let step = translate(va(0), 1).expect("wrapped").gpu;
+        let its = crate::rt::in_its_step(ib, len);
+        assert_eq!(its, 0x70, "all of it, and not the reserve");
+        assert_eq!(read(its).gpu, step + (STEP - 0x70) as u64);
+        // A program that traces rays reads the same indices through a root view.
+        assert_eq!(seen_from(ib).gpu, step + (STEP - 0x70) as u64);
+        assert_eq!(seen_from(va(STEP + 0x100)).gpu, written.gpu + 0x100);
+        assert_eq!(translate(va(STEP + 0x8000), 0x100).expect("wrapped").gpu, written.gpu + 0x8000);
+        assert!(given::no_clash() && given::none());
+        // With the reserve, as before: a buffer over both steps, and a barrier about everything needs the option from then on.
+        assert_ne!(read(len).gpu, step + (STEP - 0x70) as u64);
+        assert!(!given::none());
+        seen_from(ib);
+        assert_ne!(translate(va(STEP + 0x8000), 0x100).expect("wrapped").gpu, written.gpu + 0x8000);
+        drop(arena);
+        unwrap(base, 2 * STEP);
+        // SAFETY: ours, no longer used.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
     /// The last step before a gap: no other follows it, so the step alone would do for a root view there. One of the title's buffers
     /// lies between it and the root view the span was made for.
     #[test]
