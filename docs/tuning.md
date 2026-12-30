@@ -617,7 +617,7 @@ no barrier is gone for it. `tools/macos/tests/wire-guard.sh` and `wire-guard-chi
 **And the chip looks whether a wire is still what the game drew.** Behind the game's own draws, in the same piece of work, it notes what each wire reads: the entries of its tables, and the numbers in the
 constants and buffers that they name. The game is told only when that piece of work is done. Right before the second draws the chip looks again, once for all wires. So a gap is left, but with a hundred wires
 it is about 1 ms long (calculated) in place of 35. A wire that has another buffer by then, or other numbers in one of up to 4 KB, is left out of this one picture. Of a larger buffer only the beginning is looked
-at, which may belong to something else, so that alone is only counted. Each look takes a few hundredths of a millisecond on the chip (calculated), and the processor reads none of it: it took no longer than
+at, which may belong to something else. Such a wire is still drawn, but only as long as it fills no more than a sixteenth of the small picture; in five sessions of players the largest one filled 0.6 % (counted). Each look takes a few hundredths of a millisecond on the chip (calculated), and the processor reads none of it: it took no longer than
 before to write down the work for 88 wires (68 µs, measured without the game).
 
 The log says at once when a wire was left out and why, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**

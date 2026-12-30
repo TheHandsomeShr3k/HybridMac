@@ -317,8 +317,8 @@ static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov
 // name. Right ahead of the real draws it looks again, on the GPU, once for all wires. The first of them reads the same some microseconds later, but the
 // last of a thousand draws nearly 1 ms later, and of two thousand 1.5 ms (calculated from 0.8 us for each on an M5 Pro): what the title changes in
 // that time nobody sees. But it was 35 ms before. A wire that has another buffer in an entry, or other numbers in a buffer of up to 4 KB, gets zeros too.
-// Of a larger buffer only the beginning is looked at, and that need not be this wire's: such a wire is drawn, and only counted. So is one that has
-// another texture. No processor reads any of it.
+// Of a larger buffer only the beginning is looked at, and that need not be this wire's: such a wire is drawn and counted, but only up to an
+// eighth of what one may fill otherwise. So is one that has another texture. No processor reads any of it.
 //
 // Its operands: WIRE_COUNT, which: the samples of the draws that follow are that wire's (in a pass with WIRE_SEES). WIRE_DECIDE, struct wire_ask,
 // as many struct wire_one as it says (outside of a pass). WIRE_DRAW, which, the kind (0 a draw, 1 with indices, 3 of mesh groups), then what a draw has
