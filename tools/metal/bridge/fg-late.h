@@ -51,6 +51,7 @@ static int fl_taken;                                // so many are used. Under f
 static _Atomic int fl_more;                         // so many made ones of those that may be left out have come to the window since the counter looked
 static id<MTLCommandQueue> fl_queue;
 static _Atomic int fl_ever;                         // a picture went this way
+static int fl_ahead;                                // the thread asks the window for the next picture as soon as it is done with one, for the title waits for that (fl_lets). Under fl_lock
 static int fl_going;                                // the usual way is on again: whose place comes free now gives its texture back. Under fl_lock
 static struct { double since, copies, waits, longest, ways, farthest; int n, lost, passed; } fl_told;       // for the log, under fl_lock
 
@@ -272,23 +273,31 @@ static void *fl_thread(void *none)
     for (;;) @autoreleasepool {
         pthread_mutex_lock(&fl_lock);
         WinMacLate *l;
-        while (!(l = fl_due.firstObject) || !atomic_load(&l->drawn)) pthread_cond_wait(&fl_news, &fl_lock);
+        for (int in_vain = 0; !(l = fl_due.firstObject) || !atomic_load(&l->drawn);) {
+            if (!fl_due.count && (!fl_ahead || in_vain)) fl_kept = nil;            // nobody is there to get it, or nobody came: so the window has it back
+            if (fl_kept) in_vain = pthread_cond_timedwait_relative_np(&fl_news, &fl_lock, &(struct timespec){ .tv_nsec = 200000000 }) != 0;
+            else pthread_cond_wait(&fl_news, &fl_lock);
+        }
         [fl_due removeObjectAtIndex:0];
-        const int more = fl_due.count > 0;
         pthread_mutex_unlock(&fl_lock);
         if (atomic_load(&l->drawn) > 0) fl_copies(l);
-        if (!more) fl_kept = nil;                   // nobody is there to get it, so the window has it back
+        pthread_mutex_lock(&fl_lock);
+        const int ahead = fl_ahead && !fl_due.count;
+        pthread_mutex_unlock(&fl_lock);
+        if (ahead && !fl_kept) fl_kept = [layer nextDrawable];
         [l isOver];
     }
     return NULL;
 }
 // Ahead of a pair, on the title's thread: until the chip has begun with the pair before and FL_SHARE of the time from one to the next has passed. It is at the title's work for this pair by then, and there is
 // enough of that left for the title to be back with the next. After a second it goes on whatever is the matter, as with the window. Returns the ns it took.
-static u64 fl_lets(void)
+// `bare`: it fills the screen by itself (plan_bare). Then all of its pictures have to be with the window first, and that has to have another one: what the title waited for before there were textures of our own.
+static u64 fl_lets(int bare)
 {
     const u64 began = now_ns(), until = began + NSEC_PER_SEC;
     pthread_mutex_lock(&fl_lock);
-    for (u64 now; (int)(fl_handed - fl_through) > 0 && (now = now_ns()) < until;) {
+    fl_ahead = bare;
+    for (u64 now; ((int)(fl_handed - fl_through) > 0 || (bare && fl_open > 0)) && (now = now_ns()) < until;) {
         const struct timespec left = { .tv_nsec = (long)MIN(until - now, NSEC_PER_SEC - 1) };
         pthread_cond_timedwait_relative_np(&fl_news, &fl_lock, &left);
     }
@@ -355,7 +364,9 @@ static void fl_drain(int keeps)
 {
     if (!atomic_exchange(&fl_ever, 0)) return;
     pthread_mutex_lock(&fl_lock);
+    fl_ahead = 0;
     while (fl_open > 0) pthread_cond_wait(&fl_news, &fl_lock);
+    pthread_cond_broadcast(&fl_news);               // the thread gives back what it has of the window's
     fl_going = !keeps;
     for (int i = 0; i < FL_MOST && !keeps; i++) if (!fl_places[i].used) fl_places[i].of = nil;
     pthread_mutex_unlock(&fl_lock);

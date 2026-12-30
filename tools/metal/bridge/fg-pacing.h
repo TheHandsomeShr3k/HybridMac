@@ -91,6 +91,7 @@ typedef struct {
     double slim;                // so much time the last one had that was late by itself, of several the least
     double firm, low;           // until then the way from the chip to the screen is not taken to be shorter: it was not, the last time. And the shortest it was of late while they showed after their time
     int placed;                 // the last real one that was seen showed when it was to, but for whole pictures of the screen
+    int bare;                   // so many of the title's in a row have no made one ahead of them: there is no room for one on the screen
     int any, row;               // a made picture can be of any time between the two real ones: so there are rows of one as well, where two pictures fill the screen. And for how many the last pair had a row (0: it had none)
 } FGPlan;
 typedef struct {
@@ -200,6 +201,10 @@ static int plan_many(FGPlan *s, double now)
     }
     return s->many = many;
 }
+
+// A title as fast as the screen fills it by itself. The window held such a title up, for it has no more than three pictures. With textures of the bridge's own (own) nothing does, and the title runs ahead until those are
+// used up: at 60 a second on a screen of 60 its pictures show 131 ms after the call, not 48 (worked out). So then it has to be held as by the window (fl_lets).
+static int plan_bare(const FGPlan *s) { return s->own && s->bare > 2 && s->took < 1.08 * s->least; }
 
 // Why there is one made picture ahead of each real one where more were asked for, for the log. NULL: there are more or none, or nobody asked.
 static const char *plan_why(const FGPlan *s, double now)
@@ -325,6 +330,7 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     s->due = end - 0.5 * took;                  // for a plan of one made picture after this one
     s->real = p->real = real;
     p->made = p->n ? p->at[0] : real;
+    s->bare = p->n ? 0 : s->bare + 1;
     return p->planned = 1;
 }
 
@@ -354,7 +360,7 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
     p->shift = s->shift;
     p->alone = alone;
     p->planned = p->row = 0;
-    if (alone) { s->due = 0; s->full = 0; return 0; }
+    if (alone) { s->due = 0; s->full = 0; s->bare++; return 0; }
     s->pace = s->full ? s->pace + 0.2 * (between - s->pace) : between;
     s->full = over > 0.001 && s->n > 1 ? s->full + 1 : 0;
     // Once is the screen's doing, twice in a row may be the plan's; and if that goes on, it begins anew
@@ -390,6 +396,7 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
         }
         p->many = 1;
     }
+    s->bare = 0;
     if (!s->own && s->idle >= 8 && s->least > 0.012 && s->fine > s->least * 0.9 && took < 3.3 * s->least) { s->loose = called + 10; s->idle = 0; }
     if (low < s->least + room || took < 2.75 * s->least || s->until || called < s->loose) { s->due = 0; return 0; }
     const double half = fmax(s->least, fmin(took * 0.5, low - room)), most = fmin(fmax(0, low - half - room), s->own ? PLAN_OWN : 1);

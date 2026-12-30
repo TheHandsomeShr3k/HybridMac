@@ -146,6 +146,20 @@ typedef struct { double rate, all, first, last, most, uneven, left; int changes;
 // `jerk`: from one picture to the next the world goes on by the title's clock and the screen by its own. How far these are apart, on average, ms; `leap`: the same from one real one to the next, at the most. `wide`: how many pictures a
 // second stand for more than one and a half of the screen's.
 static int blindfold;                   // the rule is told that every picture showed when it was to
+static int nobody_holds;                // a title that fills the screen by itself runs ahead for as long as there are textures
+// When no more than `keep` of the places taken so far are taken. They do not come free in the order they were taken in: one that was not needed does at once.
+static double frees(const double *at, int n, int keep)
+{
+    enum { LAST = 32 };
+    double of[LAST];
+    int have = 0;
+    for (int i = n > LAST ? n - LAST : 0; i < n; i++) {
+        int k = have++;
+        for (; k > 0 && of[k - 1] < at[i]; k--) of[k] = of[k - 1];
+        of[k] = at[i];
+    }
+    return keep < have ? of[keep] : 0;
+}
 static double even(void) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 8388608.0 - 1; }
 static Row row(Title t, Screen s, int most, double seconds)
 {
@@ -168,11 +182,12 @@ static Row row(Title t, Screen s, int most, double seconds)
         for (; known < i && way[known].ready + .0005 < called; known++) if (!unknown[known]) plan_done(&plan, &way[known]);
         for (; told < i && way[told].shown_real + .0005 < called; told++) if (!unknown[told]) plan_shown(&plan, &way[told]);
         unknown[i] = t.engaged && i % t.engaged >= t.engaged - 2;
-        const int many = unknown[i] ? 0 : plan_many(&plan, called), places = many > 1 ? 2 * (many + 1) + 2 : 6, over = taken + many + 1 - places;
+        const int many = unknown[i] ? 0 : plan_many(&plan, called), places = many > 1 ? 2 * (many + 1) + 2 : 6;
         if (called > BEGINS) changes += many != had;
         had = many;
         // The title is held as by fl_lets, and until there is something to draw to.
-        returned = fmax(fmax(called, began + fmin(.7 * pace, .040)), over > 0 ? free_at[over - 1] : 0);
+        returned = fmax(fmax(called, began + fmin(.7 * pace, .040)), frees(free_at, taken, places - many - 1));
+        if (!unknown[i] && plan_bare(&plan) && !nobody_holds && copied > 1) returned = fmax(returned, fmax(frees(free_at, taken, 0), pics[copied - 2] - fmax(0, s.back)));
         FGPair *const p = &way[i];
         *p = (FGPair){ .many = many };
         const double given = returned + .0005, begun = fmax(ready, given);
@@ -335,6 +350,21 @@ static void rows(void)
         holds(k > 2 || r.last < was.last - 5, "it gains nothing", tight[k].name, on.name, 1, r, was);
         holds(!strstr(tight[k].name, "30.5") || r.last < was.last - 60, "it gains nothing", tight[k].name, on.name, 1, r, was);
         holds(r.uneven < was.uneven + .4 && r.beside < 1.1, "uneven", tight[k].name, on.name, 1, r, was);
+    }
+    // A title as fast as the screen fills it by itself. It is held as by the window then: `as_before` is from the call to the screen where the window keeps back its three pictures (run(), REAL_ONLY). And it is no slower for that.
+    static const struct { Screen on; double as_before; } full[] = { { sixty, 48 }, { sixty_window, 81 }, { mini, 64.2 } };
+    for (size_t s = 0; s < sizeof full / sizeof *full; s++) for (int k = 0; k < 16; k++) {
+        const Title t = { .rate = (const double[]){ 60, 60.5, 62, 75 }[k & 3], .shake = k & 4 ? .002 : .0005, .chip = .012, .nets = k & 8 ? .008 : 0, .any = 1 };
+        const Row r = row(t, full[s].on, 1, 40);
+        nobody_holds = 1;
+        const Row runs = row(t, full[s].on, 1, 40);
+        nobody_holds = 0;
+        char title[60];
+        snprintf(title, sizeof title, "%.1f a second, trembling by %.1f ms%s", t.rate, t.shake * 1e3, t.nets > 0 ? ", networks" : "");
+        if (getenv("SHOW")) printf("%-28s %-50s %5.1f of %5.1f, real %5.1f %5.1f, not held %5.1f %5.1f full by itself\n", full[s].on.name, title, r.all, r.rate, r.first, r.last, runs.first, runs.last);
+        holds(r.last < full[s].as_before + 1 && r.first < full[s].as_before + 2, "it runs ahead of the screen", title, full[s].on.name, 1, r, runs);
+        holds(r.rate > runs.rate * .998, "it holds the title up", title, full[s].on.name, 1, r, runs);
+        holds(t.rate < 60.2 || runs.last > r.last + 45, "the stand-in does not see what it is about", title, full[s].on.name, 1, r, runs);
     }
     // And no title may run away from it, however fast it is, much it trembles and long the networks take: one of 30.5 in a window of 60 Hz trembled just so that the plan gave up for ten seconds, again and again,
     // while two for each of its own queued up, until the real ones showed 197 ms behind the call.

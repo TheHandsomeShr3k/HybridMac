@@ -5188,8 +5188,8 @@ static int fg_most(int screen)
     if (why && mfx_fg_enabled && !said++) fprintf(stderr, "winmac_metal: WINMAC_FG_PICTURES=%d: one made picture ahead of each real one all the same: %s\n", fg_pictures(), why);
     return 1;
 }
-// Ahead of asking the window for its pictures: for how many made ones too. 0: for the real one alone. -1: nothing is planned.
-static int fg_plan_two(u64 now)
+// Ahead of asking the window for its pictures: for how many made ones too. 0: for the real one alone. -1: nothing is planned. `bare`: the title fills the screen by itself (plan_bare).
+static int fg_plan_two(u64 now, int *bare)
 {
     const double least = atomic_load(&screen_least_ns) * 1e-9, fine = atomic_load(&screen_step_ns) * 1e-9;
     const int made = fg_most(least > 0.0005);
@@ -5209,6 +5209,7 @@ static int fg_plan_two(u64 now)
     fg_plan.most = made;
     fg_plan.cap = cap;
     const int two = plan_many(&fg_plan, now * 1e-9);
+    *bare = plan_bare(&fg_plan);
     os_unfair_lock_unlock(&spacing_lock);
     if (new) fprintf(stderr, "winmac_metal: frame generation: even gaps, planned for a screen that shows a picture for %.2f ms at least, in steps of %.2f ms\n", least * 1e3, fine * 1e3);
     return two;
@@ -7482,12 +7483,13 @@ static NTSTATUS present(void *p)
                        && atomic_load_explicit(&fg_snap_valid, memory_order_acquire)
                        && atomic_load_explicit(&fg_prev_ready, memory_order_acquire));
         if (fn_on() && !fn_free()) want_fg = 0;                     // not while the last one is still on its way over the Neural Engine
-        const int fg_two = want_fg ? fg_plan_two(asked) : -1;       // so many made ones too, 0 the real one alone, -1 not planned
+        int fg_bare = 0;
+        const int fg_two = want_fg ? fg_plan_two(asked, &fg_bare) : -1;         // so many made ones too, 0 the real one alone, -1 not planned
         const int late = fl_on();                                   // both are drawn to textures of the bridge's own, and the window is asked when they are (fg-late.h)
         static int was_late = -1;
         if (late != was_late && was_late >= 0) fn_anew();
         was_late = late;
-        const u64 lets = late ? fl_lets() : (fl_drain(fl_turns()), 0);        // it is held up as by the window; or what went the other way comes first
+        const u64 lets = late ? fl_lets(fg_bare) : (fl_drain(fl_turns()), 0);        // it is held up as by the window; or what went the other way comes first
         const int fg_all = late && fg_two > 1 ? fg_two + 1 : 2;     // pictures for this one, its own with them
         id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next(fg_all) : [layer nextDrawable];
         NSMutableArray<id<CAMetalDrawable>> *fg_several = nil;      // the made ones that may have a row ahead of it: all of them (fg-row.h). The window itself has not that many
