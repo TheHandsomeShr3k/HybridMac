@@ -437,7 +437,7 @@ static void rows(void)
     }
     // Where a row fills a screen with steps it need not have the same number each time: 31 to 34 real ones a second on one of 120 have three and two made ones in turn, 41 to 43 two and one, and a screen of 60 has it at half of
     // that. Every picture of the screen is a new one then, in its time. With as many each time it was 93 to 102 a second at the first and 82 to 86 at the second, and a title that went there came back only after seconds.
-    static const struct { double rate; int most, on; } fills[] = { { 30.75, 3, 0 }, { 31, 3, 0 }, { 31.5, 3, 0 }, { 32, 3, 0 }, { 33, 3, 0 }, { 34, 3, 0 }, { 36, 3, 0 }, { 41.5, 3, 0 }, { 43, 3, 0 }, { 42, 2, 0 }, { 43, 2, 0 },
+    static const struct { double rate; int most, on; } fills[] = { { 30.75, 3, 0 }, { 31, 3, 0 }, { 31.5, 3, 0 }, { 32, 3, 0 }, { 33, 3, 0 }, { 34, 3, 0 }, { 36, 3, 0 }, { 41.5, 3, 0 }, { 43, 3, 0 }, { 41.5, 2, 0 }, { 42, 2, 0 }, { 43, 2, 0 },
                                                                    { 15.5, 3, 1 }, { 16.5, 3, 1 }, { 20.75, 2, 1 }, { 21.25, 2, 1 } };
     for (size_t k = 0; k < sizeof fills / sizeof *fills; k++) for (int s = 0; s < (fills[k].on ? 1 : 3); s++) for (int e = 0; e < 4; e++) {
         const Screen on = fills[k].on ? sixty : fast[s];

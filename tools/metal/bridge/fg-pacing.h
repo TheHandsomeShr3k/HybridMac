@@ -90,6 +90,7 @@ typedef struct {
     double spare;               // so long ahead of its time the first made one is to be done
     double slim;                // so much time the last one had that was late by itself, of several the least
     double firm, low;           // until then the way from the chip to the screen is not taken to be shorter: it was not, the last time. And the shortest it was of late while they showed after their time
+    int placed;                 // the last real one that was seen showed when it was to, but for whole pictures of the screen
     int any, row;               // a made picture can be of any time between the two real ones: so there are rows of one as well, where two pictures fill the screen. And for how many the last pair had a row (0: it had none)
 } FGPlan;
 typedef struct {
@@ -267,7 +268,10 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     else end -= 0.25 * (slack - s->spare);
     double real = end;
     if (step > 0) {
-        const double loose = fmin(0.25 * step, 0.0015), base = s->seen + round((s->real - s->seen) / fine) * fine;
+        // With a screen that is taken to do whole pictures only the row goes by where the last real one was seen, and that was planned two rows ago. On one that does half ones after all each of two rows kept to a raster of its own
+        // then, half a picture beside the other's, and every other row had one made picture less. So where that one showed as planned the raster is the one of the row before.
+        const double raster = fills && s->placed ? fmin(fine, s->fine) : fine;
+        const double loose = fmin(0.25 * step, 0.0015), base = s->seen + round((s->real - s->seen) / raster) * raster;
         if (anew) real = s->seen + ceil((end - s->seen) / fine - 0.05) * fine;
         else {
             real = base + round((end + s->off - base) / step) * step;
@@ -522,6 +526,7 @@ static void plan_shown(FGPlan *s, const FGPair *p)
     const double before = s->seen, had = p->called + p->held, back = had - before;
     s->done += 0.1 * (p->ready - p->called - s->done);
     s->seen = p->shown_real;
+    s->placed = p->planned && fabs(p->shown_real - p->real - round((p->shown_real - p->real) / s->least) * s->least) < 0.25 * s->least;
     if (p->alone) {
         const double took = p->shown_real - p->ready;
         if (++s->alone <= 3) s->slow = fmax(s->slow, took);
