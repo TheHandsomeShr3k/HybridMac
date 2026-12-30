@@ -11,11 +11,11 @@ trap 'rm -f "$tmp/check.m" "$tmp/check" "$tmp/said" "$tmp/want"; rmdir "$tmp"' E
     # The Objective-C source is embedded in the bridge's build script.
     sed -n '/^static _Atomic int picture_world;$/p; /^static _Atomic uint32_t picture_has;$/,/^}/p
         /^static int m4_present_direct_16_9_on(void)$/,/^}/p; /^static BOOL picture_fit_enabled(void)$/,/^}/p
-        /^static MTLViewport picture_viewport(/,/^}/p; /^static const struct { const char \*name; int across, down; } shape_forms/,/^}/p
+        /^static int picture_low(/,/^}/p; /^static MTLViewport picture_viewport(/,/^}/p; /^static const struct { const char \*name; int across, down; } shape_forms/,/^}/p
         /^static uint32_t picture_form_of(/,/^}/p; /^enum { SHOWS_WORLD = /p; /^static void picture_follow(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
     sed -n '/^static int cloud_shape(/,/^}/p' "$root/tools/metal/bridge/cloud-motion.h"
     # What fit_layer_main() does to the size of a window's picture, without the window.
-    printf '%s\n' 'static CGSize drawable(CGSize pixels)' '{' '    const int forced_w = 0;'
+    printf '%s\n' 'static double beside;' 'static double beside_camera_main(void) { return beside; }' 'static CGSize drawable(CGSize pixels)' '{' '    const int forced_w = 0;' '    const double scale = 2;'
     sed -n '/^    if (forced_w == 0 && m4_present_direct_16_9_on()/,/^    }$/p' "$root/tools/macos/metal-bridge.sh"
     printf '%s\n' '    return pixels;' '}'
     cat <<'OBJC'
@@ -71,6 +71,25 @@ static void check_drawable(double w, double h, double want_w, double want_h)
 {
     const CGSize is = drawable((CGSize){ w, h });
     assert(is.width == want_w && is.height == want_h);
+}
+
+// Where the picture of a window of w x h pixels goes, with so many points of the window beside a camera: 1 to the lower edge, 0 to the middle.
+static int goes_low(double w, double h, double points)
+{
+    layer = [CAMetalLayer layer];
+    beside = points;
+    drawable((CGSize){ w, h });
+    NSString *const upright = layer.contentsGravity;
+    CALayer *const above = [CALayer layer];
+    above.geometryFlipped = YES;
+    [above addSublayer:layer];
+    drawable((CGSize){ w, h });
+    NSString *const flipped = layer.contentsGravity;
+    layer = nil;
+    beside = 0;
+    const int low = [upright isEqualToString:kCAGravityBottom];
+    assert(low ? [flipped isEqualToString:kCAGravityTop] : [upright isEqualToString:kCAGravityResizeAspect] && [flipped isEqualToString:kCAGravityResizeAspect]);
+    return low;
 }
 
 // A picture that only has a size: no Metal device is needed for it.
@@ -148,6 +167,10 @@ int main(int argc, char **argv)
             check_drawable(3024, 1898, 3024, 1890);
             check_drawable(3024, 1890, 3024, 1890);
             check_drawable(3840, 2160, 3456, 2160);
+            // The camera of a MacBook never stands in it: MacBook Pro 14 and 16, MacBook Air 13 and 15, as they come and with "More Space".
+            assert(goes_low(3024, 1964, 32) && goes_low(3456, 2234, 32) && goes_low(2940, 1912, 32) && goes_low(3420, 2224, 32) && goes_low(3600, 2338, 38));
+            assert(!goes_low(3024, 1964, 0) && !goes_low(3024, 1898, 0) && !goes_low(3840, 2160, 0));      // no camera, or the window is below it; a screen of 16:9
+            assert(!goes_low(3024, 1930, 32));                                                              // no room for all of it below the camera: the middle hides the least
         }
         // The other two sizes are the same shape, so nothing is fitted anew.
         follow(sized(2560, 1600), interface);
@@ -169,6 +192,7 @@ int main(int argc, char **argv)
         check(3840, 2160, YES, (MTLViewport){0, 276, 3840, 1607, 0, 1});
         check(5120, 1440, YES, (MTLViewport){840, 0, 3440, 1440, 0, 1});   // and beside it on a screen of 32:9
         if (direct) {
+            assert(!goes_low(3024, 1964, 32));
             check_drawable(3440, 1440, 3440, 1440);
             check_drawable(3024, 1898, 3024, 1264);
             check_drawable(5120, 1440, 3440, 1440);
@@ -241,6 +265,8 @@ int main(int argc, char **argv)
             assert(fabs(v.width * outputs[i][1] / outputs[i][0] - v.height) <= (whole ? 2 : 1.0));
         }
     }
+    if (direct && !asked) assert(!goes_low(3024, 1964, 32) && !goes_low(2940, 1912, 32) && !goes_low(3024, 1964, 0));      // 16:9 has more black above it than the camera takes
+    assert(!picture_low(1964, 1890, 0) && picture_low(1964, 1890, 64) && picture_low(1964, 1900, 64) && !picture_low(1964, 1901, 64) && picture_low(1964, 1837, 64) && !picture_low(1964, 1836, 64));
     if (direct || asked) return 0;
     const char *key = "WINMAC_METAL_ASPECT_16_9";
     unsetenv(key);

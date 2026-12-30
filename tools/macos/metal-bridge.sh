@@ -3745,6 +3745,24 @@ static void screen_steps_main(void)
 
 #include "screens.h"
 
+// How many points of the game's window lie beside the camera of its screen. macOS keeps other windows below it, but one that covers the screen goes up there.
+static double beside_camera_main(void)
+{
+    NSView *view = (__bridge NSView *)metal_view;
+    NSScreen *const screen = [view isKindOfClass:[NSView class]] ? view.window.screen : nil;
+    const double strip = screen ? screen.safeAreaInsets.top : 0;
+    if (!(strip > 0)) return 0;
+    const double up = NSMaxY([view.window convertRectToScreen:[view convertRect:view.bounds toView:nil]]) - (NSMaxY(screen.frame) - strip);
+    return fmin(fmax(up, 0), strip);
+}
+// Whether the picture goes to the lower edge of the window instead of its middle, `hidden` rows of which lie beside a camera: where all of it has room below the camera, but in the middle the camera would stand in
+// it. One of 16:10 on a MacBook Pro is 945 points high in a window of 982, so in the middle there are 18 above it, and the camera takes 32. One of 16:9 has 65.
+static int picture_low(double window, double picture, double hidden)
+{
+    const double rest = window - picture;
+    return hidden > 0 && rest >= hidden && rest < 2 * hidden;
+}
+
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
 static CGSize fit_layer_main(void)
 {
@@ -3783,7 +3801,8 @@ static CGSize fit_layer_main(void)
             if ((((long long)orig_h - (long long)pixels.height) & 1LL) && pixels.height >= 2.0)
                 pixels.height -= 1.0;
         }
-        layer.contentsGravity = kCAGravityResizeAspect;
+        layer.contentsGravity = !picture_low(orig_h, pixels.height, beside_camera_main() * scale) ? kCAGravityResizeAspect
+                              : layer.contentsAreFlipped ? kCAGravityTop : kCAGravityBottom;       // it has the size of its place, so nothing is scaled. In a flipped view "top" is below
         // Exact integer physical centering (e.g. 3024x1700 inside 3024x1898 -> y = 99.0 px exact)
         // + nearest sampling guarantees 0 half-pixel blur and 0 texel-boundary row dup/skip.
         layer.magnificationFilter = kCAFilterNearest;
