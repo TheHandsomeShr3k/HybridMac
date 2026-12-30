@@ -47,11 +47,13 @@ final class Starter {
     var leaving = false                             // the other one is just opening, and this one quits: nobody starts anything here now
     @ObservationIgnored var own = NewWindow.Own()
     @ObservationIgnored var answered: [String: Date] = [:]
+    private(set) var played: String?                // the log of the session that has just ended, if it went well: its ticket comes at once and says so
     @ObservationIgnored var closed = Date.distantPast                       // when the last sheet or message over this window was closed
     @ObservationIgnored var back = Date.now                                 // when somebody opened this window or came back to it
     @ObservationIgnored private var screens = ""            // those the core heard of last
     @ObservationIgnored private var waiting: Notice?        // what went wrong just now, as long as nobody knows whether there is a log
     @ObservationIgnored private var said: Notice.ID?
+    @ObservationIgnored private var packed: SessionLog?     // of the session that has just ended
 
     private var pending: [String: Setting] = [:]    // changed here, not yet confirmed by the core
     private var saving: Task<Void, Never>?
@@ -235,7 +237,7 @@ final class Starter {
         guard popup == nil, !mustPrepare else { return }        // nothing starts under a popup or before "Make native", whatever key got here
         Task {
             saving?.cancel()
-            photos = nil
+            (photos, played) = (nil, nil)
             await save()
             await perform(.starting, .starter, ["start"] + more + ["--for-app"]) { [self] message in
                 switch message.art {
@@ -250,6 +252,10 @@ final class Starter {
             }
             sayWhatWaits()
             waiting = nil
+            if let log = packed {       // the core knows by now whether there is a ticket for it. Otherwise it opens
+                packed = nil
+                if status?.popups?.list.first(where: { $0.log == log.name })?.ride != nil { played = log.name } else { openLog = log }
+            }
             if notice == nil, openLog == nil { (notice, photos) = (photos, nil) }
         }
     }
@@ -270,9 +276,11 @@ final class Starter {
         if let waiting, waiting.id != said { (notice, said) = (waiting, waiting.id) }
     }
 
-    /// The log of this session is there, or an offer to save one.
+    /// The log of this session is there, or an offer to save one. If nothing went wrong, a ticket may come instead of it, and that is known in a moment.
     private func finish(_ message: Message) {
-        if let log = message.log {
+        if waiting == nil, let log = message.log {
+            packed = log
+        } else if let log = message.log {
             if let waiting, notice?.id == waiting.id { notice = nil }
             (trouble, waiting, openLog) = (waiting, nil, log)
         } else {

@@ -93,6 +93,8 @@ def auswahl_merken(lage, wunsch):
         popups.gefragt(lage.orte).touch()
     if wunsch['frame_generation'] == 'redstone':
         popups.redstone_gezeigt(lage.orte).touch()
+    if o.vielfaches(wunsch) > 2:
+        popups.mehr_gezeigt(lage.orte).touch()
     if lage.format_gewaehlt or popups.gewaehltes_format(lage.orte) != wunsch['aspect']:         # auch wenn ein anderes Fenster es umstellt (karte_voll.leichter)
         umstieg.steht(popups.format_gefragt(lage.orte), wunsch['aspect'])
     return wunsch
@@ -286,7 +288,9 @@ def lage_zeigen(args):
     if (args.popup or '').startswith(popups.BESSER):
         popups.bessere_merken(lage.orte, args.popup)
     if (args.popup or '').startswith(popups.LANG):
-        popups.lang_merken(lage.orte, args.popup)
+        popups.lang_merken(lage.orte, args.popup, args.button == popups.NIE)
+    if args.popup == popups.MEHR:
+        umstieg.steht(popups.mehr_gezeigt(lage.orte))
     if args.popup == popups.AUSSETZER:
         popups.ohne_strahlen_merken(lage.orte)
     lauf.aufraeumen(lage.orte)          # Logs, deren 72 Stunden um sind

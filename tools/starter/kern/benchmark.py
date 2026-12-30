@@ -36,7 +36,7 @@ SCHRITTE = ("Go on with the story in the game's start menu. The benchmark has it
             "Raul's mission is near you, but maybe out of sight: find it on the game's map and start it there. Cutscenes can be skipped.",
             'Play on, without a break in the menu. The %d minutes begin %d minute after the world is loaded. Then the game closes by itself.' % (
                 bericht.MESSEN_S//60, bericht.WEG_S//60))
-SENDEN = ('The result opens. Click “Share result…”: a message to HybridMac and the form of MetalWatch open in your browser, filled in. You send each one yourself.',
+SENDEN = ('The result opens. “Submit to MetalWatch” opens its form in your browser, filled in, and “Send to HybridMac…” a message to me. You send each one yourself.',
           'You get a log file. ./Start.command logs report shows the result and two links, to a message to HybridMac and to the form of MetalWatch, both filled in. You send each one yourself.')
 KONTO = ' You need a GitHub account for that, it is free.'
 OHNE_SHADER = 'Not all shaders are prepared yet. Do %s first: otherwise the game builds them during the benchmark, and the result is too low.'

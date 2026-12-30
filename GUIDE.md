@@ -429,10 +429,9 @@ with Series X and Series S with Series S.
 3. Go on with the story in the game's start menu. The save may show German texts. Raul's mission begins near you, but maybe not in sight: look for it on
    the game's map, go there and start it. Cutscenes can be skipped.
 4. Play on, without a break in the menu. The 4 minutes begin 1 minute after the world is loaded. Then the game closes by itself.
-5. The result opens. **Share result…** opens two pages in your browser, both filled in: a message to HybridMac, and the form of
-   [MetalWatch VI](https://metalwatch-vi.github.io), which compares how fast such projects run on different Macs. You send each one yourself. At the end
-   of MetalWatch's form there are two boxes to tick. If you want only one of the two, close the other tab. You need a GitHub account for it, that is free.
-   Everyone can read both. They hold numbers and settings, and nothing of the game.
+5. The result opens. **Submit to MetalWatch** opens the form of [MetalWatch VI](https://metalwatch-vi.github.io) in your browser, filled in. It compares
+   how fast such projects run on different Macs. Tick the two boxes at its end and submit it yourself. **Send to HybridMac…** does the same with a message
+   to this project. You need a GitHub account for both, that is free. Everyone can read them. They hold numbers and settings, and nothing of the game.
    Later you find the result on the tab **Performance**, on the card **Session log**, in the list of logs. It is not deleted after 72 hours.
 
 The settings are always these: 1280 × 720 shown at 1920 × 1080 with FSR 4, ray tracing on, draw distance 70 %, pedestrians and traffic 50 %. **First
@@ -454,11 +453,13 @@ what takes how long on your graphics chip. Then please drag the file into the me
 A session of your own can be shared too, as long as the **Session log** on the tab **Performance** is on. Play one kind of scene for at least
 5 minutes, or for hours: every minute of a long session counts. The first 2 minutes after loading and the time in menus do not count.
 **Frame generation** may be on: only the real frames are counted, and the text says that it was on, because it takes time on the graphics chip. Then quit
-the game. In the window that comes, open **Share the frame rate** and choose the scene.
+the game. In the window that comes, click **Submit to MetalWatch**: it names the open world as the scene. For another one, or to write what you did there,
+open **Share the frame rate** in the same window first.
 
 | Button | What it does |
 |---|---|
-| **Share result…** | Opens a message to this project and the form of MetalWatch in your browser, both filled in, as after the benchmark. The text is enough. If you like, drag the log file into the message to this project too. |
+| **Submit to MetalWatch** | Opens the form of MetalWatch in your browser, filled in. Tick the two boxes at its end and submit it. |
+| **Send to HybridMac…** | Opens a message to this project, filled in too. The text is enough. If you like, drag the log file into it as well. |
 | **Copy text**, **Save text…** | Only the text, for any other place |
 
 Each page gets the text when it opens. Only you can send it there, with your GitHub account, and then everyone can read it. The text says how many real
@@ -466,10 +467,11 @@ frames per second there were, on average and in the median, the slowest ones, th
 how warm the Mac got, whether the graphics chip had errors, the scene, your chip, memory and macOS, the settings and the exact version. Nothing is
 picked out: every frame of the measured time counts. Your name and the name of your Mac are not in it.
 
-After a session with half an hour or more in the world that ended well, HybridMac asks by itself whether you want to share it, once in each version. It
-does not ask right after the game, where the session log opens, but when you come back to its window later or open it the next time. **Share…** opens only
-the form of MetalWatch, filled in, and names the open world as the scene. Nothing is sent before you click it, and nothing is public before you tick the two
-boxes and send the form yourself. **Not now** closes the question until there is a new version.
+After a session of half an hour or more that ended well, HybridMac shows you a ticket with your time and your frame rate, and asks whether you want to share
+them. After a shorter one it comes too if the game ran at more than 35 real frames per second without **Frame generation**, over at least 5 measured minutes.
+Each session has one ticket. It comes right after the game, and the session log stays closed then: you find it on the tab **Performance**. If HybridMac was
+closed meanwhile, the ticket comes when you open it again. **Share my results** opens only the form of MetalWatch, filled in, with the open world as the scene.
+Nothing is sent before you click it, and nothing is public before you tick the two boxes and submit the form yourself. **Don't ask again** ends the tickets.
 
 In Terminal: `./Start.command logs report --scene world` (or `water`, `street`, `cell`, `menu`, `replay`).
 

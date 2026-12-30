@@ -190,7 +190,7 @@ private extension Double {
     var tenths: String { formatted(.number.precision(.fractionLength(1)).locale(.english)) }
 }
 
-private extension GraphicsContext {
+extension GraphicsContext {
     func line(_ from: CGPoint, _ to: CGPoint, _ paint: Paint, width: CGFloat, dash: [CGFloat] = []) {
         stroke(Path { $0.addLines([from, to]) }, with: .style(paint), style: StrokeStyle(lineWidth: width, lineCap: .round, dash: dash))
     }
@@ -205,7 +205,7 @@ private extension GraphicsContext {
     }
 
     /// (x, y) is its upper left corner. Without `scale` it is 100 long and 32 high. It drives to the right.
-    func car(_ x: CGFloat, _ y: CGFloat, scale: CGFloat) {
+    func car(_ x: CGFloat, _ y: CGFloat, scale: CGFloat, body: Paint = .car, low: Paint = .carLow) {
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
         var c = self
         c.translateBy(x: x, y: y)
@@ -220,7 +220,7 @@ private extension GraphicsContext {
             s.addCurve(to: p(97, 24), control1: p(100, 18.5), control2: p(100, 24))
             s.addLine(to: p(4, 24))
             s.addCurve(to: p(2, 21), control1: p(2.5, 24), control2: p(2, 23))
-        }, .car)
+        }, body)
         c.fill(Path { s in
             s.move(to: p(39, 10))
             s.addCurve(to: p(53.5, 5), control1: p(43, 6.5), control2: p(48, 5))
@@ -236,7 +236,7 @@ private extension GraphicsContext {
             s.addCurve(to: p(97, 24), control1: p(98.5, 19), control2: p(98.6, 24))
             s.addLine(to: p(4, 24))
             s.addCurve(to: p(4, 17.5), control1: p(2.3, 24), control2: p(2, 21))
-        }, .carLow)
+        }, low)
         c.box(1.5, 13, 5, 3.6, .rearLight, radius: 1.8)
         c.box(90, 14, 7, 3.2, .headLight, radius: 1.6)
         for wheel: CGFloat in [21, 79] {

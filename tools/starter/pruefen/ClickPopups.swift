@@ -12,6 +12,13 @@ struct Script: Codable {
         var id = "m5_shaders", title = "HybridMac may run faster on your M3 Ultra", text = "", points: [String] = [], advice: Advice?, wait = 0
         var buttons = [Button(id: "on", title: "Turn it on", main: true, go: "shaders"), Button(id: "later", title: "Not now")]
         var log: String?
+        struct Frames: Codable {
+            struct Value: Codable { var id, name: String; var real, shown: Int }
+            var name = "Frame multiplier", chosen = "4", facts = ["Smoother gameplay", "Even gaps."], soon = ["MetalFX with more than 2×", "Coming soon!"]
+            var values = [Value(id: "2", name: "2×", real: 28, shown: 56), Value(id: "3", name: "3×", real: 26, shown: 78), Value(id: "4", name: "4×", real: 28, shown: 103)]
+        }
+        struct Ride: Codable { var now = "Enjoyed the ride?", picture = "bank", time = "3 h 34 min", line = "without a crash", fps = "24.1", chip = "M3 Max", mac = "36 GB, macOS 27.2" }
+        var frames: Frames?, ride: Ride?
     }
     struct Report: Codable { var text = "t", name = "n.txt", line = "l", link = "https://example.org/form?metrics=1", issue = "https://example.org/issue" }
     var popups: [Popup]?, auto: Bool?, note: String?        // nil: an older core does not know these
@@ -41,7 +48,7 @@ extension Click {
         /// A window that is never shown, with the sheet in it
         func sheet() -> NSWindow {
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 500), styleMask: .borderless, backing: .buffered, defer: false)
-            window.contentView = NSHostingView(rootView: PopupSheet(popup: starter.popup!).environment(starter))
+            window.contentView = NSHostingView(rootView: PopupSheet.of(starter.popup!, played: starter.played).environment(starter))
             window.contentView!.layoutSubtreeIfNeeded()
             return window
         }
@@ -238,16 +245,14 @@ extension Click {
             starter.notice = nil
         }
 
-        // After a long session: "Share…" opens the form in the browser. Only a click does, and then only the player can send it
+        // After a long session: "Share my results" opens the form in the browser. Only a click does, and then only the player can send it
         let session = starter.status!.logs.list[0].name
         let shared = Script.Popup(
-            id: "long-session-2026-12-30", title: "You played for 3 h 34 min",
-            text: "It ran without a crash, at 24.1 real frames per second on average. Would you like to share that with MetalWatch? It compares how fast and how long projects like HybridMac run on different Macs.",
-            points: ["\"Share…\" opens its form in your browser, filled in. You tick the two boxes at the end and send it yourself, with your GitHub account.",
-                     "Nothing is sent before you click. Nothing is public before you send it.",
-                     "In it are the numbers of this session, your chip, memory and macOS, and the settings. No names, no folders.",
-                     "The scene in it is the open world. You can change it in the form.", "I ask once a version. Later: tab Performance, card Session log."],
-            buttons: [.init(id: "share", title: "Share…", main: true, go: "share"), .init(id: "no", title: "Not now")], log: session)
+            id: "long-session-" + session, title: "Enjoyed your last ride?", text: "Share your results with MetalWatch!",
+            points: ["It shows everybody how well HybridMac runs on which Mac.",
+                     "“Share my results” opens MetalWatch right away, with everything filled in and the open world as the scene. Tick its two boxes and submit it with your GitHub account.",
+                     "No names, no folders. Nothing is sent before you do that."],
+            buttons: [.init(id: "share", title: "Share my results", main: true, go: "share"), .init(id: "no", title: "Not now"), .init(id: "never", title: "Don't ask again")], log: session, ride: .init())
         func ask(_ script: Script) async {
             (starter.page, starter.answered, starter.closed, opened) = (.game, [:], .distantPast, [])
             await say(script)
@@ -278,10 +283,53 @@ extension Click {
         await ask(Script(popups: [gone], report: .init()))
         starter.answer(starter.popup!, with: starter.popup!.buttons[0])
         await wait("nor if the log is gone") { !starter.replying && opened.isEmpty && now().answers == [[shared.id, "share"]] }
-        // The log of a session opens by itself when the game ends. While it is open the core says that there is a question about that session, too
+        await ask(Script(popups: [shared]))
+        check("it is the ticket, with everything on it", Lines(PopupSheet.of(starter.popup!), starter).texts.contains("Enjoyed your last ride?"))
+        starter.answer(starter.popup!, with: starter.popup!.buttons[2])
+        await wait("“Don't ask again” is told to the core, and nothing opens") { !starter.replying && now().answers == [[shared.id, "never"]] && opened.isEmpty }
+
+        // Right after the game its ticket comes at once, instead of its log. If the core has none for it, or something went wrong, the log opens as always
+        starter.set("log", to: .name("on"))
+        await wait("the log is on for this") { starter.status?.choice["log"] == .name("on") }
+        var fresh = shared
+        (fresh.id, fresh.log) = ("long-session-newest", "newest")
+        (starter.answered, starter.page) = ([:], .game)
+        try act("gut")
+        await say(Script(popups: [fresh]))
+        starter.closed = .now
+        check("no ticket for a session from before, just after another window was closed", starter.free && starter.due == nil)
+        starter.play()
+        await wait("the game runs, and there is no ticket", playing)
+        check("nobody has just played before it ends", starter.played == nil && starter.due == nil)
+        await wait("it ends") { !starter.busy }
+        check("the ticket is due at once, and the log stays closed", starter.openLog == nil && starter.played == starter.status?.logs.list.first?.name && starter.due?.id == fresh.id)
+        starter.showPopup()
+        check("it asks about the ride that has just ended", Lines(PopupSheet.of(starter.popup!, played: starter.played), starter).texts.contains("Enjoyed the ride?"))
+        window = sheet()
+        try await Task.sleep(for: .milliseconds(700))
+        check("Return shares nothing here either", !enter(in: window) && starter.popup?.id == fresh.id)
+        await wait("Esc means Not now here too") { esc(in: window) }
+        await wait("and that was it") { now().answers == [[fresh.id, "no"]] && !starter.replying && starter.due == nil && starter.openLog == nil }
+        await say(Script(popups: []))
+        starter.play()
+        await wait("one without a ticket") { !starter.busy && starter.openLog != nil }
+        check("opens its log, and nobody asks", starter.played == nil && starter.popup == nil && starter.openLog?.name == starter.status?.logs.list.first?.name)
+        starter.openLog = nil
+        try act("absturz")
+        (starter.answered, starter.closed) = ([:], .distantPast)
+        await say(Script(popups: [fresh]))
+        starter.play()
+        await wait("one that crashed") { !starter.busy && starter.openLog != nil }
+        check("opens its log with what went wrong, whatever the core says", starter.played == nil && starter.trouble != nil && starter.due == nil)
+        (starter.openLog, starter.notice, starter.answered) = (nil, nil, [:])
+        starter.set("log", to: .name("off"))
+        await wait("the log is off again") { starter.status?.choice["log"] == .name("off") }
+        try act("gut")
+
+        // Otherwise a question about a session never comes beside or right after something else
         (starter.answered, starter.openLog) = ([:], starter.status!.logs.list[0])
         await say(Script(popups: [shared], report: .init()))
-        check("nothing beside the log of the session", starter.due == nil)
+        check("nothing beside the log of a session", starter.due == nil)
         starter.openLog = nil
         check("nor right after it", starter.free && starter.due == nil)
         await starter.comeBack()
@@ -309,8 +357,43 @@ extension Click {
         await starter.stopLooking()
         check("it would be due", starter.due?.id == shared.id)
         await say(Script(popups: [shared], report: .init()))
-        _ = await starter.report("street", "", on: starter.status!.logs.list[0])
+        _ = await starter.report("street", "", on: starter.status!.logs.list.first { $0.name == session }!)
         check("but whoever has shared this session already is not asked", starter.due == nil && opened.isEmpty)
+
+        // The dial: the arrow keys turn it, only a click changes the settings, and Esc leaves them
+        let more = Script.Popup(id: "more-pictures", title: "AMD Redstone: now up to 4×", text: "The controls still follow the real pictures.",
+                                buttons: [.init(id: "2", title: "Use 2×"), .init(id: "3", title: "Use 3×"), .init(id: "4", title: "Use 4×"), .init(id: "no", title: "Not now")], frames: .init())
+        func arrow(_ key: Int, _ code: UInt16) async throws {
+            let press = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         characters: String(UnicodeScalar(key)!), charactersIgnoringModifiers: String(UnicodeScalar(key)!), isARepeat: false, keyCode: code)!
+            check("an arrow key turns the dial", window.performKeyEquivalent(with: press))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        /// What is on it now. Its values are drawn, so this asks for the buttons: only one value has one at a time
+        func seen(_ value: String) -> Set<String> { Set(Lines(FramesSheet(popup: starter.popup!, frames: starter.popup!.frames!, chosen: value), starter).texts) }
+        await ask(Script(popups: [more]))
+        check("each value has its number and its button", [("2", "56", "28 made"), ("3", "78", "52 made"), ("4", "103", "75 made")].allSatisfy { value, shown, made in
+            seen(value).isSuperset(of: [shown, made, "Use \(value)×", "Not now", "What's new", "Coming soon!"]) && seen(value).filter { $0.hasPrefix("Use ") }.count == 1
+        })
+        window = sheet()
+        try await Task.sleep(for: .milliseconds(700))
+        check("Return changes nothing", !enter(in: window) && starter.popup?.id == more.id)
+        for _ in 0..<3 { try await arrow(NSLeftArrowFunctionKey, 123) }
+        for _ in 0..<3 { try await arrow(NSRightArrowFunctionKey, 124) }
+        await wait("Esc means Not now for the dial") { esc(in: window) }
+        await wait("the core hears that") { now().answers == [[more.id, "no"]] && !starter.replying }
+        await ask(Script(popups: [more]))
+        starter.answer(starter.popup!, with: starter.popup!.buttons[1])
+        await wait("a click tells the core which one, and the page stays") { now().answers == [[more.id, "3"]] && starter.popup == nil && starter.page == .game }
+        var get = more
+        get.buttons = [.init(id: "get", title: "Get AMD Redstone", main: true, go: "amd"), .init(id: "no", title: "Not now")]
+        await ask(Script(popups: [get]))
+        check("without AMD's files every value has the button that gets them", ["2", "3", "4"].allSatisfy { seen($0).isSuperset(of: ["Get AMD Redstone", "Not now"]) && !seen($0).contains("Use \($0)×") })
+        starter.answer(starter.popup!, with: starter.popup!.buttons[0])
+        await wait("and it asks for them") { starter.page == .picture && starter.question?.title == "Get FSR 4 and AMD Redstone?" && now().answers == [[more.id, "get"]] }
+        starter.answer(false)
+        await wait("a no loads nothing here") { !starter.busy && starter.notice?.text == "Nothing was downloaded." }
+        starter.notice = nil
 
         // New recommended settings: only a click takes them, and the core changes them, nobody else
         let better = Script.Popup(
@@ -337,7 +420,7 @@ extension Click {
         // As high as what is in it, but never higher than the smallest window
         func height(_ popup: Script.Popup, room: CGFloat = .infinity) throws -> CGFloat {
             let popup = try JSONDecoder().decode(Status.Popup.self, from: JSONEncoder().encode(popup))
-            return NSHostingController(rootView: PopupSheet(popup: popup, room: room).environment(starter)).sizeThatFits(in: CGSize(width: 1000, height: CGFloat.infinity)).height
+            return NSHostingController(rootView: PopupSheet.of(popup, room: room).environment(starter)).sizeThatFits(in: CGSize(width: 1000, height: CGFloat.infinity)).height
         }
         Look.fit = Fit(window: Fit.least)
         defer { Look.fit = Fit() }
@@ -347,7 +430,12 @@ extension Click {
         let heights = try [height(setting), height(setting, room: small), height(update), height(update, room: small), height(much), height(much, room: small)]
         check("both are seen whole in the smallest window \(heights)", heights[0] == heights[1] && heights[2] == heights[3] && heights[0] < small && heights[2] < heights[0])
         check("so is the one for Redstone, with every line it can have", try height(redstone) == height(redstone, room: small))
-        check("and the one after a long session", try height(shared) == height(shared, room: small))
+        check("and the ticket", try height(shared) <= small)
+        var wordy = get
+        wordy.text = "When it is ready, choose 3× or 4× on the tab Picture, in the menu under Frame generation. The numbers were measured on an M5 Pro at 1440p, and nobody has measured it on an M3 Ultra yet."
+        wordy.frames!.facts = ["Smoother gameplay", "Up to three made pictures for each real one, and all of them at even gaps.", "A little less latency", "With 3× and 4× a new picture arrives a little earlier than with 2×.",
+                               "On the Neural Engine", "From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game."]
+        check("and the dial, with every line it can have", try height(wordy) <= small)
         check("and the one with new settings", try height(better) == height(better, room: small))
         check("and a long list rolls", heights[4] > 2 * small && heights[5] <= small && heights[5] > small - 60)
 

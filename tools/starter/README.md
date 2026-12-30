@@ -174,8 +174,8 @@ in all, the rest of the middle is left out after all, and the summary says that,
 
 `logs report --scene world` turns a session log into a short text for comparing: real frames only, from 2 minutes after loading to the end, without the time
 in menus. Frame generation may have been on: its frames are left out, and the text says so. It is written the way the log analyzer of
-[MetalWatch VI](https://metalwatch-vi.github.io/bench/) reads it, and comes with two links, filled in: a message to this project and their form. **Share
-result…** in the window opens both. Their form takes text only, and at its end there are two boxes to tick.
+[MetalWatch VI](https://metalwatch-vi.github.io/bench/) reads it, and comes with two links, filled in: a message to this project and their form. **Send to
+HybridMac…** and **Submit to MetalWatch** in the window open one each. Their form takes text only, and at its end there are two boxes to tick.
 
 ## Benchmark
 
@@ -216,7 +216,7 @@ a running game, removed afterwards), `controller.json` (what you set for your co
 | `kern/controller.py` | what you set for each kind of controller: checks it, keeps it in `controller.json` and tells the game, a running one too ([docs/macos.md](../../docs/macos.md#game-controllers)) |
 | `kern/umstieg.py` | once per Mac: from the choice **Xbox** of an earlier version to **Controller**, the session log from off to on, and the sentences about it |
 | `kern/werkstatt.py` | asks the shader workshop how far it is, and whether the game waits for it |
-| `kern/popups.py` | the windows that open by themselves: which one, for which chip, and what is in it, also the questions after a session with dropouts and after a long one. What an update changed comes from `../update/changes.json` |
+| `kern/popups.py` | the windows that open by themselves: which one, for which chip, and what is in it, also the question after a session with dropouts, the ticket after a long or a fast one, and the one about 3× and 4×. What an update changed comes from `../update/changes.json` |
 | `kern/bildformat.py` | which shape of the picture suits the screens of this Mac, and what the window that asks for it draws and says. The sizes stand in `kern/optionen.py`, `FORMATE` |
 | `kern/quelle.py`, `kern/wechsel.py` | whether the window belongs to these files. A window from before an update is closed and the new one opened, as soon as nothing runs and nothing is open in it |
 | `kern/lauf.py`, `kern/wache.py`, `kern/haengt.py`, `kern/nachher.py` | start, guard, and the look at the graphics chip afterwards |
@@ -236,6 +236,8 @@ a running game, removed afterwards), `controller.json` (what you set for your co
 | `app/Controller.swift`, `app/PadHub.swift` | what is chosen there and how it is changed, and how sticks are calibrated; and the controllers that are connected, with what the fingers do |
 | `app/Popups.swift` | what opens by itself: new shaders this version needs, a new setting for this chip, or an update. The core says which one, the window only when |
 | `app/Shapes.swift`, `app/Devices.swift`, `app/Drive.swift`, `app/Screens.swift` | the one that asks how the game should fill the screen, with the screens of this Mac drawn, and which screens there are |
+| `app/Ticket.swift`, `app/TicketScenes.swift` | the ticket after a long or a fast session, and its eighteen pictures |
+| `app/Dial.swift` | the one that says that AMD Redstone can make up to three pictures for each real one |
 | `app/Renewal.swift` | the same from the side of the window: after an update or **Go back** it opens the other one and quits by itself |
 | `../update/` | updates of this repo; in Terminal it can also set up the original WinMac next to it (`update.py original install`) |
 

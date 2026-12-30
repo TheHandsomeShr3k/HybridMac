@@ -176,9 +176,10 @@ struct LogSheet: View {
     }
 
     private static let replaced = "Names, addresses, serial numbers and the files of your game are already replaced."
+    private static let submits = " “Submit to MetalWatch” opens the form of a page that compares how fast such projects run, with the frame rate of this session in it."
     private var about: String {
         "“Share log…” opens a message in your browser, filled in, and shows the file in Finder: drag it into the message. Only you can send it, with your GitHub "
-            + "account, and then everyone can read it. \(Self.replaced)" + ((log.hours ?? 0) > 0 ? " The log is deleted after \(log.hours!) hours." : "")
+            + "account, and then everyone can read it. \(Self.replaced)" + (log.benchmark.reason.isEmpty ? Self.submits : "") + ((log.hours ?? 0) > 0 ? " The log is deleted after \(log.hours!) hours." : "")
     }
 
     /// The result of a finished benchmark has a button of its own. One big button at a time: while the frame rate can be shared, it is that one
@@ -186,6 +187,7 @@ struct LogSheet: View {
         if log.benchmark.builtin.isEmpty || log.benchmark.result.isEmpty {
             Button("Share log…", action: share).buttonStyle(.push(sharing && log.benchmark.reason.isEmpty ? .normal : .main))
         }
+        if log.benchmark.builtin.isEmpty, log.benchmark.reason.isEmpty { Button("Submit to MetalWatch", action: submit) }
         ShareLink(item: log.url) { Text("Mail, AirDrop…") }
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log.url]) }
         if starter.uploads { Button("Upload to private repo", action: upload) }
@@ -201,6 +203,16 @@ struct LogSheet: View {
             (place, note) = Self.apart(log)
             NSWorkspace.shared.activateFileViewerSelecting([log.url])
             NSWorkspace.shared.open(message.issue)
+        }
+    }
+
+    /// Its form with the numbers of this session, as from the ticket (Ticket.swift). Whoever wants another scene than the open world, or writes what they did, finds that
+    /// under "Share the frame rate"
+    private func submit() {
+        Task {
+            working = true
+            defer { working = false }
+            if let report = await starter.report("world", "", on: log) { NSWorkspace.shared.open(report.link) }
         }
     }
 
@@ -279,10 +291,8 @@ struct BenchmarkPart: View {
                     Entry(title: "What did you do there? (optional)", text: $what)
                 }
                 Flow {
-                    Button("Share result…") {
-                        make { report in for page in [report.issue, report.link] { NSWorkspace.shared.open(page) } }       // the last one is in front
-                    }
-                    .buttonStyle(.push(.main))
+                    Button("Submit to MetalWatch") { make { NSWorkspace.shared.open($0.link) } }.buttonStyle(.push(.main))
+                    Button("Send to HybridMac…") { make { NSWorkspace.shared.open($0.issue) } }
                     Button("Copy text") {
                         make { report in
                             NSPasteboard.general.clearContents()
@@ -294,9 +304,9 @@ struct BenchmarkPart: View {
                     if let done { Worked(done).frame(minHeight: Push.Kind.normal.height.pt) }
                 }
                 .disabled(log.benchmark.builtin.isEmpty && scene.isEmpty)
-                Caption("“Share result…” opens two pages in your browser, both filled in: a message to HybridMac, and the form of MetalWatch, which compares how "
-                    + "fast such projects run. You send each one yourself, with your GitHub account, and then everyone can read it. MetalWatch asks for two ticks at "
-                    + "the end of its form. If you want only one of them, close the other tab. There are no names in it.")
+                Caption("MetalWatch compares how fast such projects run on different Macs. Its form opens in your browser, filled in: tick the two boxes at the end and "
+                    + "submit it with your GitHub account. “Send to HybridMac…” opens a message to this project, filled in as well. Everyone can read what you send. "
+                    + "There are no names in it.")
             } else {
                 Caption(log.benchmark.reason)
             }

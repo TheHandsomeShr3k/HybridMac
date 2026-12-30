@@ -71,6 +71,9 @@ if 'state' in sys.argv and os.path.exists(buch):         # nur die Fenster komme
             b['popups'] = [p for p in b['popups'] if p['id'] != kennung]
         merken(b)
     z = json.loads(subprocess.run(rufen, stdout=subprocess.PIPE).stdout)
+    for p in b.get('popups') or []:
+        if p.get('log') == 'newest':            # das Log der Sitzung, die gerade zu Ende ging: Seinen Namen kennt vorher niemand
+            p['log'] = z['logs']['list'][0]['name']
     for ort, name in ((z, 'popups'), (z['updates'], 'auto'), (z['updates'], 'note')):
         ort.pop(name, None)
         if name in b:

@@ -18,6 +18,8 @@ extension Status {
         let buttons: [Button]
         var log: String?        // the name of the session log it is about, if it is about one
         var shapes: Shapes?     // of the one with the screens (Shapes.swift)
+        var frames: Frames?     // of the one with the dial (Dial.swift)
+        var ride: Ride?         // of the ticket after a long session (Ticket.swift)
     }
 
     /// Right after an update the files are newer than the window that is still open. If it cannot read these, it goes on without them.
@@ -38,12 +40,12 @@ extension Starter {
     /// core says: if it could not write the answer down, nobody is asked again and again. Before all others comes the one about new shaders. It comes with what the core
     /// says about those, once, and not before the window of an update was opened anew. Only why that happened comes earlier still, and how the picture should fill the
     /// screen: that is said in a moment, and the shaders take long.
-    /// The question about a session never comes right after another window, and the log of that session opens by itself when the game ends. So it only comes when somebody
-    /// opens this window or comes back to it, with nothing else open in the minute before or since then, and not before it is known that there is no update.
+    /// The question about a session comes right after the game, instead of its log. Otherwise never right after another window: then only when somebody opens this window or
+    /// comes back to it, with nothing else open in the minute before or since then, and not before it is known that there is no update.
     var due: Status.Popup? {
         guard free, newer == nil else { return nil }
         let calm = quiet == nil && back.timeIntervalSince(closed) > 60
-        let next = status?.popups?.list.first { !$0.buttons.isEmpty && ($0.log == nil || calm) && (answered[$0.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true) }
+        let next = status?.popups?.list.first { !$0.buttons.isEmpty && ($0.log == nil || $0.log == played || calm) && (answered[$0.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true) }
         if !["updated", "aspect"].contains(next?.id), mustPrepare, !justUpdated, let first = shaders?.popups?.list.first(where: { !$0.buttons.isEmpty && answered[$0.id] == nil }) { return first }
         return next
     }
@@ -70,7 +72,7 @@ extension Starter {
         }
     }
 
-    /// MetalWatch's form with the numbers of this session in it. Only once "Share…" was clicked, and only the player can send it.
+    /// MetalWatch's form with the numbers of this session in it. Only once "Share my results" was clicked, and only the player can send it.
     private func openForm(for name: String?) async {
         guard let log = status?.logs.list.first(where: { $0.name == name }), let report = await report("world", "", on: log) else { return }
         installer.outside.browse(report.link)
@@ -108,7 +110,7 @@ struct OpenPopup: ViewModifier {
                 }
             }
             .sheet(item: Binding { starter.popup } set: { _ in }) { popup in
-                Group { if let shapes = popup.shapes { ShapeSheet(popup: popup, shapes: shapes) } else { PopupSheet(popup: popup, room: room) } }.id(popup.id)
+                PopupSheet.of(popup, room: room, played: starter.played).id(popup.id)
             }
     }
 }
@@ -142,6 +144,19 @@ struct PopupSheet: View {
     @Held private var awake = false         // after half a second: a Return or a click that comes sooner was meant for "Start game" under it
     let popup: Status.Popup
     let room: CGFloat
+
+    /// The one that is drawn, or this one with words. `played`: the log of the session that has just ended
+    @ViewBuilder static func of(_ popup: Status.Popup, room: CGFloat = .infinity, played: String? = nil) -> some View {
+        if let shapes = popup.shapes {
+            ShapeSheet(popup: popup, shapes: shapes)
+        } else if let frames = popup.frames {
+            FramesSheet(popup: popup, frames: frames)
+        } else if let ride = popup.ride {
+            TicketSheet(popup: popup, ride: ride, now: popup.log == played)
+        } else {
+            PopupSheet(popup: popup, room: room)
+        }
+    }
 
     init(popup: Status.Popup, room: CGFloat = .infinity) {
         (self.popup, self.room) = (popup, room)

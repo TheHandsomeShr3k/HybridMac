@@ -7,9 +7,10 @@ import contextlib
 import datetime as dt
 import itertools
 import os
+import random
 import re
 
-from . import bericht, bildformat, f10, karte_voll, optionen as o, profile, protokoll, quelle, umstieg
+from . import bericht, bildformat, f10, karte_voll, optionen as o, profile, protokoll, quelle, umstieg, wache
 from .orte import dieses_update, umwandler_fassung
 from .profile import NEUESTE
 
@@ -18,15 +19,21 @@ KNOEPFE = 'WINMAC_HYBRID_BUTTONS'       # Ziele (`go`) und Arten von Fenstern, d
 BILDWAHL = 'aspect'      # die Kennung des Fensters mit den gezeichneten Schirmen, und unter diesem Namen kennt es die App
 NATIVE = 'native-'       # so beginnt die Kennung des einen Fensters, das nicht in alle() steht
 NEU, ALT = 'updated', 'old-window'       # die beiden aus wechsel.py. Auch sie stehen dort nicht. Den ersten Namen kennt die App (Popups.swift)
-LANG, LANG_S = 'long-session-', 30*60       # so beginnt die Kennung des Fensters nach einer langen Sitzung, und so lange war jemand dafuer in der Welt
+LANG, LANG_S, WELT_S = 'long-session-', 30*60, 20*60       # so beginnt die Kennung der Eintrittskarte nach einer guten Sitzung: dahinter ihr Log. So lange war sie, und so lange davon war jemand in der Welt
+SCHNELL, SCHNELL_S = 35, 5*60     # oder mehr als so viele echte Bilder je Sekunde ganz ohne Zwischenbilder, und dann genuegen so viele gemessene Sekunden (davor liegen zwei Minuten Aufwaermen)
+NIE, LANG_BLICK = 'never', 6      # der Knopf, nach dem niemand mehr fragt, und in so viele Logs schaut es hoechstens
+# Die Bilder auf der Karte, gezeichnet in app/TicketScenes.swift und app/HeistScenes.swift
+BILDER = ('coast', 'night', 'boat', 'beach', 'wetlands', 'bridge', 'hotels', 'storm', 'pier', 'bank', 'fuel', 'chase', 'pair', 'vault', 'truck', 'jewels', 'casino', 'plan')
+MEHR = 'more-pictures'       # die Kennung des Fensters mit dem Tacho (app/Dial.swift): AMD Redstone zeigt jetzt bis zu vier Bilder je echtem
+HZ = 'WINMAC_HYBRID_HZ'      # so viele Bilder je Sekunde zeigt der schnellste Schirm. Das weiss nur die App (app/Screens.swift)
 BESSER, BESSER_FSR4 = 'better-', 'better-fsr4'       # so beginnt die Kennung des Fensters mit den neuen empfohlenen Einstellungen: dahinter das Profil. Das zweite holt erst FSR 4 dafuer
 STATT = 'redstone-instead-'       # so beginnt die Kennung des Fensters, das sagt, dass AMD Redstone gewaehlt ist und hier nicht geht: dahinter, warum
 AUSSETZER = 'dropouts'       # die Kennung des Fensters nach einer Sitzung mit Aussetzern der Grafikkarte
 NACH_DEN_ANDEREN = AUSSETZER, LANG, BESSER       # diese kommen nie neben einem anderen und nie gleich danach
-JE_TAG, FRAGEN = 2, (AUSSETZER, BILDWAHL, 'redstone', 'm5_shaders', BESSER, LANG)       # so viele von denen, die etwas fragen oder empfehlen, an einem Tag. Was geschehen ist (ein Update, voller Speicher), zaehlt nicht dazu
+JE_TAG, FRAGEN = 2, (AUSSETZER, BILDWAHL, 'redstone', MEHR, 'm5_shaders', BESSER)       # so viele von denen, die etwas fragen oder empfehlen, an einem Tag. Was geschehen ist (ein Update, voller Speicher, eine lange Sitzung), zaehlt nicht dazu
 ZEILEN, BREIT = 8, 72       # so viele Punkte passen auch bei der kleinsten Groesse hinein, ohne dass jemand rollen muss
 STELLT_EIN = {('m5_shaders', 'on'): dict(m5_shaders='on', log='on', log_level='medium'), (AUSSETZER, 'use'): dict(raytracing='off'),          # Fenster und Knopf -> Einstellungen, die er dabei macht
-              **{(BILDWAHL, k): dict(aspect=k) for k in o.FORMATE}}
+              **{(BILDWAHL, k): dict(aspect=k) for k in o.FORMATE}, **{(MEHR, n): dict(frame_generation='redstone', frame_multiplier=n) for n in '234'}}
 
 
 def alle(lage, wunsch, neu):
@@ -40,8 +47,8 @@ def alle(lage, wunsch, neu):
     aussetzer = [] if voll or neu else frei(ohne_strahlen(lage, wunsch))
     if aussetzer:       # allein, und vor dem, was wir sonst anbieten: Es geht um die Sitzung von eben. War der Grafikspeicher voll, geht das vor: Daran liegt es dann eher
         return aussetzer
-    return (frei(voll, bildwahl(lage, wunsch), redstone_geht_nicht(lage, wunsch) or redstone(lage, wunsch), m5_shaders(lage, wunsch), update(lage, neu)) or
-            frei(bessere(lage, wunsch) or 'share' in os.environ.get(KNOEPFE, '').split() and lange_sitzung(lage.orte)))       # diese fragen nur, wenn sonst nichts ist
+    return (frei(voll, bildwahl(lage, wunsch), redstone_geht_nicht(lage, wunsch) or redstone(lage, wunsch) or mehr_bilder(lage, wunsch), m5_shaders(lage, wunsch), update(lage, neu)) or
+            frei(bessere(lage, wunsch) or 'ride' in os.environ.get(KNOEPFE, '').split() and lange_sitzung(lage.orte)))       # diese fragen nur, wenn sonst nichts ist
 
 
 def heute_gefragt(orte):
@@ -144,41 +151,85 @@ def altes_fenster(grund):
 
 
 def lang_gefragt(orte):
-    """Darin steht, in welcher Fassung jemand auf das Fenster geantwortet oder die Sitzung schon selbst geteilt hat"""
+    """Darin steht das Log, zu dem zuletzt jemand auf die Karte geantwortet oder das er schon selbst geteilt hat, oder "never", und darunter die Bilder, die in dieser Runde schon dran waren"""
     return orte.ordner/'lange-sitzung-gefragt'
 
 
-def lang_merken(orte, kennung):
+def lang_stand(orte):
+    """(Das Log oder 'never', die Bilder). Bis 2026-12-30 stand dort die Fassung: Dann hat zu einem Log noch niemand geantwortet"""
+    try:
+        erste, *bilder = lang_gefragt(orte).read_text(encoding='utf-8').split()
+    except (OSError, ValueError):
+        return '', []
+    name = erste.removeprefix(LANG)
+    return name if name == NIE or protokoll.NAME.fullmatch(name) else '', [b for b in bilder if b in BILDER]
+
+
+def lang_bild(log, bilder):
+    """Irgendeines, aber jedes einmal, bevor eines wiederkommt. Zu demselben Log immer dasselbe, so oft die Karte auch aufgeht"""
+    return random.Random(log).choice([b for b in BILDER if b not in bilder] or [b for b in BILDER if b != bilder[-1]])
+
+
+def lang_merken(orte, kennung, nie=False):
+    """Auf einer ganz vollen Platte geht das nicht. Dann fragt sie noch einmal, und mehr geschieht nicht. Die Antwort gilt auch fuer alles, was davor war: Eine Karte nach der anderen will niemand"""
+    log, (vorher, bilder) = kennung.removeprefix(LANG), lang_stand(orte)
+    if vorher == NIE or not protokoll.NAME.fullmatch(log) or vorher and _wann(vorher) > _wann(log):
+        return
+    bild = lang_bild(log, bilder)
     with contextlib.suppress(OSError):
-        lang_gefragt(orte).write_text(kennung, encoding='utf-8')
+        lang_gefragt(orte).write_text('\n'.join([NIE if nie else LANG+log, *([] if bild in bilder else bilder), bild])+'\n', encoding='utf-8')
+
+
+def _wann(log):
+    return protokoll.NAME.fullmatch(log)[1], log
 
 
 def lange_sitzung(orte):
-    """Einmal je Fassung, nach einer Sitzung mit einer halben Stunde in der Welt, die mit dieser Fassung lief und gut zu Ende ging: ob jemand sie mit MetalWatch teilen moechte. Es
-    zaehlt nur die letzte. Verschickt wird nichts: "Share…" oeffnet das Formular, und absenden kann es nur der Mensch davor. `log`: Um welches es geht, muss die App wissen."""
-    fassung = dieses_update()
-    kennung = LANG+fassung
-    with contextlib.suppress(OSError, ValueError):
-        if lang_gefragt(orte).read_text(encoding='utf-8') == kennung:
-            return None
-    try:
-        p = protokoll.alle(orte)[0]
-        s, _, dateien = protokoll.lesen(p)
-        lief, b, zeit = s['performance'], s.get('benchmark'), (s['performance'].get('seconds') or 0)+(s['performance'].get('menu_seconds') or 0)
-        gut = s['ended'] in ('normal', 'stopped by you') and not s['hang'] and not s['held_by_macos'] and not s['guard'].get('at_the_end')
-        if not (fassung and s['launcher'].get('update') == fassung and gut and b and lief['seconds'] >= LANG_S and not s['benchmark_run'] and not bericht.warum_nicht(s, [n for n, _ in dateien])):
-            return None
-    except Exception:       # keines da, von einer frueheren Fassung, halb geschrieben, oder ein anderer Starter loescht es gerade: Dann fragt eben niemand
+    """Je Sitzung einmal, wenn sie eine halbe Stunde oder laenger war oder ohne Zwischenbilder besonders schnell, mit dieser Fassung lief und gut zu Ende ging: ob jemand sie mit MetalWatch teilen
+    moechte. Auch die vor der letzten zaehlt, wenn die letzte nur kurz war: Wer HybridMac mitten im Spiel hart beendet, sieht die Karte, wenn er es das naechste Mal oeffnet. Verschickt wird nichts:
+    "Share my results" oeffnet das Formular, und absenden kann es nur der Mensch davor. `log`: Um welches es geht, muss die App wissen."""
+    fassung, (zuletzt, bilder) = dieses_update(), lang_stand(orte)
+    if not fassung or zuletzt == NIE:
         return None
-    return dict(id=kennung, log=p.name, title='You played for '+('%d h %d min' % divmod(zeit//60, 60) if zeit >= 3600 else '%d min' % (zeit//60)), advice=None, wait=0,
-                text='It ran without a crash, at %.1f real frames per second on average. Would you like to share that with MetalWatch? It compares how fast and how long projects like '
-                     'HybridMac run on different Macs.' % b['average_fps'],
-                points=['"Share…" opens its form in your browser, filled in. You tick the two boxes at the end and send it yourself, with your GitHub account.',
-                        'Nothing is sent before you click. Nothing is public before you send it.',
-                        'In it are the numbers of this session, your chip, memory and macOS, and the settings. No names, no folders.',
-                        'The scene in it is the open world. You can change it in the form.',
-                        'I ask once a version. Later: tab Performance, card Session log.'],
-                buttons=[knopf('share', 'Share…', 'share', main=True), knopf('no', 'Not now')])
+    for p in protokoll.alle(orte)[:LANG_BLICK]:
+        if zuletzt and _wann(p.name) <= _wann(zuletzt):
+            return None
+        try:
+            s, _, dateien = protokoll.lesen(p)
+            gut, wie = ausgegangen(s)
+            if not gut or s['launcher'].get('update') != fassung:
+                return None
+            lief, b = s['performance'], s.get('benchmark')
+            zeit = (lief.get('seconds') or 0)+(lief.get('menu_seconds') or 0)
+            if s['benchmark_run'] or not b or bericht.warum_nicht(s, [n for n, _ in dateien]):
+                continue
+            lang = zeit >= LANG_S and lief['seconds'] >= WELT_S
+            if not lang and not (b['average_fps'] > SCHNELL and b['seconds'] >= SCHNELL_S and not bericht.mit_zwischenbildern(s)):
+                continue
+            m, dauer = s['mac'], '%d min' % (zeit//60) if zeit < 3600 else '%d h %d min' % divmod(zeit//60, 60)
+            return dict(id=LANG+p.name, log=p.name, title='Enjoyed your last ride?', advice=None, wait=0, text='Share your results with MetalWatch!',
+                        points=['It shows everybody how well HybridMac runs on which Mac.',
+                                '“Share my results” opens MetalWatch right away, with everything filled in and the open world as the scene. Tick its two boxes and submit it with your GitHub account.',
+                                'No names, no folders. Nothing is sent before you do that.'],
+                        ride=dict(now='Enjoyed the ride?', picture=lang_bild(p.name, bilder), time=dauer, line=wie, fps='%.1f' % b['average_fps'],
+                                  chip=(m['chip'] or 'Mac').replace('Apple ', ''), mac=', '.join(x for x in ('%s GB' % m['memory_GB'] if m['memory_GB'] else '', 'macOS %s' % m['macos'] if m['macos'] else '') if x)),
+                        buttons=[knopf('share', 'Share my results', 'share', main=True), knopf('no', 'Not now'), knopf(NIE, 'Don\'t ask again')])
+        except Exception:       # von einer frueheren Fassung, halb geschrieben, oder ein anderer Starter loescht es gerade: Dann fragt eben niemand
+            return None
+    return None
+
+
+def ausgegangen(s):
+    """(Ging diese Sitzung gut zu Ende, was auf der Karte unter der Zeit steht). Gut ist auch, wenn jemand das Spiel von aussen schloss oder HybridMac hart beendete. Ist seit ihrem Anfang aber der Mac neu gestartet,
+    blieb er vielleicht stehen, und nach einem -9 ohne genug Speicher nahm macOS das Spiel vielleicht selbst weg. Dann fragt niemand, ob es schoen war"""
+    if s['hang'] or s['held_by_macos'] or s['guard'].get('at_the_end') or (s['guard'].get('dropouts_survived') or 0) > 2:
+        return False, ''
+    if s['ended'] in ('normal', 'stopped by you', 'quit from outside', 'benchmark finished'):
+        return True, 'without a crash'
+    if s['ended'] == 'still running or lost':
+        an = dt.datetime.fromisoformat(s['started_utc']).timestamp()
+        return 0 < wache.mac_start()[0] < an, 'on the road'
+    return s['exit_code'] == -9 and not s['memory'].get('short'), 'on the road'
 
 
 def ohne_strahlen_gefragt(orte):
@@ -359,6 +410,38 @@ def redstone(lage, wunsch):
                             'In 16:10 it ran for five minutes in a test drive so far.' if wunsch['aspect'] == '16x10' else
                             'So far it was only played %sat 1080p, rendered at 1280 × 720.' % ('' if o.normal(wunsch) else 'in 16:9, '))],
                 buttons=[knopf('get', titel, 'amd', main=True), knopf('no', 'Not now')])
+
+
+def mehr_gezeigt(orte):
+    """Eine leere Datei, sobald jemand auf das Fenster geantwortet oder 3× oder 4× selbst gewaehlt hat"""
+    return orte.ordner/'mehr-bilder-gezeigt'
+
+
+# Echte und gezeigte Bilder je Sekunde beim Fahren auf einem M5 Pro mit 120 Hz, Ausgabe 1440p, mit Raytracing (gemessen am 30.12.2026). Bei 2× sind es genau zweimal die echten
+TACHO = {'2': (28, 56), '3': (26, 78), '4': (28, 103)}
+
+
+def mehr_bilder(lage, wunsch):
+    """Einmal je Mac: AMD Redstone macht jetzt bis zu drei Bilder je echtem. Erst ab dem M3, denn davor kostet schon eines die Karte viel Zeit, und nur mit einem Schirm, der mehr als 60 Hz hat: Auf einem mit 60
+    ist fuer mehr als eines meist kein Platz. Es kommt nur, wo es mit der jetzigen Wahl auch geht. Fehlen AMDs Dateien, holt sie der Knopf. Umgestellt wird sonst nur mit dem Knopf, und Return drueckt ihn nicht."""
+    hz = os.environ.get(HZ, '')
+    if ('frames' not in os.environ.get(KNOEPFE, '').split() or (lage.familie or 0) < o.AB_M3 or not hz.isdigit() or int(hz) <= 60 or mehr_gezeigt(lage.orte).exists() or o.vielfaches(wunsch) > 2 or
+            not o.gilt('frame_generation', wunsch) or not lage.bietet('frame_multiplier', wunsch)):
+        return None
+    holen = next((t for t in (lage.amd_knopf(n, wunsch) for n in ('fsr4', 'frame_generation')) if t and 'Redstone' in t), '')
+    if not holen and o.sperre('frame_generation', 'redstone', o.angepasst(wunsch, lage)[0], lage):
+        return None
+    alt = not lage.fuer_redstone
+    return dict(id=MEHR, title='AMD Redstone: now up to 4×', advice=None, wait=0, points=[],
+                text='%sThe numbers were measured on an M5 Pro at 1440p%s.' % (
+                    'When it is ready, choose 3× or 4× on the tab Picture, in the menu under Frame generation. ' if holen else 'The controls still follow the real pictures. ',
+                    ', and nobody has measured it on an %s yet' % heisst(lage) if alt else ''),
+                frames=dict(name=o.NACH_ID['frame_multiplier'].titel, chosen='3' if alt else '4', soon=['MetalFX with more than 2×', 'Coming soon!'],
+                            values=[dict(id=w.id, name=w.name, real=TACHO[w.id][0], shown=TACHO[w.id][1]) for w in o.NACH_ID['frame_multiplier'].werte],
+                            facts=['Smoother gameplay', 'Up to three made pictures for each real one, and all of them at even gaps.',
+                                   'A little less latency', 'With 3× and 4× a new picture arrives a little earlier than with 2×.',
+                                   'On the Neural Engine', 'From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game.']),
+                buttons=([knopf('get', holen, 'amd', main=True)] if holen else [knopf(w.id, 'Use '+w.name) for w in o.NACH_ID['frame_multiplier'].werte])+[knopf('no', 'Not now')])
 
 
 def statt_gesagt(orte):

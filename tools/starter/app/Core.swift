@@ -67,7 +67,7 @@ struct Core: Sendable {
     enum Script: String { case starter = "tools/starter/starter.py", update = "tools/update/update.py" }
     let repo: URL
     var paths: String?      // another pfade.json, only for tests
-    var screens = Screens.now, letters = Letters.now
+    var screens = Screens.now, hz = Screens.hz, letters = Letters.now
 
     /// The place noted when this app was built. An app that was downloaded has none: it only installs, and then hands over to the one built here.
     static let noted = (Bundle.main.object(forInfoDictionaryKey: "WinMacRepo") as? String).map { URL(filePath: $0) }
@@ -99,7 +99,8 @@ struct Core: Sendable {
         let p = Process()
         // Where a popup can lead to and what it can show that the first window did not know, and "use": Return does not press that button (kern/popups.py). Which source
         // this window is from (kern/quelle.py), that it makes room for a newer one by itself (kern/wechsel.py), the screens of this Mac (kern/bildformat.py), and what stands on its keys (kern/tasten.py)
-        let buttons = ["WINMAC_HYBRID_BUTTONS": "amd share use aspect", "WINMAC_HYBRID_SCREENS": screens(), "WINMAC_HYBRID_LETTERS": letters(), "WINMAC_HYBRID_WINDOW": Core.source, "WINMAC_HYBRID_RENEWS": "1"]
+        let buttons = ["WINMAC_HYBRID_BUTTONS": "amd share use aspect frames ride", "WINMAC_HYBRID_SCREENS": screens(), "WINMAC_HYBRID_HZ": hz(), "WINMAC_HYBRID_LETTERS": letters(),
+                       "WINMAC_HYBRID_WINDOW": Core.source, "WINMAC_HYBRID_RENEWS": "1"]
         p.environment = ProcessInfo.processInfo.environment.merging(buttons) { $1 }.merging(more) { $1 }
         p.executableURL = URL(filePath: "/usr/bin/python3")
         p.arguments = ["-I", "-B", "-S", "-u", repo.appending(path: script.rawValue).path] + (paths.map { ["--pfade", $0] } ?? []) + words

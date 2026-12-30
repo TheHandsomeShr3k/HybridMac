@@ -14,7 +14,7 @@
 // The scene change draws the sheet "Change keys" over the window, change=ACTION/SLOT with the keyboard on that key, and change=ACTION/SLOT/wait while that key is being chosen.
 // The scene pad=KIND/SITUATION draws the page Controls with that controller connected (KIND keyboard: the keys). More words may follow, each after a /: none (nothing is
 // connected), the name of a button (it is pressed), settings (the other part of the page), told (a message is above it), stick (the left one is up), round (calibrating), field=BUTTON or key=KEY (the field that changes it, about where macOS puts it).
-// The scene popup=ID draws one of the "popups" in STATUS.json or SHADERS.json over the window, about where macOS puts it.
+// The scene popup=ID draws one of the "popups" in STATUS.json or SHADERS.json over the window, about where macOS puts it. With the word now a ticket is the one right after the game.
 import SwiftUI
 
 extension Installer {
@@ -115,7 +115,7 @@ struct Picture {
             AnyView(MainWindow().overlay {
                 GeometryReader { window in
                     let popup = [status!.popups, shaders?.popups].compactMap(\.?.list).joined().first { $0.id == scene.dropFirst(6) }!
-                    Group { if let shapes = popup.shapes { ShapeSheet(popup: popup, shapes: shapes) } else { PopupSheet(popup: popup, room: window.size.height) } }
+                    PopupSheet.of(popup, room: window.size.height, played: words.contains("now") ? popup.log : nil)
                         .clipShape(.rect(cornerRadius: 16)).shadow(radius: 24).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .background(.black.opacity(0.25)).ignoresSafeArea()

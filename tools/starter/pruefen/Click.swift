@@ -549,7 +549,7 @@ struct Click {
         let pages = Lines.pages(starter) + [Lines(BenchmarkPart(log: noted!.long), starter)], wrongs = faults(starter.status!, pages)
         let ticked = Set(pages.flatMap(\.menus).joined().filter { $0.state == .on }.map(\.title))
         check("the menus tick what is chosen \(ticked.sorted())", ticked == Set(["Standard", "Keyboard and mouse", "Default", "Full screen, Game Mode", "1280 × 720", "Off", "Automatic", "Automatic, 16×", "Choose where you played"]))
-        check("only once, and nothing else is wrong \(wrongs)", wrongs.isEmpty && Set(pages.flatMap(\.texts)).isSuperset(of: ["Go back…", "To your original save", "Delete logs…", "Share result…", "Copy text"]))
+        check("only once, and nothing else is wrong \(wrongs)", wrongs.isEmpty && Set(pages.flatMap(\.texts)).isSuperset(of: ["Go back…", "To your original save", "Delete logs…", "Submit to MetalWatch", "Send to HybridMac…", "Copy text"]))
         (starter.openLog, starter.notice) = (nil, nil)
 
         // Updates, with a question on the way
