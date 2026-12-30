@@ -134,11 +134,17 @@ typedef struct {
     int stuck;                  // every so many the window gives nothing to copy to for 60 ms
     double stop;                // for how long it stops with `hitch` (0: 40 ms)
     int amiss;                  // every so many pictures the plan is told for five of them that the title was held up for half a picture more than it was, so by itself it seems that much faster
+    double each;                // so long the graphics chip is at each made picture of a row: a title that keeps it busy is slower by that with every one of them
+    int spurt;                  // every so many pictures its clock holds one back for half a picture, and the next three each come a sixth of one sooner
+    int ramp;                   // it goes from the one rate to the other little by little, and back
+    double less;                // the plan is told a pace that is short of the title's by so much of it
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 // how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average (nothing, where fewer than half were in a row); and how often the first one did
 // without the networks
-typedef struct { double rate, all, first, last, most, uneven, left; int changes; double soon, beside; int quick; double shift; int late; } Row;       // and what the plan takes for the window's doing in the end, ms, and how many made ones were planned for a time at which they were not done
+typedef struct { double rate, all, first, last, most, uneven, left; int changes; double soon, beside; int quick; double shift; int late; double jerk, leap, wide; } Row;       // and what the plan takes for the window's doing in the end, ms, and how many made ones were planned for a time at which they were not done
+// `jerk`: from one picture to the next the world goes on by the title's clock and the screen by its own. How far these are apart, on average, ms; `leap`: the same from one real one to the next, at the most. `wide`: how many pictures a
+// second stand for more than one and a half of the screen's.
 static int blindfold;                   // the rule is told that every picture showed when it was to
 static double even(void) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 8388608.0 - 1; }
 static Row row(Title t, Screen s, int most, double seconds)
@@ -149,13 +155,14 @@ static Row row(Title t, Screen s, int most, double seconds)
     FGPlan plan = { .least = s.least, .fine = s.step, .limit = t.limit, .most = most, .own = 1, .any = t.any, .cap = t.shown > 0 ? 1 / t.shown : 0 };
     double tick = 1, returned = 1, chip = 1, began = 0, pace = 0, thread = 0, engine = 0, before = 0, real = 0, from = 0, to = 0, sum[2] = { 0 }, longest = 0, uneven = 0;
     int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0, quicks = 0, firsts = 0, seen = 0;
-    double soon = 0, beside = 0;
-    int late = 0;
+    double soon = 0, beside = 0, world = 0, jerk = 0, leap = 0;
+    int late = 0, jerks = 0, wide = 0;
     static char unknown[ALL];
     memset(unknown, 0, sizeof unknown);
     seed = 7;
     for (int i = 0; i < ALL && tick < 1 + seconds; i++) {
-        tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? t.stop > 0 ? t.stop : .040 : 0);
+        const double rate = t.ramp ? t.rate + (t.then - t.rate) * fabs(fmod(tick / t.turn, 2) - 1) : t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate;
+        tick += 1 / rate + (t.spurt && i % t.spurt < 4 ? (i % t.spurt ? -.5 / 3 : .5) / rate : 0) + (t.hitch && i % t.hitch == t.hitch - 1 ? t.stop > 0 ? t.stop : .040 : 0);
         const double called = fmax(returned + (t.bound ? .008 : .002), t.bound ? 0 : tick + t.shake * even()), ready = fmax(chip, called - .005) + t.chip * (1 + (t.wild > 0 ? t.wild : .05) * even()) + (fmod(tick, 2) > 1 ? t.heavy : 0);
         tick = fmax(tick, called - .1);
         for (; known < i && way[known].ready + .0005 < called; known++) if (!unknown[known]) plan_done(&plan, &way[known]);
@@ -175,7 +182,7 @@ static Row row(Title t, Screen s, int most, double seconds)
         engine = done;
         plan.sure = t.nets > 0 ? act + t.nets * 1.05 + .0025 : 0;
         p->early = t.nets > 0 && t.first > 0 ? act + t.first : 0;
-        plan.sure_took = plan.took > 0 ? plan.took : 1 / 30.0;
+        plan.sure_took = (plan.took > 0 ? plan.took : 1 / 30.0) * (1 - t.less);
         const int planned = !unknown[i] && plan_pair(&plan, p, called, returned - called + (t.amiss && i % t.amiss >= t.amiss - 5 ? .5 / t.rate : 0), !many, !i), row = p->row, made = !many ? 0 : !row ? 1 : t.none && i % t.none == t.none - 1 ? (p->n = 0) : p->n, lost = t.lost && i % t.lost == t.lost - 1;
         p->given = given;
         p->begun = begun;
@@ -183,11 +190,13 @@ static Row row(Title t, Screen s, int most, double seconds)
         if (called > BEGINS && row && p->n && p->at[p->quick ? p->n - 1 : 0] < done) late++;
         p->soon = p->quick ? act + t.first * (1.05 + .1 * even()) : 0;
         const double own = chip = t.nets > 0 ? fmax(act, p->soon) + .0003 : done + .0003;      // the chip is done with the title's own picture
+        chip += t.each * (row ? p->n : made);
+        const double was = world, now = world = t.bound ? called : tick;            // where the world is on this one
         if (p->quick && called > BEGINS) quicks++;
         const double named = t.nets > 0 ? fmin(done, planned ? plan_last(&plan, p->real) : 1e9) : given;
         double had_real = real, last = real, off = 0;
         int shown = 0;
-        double gaps[4];
+        double gaps[4], between = 0;
         for (int k = 0; k <= made; k++) {
             const int is_made = k < made;
             const int quick = p->quick && !k;       // it goes to the window with an order of its own
@@ -206,9 +215,14 @@ static Row row(Title t, Screen s, int most, double seconds)
                 if (row && had_real) { beside += fabs(shows - (had_real + p->part[k] * (fmax(p->real, had_real + .001) - had_real))); seen++; }
             }
             if (!is_made) p->shown_real = real = shows; else { if (!p->shown_made) p->shown_made = shows; if (row) p->was[k] = shows; }
+            const double part = !is_made ? 1 : row ? p->part[k] : .5, beyond = shows - last - (part - between) * (now - was);
             gaps[shown++] = shows - last;
             last = shows;
+            between = part;
             if (called < BEGINS) continue;
+            jerk += fabs(beyond);
+            jerks++;
+            wide += gaps[shown - 1] > 1.6 * s.least;
             longest = fmax(longest, gaps[shown - 1]);
             if (!from) from = shows; else all++;
             to = shows;
@@ -218,11 +232,12 @@ static Row row(Title t, Screen s, int most, double seconds)
         if (called < BEGINS) continue;
         for (int k = 0; k < shown; k++) off += fabs(gaps[k] - (real - had_real) / shown) / shown;
         uneven += off;
+        leap = fmax(leap, fabs(real - had_real - (now - was)));
         reals++;
         const int third = (int)((called - BEGINS) * 3 / (seconds + 1 - BEGINS));
         if (third != 1) { sum[third > 1] += real - called; n[third > 1]++; }
     }
-    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, 2 * seen < firsts ? 0 : beside / fmax(1, seen) * 1e3, quicks, plan.shift * 1e3, late };
+    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, 2 * seen < firsts ? 0 : beside / fmax(1, seen) * 1e3, quicks, plan.shift * 1e3, late, jerk / jerks * 1e3, leap * 1e3, wide / (to - from) };
 }
 
 static int bad;
@@ -419,6 +434,64 @@ static void rows(void)
         char title[60];
         snprintf(title, sizeof title, "%.2f a second", about_full[i]);
         holds(r.changes <= 1 && r.all > 97, "it takes its pictures for late ones", title, window.name, 3, r, with_two);
+    }
+    // Where a row fills a screen with steps it need not have the same number each time: 31 to 34 real ones a second on one of 120 have three and two made ones in turn, 41 to 43 two and one, and a screen of 60 has it at half of
+    // that. Every picture of the screen is a new one then, in its time. With as many each time it was 93 to 102 a second at the first and 82 to 86 at the second, and a title that went there came back only after seconds.
+    static const struct { double rate; int most, on; } fills[] = { { 30.75, 3, 0 }, { 31, 3, 0 }, { 31.5, 3, 0 }, { 32, 3, 0 }, { 33, 3, 0 }, { 34, 3, 0 }, { 36, 3, 0 }, { 41.5, 3, 0 }, { 43, 3, 0 }, { 42, 2, 0 }, { 43, 2, 0 },
+                                                                   { 15.5, 3, 1 }, { 16.5, 3, 1 }, { 20.75, 2, 1 }, { 21.25, 2, 1 } };
+    for (size_t k = 0; k < sizeof fills / sizeof *fills; k++) for (int s = 0; s < (fills[k].on ? 1 : 3); s++) for (int e = 0; e < 4; e++) {
+        const Screen on = fills[k].on ? sixty : fast[s];
+        Title t = { .rate = fills[k].rate, .shake = e & 1 ? .002 : .0005, .chip = .012, .nets = e & 2 ? .008 : 0, .first = .0015, .limit = 1 / 60.0 };
+        const Row r = row(t, on, fills[k].most, 40), as_two = row(t, on, 1, 40);
+        t.rate = 1 / on.least / ceil(1 / t.rate / on.least);            // the next slower title, which has as many each time
+        const Row full = row(t, on, fills[k].most, 40);
+        char title[60];
+        snprintf(title, sizeof title, "%.2f a second, trembling by %.1f ms%s", fills[k].rate, t.shake * 1e3, t.nets > 0 ? ", networks" : "");
+        if (getenv("SHOW")) printf("%-28s %-50s %d: %5.1f of %5.1f (%5.1f at %.0f), real %5.1f (%5.1f; with 2 %5.1f), jerk %.2f, leap %4.1f, %.2f wide a second, %d changes fills\n", on.name, title, fills[k].most + 1, r.all, r.rate, full.all, t.rate, r.last, full.last, as_two.last,
+                                   r.jerk, r.leap, r.wide, r.changes);
+        holds(r.rate > as_two.rate * .995, "it holds the title up", title, on.name, fills[k].most, r, full);
+        holds(r.all > .975 / on.least && r.wide < 2, "the screen is not full", title, on.name, fills[k].most, r, full);
+        // How the title's clock stands to the screen's is by chance there, and here it changes all the time: that is half a picture of the screen's.
+        holds(r.last < full.last + 500 * on.least, "the real ones show later than where there are as many each time", title, on.name, fills[k].most, r, full);
+        holds(r.changes <= 1 && r.jerk < 170 * on.least, "it is seen", title, on.name, fills[k].most, r, full);
+    }
+    // What lies about there and changes, little by little or with a few pictures one right behind the other, stays full.
+    static const struct { const char *name; Title t; double all; } about_there[] = {
+        { "28 to 34 a second and back every three seconds", { .rate = 28, .then = 34, .turn = 3, .ramp = 1 }, 117 },
+        { "24 to 40 a second and back every four seconds", { .rate = 24, .then = 40, .turn = 4, .ramp = 1 }, 112 },          // there is not always room for less than five
+        { "31.5 a second, one late and three to make up for it", { .rate = 31.5, .spurt = 40 }, 116 },
+        { "33 a second, the same more often", { .rate = 33, .spurt = 20 }, 114 },
+        { "31.5 a second, stops for 90 ms at times", { .rate = 31.5, .hitch = 60, .stop = .090 }, 110 } };
+    for (size_t k = 0; k < sizeof about_there / sizeof *about_there; k++) for (int s = 0; s < 3; s++) for (int e = 0; e < 2; e++) {
+        Title t = about_there[k].t;
+        t.shake = e ? .002 : .0005;
+        t.chip = .012;
+        t.limit = 1 / 60.0;
+        const Row r = row(t, fast[s], 3, 40), as_two = row(t, fast[s], 1, 40);
+        if (getenv("SHOW")) printf("%-28s %-52s: %5.1f of %5.1f, real %5.1f (%5.1f), jerk %.2f, %.2f wide a second, %d changes about\n", fast[s].name, about_there[k].name, r.all, r.rate, r.last, as_two.last, r.jerk, r.wide, r.changes);
+        holds(r.all > about_there[k].all && r.rate > as_two.rate * .995, "the screen is not full", about_there[k].name, fast[s].name, 3, r, as_two);
+        holds(!r.changes, "it goes to and fro", about_there[k].name, fast[s].name, 3, r, as_two);
+    }
+    // A title that keeps the graphics chip busy takes 1.2 ms longer for each made picture (measured at 2560x1440): 31.0 ms a picture with one of them, 33.6 with three. So there was room for three only for as long as there were three.
+    // Now their number goes with the room there is. It may not swing between the two, and it may not cost more than those pictures do.
+    for (int k = 0; k < 10; k++) for (int s = 0; s < 3; s++) {
+        static const double works[] = { .0270, .0278, .0285, .0292, .0300, .0190, .0200, .0210, .0220, .0230 };
+        const Title t = { .bound = 1, .rate = k < 5 ? 30 : 45, .chip = works[k], .each = .0012, .nets = .006, .limit = 1 / 60.0, .heavy = s == 2 ? .003 : 0 };
+        const Row r = row(t, fast[s], 3, 60), as_two = row(t, fast[s], 1, 60);
+        char title[80];
+        snprintf(title, sizeof title, "it keeps the chip busy for %.1f ms%s, and 1.2 with each made one", t.chip * 1e3, t.heavy > 0 ? " and 3 more" : "");
+        if (getenv("SHOW")) printf("%-28s %-76s: %5.1f of %5.2f (%5.1f of %5.2f), real %5.1f (%5.1f), jerk %.2f (%.2f), leap %4.1f, %.2f wide a second, %d changes costs\n", fast[s].name, title, r.all, r.rate, as_two.all, as_two.rate, r.last, as_two.last, r.jerk, as_two.jerk, r.leap, r.wide, r.changes);
+        holds(r.changes <= 1, "it goes to and fro", title, fast[s].name, 3, r, as_two);
+        holds(k > 4 || r.all > fmin(1 / fast[s].least, 4 * r.rate) * .97, "the screen is not full", title, fast[s].name, 3, r, as_two);
+        holds(1 / r.rate < 1 / as_two.rate + 2.1 * t.each, "it costs more than the pictures do", title, fast[s].name, 3, r, as_two);
+        holds(r.jerk < fmax(1.5, as_two.jerk + .1), "it is seen", title, fast[s].name, 3, r, as_two);
+    }
+    // A pace told too short must not cost the made pictures either: each ms of it is one that the first is late by.
+    for (int s = 0; s < 3; s++) {
+        const Title t = { .rate = 30, .shake = .002, .chip = .012, .nets = .006, .first = .001, .limit = 1 / 60.0, .less = .1 };
+        const Row r = row(t, fast[s], 3, 40), as_two = row(t, fast[s], 1, 40);
+        if (getenv("SHOW")) printf("%-28s 30 a second, taken for 33: %5.1f of %5.1f, real %5.1f (%5.1f) short\n", fast[s].name, r.all, r.rate, r.last, as_two.last);
+        holds(r.all > 115, "made pictures are missing", "30 a second, taken for 33", fast[s].name, 3, r, as_two);
     }
     // Where the Neural Engine is still at the one before for two pictures of forty, those have none of their own, and the plan does not hear of them. Where the window gives nothing to copy to for 60 ms, as many wait behind
     // that. And where the title's work takes 5 ms more for a second the next ones are late as well. The next made picture was planned for a time at which it was not done then, one after the other up to 55 times in 36

@@ -5243,7 +5243,7 @@ static void al_sleep(double seconds)
 static struct {
     u64 since; int made, lost, before_n, after_n, both_n; double before, after, uneven, real; int costs; double cost;
     int alone, planned, off_n, clock_n, by_chip, idle, early; double way, held, off, clock;            // with even gaps: see fg_tell_plan
-    int rows, more, wanted, row_n; double apart, farthest;                    // of real ones with more than one made picture asked for ahead of them: see fg_tell_row
+    int rows, more, wanted, drawn, row_n; double apart, farthest;             // of real ones with more than one made picture asked for ahead of them: see fg_tell_row
 } fg_told;               // under spacing_lock
 // On how much of the picture the title's displays are (fg_displays), and whether they are told from the world there: from ten pictures in a row on that
 // look like it, until thirty in a row do not (a title that blends its world itself).
@@ -5268,11 +5268,12 @@ static void fg_tell_plan(const FGPair *p)
     }
 }
 static int marks_tell(char *to, size_t room, int pictures);
-// And of a whole row of made ones: how many of those asked for showed, and how much each gap differs from what it would be with all of them alike. Returns how many showed, one at the least.
+// And of a whole row of made ones: how many were drawn, for there is not always room for all that were asked for, how many of those showed, and how much each gap differs from what it would be with all of them alike. Returns how many showed, one at the least.
 static int fg_tell_row(const FGPair *p)
 {
     fg_told.rows++;
     fg_told.wanted += p->many;
+    fg_told.drawn += p->n;
     double times[PLAN_MOST + 2] = { fg_told.real };
     int n = 1;
     for (int i = 0; i < p->n; i++) if (p->was[i] > 0) times[n++] = p->was[i]; else fg_told.lost++;
@@ -5325,8 +5326,8 @@ told:
         if (fg_plan.coarse > 0) n += snprintf(more + n, sizeof more - n, "; whole steps");
         if (fg_plan.blind) n += snprintf(more + n, sizeof more - n, "; this screen does not wait for the chip, %d were on it before that was done", fg_told.early);
     }
-    if (fg_told.wanted > fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",
-                                    (double)fg_told.wanted / fg_told.rows, fg_told.rows, (double)fg_told.row_n / fg_told.rows, fg_told.apart * 1e3 / fg_told.rows, fg_told.farthest * 1e3);
+    if (fg_told.wanted > fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f drawn, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",
+                                    (double)fg_told.wanted / fg_told.rows, fg_told.rows, (double)fg_told.drawn / fg_told.rows, (double)fg_told.row_n / fg_told.rows, fg_told.apart * 1e3 / fg_told.rows, fg_told.farthest * 1e3);
     else if (plan_why(&fg_plan, now * 1e-9)) n += snprintf(more + n, sizeof more - n, "; one made picture ahead of each real one where up to %d were asked for: %s", fg_plan.most, plan_why(&fg_plan, now * 1e-9));
     fprintf(stderr, "winmac_metal: frame generation (5 s): %d made, on screen %.1f ms after a real picture and %.1f ms before the next (uneven by %.1f ms), %d not shown%s\n",
             fg_told.made, fg_told.before_n ? fg_told.before * 1e3 / fg_told.before_n : 0.0, fg_told.after_n ? fg_told.after * 1e3 / fg_told.after_n : 0.0,

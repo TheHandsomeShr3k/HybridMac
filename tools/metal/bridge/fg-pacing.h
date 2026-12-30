@@ -171,10 +171,17 @@ static int plan_free(const FGPlan *s) { return s->cap < 1.001 * s->least; }
 // for each such time there was one made picture for seconds. A title that really is that much faster is no trouble in the meantime: a row has no more than there is room for (plan_row). But it knows nothing of the
 // player's limit.
 static double plan_steady(const FGPlan *s) { return s->brief < PLAN_BRIEF && plan_free(s) ? fmax(s->comes, s->limit) : plan_pace(s); }
+// A screen with steps needs none of that. A row that fills it has as many made pictures as there is room for until the title's next one, and that may be another number each time (plan_row): at 31 a second on a screen of
+// 120 it is three, three, three and two. Each picture of the screen is a new one then, at its own time, and nobody sees a change. So `most` of them are asked for as soon as two leave next to nothing of the screen unused, and that
+// is so until there is room for little more than one. Only where the player wants fewer pictures than the screen shows their number has to be the same each time.
+#define PLAN_BEGINS 2.75        // pictures of the screen for one of the title's: where there is less there is no plan for one made picture either, and nobody learns how the screen is
+#define PLAN_LEAVES 2.6
+static int plan_fills(const FGPlan *s) { return s->fine > 0 && plan_free(s); }
 // Whether the title leaves room on the screen for so many made pictures and its own, each standing for `stands` at the least (and for a picture of the screen's anyway).
 static int plan_fits(const FGPlan *s, int made, double stands)
 {
     const int there = made <= s->many;
+    if (plan_fills(s)) return (there ? plan_steady(s) : plan_pace(s)) >= (there ? PLAN_LEAVES : PLAN_BEGINS) * s->least;
     return (there ? plan_steady(s) : plan_pace(s)) >= (made + 1 - (there ? PLAN_STAYS : PLAN_JOINS)) * fmax(s->least, stands);
 }
 static int plan_many(FGPlan *s, double now)
@@ -248,7 +255,11 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     if (!(s->spare > 0)) s->spare = 0.002;
     // Pictures that had no plan lie between this and the last one, as while the Neural Engine is still at one, or the title took long: then it is as many further.
     double end = s->end && s->due ? s->end + (s->clock > 1.5 * took ? round(s->clock / took) * took : took) : 0;
-    const double slack = fmin(end - p->many * gap - first, end - (p->many - 1) * gap - soonest);
+    // Of a row that fills the screen the first shows one picture of the screen after the last real one. That is nearer to the next one than so many gaps where there is not always room for all of them, and with it the
+    // real one stays where it was, however many this row has. `took` may be short of the title's pace, and there each ms of that is one the first is late by: so how often its pictures come counts as well.
+    const int fills = p->many > 1 && plan_fills(s) && gap < 1.2 * least;
+    const double each = fmax(took, fmin(s->comes, 1.15 * took)), stands = fmax(each / (p->many + 1), least);
+    const double slack = fills ? end - each + fmin(stands - first, 2 * stands - soonest) : fmin(end - p->many * gap - first, end - (p->many - 1) * gap - soonest);
     const int anew = !end || s->before != p->many;
     if (anew) end += s->spare - slack;
     else if (slack < (p->many > 1 ? -0.25 * gap : 0)) end -= slack;

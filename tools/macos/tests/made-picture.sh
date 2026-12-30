@@ -645,7 +645,8 @@ int main(int argc, char **argv)
         IS(r.all > more->shows, "%.1f pictures a second", r.all);
         IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004 + (stumbles ? 0.008 : more->fine < more->screen ? more->fine : 0), "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
         IS(held < (stumbles ? 0.100 : 0.045), "the title was held up for %.1f ms", held * 1e3);
-        for (int i = fits + 1; i <= 4; i++) IS(!r.n[i], "%d times there were %d, and there is room for %d", r.n[i], i, fits);
+        // On a full screen a title that trembles has room for one more now and then, and for one less behind that: each picture of the screen is a new one then.
+        for (int i = fits + 1; i <= 4; i++) IS(r.n[i] <= (i == fits + 1 && fits > 2 ? (int)(frame + 1 - since) / 50 : 0), "%d times there were %d, and there is room for %d", r.n[i], i, fits);
         IS(count(log, "for each of the title's, where the screen has room for them") == (more->most > 2) && !strstr(log, "all the same"), "the log says it once");
         if (stumbles) {
             // It was no fault of the Neural Engine's, so that keeps the pictures. And what such pictures cost is over with them: it does not stay as time from the call to the screen.
