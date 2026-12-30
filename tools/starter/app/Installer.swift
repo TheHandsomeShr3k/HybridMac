@@ -401,6 +401,9 @@ final class Installer {
     var installer: Installer?
     var starter: Starter?
 
+    /// Before the first window is there, so nobody sees it turn
+    func applicationWillFinishLaunching(_ note: Notification) { Daylight.show(Outside().kept(Daylight.key)) }
+
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         let installs = installer?.working == true, shaders = starter?.work == .shaders
         guard installs || shaders else { return .terminateNow }

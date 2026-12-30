@@ -16,10 +16,9 @@ static id<MTLTexture> hm_upload(const struct panel_args *a)
     id<MTLTexture> t = nil;
     if (!overlay_pipeline) return nil;
     @try {
-        const BOOL day = ![[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqual:@"Dark"];
         // For the picture, not for the bars beside it: in a window as tall as a MacBook's screen its letters would be scaled once more.
         const MTLViewport v = picture_viewport(a->width, a->height, picture_fit_enabled());
-        c = hm_menu((const void *)(uintptr_t)a->pixels, a->value, (size_t)v.width, (size_t)v.height, day);
+        c = hm_menu((const void *)(uintptr_t)a->pixels, a->value, (size_t)v.width, (size_t)v.height, hm_is_day());
         if (!c) return nil;
         const size_t w = CGBitmapContextGetWidth(c), h = CGBitmapContextGetHeight(c);
         uint8_t *bytes = CGBitmapContextGetData(c);

@@ -472,6 +472,14 @@ static BOOL hm_style(NSString *style, NSString *value)
     return answer >= 0 && all <= HM_ANSWERS && answer < (NSInteger)all;
 }
 
+// WINMAC_MENU_LOOK=light or dark: as HybridMac's window was made at its top (app/Look.swift, Daylight). Without it the menu is as macOS is.
+static BOOL hm_is_day(void)
+{
+    const char *look = getenv("WINMAC_MENU_LOOK");
+    if (look && (!strcmp(look, "light") || !strcmp(look, "dark"))) return !strcmp(look, "light");
+    return ![[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqual:@"Dark"];
+}
+
 // The message of crates/winmac-hle/src/settings/menu/hybrid.rs, which says what its fields are. Every number is checked before anything is
 // read or made by it. NULL, whatever is wrong: then the classic panel is shown.
 static CGContextRef hm_menu(const void *bytes, size_t count, size_t width, size_t height, BOOL day)

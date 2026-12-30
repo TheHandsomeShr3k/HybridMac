@@ -3,6 +3,7 @@
 // Uses the window without a window: everything a click does, against a small made-up Mac (bausteine.py). Started by test_fenster.py.
 //   Click REPO PFADE.JSON GAME.exe WRONG.exe FOLDER-WITH-A-PRIVATE-FOLDER WINMAC-WITH-A-SAVE ONE-SLOT.zip OTHER-MACS.jsonl
 import SwiftUI
+import Synchronization
 
 extension GuidePage.Kind {
     var texts: [AttributedString] {
@@ -96,12 +97,15 @@ struct Lines {
 struct Click {
     @MainActor static var opened: [URL] = []            // the pages a real browser would have shown
     @MainActor static var handed: [URL] = []            // and the files that would have been copied for them
+    private static let settings = Mutex<[String: String]>([:])      // what the app would have kept in its settings of macOS
 
     @MainActor static func main() async throws {
         let words = CommandLine.arguments, game = URL(filePath: words[3]), wrong = URL(filePath: words[4])
         var noBrowser = Outside()
         noBrowser.browse = { opened.append($0) }
         noBrowser.hand = { handed.append($0) }
+        noBrowser.kept = { name in settings.withLock { $0[name] } }
+        noBrowser.keep = { name, value in settings.withLock { $0[name] = value } }
         let starter = Starter(core: Core(repo: URL(filePath: words[1]), paths: words[2]), installer: Installer(noBrowser))
 
         func check(_ what: String, _ good: Bool) {
@@ -167,6 +171,27 @@ struct Click {
             try await everySize(starter.core!, others: others, check: check)
             return print("everything works")
         }
+
+        // The moon and the sun: a click turns the app over and is kept. The next one goes back to what macOS has, and from then on the app follows macOS again
+        let asMac = Daylight.isNight
+        func looks(_ night: Bool, kept: String?) -> Bool { Daylight.isNight == night && settings.withLock { $0["look"] } == kept && (NSApplication.shared.appearance == nil) == (kept == nil) }
+        check("without a click the app is as macOS is", looks(asMac, kept: nil))
+        func click() {              // a sign without words is a line without a title, and the only one
+            let sign = Lines(DaylightButton(outside: starter.installer.outside), starter)
+            check("the moon and the sun are one button", sign.all.count == 1)
+            sign.press(sign.all[0].title)
+        }
+        for _ in 0..<2 {
+            click()
+            await wait("a click turns it over") { looks(!asMac, kept: asMac ? "light" : "dark") }
+            click()
+            await wait("the next one turns it back, and nothing is kept") { looks(asMac, kept: nil) }
+        }
+        for (look, night) in [("light", false), ("dark", true), (nil, asMac), ("purple", asMac)] {
+            Daylight.show(look)
+            check("what was kept counts from the start: \(look ?? "-")", Daylight.isNight == night)
+        }
+        Daylight.show(nil)
 
         // The guide: every text it can open is shown completely, and every link in it leads somewhere
         for name in ["GUIDE.md", "README.md", "tools/einrichten/README.md", "tools/starter/README.md", "tools/shader-werkstatt/README.md", "tools/update/README.md", "docs/asset-policy.md"] {

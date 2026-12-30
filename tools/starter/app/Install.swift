@@ -16,6 +16,7 @@ struct InstallPage: View {
             Seaside(stage: .page) { context, width, shore in context.sun(width - (margin + right) / zoom, shore - 22, radius: 52) }
             PageHead(title: installer.page == .question ? "Install HybridMac" : "Installing HybridMac", text: installer.summary) {
                 Link(destination: URL(string: Outside.guidePage)!) { Label("Guide", systemImage: "book") }.buttonStyle(.push(.sky))
+                DaylightButton(outside: installer.outside)
             }
             .padding(.horizontal, margin)
             VStack(spacing: 0) {

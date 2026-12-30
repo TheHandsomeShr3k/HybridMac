@@ -2341,6 +2341,23 @@ class Werkstatt(unittest.TestCase):
                 self.assertEqual(Fassung(dict(exe=str(exe))).ohne_schaerfe(), soll)
         self.assertEqual(Fassung({}).ohne_schaerfe(), '')
 
+    def test_hell_oder_dunkel_wie_das_fenster(self):
+        """Mond und Sonne oben im Fenster: Das Menue im Spiel sieht genauso aus. Solange dort niemand geklickt hat, und im Terminal, steht kein Schalter da, und es ist wie macOS"""
+        wahl = dict(o.STANDARD, raytracing='off', fsr4='off')
+        with mock.patch.dict(os.environ):
+            os.environ.pop('WINMAC_HYBRID_LOOK', None)
+            ohne = u.bauen(wahl, mac('M5 Pro 24'))[0]
+            self.assertNotIn('WINMAC_MENU_LOOK', ohne)
+            for vom_fenster, soll in (('light', {'WINMAC_MENU_LOOK': 'light'}), ('dark', {'WINMAC_MENU_LOOK': 'dark'}), ('', {}), ('blau', {})):
+                os.environ['WINMAC_HYBRID_LOOK'] = vom_fenster
+                mit = u.bauen(wahl, mac('M5 Pro 24'))[0]
+                self.assertEqual({k: w for k, w in mit.items() if ohne.get(k) != w}, soll, vom_fenster)
+        quelle = lambda p: (HIER.parents[2]/p).read_text(encoding='utf-8')
+        self.assertIn('getenv("WINMAC_MENU_LOOK")', quelle('tools/metal/bridge/hybrid-menu.h'))
+        self.assertIn('"WINMAC_HYBRID_LOOK": look()', quelle('tools/starter/app/Core.swift'))
+        self.assertIn('look == "dark" ? NSAppearance(named: .darkAqua) : look == "light" ? ', quelle('tools/starter/app/Panels.swift'))
+        self.assertIn('{ Daylight.show(Outside().kept(Daylight.key)) }', quelle('tools/starter/app/Installer.swift'))        # schon vor dem ersten Fenster
+
     def test_dunkle_ecken(self):
         """Ab Werk 100 %, und dann steht kein Schalter da. Sonst genau der eine, mit dem Anteil. Ein aelteres Programm bekommt den Regler nicht. In keinem Profil, und der Benchmark misst wie bisher"""
         self.assertEqual((o.STANDARD['vignette'], benchmark.FEST['vignette']), (100, 100))

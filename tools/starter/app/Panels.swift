@@ -323,6 +323,44 @@ struct PageHead<Corner: View>: View {
     }
 }
 
+/// The moon and the sun at the top of the window. The app is as light or dark as macOS until somebody clicks there, and then it stays the way it was chosen. Whoever
+/// comes back to what macOS has at that moment follows it again.
+enum Daylight {
+    static let key = "look"                                 // "light" or "dark", nothing as long as it does as macOS does
+    /// For the menu in the game, which looks like the window (kern/umgebung.py)
+    static let now: @Sendable () -> String = { Outside().kept(key) ?? "" }
+
+    @MainActor static var isNight: Bool { NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+
+    /// For every window of the app, with its sheets and menus
+    @MainActor static func show(_ look: String?) {
+        NSApplication.shared.appearance = look == "dark" ? NSAppearance(named: .darkAqua) : look == "light" ? NSAppearance(named: .aqua) : nil
+    }
+
+    @MainActor static func turn(_ outside: Outside) {
+        let night = !isNight
+        show(nil)                                           // from here on `isNight` is what macOS has. Nothing is drawn in between
+        let look = isNight == night ? nil : night ? "dark" : "light"
+        show(look)
+        outside.keep(key, look)
+    }
+}
+
+/// The moon by day and the sun by night (Daylight). Both have the same room, so nothing beside them moves.
+struct DaylightButton: View {
+    @Environment(\.colorScheme) private var scheme
+    let outside: Outside
+
+    var body: some View {
+        let night = scheme == .dark
+        Button { Daylight.turn(outside) } label: {
+            Label("Dark mode", systemImage: night ? "sun.max.fill" : "moon.fill").labelStyle(.iconOnly).lettering(Push.Kind.sky.symbol).frame(width: Look.Head.light)
+        }
+        .buttonStyle(.push(.sky)).fixedSize()
+        .help(night ? "Light mode" : "Dark mode").accessibilityValue(night ? "On" : "Off").accessibilityAddTraits(.isToggle)
+    }
+}
+
 /// Lines of about the same length: the text is as narrow as it can be without needing one line more.
 struct Balanced: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {

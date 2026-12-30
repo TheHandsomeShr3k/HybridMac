@@ -344,7 +344,7 @@ If W gives no gas in a car, press **G**. It is always like that when HybridMac c
 get, as for FSR 4 with Series X. Then G switches the driving keys on, and G or getting out with F brings the walking keys back. Until then W and S are gas
 and brake on the map and in menus too, and on foot W shoots: if you left the car in another way, press G.
 
-**F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. It looks like HybridMac's window, light or dark as your Mac is, and has three pages:
+**F10** (fn+F10 on a MacBook) opens HybridMac's own menu in the game. It looks like HybridMac's window, light or dark like it, and has three pages:
 **Picture**, **Controls** and **Game**. The arrow keys move and change the page, Enter chooses, Esc goes back, and the bottom line of the menu always says
 which keys do what. While it is open, the game gets no input. Its page **Controls** shows which key is which button, with the letters of your own keyboard, and there you can change how
 fast the mouse turns the camera, how fast it does so up and down, and how fast while you aim on foot. The game never turns faster than with a stick pushed all the way. If quick turns are too slow, raise the camera's speed

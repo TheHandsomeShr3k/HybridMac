@@ -779,6 +779,8 @@ def bauen(wahl, lage, lauf=None, gesetzt=None):
     if wahl['display'] != 'window':
         e['WINMAC_FULLSCREEN'] = '1'
     e['MTL_HUD_ENABLED'], e['WINMAC_METAL_FPS_OVERLAY'] = ANZEIGE[wahl['hud']]
+    if os.environ.get('WINMAC_HYBRID_LOOK') in ('light', 'dark'):       # Das Menue im Spiel (F10) sieht aus wie das Fenster (app/Look.swift, Daylight). Ohne das ist es so hell oder dunkel wie macOS
+        e['WINMAC_MENU_LOOK'] = os.environ['WINMAC_HYBRID_LOOK']
     stufe = wahl['log_level'] if wahl['log'] == 'on' else 'off'
     e.update(STUFEN[stufe])
     e['WINMAC_LOG'] = LOG+(LOG_DAZU if stufe in ('medium', 'high') else '')

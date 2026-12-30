@@ -367,7 +367,7 @@ enum Units {
     /// The sky of the main window. The two buttons on the right, the name and the tabs hang below the upper edge, the others below the name. In a
     /// low window some of them hang a little higher, and in the flat head the big button stands beside the name.
     struct Head {
-        let buttons: CGFloat = 16, between: CGFloat = 10
+        let buttons: CGFloat = 16, between: CGFloat = 10, light: CGFloat = 16       // the moon is narrower than the sun
         let name: CGFloat = 50, nameFlat: CGFloat = 27, nameHeight: CGFloat = 60, nameLeft: CGFloat = -2       // a big letter begins right of its place
         let mac: CGFloat = 2, macHeight: CGFloat = 19, macLeft: CGFloat = 1, houses: CGFloat = 376             // that much of a page is theirs
         let start: CGFloat = 27, startLow: CGFloat = 15, startFlat: CGFloat = 11, beside: CGFloat = 30, startLine: CGFloat = 24, startSmall: CGFloat = 16, ring: CGFloat = 24

@@ -148,6 +148,7 @@ private struct Head: View {
                         .help("\(status.able). What this Mac can do is on the tab This Mac.")
                     }
                     GuideButton(title: "Guide").fixedSize()
+                    DaylightButton(outside: starter.installer.outside)
                 }
                 .buttonStyle(.push(.sky)).frame(maxWidth: .infinity, alignment: .trailing).offset(y: at.buttons)
             }

@@ -32,6 +32,10 @@ struct Outside: Sendable {
         NSWorkspace.shared.activateFileViewerSelecting([file])
     }
 
+    /// What only the window remembers, in its settings of macOS: whether it is light or dark (Daylight)
+    var kept: @Sendable (String) -> String? = { UserDefaults.standard.string(forKey: $0) }
+    var keep: @Sendable (String, String?) -> Void = { UserDefaults.standard.set($1, forKey: $0) }
+
     static let packageBytes = 162_525_532                   // of Homebrew 7.0.22, only for the progress
     static let team = "927JGANW46"                          // whose signature Homebrew's package has to carry
     // The same as in tools/einrichten/einrichten.py, compared by pruefen/test_erststart.py

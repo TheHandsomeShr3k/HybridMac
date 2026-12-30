@@ -151,6 +151,15 @@ int main(int argc, char **argv)
         colours(hm_day);
         colours(hm_night);
         if (signs() || size_of_the_pages()) return 1;
+        // Light or dark: what HybridMac's window says, and what macOS says where that says nothing.
+        unsetenv("WINMAC_MENU_LOOK");
+        const BOOL as_macos = hm_is_day();
+        const struct { const char *look; BOOL day; } looks[] = { { "light", YES }, { "dark", NO }, { "", as_macos }, { "Dark", as_macos }, { "1", as_macos } };
+        for (unsigned i = 0; i < sizeof looks / sizeof *looks; i++) {
+            setenv("WINMAC_MENU_LOOK", looks[i].look, 1);
+            assert(hm_is_day() == looks[i].day);
+        }
+        unsetenv("WINMAC_MENU_LOOK");
         NSMutableDictionary<NSString *, NSData *> *all = [@{ @"example": packed(example()) } mutableCopy];
         // Nothing of a message is believed.
         assert(!hm_menu(NULL, 12, 1920, 1080, NO) && !hm_menu("abc", 3, 1920, 1080, NO) && !hm_menu("\xff", 1, 1920, 1080, NO));
