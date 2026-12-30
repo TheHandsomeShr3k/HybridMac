@@ -7328,13 +7328,14 @@ struct fg_sheet {
 };
 // What of the title's own displays goes with the world is half way as well (fg-marks.h).
 // The motion is the one kept for whoever makes the pictures: MetalFX's in the title's units, AMD Redstone's in points already. 1: they are on the title's own picture of its displays. 2: the title draws
-// those into its picture, and they are what that has over the world kept ahead of them (`now`). 0: nothing is known of any, all of it is drawn as it is.
+// those into its picture, and they are what that has over the world kept ahead of them (`now`). 0: nothing is known of any, all of it is drawn as it is. A picture in PQ codes is drawn by a program
+// of its own (fg_show_pq_fragment), which takes no displays from the title's picture: the marks' drawing is not made for that one, so there are none.
 static int fg_marks(id<MTLCommandBuffer> cb, const struct fg_sheet *s)
 {
     id<MTLTexture> mk_motion = s->motion;
     const float mk_x = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sx : fg_snap_mv_sx, mk_y = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sy : fg_snap_mv_sy;
     if (mk_motion.width != s->in_w || mk_motion.height != s->in_h) mk_motion = nil;
-    if (!s->displays && s->how.displays && marks_more()) return marks_find(cb, s->whole, s->now, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh) ? 2 : 0;
+    if (!s->displays && s->how.displays && !s->pq && marks_more()) return marks_find(cb, s->whole, s->now, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh) ? 2 : 0;
     return s->displays && overlay_pipeline && !hdr_now.overlay && marks_find(cb, s->displays, nil, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh);
 }
 // Draws it as the window shows it. Under submit_lock. With HDR it returns what is to be called when that is over, or if it never comes to it.
