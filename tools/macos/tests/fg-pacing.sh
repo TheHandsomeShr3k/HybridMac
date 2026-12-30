@@ -115,7 +115,153 @@ static Result run(double took, double then, double limit, Screen screen, int rul
     }
     return (Result){ (ALL - 1 - FROM) / (ended - began), gaps ? off / gaps * 1e3 : 0, (double)alone / (ALL - 1 - FROM), delay / (ALL - 1 - FROM) * 1e3, gaps ? early * 2.0 / gaps : 0, most * 1e3 };
 }
+
+// More than one made picture ahead of a real one (plan_many, plan_row), with textures of the bridge's own: a thread copies each to the window when it is drawn, in their order, and leaves out a made one that would hold up the next.
+typedef struct {
+    double rate, then, turn;    // how often the title's clock lets it call, and the other half of the time, `turn` s each
+    double shake;               // each call is up to so much off
+    double chip, nets;          // the title's own work on the graphics chip, and the networks behind it on the Neural Engine (0: the chip makes the pictures, in 2 ms)
+    double limit;
+    int bound;                  // it has no clock: it calls 8 ms after the last call came back
+    int hitch, lost;            // every so many pictures it stops for 40 ms; every so many the made ones never come
+    double missed;              // so much of all pictures the screen shows one of its own later
+} Title;
+// real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
+typedef struct { double rate, all, first, last, most, uneven, left; int changes; } Row;
+static int blindfold;                   // the rule is told that every picture showed when it was to
+static double even(void) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 8388608.0 - 1; }
+static Row row(Title t, Screen s, int most, double seconds)
+{
+    enum { ALL = 6000, BEGINS = 4 };
+    static FGPair way[ALL];
+    static double pics[ALL * 4], free_at[ALL * 4];
+    FGPlan plan = { .least = s.least, .fine = s.step, .limit = t.limit, .most = most, .own = 1 };
+    double tick = 1, returned = 1, chip = 1, began = 0, pace = 0, thread = 0, engine = 0, before = 0, real = 0, from = 0, to = 0, sum[2] = { 0 }, longest = 0, uneven = 0;
+    int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0;
+    seed = 7;
+    for (int i = 0; i < ALL && tick < 1 + seconds; i++) {
+        tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? .040 : 0);
+        const double called = fmax(returned + (t.bound ? .008 : .002), t.bound ? 0 : tick + t.shake * even()), ready = fmax(chip, called - .005) + t.chip * (1 + .05 * even());
+        tick = fmax(tick, called - .1);
+        for (; known < i && way[known].ready + .0005 < called; known++) plan_done(&plan, &way[known]);
+        for (; told < i && way[told].shown_real + .0005 < called; told++) plan_shown(&plan, &way[told]);
+        const int many = plan_many(&plan, called), places = many > 1 ? 2 * (many + 1) + 2 : 6, over = taken + many + 1 - places;
+        if (called > BEGINS) changes += many != had;
+        had = many;
+        // The title is held as by fl_lets, and until there is something to draw to.
+        returned = fmax(fmax(called, began + fmin(.7 * pace, .040)), over > 0 ? free_at[over - 1] : 0);
+        FGPair *const p = &way[i];
+        *p = (FGPair){ .many = many };
+        const double given = returned + .0005, begun = fmax(ready, given);
+        if (began > 0 && begun - began < .5) pace = pace > 0 ? pace + .2 * (begun - began - pace) : begun - began;
+        began = begun;
+        const double act = begun + .0005, done = t.nets > 0 ? fmax(act, engine) + t.nets * (1.05 + .15 * even()) + .0015 : begun + .002;
+        const double own = chip = t.nets > 0 ? act + .0003 : done + .0003;      // the chip is done with the title's own picture
+        engine = done;
+        plan.sure = t.nets > 0 ? act + t.nets * 1.05 + .0025 : 0;
+        plan.sure_took = plan.took > 0 ? plan.took : 1 / 30.0;
+        const int planned = plan_pair(&plan, p, called, returned - called, !many, !i), row = planned && p->many > 1, made = !many ? 0 : row ? p->n : 1, lost = t.lost && i % t.lost == t.lost - 1;
+        p->given = given;
+        p->begun = begun;
+        p->ready = done;
+        const double named = t.nets > 0 ? fmin(done, planned ? plan_last(&plan, p->real) : 1e9) : given;
+        double had_real = real, last = real, off = 0;
+        int shown = 0;
+        double gaps[4];
+        for (int k = 0; k <= made; k++) {
+            const int is_made = k < made;
+            const double until = is_made && row ? plan_last(&plan, k + 1 < made ? p->at[k + 1] : p->real) : 1e9, drawn = fmax(fmax(thread, named), is_made ? done : own);
+            const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0);
+            thread = got + .0002;
+            free_at[taken++] = got + .0004;
+            if (is_made && (lost || got > until)) { left++; continue; }
+            const double ask = !planned ? 0 : plan_ask(p, !is_made ? p->real : row ? p->at[k] : p->made) + (s.later ? s.least : 0);
+            double shows = at(fmax(fmax(got + .0004 + s.way, ask), before + s.least - 1e-5), s);
+            if (t.missed > 0 && fabs(even()) < t.missed) shows += s.least;
+            pics[copied++] = before = shows;
+            if (!is_made) p->shown_real = real = shows; else { if (!p->shown_made) p->shown_made = shows; if (row) p->was[k] = shows; }
+            gaps[shown++] = shows - last;
+            last = shows;
+            if (called < BEGINS) continue;
+            longest = fmax(longest, gaps[shown - 1]);
+            if (!from) from = shows; else all++;
+            to = shows;
+        }
+        for (int k = made; k < many; k++) free_at[taken++] = given;
+        if (blindfold && row) { p->shown_real = p->real; for (int k = 0; k < made; k++) p->was[k] = p->at[k]; }
+        if (called < BEGINS) continue;
+        for (int k = 0; k < shown; k++) off += fabs(gaps[k] - (real - had_real) / shown) / shown;
+        uneven += off;
+        reals++;
+        const int third = (int)((called - BEGINS) * 3 / (seconds + 1 - BEGINS));
+        if (third != 1) { sum[third > 1] += real - called; n[third > 1]++; }
+    }
+    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes };
+}
+
 static int bad;
+static void holds(int good, const char *what, const char *title, const char *screen, int most, Row r, Row one)
+{
+    if (good) return;
+    printf("%s, %s, up to %d pictures: %s (%.1f a second for %.1f real ones, %.1f and %.1f ms behind the call, %.1f ms between two at the most, uneven by %.1f, %.1f left out a second, %d changes; with 2: %.1f, %.1f ms)\n",
+           screen, title, most + 1, what, r.all, r.rate, r.first, r.last, r.most, r.uneven, r.left, r.changes, one.all, one.last);
+    bad = 1;
+}
+static void rows(void)
+{
+    static const struct { const char *name; Title t; } of[] = {
+        { "30 a second", { .rate = 30, .chip = .012, .limit = 1 / 30.0 } },
+        { "30 a second, trembling", { .rate = 30, .shake = .002, .chip = .012, .limit = 1 / 30.0 } },
+        { "30 a second, trembling, networks of 8 ms", { .rate = 30, .shake = .002, .chip = .012, .nets = .008, .limit = 1 / 30.0 } },
+        { "30 a second, trembling, networks of 20 ms", { .rate = 30, .shake = .002, .chip = .012, .nets = .020, .limit = 1 / 30.0 } },
+        { "29.97 a second, trembling", { .rate = 29.97, .shake = .002, .chip = .012, .limit = 1 / 30.0 } },         // a little beside the screen's own clock
+        { "30.6 a second, trembling", { .rate = 30.6, .shake = .002, .chip = .012, .limit = 1 / 60.0 } },           // a little more than there is room for
+        { "40 a second, trembling", { .rate = 40, .shake = .002, .chip = .012, .limit = 1 / 40.0 } },
+        { "60 a second", { .rate = 60, .shake = .001, .chip = .008, .limit = 1 / 60.0 } },
+        { "30 a second, stops now and then", { .rate = 30, .shake = .002, .chip = .012, .limit = 1 / 30.0, .hitch = 45 } },
+        { "30 a second, the screen misses one of a hundred", { .rate = 30, .shake = .002, .chip = .012, .limit = 1 / 30.0, .missed = .01 } },
+        { "30 a second, every fortieth time the made ones are lost", { .rate = 30, .shake = .002, .chip = .012, .nets = .008, .limit = 1 / 30.0, .lost = 40 } },
+        { "it keeps the graphics chip busy", { .bound = 1, .rate = 30, .chip = .0305, .limit = 1 / 60.0 } } };
+    const Screen fast[4] = { whole, window, steps, any };
+    for (size_t k = 0; k < sizeof of / sizeof *of; k++) for (int s = 0; s < 4; s++) {
+        const Title t = of[k].t;
+        const Row one = row(t, fast[s], 1, 40);
+        for (int most = 2; most <= PLAN_MOST; most++) {
+            const Row r = row(t, fast[s], most, 40);
+            const double least = fast[s].least, rate = t.bound ? one.rate : t.rate;
+            int fits = 1;
+            while (fits < most && (fits + 2) * least <= 1.06 / rate) fits++;
+            const double odd = t.hitch || t.lost ? .93 : t.missed > 0 || rate > 1 / least / 4 ? .96 : .98;            // of all the pictures there is room for
+            if (getenv("SHOW")) printf("%-42s %-50s %d: %5.1f of %5.1f, %5.1f %5.1f ms (with 2 %5.1f), %4.1f at the most, uneven %.1f (%.1f), %.1f left out, %d changes\n", fast[s].name, of[k].name, most + 1, r.all, r.rate, r.first, r.last, one.last, r.most, r.uneven, one.uneven, r.left, r.changes);
+            holds(r.rate > one.rate * .995, "it holds the title up", of[k].name, fast[s].name, most, r, one);
+            holds(r.all > fmin(1 / least, (fits + 1) * one.rate) * odd, "made pictures are missing", of[k].name, fast[s].name, most, r, one);
+            holds(r.last < r.first + 4, "the real ones show later and later", of[k].name, fast[s].name, most, r, one);
+            // What it has to cost: with one made picture the real one shows half of the title's time behind that, with three it is three quarters.
+            holds(r.last < one.last + (fits / (fits + 1.0) - .5) * 1e3 / rate + 1100 * least + (t.missed > 0 ? 4 : 0), "the real ones show much later than they have to", of[k].name, fast[s].name, most, r, one);
+            holds(r.changes <= 2, "it goes to and fro", of[k].name, fast[s].name, most, r, one);
+            // Where they fill the screen every picture of it is a new one, but for one now and then.
+            if (fits == most && most == 3 && !t.hitch && !t.lost && s < 3) holds(r.most < (t.missed > 0 ? 4.1e3 : 3.1e3) * least && r.uneven < .4, "uneven", of[k].name, fast[s].name, most, r, one);
+        }
+    }
+    // Every picture the screen misses stays missing where they fill it, unless a made one is left out for it.
+    blindfold = 1;
+    const Row stuck = row(of[9].t, steps, 3, 40);
+    blindfold = 0;
+    const Row freed = row(of[9].t, steps, 3, 40);
+    holds(stuck.last > freed.last + 8, "the stand-in does not see what a missed picture does to a full screen", of[9].name, steps.name, 3, stuck, freed);
+    // A screen of 60 has room for two pictures at 30 a second and for three at 20. One that is slower than macOS says is found out, and then it is as with two.
+    const Row narrow = row(of[1].t, sixty, 3, 40), two = row(of[1].t, sixty, 1, 40), slower = row(of[1].t, saving, 3, 40);
+    holds(narrow.all > 59 && narrow.last < two.last + .1 && !narrow.changes, "not as with two", of[1].name, sixty.name, 3, narrow, two);
+    holds(slower.all > 59 && slower.last < two.last + 25, "it does not find out", of[1].name, saving.name, 3, slower, two);
+    const Title twenty = { .rate = 20, .shake = .002, .chip = .012, .limit = 1 / 30.0 };
+    const Row three = row(twenty, sixty, 3, 40);
+    holds(three.all > 59 && three.uneven < .4, "no third one", "20 a second", sixty.name, 3, three, two);
+    // A scene of 28 to 32 a second, a second each: there is about room for four. It stays with what it has. One that goes from 30 to 60 every two seconds changes with it, and is not held up.
+    const Title about = { .rate = 28, .then = 32, .turn = 1, .shake = .002, .chip = .012, .limit = 1 / 60.0 }, turns = { .rate = 30, .then = 60, .turn = 2, .shake = .002, .chip = .010, .limit = 1 / 60.0 };
+    const Row stays = row(about, steps, 3, 40), goes = row(turns, steps, 3, 40), alone = row(turns, steps, 1, 40);
+    holds(stays.changes <= 6, "it goes to and fro", "28 to 32 a second", steps.name, 3, stays, two);
+    holds(goes.rate > alone.rate * .99 && goes.last < alone.last + 9, "it does not follow", "30 and 60 a second", steps.name, 3, goes, alone);
+}
 static void check(int good, const char *what, const char *screen, double rate, Result r, Result other)
 {
     if (good) return;
@@ -275,6 +421,7 @@ int main(void)
         check(r.delay < waits.delay + 3 && r.off < waits.off + .7, "the pictures show later or less evenly than on a screen that waits", blind.name, rates[i], r, waits);
         check(waits.early == 0, "the stand-in shows a picture that is not done on a screen that waits", whole.name, rates[i], waits, r);
     }
+    rows();
     // This stand-in sees what was measured in a window with a rule that lets both wait for half the time: 28 pictures a second become 20.
     const Result halves = run(1 / 28.0, 1 / 28.0, 1 / 30.0, window, HALVES, 0, 0), planned = run(1 / 28.0, 1 / 28.0, 1 / 30.0, window, PLANNED, 0, 0);
     check(halves.rate < 22 && planned.rate > 27.3, "the stand-in does not see a title that is held up", window.name, 28, halves, planned);
