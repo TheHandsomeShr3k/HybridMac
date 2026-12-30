@@ -845,9 +845,9 @@ fn answer_some(asked: &[(u64, u64)], named: &[u64]) -> u64 {
 /// thread of [`watch`], and only while a program may write bytes that clash.
 fn look_for_unnamed() {
     if none() || BROKEN.load(Ordering::Relaxed) {
-        return BACK[2].store(0, Ordering::Relaxed);
+        return BACK[2..4].iter().for_each(|n| n.store(0, Ordering::Relaxed));
     }
-    let (taken, left) = look(|name| {
+    let (taken, _) = look(|name| {
         // Who writes a slot holds `BUILDING` from before it says so. Whoever did before the question was put has written it when this
         // comes back, and it is found below; all others find the question.
         let settled = super::memory::BUILDING.settle(Duration::from_millis(100));
@@ -857,27 +857,31 @@ fn look_for_unnamed() {
         settled
     });
     BACK[0].fetch_add(taken, Ordering::Relaxed);
-    BACK[2].store(left, Ordering::Relaxed);
 }
 
 /// Puts the question, has `each` tell of every view in a slot (`false`: it could not), and takes the answer. How many lines had their
 /// marks taken away, and how many of those asked about are in a slot.
 pub(crate) fn look(each: impl FnOnce(&mut dyn FnMut(u64, u64)) -> bool) -> (u64, u64) {
     let asked = question();
-    if asked.is_empty() {
-        return (0, 0);
-    }
     let mut named = vec![0; asked.len()];
-    if !each(&mut |gpu, len| name(&asked, &mut named, gpu, len)) {
+    let told = asked.is_empty() || each(&mut |gpu, len| name(&asked, &mut named, gpu, len));
+    if !told {
         named.fill(!0);
     }
-    let left = asked.iter().zip(&named).map(|(a, n)| u64::from((a.1 & n).count_ones())).sum();
+    let lines = |of: &dyn Fn(u64, u64) -> u64| asked.iter().zip(&named).map(|(a, &n)| u64::from(of(a.1, n).count_ones())).sum::<u64>();
+    let (all, left) = (lines(&|asked, _| asked), lines(&|asked, named| asked & named));
+    if told {
+        BACK[2].store(left, Ordering::Relaxed);
+        BACK[3].store(all, Ordering::Relaxed);
+    } else {
+        BACK[4].fetch_add(1, Ordering::Relaxed);
+    }
     (answer(&asked, &named), left)
 }
 
-/// Lines whose marks were taken away, and those that had them back, since the last line of the log; those that clash and are in a slot
-/// still, when that was last looked at.
-static BACK: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Lines whose marks were taken away, and those that had them back, since the last line of the log. When the slots were last looked
+/// through, how many lines that clash were in one still, and of how many asked about. How often since that line it could not be done.
+static BACK: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// `[gpu, gpu + len)` is a new Metal buffer over title memory: what was at its address before had marks of its own. Before
 /// anybody is told the address.
@@ -1456,7 +1460,7 @@ pub(crate) fn log() {
     tell_first(widened, for_that);
     tracing::info!(
         target: "winmac_gpu::metal",
-        "metal memory with two GPU addresses: {} MiB, written through the buffer itself {} MiB, through a span {} MiB, read through the one {} MiB, the other {} MiB; {} bytes clash, {} of them a program may write at any time (writer / other):{pairs}; {} title buffers ({} MiB) have a span as their one address, {} MiB beside them too; of an address no view has any more: {} bytes no longer count, {} do again, {} that clash are in a slot still; watched {heaps} views and {arguments} arguments{}",
+        "metal memory with two GPU addresses: {} MiB, written through the buffer itself {} MiB, through a span {} MiB, read through the one {} MiB, the other {} MiB; {} bytes clash, {} of them a program may write at any time (writer / other):{pairs}; {} title buffers ({} MiB) have a span as their one address, {} MiB beside them too; of an address no view has any more: {} bytes no longer count, {} do again, {} that clash are in a slot still, of {} last looked for ({} times it could not look); watched {heaps} views and {arguments} arguments{}",
         kib[4] >> 10,
         kib[0] >> 10,
         kib[1] >> 10,
@@ -1470,6 +1474,8 @@ pub(crate) fn log() {
         take(&BACK[0]) * LINE,
         take(&BACK[1]) * LINE,
         BACK[2].load(Ordering::Relaxed) * LINE,
+        BACK[3].load(Ordering::Relaxed) * LINE,
+        take(&BACK[4]),
         if BROKEN.load(Ordering::Relaxed) { ", ONE HAD NO MARK: every barrier has the option" } else { "" },
     );
 }
@@ -2226,7 +2232,10 @@ mod tests {
             });
             // (The new one's is a root view's as well: it is not asked about. The older one's are five lines.)
             assert_eq!(find(&slots), (0, 5));
-            assert_eq!(look(|_| false), (0, 5), "whoever could not look says nothing");
+            // Whoever could not look says nothing, and the log says that, and what was found before.
+            let said = || [2, 3, 4].map(|k| BACK[k].load(Ordering::Relaxed));
+            let before = said();
+            assert_eq!((look(|_| false), said()), ((0, 5), [5, 5, before[2] + 1]));
             assert!(!none() && clash(a + 0x1000, 0x480));
             // One of its views is left, of the last line.
             slots.remove(0);
