@@ -273,7 +273,7 @@ CPP
     cat "$tmp/steps.h"
     cat <<'CPP'
 static Paint plane, under;
-static bool inside, show;
+static bool inside, night, show;
 // What is painted, by parts: where it came from, and which pixels it has.
 struct Part { const char *name; float2 way; std::vector<std::pair<int, float>> has; };
 static std::vector<Part> parts;
@@ -337,7 +337,7 @@ static void look(float2 world)
 {
     turn ^= 1;
     MkMarks &now = marks[turn]; const MkMarks &before = marks[turn ^ 1];
-    glance.assign(120 * 80, 1); bits.assign(4 * 80, ~0u); cells[turn].assign(120 * 80 * 64, 0xffff); cells[turn ^ 1].resize(120 * 80 * 64);
+    glance.assign(120 * 80, 1); bits.assign(4 * 80, ~0u); cells[turn].assign(120 * 80 * 128, 0xffff); cells[turn ^ 1].resize(120 * 80 * 128);
     goes.assign(MK_HOLES + 120 * 80 * 8, 9);
     memset(told, 0, sizeof told);
     const texture2d<half> coarse(&plane), below(&under); const texture2d<float> fine(&plane), world_there(&under);
@@ -365,6 +365,15 @@ static double beside(const Part &p, double *worst)
     }
     return all > 0 ? sum / all : 0;
 }
+// The world under displays that are in the picture itself: soft and hard patches, or at night a lamp in each field and next to nothing around it.
+static float ground(float u, float v)
+{
+    if (!night) return 0.35f + 0.15f * std::sin(u * 0.031f) * std::cos(v * 0.023f) + (((int(std::floor(u / 60)) * 7 + int(std::floor(v / 45)) * 13) & 7) == 0 ? 0.2f : 0.0f);
+    const int k = int(std::floor(u / 170)), l = int(std::floor(v / 110));
+    const uint h = (uint(k) * 73856093u ^ uint(l) * 19349663u) * 2654435761u;
+    const float x = u - (float(k) + 0.25f + float(h >> 8 & 255) / 510) * 170, y = v - (float(l) + 0.25f + float(h >> 16 & 255) / 510) * 110, r = 9 + float(h >> 27);
+    return 0.04f + 0.75f * clamp((r - std::sqrt(x * x + y * y)) / (0.4f * r), 0, 1);
+}
 // Twelve pictures. `most`: how far beside the parts that go may be, on the mean of them all. What stands may never go.
 static void play(const char *name, double most, std::function<float2(int)> world, std::function<void(int, float2, float2)> paint)
 {
@@ -377,10 +386,9 @@ static void play(const char *name, double most, std::function<float2(int)> world
         for (const Part &p : parts) for (const auto &h : p.has) memset(&plane.of[size_t(h.first) * 4], 0, 4);
         parts.clear();
         paint(i, at, way);
-        if (inside) {                                       // over a world of soft and hard patches that goes the same way
+        if (inside) {                                       // over a world that goes the same way
             for (int y = 0; y < plane.h; y++) for (int x = 0; x < plane.w; x++) {
-                const float u = x - gone.x, v = y - gone.y;
-                const float c = 0.35f + 0.15f * std::sin(u * 0.031f) * std::cos(v * 0.023f) + (((int(std::floor(u / 60)) * 7 + int(std::floor(v / 45)) * 13) & 7) == 0 ? 0.2f : 0.0f);
+                const float c = ground(x - gone.x, y - gone.y);
                 uchar *p = &plane.of[(size_t(y) * plane.w + x) * 4], *b = &under.of[(size_t(y) * plane.w + x) * 4];
                 const float al = p[3] / 255.0f;
                 for (int k = 0; k < 3; k++) { b[k] = uchar(c * 255 + 0.5f); p[k] = uchar(b[k] * (1 - al) + p[k] * al + 0.5f); }
@@ -422,7 +430,15 @@ int main(int argc, char **argv)
         play("a ring fills", 0.7, pan, [&](int i, float2 at, float2 way) { hint(from + at, way); disc(from.x + at.x, from.y + at.y, 86, WHITE, 1, true, i / 12.0f); });
         play("the edge cuts it", 0.7, [](int) { return float2(-31.4f, 2.1f); }, [&](int, float2 at, float2 way) { hint(float2(130, 900) + at, way); });
         play("past a dot that stands", 1.0, pan, [&](int, float2 at, float2 way) { hint(float2(1480, 1060) + at, way); part("dot", float2(0.0f)); disc(1920, 1080, 14, WHITE); });
-        if (inside) break;
+        if (inside) {
+            // At night, with lamps in the world: they shine through a dark panel as they go past behind it, and it does not go with them.
+            night = true;
+            play("at night", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way); });
+            play("with a panel at night", 0.7, pan, [&](int, float2 at, float2 way) { part("hint", way); box(from.x + at.x - 50, from.y + at.y - 48, from.x + at.x + 380, from.y + at.y + 48, DARK, 0.6f); hint(from + at, way); });
+            play("words on a panel, lamps behind it", 0, pan, [&](int, float2, float2) { part("stands", float2(0.0f)); box(1200, 1500, 1840, 1620, DARK, 0.6f); words(1240, 1540, 20, 5); });
+            play("a panel with nothing on it", 0, pan, [&](int, float2, float2) { part("stands", float2(0.0f)); box(2300, 700, 2900, 960, DARK, 0.6f); });
+            break;
+        }
         play("it comes in", 2.0, pan, [&](int i, float2 at, float2 way) { hint(from + at, way, 12, 3, std::min(1.0f, 0.12f + i / 6.0f)); });
         play("two that are alike", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way, 4); hint(from + at + float2(0, 160), way, 4); });
         // And what never goes, whatever the world does.
@@ -516,7 +532,7 @@ int main(int argc, char **argv)
         assert(asked.view[0] == n[2] && asked.view[1] == n[3] && asked.motion[0] == 2.0f * w / n[2] && asked.motion[1] == -3.0f * h / n[3]);
         assert(mk.hint.length >= 120 * rows && mk.bits.length >= 16 * rows);
         for (int i = 0; i < MK_FLIGHT; i++) assert(mk.goes[i].length >= (more ? MK_HOLES + 120 * rows * 8 : 120 * rows) && mk.going[i].length >= 16 + 64 * 28);
-        assert(mk.marks[0].length >= 8 + 64 * 216 && mk.marks[1].length >= 8 + 64 * 216 && (!more || (mk.cells[0].length >= 120 * rows * 128 && mk.cells[1].length >= 120 * rows * 128)));
+        assert(mk.marks[0].length >= 8 + 64 * 216 && mk.marks[1].length >= 8 + 64 * 216 && (!more || (mk.cells[0].length >= 120 * rows * 256 && mk.cells[1].length >= 120 * rows * 256)));
         assert(side * 120 >= w && side * rows >= h && side * (rows - 1) < h);
         fwrite(&asked, sizeof asked, 1, stdout);
         // The picture before is known when it was the one right before this, of a plane as large, and nothing began anew.

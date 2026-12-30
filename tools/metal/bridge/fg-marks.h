@@ -289,6 +289,8 @@
 // They compare what is in it with what was there before, in cells: 8 x 8 a tile, how much there is in each and how bright.
 // 6: the cells of each tile that has something, nothing for the others. Four looks for each, which is every pixel once where a tile is 32 wide; nine where it
 // is 44, for a cell is five and a half then.
+// Displays in the picture itself may let the world through, and that goes: the lamps behind a dark panel would say that the panel goes with them. So a cell of those is the picture there and the
+// world under it, red and blue of each, in twice the room. A tile with no display is the world alone, seen at four places.
 @"kernel void mk_cells(texture2d<float> plane [[texture(0)]], texture2d<float> under [[texture(2)]], constant MkAsk &a [[buffer(0)]], device const uint *bits [[buffer(5)]],\n"
 @"    device ushort *cells [[buffer(8)]], uint2 at [[thread_position_in_grid]]) {\n"
 @"    constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_zero);\n"
@@ -297,11 +299,29 @@
 @"    device ushort *to = cells + (y * MK_ACROSS + x) * 64;\n"
 @"    float cell = a.side / 8.0f;\n"
 @"    int looks = a.side > 32.0f ? 3 : 2;\n"
+@"    if (a.inside != 0u) {\n"
+@"        device uint *both = (device uint *)cells + (y * MK_ACROSS + x) * 64;\n"
+@"        float4 bare[4];\n"
+@"        for (int k = 0; k < 4 && !any; k++) bare[k] = under.sample(s, (float2(at) + float2(float(k & 1), float(k >> 1)) * 0.5f + 0.25f) * a.side);\n"
+@"        for (int i = 0; i < 64; i++) {\n"
+@"            float2 is = float2(0.0f), below = float2(0.0f);\n"
+@"            for (int k = 0; k < looks * looks && any; k++) {\n"
+@"                float2 p = float2(at) * a.side + (float2(float(i & 7), float(i >> 3)) + float2(float(k % looks) + 0.5f, float(k / looks) + 0.5f) * (1.0f / float(looks))) * cell;\n"
+@"                float4 c = plane.sample(s, p), u = under.sample(s, p);\n"
+@"                is = is + float2(c.r, c.b); below = below + float2(u.r, u.b);\n"
+@"            }\n"
+@"            float by = 255.0f / float(looks * looks);\n"
+@"            if (!any) { float4 u = bare[(i >> 5) * 2 + (i >> 2 & 1)]; is = float2(u.r, u.b); below = is; by = 255.0f; }\n"
+@"            is = clamp(is * by, float2(0.0f), float2(255.0f)); below = clamp(below * by, float2(0.0f), float2(255.0f));\n"
+@"            both[i] = uint(is.x + 0.5f) | uint(is.y + 0.5f) << 8 | uint(below.x + 0.5f) << 16 | uint(below.y + 0.5f) << 24;\n"
+@"        }\n"
+@"        return;\n"
+@"    }\n"
 @"    for (int i = 0; i < 64; i++) {\n"
 @"        float all = 0, light = 0;\n"
 @"        for (int k = 0; k < looks * looks && any; k++) {\n"
 @"            float2 p = float2(at) * a.side + (float2(float(i & 7), float(i >> 3)) + float2(float(k % looks) + 0.5f, float(k / looks) + 0.5f) * (1.0f / float(looks))) * cell;\n"
-@"            float4 c = mk_look(plane, under, s, p, a.inside);\n"
+@"            float4 c = plane.sample(s, p);\n"
 @"            all += c.a; light += c.a * (0.3f * c.r + 0.6f * c.g + 0.1f * c.b);\n"
 @"        }\n"
 @"        float by = 255.0f / float(looks * looks);\n"
@@ -313,28 +333,52 @@
 @"    uint v = of[((y >> 3) * MK_ACROSS + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)];\n"
 @"    return float2(float(v & 255u), float(v >> 8)) * (1.0f / 255.0f);\n"
 @"}\n"
-@"static float2 mk_between(device const ushort *of, int x, int y, float2 f, int down) {\n"
+@"struct MkBoth { float2 is, under; };\n"
+@"static MkBoth operator*(MkBoth c, float k) { MkBoth r = { c.is * k, c.under * k }; return r; }\n"
+@"static MkBoth operator+(MkBoth p, MkBoth q) { MkBoth r = { p.is + q.is, p.under + q.under }; return r; }\n"
+@"static MkBoth mk_cell(device const uint *of, int x, int y, int down) {\n"
+@"    MkBoth c = { float2(0.0f), float2(0.0f) };\n"
+@"    if (x < 0 || y < 0 || x >= MK_ACROSS * 8 || y >= down * 8) return c;\n"
+@"    uint v = of[((y >> 3) * MK_ACROSS + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)];\n"
+@"    c.is = float2(float(v & 255u), float(v >> 8 & 255u)) * (1.0f / 255.0f); c.under = float2(float(v >> 16 & 255u), float(v >> 24)) * (1.0f / 255.0f);\n"
+@"    return c;\n"
+@"}\n"
+@"template <typename T> static auto mk_between(device const T *of, int x, int y, float2 f, int down) {\n"
 @"    return (mk_cell(of, x, y, down) * (1 - f.x) + mk_cell(of, x + 1, y, down) * f.x) * (1 - f.y) + (mk_cell(of, x, y + 1, down) * (1 - f.x) + mk_cell(of, x + 1, y + 1, down) * f.x) * f.y;\n"
 @"}\n"
 @"static float mk_off(float2 p, float2 q) { return abs(p.x - q.x) + abs(p.y - q.y); }\n"
 @"static float mk_over(float2 p, float2 q) { return max(p.x - q.x, 0.0f) + max(p.y - q.y, 0.0f); }\n"
+// The same for displays in the picture itself. What is seen through one changes by a part of what the world changes by there: all between nothing and that is no difference. Where there is one, it
+// counts as well whether there is a display at all.
+@"static float mk_past(float d, float world) { return abs(d - clamp(d, min(world, 0.0f), max(world, 0.0f))); }\n"
+@"static float mk_apart(MkBoth c) { return max(abs(c.is.x - c.under.x), abs(c.is.y - c.under.y)); }\n"
+@"static float mk_off(MkBoth p, MkBoth q) {\n"
+@"    float o = max(mk_past(p.is.x - q.is.x, p.under.x - q.under.x), mk_past(p.is.y - q.is.y, p.under.y - q.under.y));\n"
+@"    return o < 0.04f ? 0.0f : o + smoothstep(0.04f, 0.1f, o) * abs(smoothstep(0.05f, 0.15f, mk_apart(p)) - smoothstep(0.05f, 0.15f, mk_apart(q)));\n"
+@"}\n"
+@"static float mk_over(MkBoth p, MkBoth q) {\n"
+@"    return max(mk_apart(p) - mk_apart(q), 0.0f) + max(smoothstep(0.05f, 0.15f, mk_apart(p)) - smoothstep(0.05f, 0.15f, mk_apart(q)), 0.0f);\n"
+@"}\n"
 // A tile that came `d` cells: how much of it is not what stood there before (`stay`), and not what stood where it came from (`go`); how much came to where it is, and how much left where it
 // was. For `go` both pictures are blurred alike by the part of a cell. `still`: the cells that hold what stood there before, and not what would have come.
 @"struct MkTold { float stay, go, come, left; ulong still; };\n"
-@"static MkTold mk_tell(device const ushort *now, device const ushort *was, int x, int y, float2 d, int down) {\n"
+@"template <typename T> static MkTold mk_tell_of(device const T *now, device const T *was, int x, int y, float2 d, int down) {\n"
 @"    MkTold t = { 0, 0, 0, 0, 0ul };\n"
 @"    int l = int(floor(d.x)), o = int(floor(d.y));\n"
 @"    float2 f = (d - float2(float(l), float(o))) * 0.5f, r = float2(1.0f) - f;\n"
 @"    for (int i = 0; i < 64; i++) {\n"
 @"        int h = x * 8 + (i & 7), v = y * 8 + (i >> 3), p = h - l - 1, q = v - o - 1;\n"
 @"        if (p < 0 || q < 0 || p + 1 >= MK_ACROSS * 8 || q + 1 >= down * 8) continue;\n"
-@"        float2 here = mk_cell(now, h, v, down), had = mk_cell(was, h, v, down), from = mk_between(was, p, q, r, down);\n"
+@"        auto here = mk_cell(now, h, v, down), had = mk_cell(was, h, v, down), from = mk_between(was, p, q, r, down);\n"
 @"        float stay = mk_off(here, had), go = mk_off(mk_between(now, h, v, f, down), from);\n"
 @"        t.stay += stay; t.go += go;\n"
 @"        t.come += mk_over(here, had); t.left += mk_over(from, mk_between(now, p, q, r, down));\n"
 @"        if (stay < 0.1f && go > 0.25f) t.still |= 1ul << uint(i);\n"
 @"    }\n"
 @"    return t;\n"
+@"}\n"
+@"static MkTold mk_tell(device const ushort *now, device const ushort *was, int x, int y, float2 d, constant MkAsk &a) {\n"
+@"    return a.inside == 0u ? mk_tell_of(now, was, x, y, d, a.down) : mk_tell_of((device const uint *)now, (device const uint *)was, x, y, d, a.down);\n"
 @"}\n"
 // The eight places around the middle.
 @"static float2 mk_place(int k) { int i = k < 4 ? k : k + 1; return float2(float(i % 3 - 1), float(i / 3 - 1)); }\n"
@@ -385,7 +429,7 @@
 @"            float2 to = round == 0 ? want[k] : mid + mk_place(k) * step;\n"
 @"            float sum = 0;\n"
 @"            for (int i = int(me); i < tiles; i += pieces) if ((i + i / m.wide) % every == 0 && mk_has(m, i % m.wide, i / m.wide)) {\n"
-@"                MkTold t = mk_tell(cells, was, m.left + i % m.wide, m.top + i / m.wide, to / cell, a.down);\n"
+@"                MkTold t = mk_tell(cells, was, m.left + i % m.wide, m.top + i / m.wide, to / cell, a);\n"
 @"                sum += max(t.stay - t.go, 0.0f);\n"
 @"            }\n"
 @"            part[int(me) * 8 + k] = sum;\n"
@@ -405,7 +449,7 @@
 @"    for (int i = int(me); i < tiles; i += pieces) {\n"
 @"        vote[i] = 3;\n"
 @"        if (!mk_has(m, i % m.wide, i / m.wide)) continue;\n"
-@"        MkTold t = mk_tell(cells, was, m.left + i % m.wide, m.top + i / m.wide, d / cell, a.down);\n"
+@"        MkTold t = mk_tell(cells, was, m.left + i % m.wide, m.top + i / m.wide, d / cell, a);\n"
 @"        vote[i] = t.stay > 1.0f && t.go < 0.6f * t.stay && t.come > 0.2f * t.stay ? 1 : t.go > 1.0f && t.stay < 0.3f * t.go ? 2 : 0;\n"
 @"        if (vote[i] == 1) { sums[0] += t.stay; sums[1] += t.come; sums[2] += t.left; }\n"
 @"        else if (vote[i] == 2) sums[3] += t.go;\n"
@@ -414,10 +458,12 @@
 @"    for (int k = 0; k < 5; k++) part[int(me) * 8 + k] = sums[k];\n"
 @"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 @"    for (int k = 0; k < 5; k++) { sums[k] = 0; for (int i = 0; i < min(pieces, tiles); i++) sums[k] += part[i * 8 + k]; }\n"
-// And it has to have come 6 pixels, in tiles of 32: the roads of a map scroll, and while the world is slow they go as it does by chance. A hint that is that slow is hardly beside its place where it stands.
-@"    bool is = m.how == 2u || (sums[0] > 2.0f && length(d) >= 0.1875f * a.side && sums[4] <= sums[0] && min(sums[1], sums[2]) >= 0.25f * sums[0] &&\n"
+// What 5 found as a whole goes. A lamp behind a panel looks like that, too: in the picture itself something has to have changed that is not the world, and more of it goes than stands.
+// Anything else has to have come 6 pixels, in tiles of 32: the roads of a map scroll, and while the world is slow they go as it does by chance. A hint that is that slow is hardly beside its place where it stands.
+@"    bool is = (m.how == 2u && (a.inside == 0u || (sums[0] + sums[4] > 5.0f && sums[3] <= sums[0] + 0.25f * sums[4]))) || (sums[0] > 2.0f && length(d) >= 0.1875f * a.side && sums[4] <= sums[0] && min(sums[1], sums[2]) >= 0.25f * sums[0] &&\n"
 @"        (went != 0 || (sums[3] <= 0.5f * sums[0] && sums[4] <= 0.15f * sums[0] && length(d - from) <= 3.0f)));\n"
 @"    if (me == 0u) atomic_fetch_add_explicit(&told[is ? 1 : 2], 1u, memory_order_relaxed);\n"
+@"    if (!is && me == 0u) now.at[which].how = 0u;\n"
 @"    if (!is) return;\n"
 // What fits neither goes with what is around it.
 @"    for (int i = int(me); i < tiles; i += pieces) if (vote[i] == 2) atomic_fetch_or_explicit((device atomic_uint *)&now.at[which].beside, 1u, memory_order_relaxed);\n"
@@ -430,7 +476,7 @@
 @"        if (vote[i] != 1 && near < 0) continue;\n"
 @"        int at = (m.top + v) * MK_ACROSS + m.left + h;\n"
 // Something that stands may be in the same tile, a dot in the middle of the picture, if it stood here before: its cells stay. Two or fewer are none, and nor is one by itself.
-@"        ulong still = beside ? mk_tell(cells, was, m.left + h, m.top + v, d / cell, a.down).still : 0ul;\n"
+@"        ulong still = beside ? mk_tell(cells, was, m.left + h, m.top + v, d / cell, a).still : 0ul;\n"
 @"        still &= (still << 1 & 0xfefefefefefefefeul) | (still >> 1 & 0x7f7f7f7f7f7f7f7ful) | still << 8 | still >> 8;\n"
 @"        still = popcount(still) > 2ul ? still : 0ul;\n"
 @"        if (still != 0ul) atomic_fetch_or_explicit((device atomic_uint *)&now.at[which].beside, 1u, memory_order_relaxed);\n"
@@ -565,7 +611,7 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
         mk.told = [device newBufferWithLength:16 options:both];
         for (int i = 0; i < 2; i++) {
             mk.marks[i] = [device newBufferWithLength:8 + MK_MOST * 216 options:own];
-            if (more) mk.cells[i] = [device newBufferWithLength:MK_TILES * 128 options:own];
+            if (more) mk.cells[i] = [device newBufferWithLength:MK_TILES * 256 options:own];
             missing |= !mk.marks[i] || (more && !mk.cells[i]);
         }
         if (missing || !mk.hint || !mk.bits || !mk.told) { mk.refused = 1; return 0; }
