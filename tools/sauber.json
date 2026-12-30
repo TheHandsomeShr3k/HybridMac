@@ -128,6 +128,10 @@
    "sum": "2da0b58866b1",
    "why": "our own programs of the check of numbers of groups: three write such a number, and one writes down what it was told"
   },
+  "tools/macos/tests/lamp-grid-chip.sh": {
+    "sum": "5c0ab661111b",
+    "why": "Boxes and the bits a pixel program of this test sets for them, written for it"
+  },
   "tools/macos/tests/stages.sh": {
    "sum": "677546da6e78",
    "why": "our own programs of the check of the Metal 4 fences: they fill a picture or a buffer, and two take long for its measurement"
@@ -155,6 +159,10 @@
   "tools/macos/fsr4/wide.py": {
    "sum": "f41823121a3b",
    "why": "our own text for the wide last step of FSR 4 on the M5: the matrix product, which lane takes which pixel and the check of that; the rest of the step and its numbers are read on the player's Mac"
+  },
+  "tools/macos/tests/ambient-leaf.sh": {
+   "sum": "5177dc739700",
+   "why": "takes the bridge's ambient_gather out of metal-bridge.sh and runs it as C++ on made-up blocks: only its name is here"
   },
   "tools/macos/tests/mfx-direct-chip.sh": {
    "sum": "41f27786f1cb",
@@ -224,8 +232,16 @@
    "sum": "342604269222",
    "why": "our own programs of the check of wires that are drawn again: they put points from memory where memory says"
   },
+  "tools/macos/tests/wire-look.sh": {
+   "sum": "2f257a29565d",
+   "why": "Our own test: small stand-ins for the types of Metal's language around the bridge's own program for wires"
+  },
+  "tools/macos/tests/wire-patterns-chip.sh": {
+   "sum": "efa9e9368976",
+   "why": "Our own test: a program of ours that draws straight bands in place of the title's wires"
+  },
   "tools/metal/bridge/wire-overlay.h": {
-   "sum": "68c10470a7db e896d8c2933e d1ff47435d1a 11733ade0059",
+   "sum": "68c10470a7db e896d8c2933e d1ff47435d1a 11733ade0059 3c9395819cfe",
    "why": "drawing of thin wires, from the public WinMac v0.1.15, and our own programs that guard it"
   },
   "tools/shader-werkstatt/pruefen/test_sprung.py": {

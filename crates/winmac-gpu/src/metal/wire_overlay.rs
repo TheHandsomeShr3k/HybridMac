@@ -35,6 +35,7 @@
 //! - `WINMAC_WIRE_OVERLAY_SAMPLES=1|4|9`: draws per wire at sub-pixel offsets (9, a 3x3 grid).
 //! - `WINMAC_WIRE_OVERLAY_GAIN`: coverage multiplier (0.85).
 //! - `WINMAC_WIRE_OVERLAY_BIAS`: relative depth tolerance (0.01).
+//! - `WINMAC_WIRE_OVERLAY_SEEN=0`: one near depth of the four around a pixel hides a wire in all of it, as before; otherwise each hides its part.
 //! - `WINMAC_WIRE_OVERLAY_FADE=<metres>`: fades wires out toward this distance (140; 0: none; reversed
 //!   depth only).
 //! - `WINMAC_WIRE_GUARD=0`: nothing is counted or noted and every wire is drawn, whatever it covers or reads (on by default).
@@ -57,6 +58,8 @@ struct Config {
     bias: f32,
     fade: f32,
     jitter: f32,
+    /// Each of the four depths around a pixel hides its part of a wire (else one of them all of it).
+    parts: bool,
     samples: Vec<(f32, f32)>,
 }
 
@@ -87,6 +90,7 @@ fn config() -> &'static Config {
             bias: env_f32("WINMAC_WIRE_OVERLAY_BIAS").map_or(0.01, |b| b.clamp(0.0, 1.0)),
             fade: env_f32("WINMAC_WIRE_OVERLAY_FADE").map_or(140.0, |f| f.max(0.0)),
             jitter: env_f32("WINMAC_WIRE_OVERLAY_JITTER").map_or(1.0, |j| j.clamp(-1.0, 1.0)),
+            parts: std::env::var_os("WINMAC_WIRE_OVERLAY_SEEN").is_none_or(|v| v != "0"),
             samples: sample_offsets(n),
         };
         if c.on {
@@ -97,6 +101,7 @@ fn config() -> &'static Config {
                 bias = c.bias,
                 fade = c.fade,
                 jitter = c.jitter,
+                parts = c.parts,
                 guard = c.guard,
                 "WINMAC_WIRE_OVERLAY: wires drawn again at output resolution after the upscale"
             );
@@ -383,6 +388,11 @@ fn coverage(m: &Metal, w: u32, h: u32) -> Option<Object> {
     Some(made)
 }
 
+/// The flags of `struct WireArgs` (tools/metal/bridge/wire-overlay.h).
+fn flags(reversed: bool, parts: bool, whole: bool) -> u32 {
+    u32::from(reversed) | u32::from(!parts) << 1 | u32::from(whole) << 2
+}
+
 fn put_f32(b: &mut [u8], at: usize, v: f32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
@@ -519,7 +529,7 @@ fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item], looks: &[Looks]
     put_f32(&mut frag, 28, t.near);
     put_f32(&mut frag, 32, if t.reversed && t.near > 0.0 { cfg.fade } else { 0.0 });
     put_f32(&mut frag, 36, weight);
-    frag[40..44].copy_from_slice(&u32::from(t.reversed).to_le_bytes());
+    frag[40..44].copy_from_slice(&flags(t.reversed, cfg.parts, keeps_depth()).to_le_bytes());
     let clear = Attachment { texture: cov.handle, level: 0, slice: 0, load: 1, store: 0 };
     s.pass(&[(clear, [0.0; 4])], None, None, (ow, oh), 1, 1);
     let mut current = None;
@@ -656,6 +666,11 @@ mod tests {
         assert_eq!(p.keep(&wire(7, &[2])), MOST / 2);
         p.note();
         assert_eq!((p.wires.len(), p.fresh, p.wires[MOST / 2].looks.1), (MOST / 2 + 1, MOST / 2 + 1, 1));
+    }
+
+    #[test]
+    fn what_hides_a_wire_goes_to_the_bridge() {
+        assert_eq!([flags(true, true, false), flags(false, true, false), flags(true, false, false), flags(true, true, true)], [1, 0, 3, 5]);
     }
 
     #[test]

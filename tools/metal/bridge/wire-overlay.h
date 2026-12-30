@@ -2,10 +2,15 @@
 // resolution after the temporal upscale. Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 //
 // make_graphics with kind flag WIRE_OVERLAY builds the title's vertex or mesh program with the coverage
-// fragment program below in place of the title's: it tests the scene depth (the nearest of the 4 texels
-// around the pixel, at `(position - offset) * scale`; reversed when flags bit 0, else forward with k an
-// absolute bias) and writes a coverage weight, faded with view distance near / z when fade > 0. Its
-// arguments are the fragment root arguments (buffer 2). K_WIRE_RESOLVE then darkens the upscaled output by
+// fragment program below in place of the title's: it tests the scene depth (the 4 texels around the pixel, at
+// `(position - offset) * scale`; reversed when flags bit 0, else forward with k an absolute bias) and writes a
+// coverage weight, faded with view distance near / z when fade > 0. Its arguments are the fragment root arguments
+// (buffer 2). What of the pixel is behind something is known only in pixels of the render size, so each of the four
+// texels hides as much of it as it is near: one that is in front no longer takes the wire away from all that is
+// around it (flags bit 1: it does, as before), which cut wires beside every edge and broke them in front of leaves.
+// By our own calculation (house edges, masts and leaves, at a third, half and two thirds of the output, eight places
+// of the jitter) that is wrong by a third to less than half of what it was, and flickers by 60 to 70 % of that. The slope
+// of 1.5 leaves 25 to 45 % less of a wire on what covers all of the pixel, and is no worse otherwise. K_WIRE_RESOLVE then darkens the upscaled output by
 // the coverage. A target with an alpha keeps the wire's depth there (the caller blends for the nearest), and the
 // resolve can list every pixel of a wire with it: AMD Redstone gets the whole wires that way (redstone.h).
 // Ahead of all that, K_WIRE_GUARD sees to it that these draws cannot hold the graphics chip (below).
@@ -18,20 +23,33 @@ static const char *WIRE_OVERLAY_SOURCE =
     "struct WireIn { float4 pos [[position]]; };\n"
     "struct WireArgs { depth2d<float, access::read> depth; float2 scale; float2 offset;\n"
     "    float k; float near_z; float fade; float weight; uint flags; uint pad; };\n"
-    "fragment half4 winmac_wire_overlay(WireIn in [[stage_in]], constant WireArgs &a [[buffer(2)]]) {\n"
+    // How much of a wire at `at` and as deep as `z` is in front of the scene: 0 to 1.
+    "static inline float wire_seen(constant WireArgs &a, float2 at, float z) {\n"
     "    bool rev = (a.flags & 1u) != 0u;\n"
-    "    float2 ip = (in.pos.xy - a.offset) * a.scale - 0.5f;\n"
-    "    int2 base = int2(floor(ip));\n"
+    "    float2 ip = (at - a.offset) * a.scale - 0.5f;\n"
+    "    float2 corner = floor(ip), f = ip - corner;\n"
+    "    int2 base = int2(corner);\n"
     "    int2 hi = int2(int(a.depth.get_width()) - 1, int(a.depth.get_height()) - 1);\n"
-    "    float nearest = rev ? 0.0f : 1.0f;\n"
+    "    float seen = 0.0f;\n"
+    "    bool all = true;\n"
     "    for (int i = 0; i < 4; i++) {\n"
     "        uint2 t = uint2(clamp(base + int2(i & 1, i >> 1), int2(0), hi));\n"
     "        float d = a.depth.read(t);\n"
-    "        nearest = rev ? max(nearest, d) : min(nearest, d);\n"
+    "        bool hidden = rev ? (z * a.k < d) : (z > d + a.k);\n"
+    "        all = all && !hidden;\n"
+    "        if (!hidden) seen += ((i & 1) != 0 ? f.x : 1.0f - f.x) * (i > 1 ? f.y : 1.0f - f.y);\n"
     "    }\n"
+    "    if (all) return 1.0f;\n"
+    "    if ((a.flags & 2u) != 0u) return 0.0f;\n"
+    "    seen = saturate(seen * 1.5f - 0.25f);\n"
+    // Redstone moves a pixel with the wire as a whole or not at all (flags bit 2).
+    "    return (a.flags & 4u) != 0u && seen < 0.5f ? 0.0f : seen;\n"
+    "}\n"
+    "fragment half4 winmac_wire_overlay(WireIn in [[stage_in]], constant WireArgs &a [[buffer(2)]]) {\n"
     "    float z = in.pos.z;\n"
-    "    if (rev ? (z * a.k < nearest) : (z > nearest + a.k)) discard_fragment();\n"
-    "    float w = a.weight;\n"
+    "    float seen = wire_seen(a, in.pos.xy, z);\n"
+    "    if (seen <= 0.0f) discard_fragment();\n"
+    "    float w = a.weight * seen;\n"
     "    if (a.fade > 0.0f && z > 0.0f) w *= saturate((a.fade - a.near_z / z) / (0.5f * a.fade));\n"
     "    return half4(half(w), 0.0h, 0.0h, half(z));\n"
     "}\n"

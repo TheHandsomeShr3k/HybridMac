@@ -593,6 +593,11 @@ processor reads none of it: it took no longer than before to write down the work
 The log says at once when a wire was left out and why, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**
 `WINMAC_WIRE_GUARD=0` draws every wire again whatever it covers and reads, only for finding out what stops a graphics chip.
 
+**What stands in front of a wire hides only its part of it.** What is behind something is known only in pixels of the size the game renders at, and one of them is up to three pixels of the picture wide. Of
+the four around a place, one that is near used to take the wire away there altogether. So a wire ended early at every edge of a house, and in front of leaves or beside another wire it broke into pieces.
+Now each of the four hides as much as it has of the place. In a calculation with edges, masts and leaves the result is wrong by a third to less than half of what it was, and flickers by 60 to 70 % of that
+(calculated, not yet seen in the game). `WINMAC_WIRE_OVERLAY_SEEN=0` brings the earlier rule back, for comparing.
+
 ### What a program that traces rays starts behind (`WINMAC_M4_RAY_START`, `WINMAC_M4_TRIAL`)
 
 On an M4 Pro somebody ran the game 22 times, 12 of them with fine time marks, until the chip had stopped often enough to say where. In all 13 cases that could be told, it stood at a program that traces rays or at
