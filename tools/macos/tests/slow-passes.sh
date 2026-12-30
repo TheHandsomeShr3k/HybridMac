@@ -31,6 +31,7 @@ OBJC
 static uint32_t m4_ph_marks(u64 h) { return PM_KNOWN | (h >= 0x900000 ? PM_RAYS : 0) | (h & 1 ? PM_LOCKS : 0); }       // made-up programs: the high ones trace rays, the odd ones hold locks
 static uint32_t gc_told(int place, uint32_t from, uint32_t n, double *groups) { assert(place == 5); *groups = 1000. * n; return n - (from == 7); }
 OBJC
+    echo 'static int error_is, asked; static int ov_slow(void) { asked++; return error_is; }        // over-picture.h: whether it began right after an error, and the player reads that'
     cat "$root/tools/metal/bridge/slow-passes.h"
     cat <<'OBJC'
 #define SAYS(text) do { if (!strstr(said, text)) { printf("line %d, missing: %s\nin:\n%s", __LINE__, text, said); exit(1); } } while (0)
@@ -117,6 +118,17 @@ int main(void)
         assert(!atomic_load(&sp_programs) == (longest > 250));
     }
 
+    // Right after an error: the log says so as well, once. (All else is the same, and nobody is asked before it is slow.)
+    fresh();
+    asked = 0;
+    pictures(40, 30);
+    assert(!asked);
+    error_is = 1;
+    pictures(8, 240);
+    SAYS("ms was the middle of those before"); SAYS("[winmac-slow] that began right after an error of the GPU. The player reads over the picture that the game has to be started again (WINMAC_SLOW_NOTE)\n");
+    pictures(8, 240);
+    assert(asked == 1);
+    error_is = 0;
     // From one picture to the next it takes eight times as long. The sixth of them says it: then the fifth is complete, and with 1.2 s it is not enough yet, so it is the seventh.
     fresh();
     pictures(40, 30);

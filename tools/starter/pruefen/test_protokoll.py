@@ -1282,6 +1282,9 @@ class Teilen(MitLauf):
         self.assertEqual(x.mal, [])
         x.zeile(self.LANGSAM.encode().split(b'\n')[0])
         self.assertEqual(langsam.zeilen(x.mal)[0], 'the pictures suddenly took the graphics chip 240 ms instead of 30 ms, and it was not over when the log ended')
+        x.zeile(b'[winmac-slow] that began right after an error of the GPU. The player reads over the picture that the game has to be started again (WINMAC_SLOW_NOTE)')
+        self.assertEqual(langsam.zeilen(x.mal)[0], 'the pictures suddenly took the graphics chip 240 ms instead of 30 ms right after an error, and macOS keeps the chip slow then: start the game again, '
+                         'and it was not over when the log ended')
 
     def test_wessen_speicher_immer_mehr_wird(self):
         """Manche Sitzung brauchte mit jeder Minute mehr, und kein Protokoll sagte, wer. Zusammenfassung und Meldung nennen, was seit der vierten Minute am meisten zunahm"""

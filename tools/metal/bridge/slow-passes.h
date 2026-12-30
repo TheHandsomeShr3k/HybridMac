@@ -74,6 +74,7 @@ static void sp_over(double now)
     hf_sag("[winmac-slow] the last %u pictures took the GPU %.0f ms each, %.0f ms was the middle of those before. The longest order of picture %llu took %.0f ms, %s. Picture %llu gets a mark at every pass, "
            "to say where the time goes (%d of %d times at most, WINMAC_M4_SLOW_PASSES)\n", sp.row, sp.took / sp.row, middle, (unsigned long long)sp.picture, sp.longest, sp_kind(sp.kind), (unsigned long long)next,
            sp.times, sp_times());
+    if (ov_slow()) hf_sag("[winmac-slow] that began right after an error of the GPU. The player reads over the picture that the game has to be started again (WINMAC_SLOW_NOTE)\n");
 }
 // An order has ended: its kind, the picture it belongs to (0: the one whose orders are ending), when it ran (s), and whether it went well. For one that did not there are the lines of a hang.
 static void sp_order(char kind, u64 picture, double from, double to, int well)

@@ -1277,7 +1277,7 @@ static int hf_neu(char art, int schlange, u64 serie, int bb, uint32_t ring, u64 
 static int hf_letzter(void) { const int platz = hf_platz_neu; hf_platz_neu = -1; return platz; }
 static _Atomic u64 hf_gut, hf_gut_ns, hf_gut_block; // the highest number of the main queue that finished without an error, and when; the highest of the second queue that did
 // The GPU has reported an error: bit 4 asks for the memory again, and the emergency brake counts from the first one on.
-static _Atomic u64 hf_fehler_ns, hf_fehler_serie;
+static _Atomic u64 hf_fehler_ns, hf_fehler_serie, hf_fehler_zuletzt;        // the last: when the chip last lost an order, for over-picture.h
 static _Atomic long hf_fehler_code, hf_fehler_grund;    // the code of a Metal 4 queue says "timeout" for almost everything; why is in error-reason.h
 // Orders of the main queue that came back with an error, one after the other and with none in between that was done. Only those handed over after the first error was reported (hf_fehler_ab) count: what
 // was on its way by then may fall with it. On an M1 Max macOS had stopped two orders within a fifth of a second. From then on it ran nothing more of this queue: 981 orders in ten seconds, each with the
@@ -1324,6 +1324,7 @@ static void hf_fehler(u64 serie, NSError *e)        // e: nil for one that is on
         atomic_store_explicit(&hf_fehler_ns, now_ns(), memory_order_release);
     }
     hw_hoch(&hf_fehler_bis, atomic_load(&hf_nr));
+    if (!e || er_code(e) != 8) atomic_store_explicit(&hf_fehler_zuletzt, now_ns(), memory_order_relaxed);         // 8: no memory, and the chip goes on as fast as before
     if (!e || er_code(e) == 8) atomic_fetch_add(&hf_fehler_voll, 1);
     atomic_fetch_add_explicit(&hf_fehler_n, 1, memory_order_release);
     if (er_code(e) == 11 && er_page_fault) er_page_fault(serie);        // fault-address.h
@@ -14008,6 +14009,7 @@ static void pt_auftrag(const struct m4_prof_pass *pass, int passes, const u64 *t
     os_unfair_lock_unlock(&pt_lk);
 }
 // ---- end tafel ----
+#include "over-picture.h"
 #include "slow-passes.h"
 
 // The marks go back: invalid, so that the next order in this place cannot be taken for finished because of them.

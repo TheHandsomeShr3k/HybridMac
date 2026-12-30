@@ -412,6 +412,10 @@ lines with `[winmac-slow]` how long the frames took before and since, which pass
 most three times a session and a minute apart. As long as nothing is slow it costs nothing, the times are there anyway. `WINMAC_M4_SLOW_PASSES=<times>` is another number,
 `0`: never.
 
+On an M3 that can follow an error of the chip. The game goes on, but macOS keeps the chip at a quarter of its clock (338 instead of 1,376 MHz in the log of an M3 Max), and in the logs of two players it stayed so to the
+end of the session. Since nothing in the game can change that, the player reads over the picture for 25 seconds that the game has to be started again, if this begins within a minute after an error
+(`tools/metal/bridge/over-picture.h`). `WINMAC_SLOW_NOTE=0`: nobody says it.
+
 Even without any marks the log has the last 20 orders of all queues with begin, end and what they waited for. Of the order that failed it has every program with the number
 of its calls and letters for what it does (`L` uses locks, `R` traces rays, all of them are explained there), the same in one line of words, and the passes in their order,
 each with its size, its targets, its calls and what it waits for. It also says how many groups of threads memory had told its programs to run (next heading), with every number

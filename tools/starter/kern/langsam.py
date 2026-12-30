@@ -9,6 +9,7 @@ BEGINN = re.compile(rb'\[winmac-slow\] the last \d+ pictures took the GPU (\d+) 
 AUFTRAG = re.compile(rb'\[winmac-slow\] order of submission \d+ \(\w+ queue\): ([\d.]+) ms, [\d.]+ of them in its \d+ (passes|parts)')
 TEIL = re.compile(rb'\[winmac-slow\]   ([\d.]+) ms: (.+)')
 VORBEI = re.compile(rb'\[winmac-slow\] over after (\d+) s ')
+FEHLER = b'[winmac-slow] that began right after an error of the GPU'            # tools/metal/bridge/over-picture.h sagt es dann auch ueber dem Bild
 KENNUNG = re.compile(r', (?:the (?:first|last)(?: of the first \d+)?|program) (?:pipe:0x)?[0-9a-f]+\b|, the first \d+(?= \()')      # sagt nur uns etwas und steht in game.log
 
 
@@ -27,6 +28,9 @@ class Langsam:
         if m or not self.mal:
             return
         x, m = self.mal[-1], AUFTRAG.search(z)
+        if FEHLER in z:
+            x['after_error'] = True
+            return
         if m:
             self.auftrag = float(m[1]), m[2].decode()
             return
@@ -47,8 +51,9 @@ def zeilen(mal, ab=0):
     for x in mal or ():
         if x['s'] is not None and x['s'] < ab:
             continue
-        z.append('%sthe pictures suddenly took the graphics chip %d ms instead of %d ms%s%s' % (
-            'in minute %d ' % (x['minute']+1) if x['minute'] is not None else '', x['ms'], x['before_ms'], ', '+x['after'] if x['after'] else '',
+        fehler = ' right after an error, and macOS keeps the chip slow then: start the game again'*bool(x.get('after_error'))
+        z.append('%sthe pictures suddenly took the graphics chip %d ms instead of %d ms%s%s%s' % (
+            'in minute %d ' % (x['minute']+1) if x['minute'] is not None else '', x['ms'], x['before_ms'], fehler, ', '+x['after'] if x['after'] else '',
             ', for %d s' % x['s'] if x['s'] is not None else ', and it was not over when the log ended' if x is mal[-1] else ''))
         z += ['  %s: %.0f of %.0f ms in %s' % (n, t['ms'], t['of_ms'], t['what']) for n, t in (('longest pass', x['passes']), ('longest program', x['parts'])) if t]
         if not x['passes'] and x['longest_ms']:
