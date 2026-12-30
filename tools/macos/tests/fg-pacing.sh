@@ -129,11 +129,14 @@ typedef struct {
     double first;               // the first of a row is made without the networks, so long behind the title's own work (0: it waits for them like the others)
     int any;                    // rows of one made picture too, where two pictures fill the screen
     double wild;                // the title's own work is up to so much of itself more or less (0: a twentieth)
+    double heavy;               // so much more of it in every other second
+    int engaged;                // every so many pictures the Neural Engine is still at the one before for two: they have no made one, and the plan does not hear of them
+    int stuck;                  // every so many the window gives nothing to copy to for 60 ms
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 // how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average (nothing, where fewer than half were in a row); and how often the first one did
 // without the networks
-typedef struct { double rate, all, first, last, most, uneven, left; int changes; double soon, beside; int quick; } Row;
+typedef struct { double rate, all, first, last, most, uneven, left; int changes; double soon, beside; int quick; double shift; int late; } Row;       // and what the plan takes for the window's doing in the end, ms, and how many made ones were planned for a time at which they were not done
 static int blindfold;                   // the rule is told that every picture showed when it was to
 static double even(void) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 8388608.0 - 1; }
 static Row row(Title t, Screen s, int most, double seconds)
@@ -145,14 +148,18 @@ static Row row(Title t, Screen s, int most, double seconds)
     double tick = 1, returned = 1, chip = 1, began = 0, pace = 0, thread = 0, engine = 0, before = 0, real = 0, from = 0, to = 0, sum[2] = { 0 }, longest = 0, uneven = 0;
     int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0, quicks = 0, firsts = 0, seen = 0;
     double soon = 0, beside = 0;
+    int late = 0;
+    static char unknown[ALL];
+    memset(unknown, 0, sizeof unknown);
     seed = 7;
     for (int i = 0; i < ALL && tick < 1 + seconds; i++) {
         tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? .040 : 0);
-        const double called = fmax(returned + (t.bound ? .008 : .002), t.bound ? 0 : tick + t.shake * even()), ready = fmax(chip, called - .005) + t.chip * (1 + (t.wild > 0 ? t.wild : .05) * even());
+        const double called = fmax(returned + (t.bound ? .008 : .002), t.bound ? 0 : tick + t.shake * even()), ready = fmax(chip, called - .005) + t.chip * (1 + (t.wild > 0 ? t.wild : .05) * even()) + (fmod(tick, 2) > 1 ? t.heavy : 0);
         tick = fmax(tick, called - .1);
-        for (; known < i && way[known].ready + .0005 < called; known++) plan_done(&plan, &way[known]);
-        for (; told < i && way[told].shown_real + .0005 < called; told++) plan_shown(&plan, &way[told]);
-        const int many = plan_many(&plan, called), places = many > 1 ? 2 * (many + 1) + 2 : 6, over = taken + many + 1 - places;
+        for (; known < i && way[known].ready + .0005 < called; known++) if (!unknown[known]) plan_done(&plan, &way[known]);
+        for (; told < i && way[told].shown_real + .0005 < called; told++) if (!unknown[told]) plan_shown(&plan, &way[told]);
+        unknown[i] = t.engaged && i % t.engaged >= t.engaged - 2;
+        const int many = unknown[i] ? 0 : plan_many(&plan, called), places = many > 1 ? 2 * (many + 1) + 2 : 6, over = taken + many + 1 - places;
         if (called > BEGINS) changes += many != had;
         had = many;
         // The title is held as by fl_lets, and until there is something to draw to.
@@ -167,10 +174,11 @@ static Row row(Title t, Screen s, int most, double seconds)
         plan.sure = t.nets > 0 ? act + t.nets * 1.05 + .0025 : 0;
         p->early = t.nets > 0 && t.first > 0 ? act + t.first : 0;
         plan.sure_took = plan.took > 0 ? plan.took : 1 / 30.0;
-        const int planned = plan_pair(&plan, p, called, returned - called, !many, !i), row = p->row, made = !many ? 0 : !row ? 1 : t.none && i % t.none == t.none - 1 ? (p->n = 0) : p->n, lost = t.lost && i % t.lost == t.lost - 1;
+        const int planned = !unknown[i] && plan_pair(&plan, p, called, returned - called, !many, !i), row = p->row, made = !many ? 0 : !row ? 1 : t.none && i % t.none == t.none - 1 ? (p->n = 0) : p->n, lost = t.lost && i % t.lost == t.lost - 1;
         p->given = given;
         p->begun = begun;
         p->ready = done;
+        if (called > BEGINS && row && p->n && p->at[p->quick ? p->n - 1 : 0] < done) late++;
         p->soon = p->quick ? act + t.first * (1.05 + .1 * even()) : 0;
         const double own = chip = t.nets > 0 ? fmax(act, p->soon) + .0003 : done + .0003;      // the chip is done with the title's own picture
         if (p->quick && called > BEGINS) quicks++;
@@ -182,12 +190,12 @@ static Row row(Title t, Screen s, int most, double seconds)
             const int is_made = k < made;
             const int quick = p->quick && !k;       // it goes to the window with an order of its own
             const double until = is_made && row ? plan_last(&plan, k + 1 < made ? p->at[k + 1] : p->real) : 1e9, drawn = fmax(fmax(thread, quick ? 0 : named), quick ? p->soon : is_made ? done : own);
-            const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0);
+            const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0) + (t.stuck && i % t.stuck == t.stuck - 1 && k == made ? .060 : 0);
             thread = got + .0002;
             p->got[is_made ? k : PLAN_MOST] = got;
             free_at[taken++] = got + .0004;
             if (is_made && ((lost && !quick) || got > until)) { left++; continue; }
-            const double ask = !planned ? 0 : plan_ask(p, !is_made ? p->real : row ? p->at[k] : p->made) + (s.later ? s.least : 0);
+            const double ask = !planned ? (unknown[i] ? real + .85 / t.rate : 0) : plan_ask(p, !is_made ? p->real : row ? p->at[k] : p->made) + (s.later ? s.least : 0);
             double shows = at(fmax(fmax(got + .0004 + s.way, ask), before + s.least - 1e-5), s);
             if (t.missed > 0 && fabs(even()) < t.missed) shows += s.least;
             pics[copied++] = before = shows;
@@ -212,7 +220,7 @@ static Row row(Title t, Screen s, int most, double seconds)
         const int third = (int)((called - BEGINS) * 3 / (seconds + 1 - BEGINS));
         if (third != 1) { sum[third > 1] += real - called; n[third > 1]++; }
     }
-    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, 2 * seen < firsts ? 0 : beside / fmax(1, seen) * 1e3, quicks };
+    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, 2 * seen < firsts ? 0 : beside / fmax(1, seen) * 1e3, quicks, plan.shift * 1e3, late };
 }
 
 static int bad;
@@ -393,6 +401,21 @@ static void rows(void)
         char title[60];
         snprintf(title, sizeof title, "%.2f a second", about_full[i]);
         holds(r.changes <= 1 && r.all > 97, "it takes its pictures for late ones", title, window.name, 3, r, with_two);
+    }
+    // Where the Neural Engine is still at the one before for two pictures of forty, those have none of their own, and the plan does not hear of them. Where the window gives nothing to copy to for 60 ms, as many wait behind
+    // that. And where the title's work takes 5 ms more for a second the next ones are late as well. The next made picture was planned for a time at which it was not done then, one after the other up to 55 times in 36
+    // seconds (which cost the title the Neural Engine), and what stood ahead of it on a full screen was taken for the window's doing: all showed 25 ms later than they could for the rest of the session.
+    static const char *const between[3] = { "the Neural Engine is busy at times", "the window is stuck at times", "the title's work changes" };
+    for (int s = 0; s < 2; s++) for (int most = 1; most <= 3; most += 2) for (int what = 0; what < 3; what++) {
+        const Screen on = s ? steps : whole;
+        const Title calm = { .rate = most > 1 ? 30 : 60, .shake = .002, .chip = most > 1 ? .022 : .0066, .nets = .006, .any = 1, .first = .001 };
+        Title t = calm;
+        if (what == 0) t.engaged = 40; else if (what == 1) t.stuck = 200; else t.heavy = .005;
+        const Row r = row(t, on, most, 40), as_ever = row(calm, on, most, 40);
+        if (getenv("SHOW")) printf("%s, up to %d pictures, %s: %d planned for too soon, the window's doing %.1f ms, uneven by %.2f, %.1f ms behind the call (as ever %.1f)\n", on.name, most + 1, between[what], r.late, r.shift, r.uneven, r.last, as_ever.last);
+        holds(r.late <= as_ever.late, "made pictures are planned for a time at which they are not done", between[what], on.name, most, r, as_ever);
+        holds(r.shift < 1, "what waits ahead is taken for the window's doing", between[what], on.name, most, r, as_ever);
+        holds(r.uneven < .25 && r.last < as_ever.last + 13, "it does not find back", between[what], on.name, most, r, as_ever);
     }
 }
 static void check(int good, const char *what, const char *screen, double rate, Result r, Result other)

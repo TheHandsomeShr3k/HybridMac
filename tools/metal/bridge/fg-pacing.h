@@ -64,6 +64,7 @@ typedef struct {
     int coarse, odd, rough;     // for so many pairs more only whole `least` count (below 0: since so many it is tried again); how often a fine step was not done; and for how many pairs it was left alone then
     int late, moved;            // how many made ones in a row were not there in time; and how many real ones showed at another time than the window's
     double shift_seen;          // by so much
+    int drops;                  // how many made ones were left out in vain since rows of one show later than planned
     int hurt, slow_pairs;       // how many pairs in a row held the title up, and how many of them because the window was slow to show and to give back
     double until, rest, since;  // until when made pictures are left out (0: they are not), for how long the next time, and since when they are back
     double slow; int alone, calm;       // what a real picture by itself took to the screen then, how many there were, and how many in a row took much less
@@ -210,7 +211,8 @@ static void plan_done(FGPlan *s, const FGPair *p)
 
 // The plan of a pair with more than one made picture. The first one could show at `soonest`, and the title takes `took` for a picture.
 // `end` is when the real one is due: a picture of the title's after the last one. It goes after how much ahead of its time the first made one is lately, a quarter of the way with each pair, so a title that
-// only trembles leaves it where it is. What is late by more than a made picture moves it at once, and so does what is far too early, behind something that took long. On the screen's raster it takes the next
+// only trembles leaves it where it is. What is late by more than a quarter of what lies between two moves it at once, and where there is only one made picture whatever is late at all, for the next ones would be
+// as late; and so does what is far too early, behind something that took long. On the screen's raster it takes the next
 // picture, not the nearest: with the nearest the first made one would be too late for half of all titles. And there it stays for as long as that is about right, for each change is seen.
 //
 // How far each is between the two real ones goes by when it shows, not by its number: where the screen's raster moves it, what is seen moves with it.
@@ -221,11 +223,12 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     // Where they fill the screen the real one goes by whole pictures of it: moved by half of one, a made one would have to go.
     const double gap = took / (p->many + 1), least = s->least, fine = p->step, step = p->step = fine > 0 && gap < 1.2 * least ? least : fine;
     if (!(s->spare > 0)) s->spare = 0.002;
-    double end = s->end && s->due ? s->end + took : 0;
+    // Pictures that had no plan lie between this and the last one, as while the Neural Engine is still at one, or the title took long: then it is as many further.
+    double end = s->end && s->due ? s->end + (s->clock > 1.5 * took ? round(s->clock / took) * took : took) : 0;
     const double slack = fmin(end - p->many * gap - first, end - (p->many - 1) * gap - soonest);
     const int anew = !end || s->before != p->many;
     if (anew) end += s->spare - slack;
-    else if (slack < -gap) end -= slack + gap;
+    else if (slack < (p->many > 1 ? -0.25 * gap : 0)) end -= slack;
     else if (slack > s->spare + 0.004) end -= slack - s->spare - 0.004;
     else end -= 0.25 * (slack - s->spare);
     double real = end;
@@ -245,7 +248,7 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     const double full = from + (p->many + 1) * least;
     if (!(step > 0) && real < full && full < end + 0.35 * least) real = full;
     int fit = (int)floor((real - from) / least + 0.15) - 1;
-    if (s->push) { fit = (fit < p->many ? fit : p->many) - 1; s->push = 0; s->freed = p->nr; }
+    if (s->push && (fit > 0 || p->many > 1)) { fit = (fit < p->many ? fit : p->many) - 1; s->push = 0; s->freed = p->nr; }       // of none there is none to leave out: the next one then
     if (fit > p->many) fit = p->many;
     if (fit < 1 && p->many < 2) fit = 0;        // two real ones in a row
     else if (fit < 1) { fit = 1; if (real < from + 2 * least) { s->off += from + 2 * least - real; real = from + 2 * least; } }
@@ -437,24 +440,29 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
         if (s->odd > 0) s->odd--;
     }
     // Rows of one are planned without the usual plan ahead of them, which learns how much later than asked for a window shows everything while others draw on the same screen. So that is learned here: it is still as
-    // late when one was left out for it, and longer than a picture is under way.
+    // late when one was left out for it, and longer than a picture is under way. And when a second one was: behind others that wait ahead of it, it shows just as late, and where they fill the screen for good. Taken
+    // for the window's doing that cost a picture of the screen's more from the call to the screen, and the Neural Engine its time.
+    const int waits = later > half && (s->push || p->nr < s->freed);            // one is left out for it, and nobody can tell yet whether that helps
     if (p->many < 2) {
         const double whole = round(later / s->least) * s->least, shift = fmin(3 * s->least, fmax(0, p->shift + whole));
-        if (fabs(later - whole) < 0.25 * s->least && fabs(shift - s->shift) > 0.001) {
+        if (fabs(later) <= half) s->drops = 0;
+        if (waits || (later > half && s->drops < 2)) {
+            if (!waits) { s->push = 1; s->drops++; }
+            s->moved = 0;
+        } else if (fabs(later - whole) < 0.25 * s->least && fabs(shift - s->shift) > 0.001) {
             if (fabs(shift - s->shift_seen) > 0.001) s->moved = 0;
             s->shift_seen = shift;
-            if (++s->moved >= 6) { s->shift = shift; s->moved = s->missed = s->push = 0; }
+            if (++s->moved >= 6) { s->shift = shift; s->moved = s->missed = s->push = s->drops = 0; }
         } else s->moved = 0;
         if (fabs(p->shift - s->shift) > 0.001) return;           // asked for before that was known
     }
     if (later > half || 2 * shown < p->n) {
         // The screen is behind by a picture. Where they fill it that stays so until there is one less.
         // It is told once: the rows that were planned before anybody knew show late as well, for the same picture.
-        const int again = p->many > 1 && later > half && (s->push || p->nr < s->freed);
-        if (later > half && p->nr > s->freed) s->push = 1;
+        if (p->many > 1 && later > half && p->nr > s->freed) s->push = 1;
         const double gap = plan_gap(p, p->n && first >= 0 ? first : PLAN_MOST);
         s->low = s->missed ? fmin(s->low, gap) : gap;
-        if (!again && ++s->missed >= PLAN_MISSES) {
+        if (!waits && ++s->missed >= PLAN_MISSES) {
             s->missed = s->known = s->push = 0;
             // One less did not help: it is not behind, it takes that long. Is the way as long as that already it does as it likes: at once for a while.
             if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) s->way = s->low - half;
