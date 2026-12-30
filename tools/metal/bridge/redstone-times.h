@@ -114,22 +114,25 @@ kernel void rb_depths(texture2d<float, access::read> motion_before [[texture(0)]
         }
         near_now.write(float4(near_at(was, near, c.t), 0.0f, 0.0f, 1.0f), p);
     }
-    // The picture before. Its own motion says where a thing came from.
+    // The picture before. Its own motion says where a thing came from. Its camera counts only where the one of both pictures is known. Where one is not, its numbers say that nothing moves (the identity), and the whole world
+    // or, in the first picture after a pause, what stands still on the screen would have been taken for something that does as the camera says.
+    constant float *const w = camera + TO_OLDER;
+    const bool both = found && !(w[0] == 1.0f && w[5] == 1.0f && w[10] == 1.0f && w[15] == 1.0f && w[3] == 0.0f && w[7] == 0.0f && w[11] == 0.0f && w[12] == 0.0f && w[13] == 0.0f && w[14] == 0.0f);
     const float near = max(depth_before.read(p).x, 0.0f);
     const float2 older = motion_before.read(p).xy;
     float2 back = motion_back.read(p).xy;
     float will = near;
     const float4 o = seen_by(camera + TO_OLDER, at, near), q = seen_by(camera + TO_NOW, at, near);
     const float went = pixels(older), room = 2.0f * c.unit + 0.03f * went;
-    float away = o.w > 0.0f && q.w > 0.0f ? pixels(o.xy - (at + older)) : 1e6f;
+    float away = both && o.w > 0.0f && q.w > 0.0f ? pixels(o.xy - (at + older)) : 1e6f;
     float2 to = q.xy;
-    if (away > room) {
+    if (both && away > room) {
         const float most = front(depth_before, p);
         const float4 f = seen_by(camera + TO_OLDER, at, most), g = seen_by(camera + TO_NOW, at, most);
         const float other = f.w > 0.0f && g.w > 0.0f ? pixels(f.xy - (at + older)) : 1e6f;
         if (other < away) { away = other; to = g.xy; }
     }
-    own_before = found && away > 4.0f * c.unit + 0.12f * went;
+    own_before = both && away > 4.0f * c.unit + 0.12f * went;
     if (away <= room) {
         if (q.w > 0.0f) will = max(q.z, 0.0f);
         back = at - to;
