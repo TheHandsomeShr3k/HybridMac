@@ -622,9 +622,11 @@ class Lauf(Basis):
             run.mkdir()
             (run/'env.json').write_text(json.dumps(e))
             datei.write_text(json.dumps(dict(redstone_neural='on')))
-            umgebung.versuch_merken('neural', self.lage.orte)           # "trial neural" ist dasselbe: Auch das stuende sonst beim naechsten Start wieder an
-            self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), json.loads(datei.read_text())['redstone_neural']), (satz, danach))
-            self.assertEqual(umgebung.versuch_gewaehlt(self.lage.orte), 'neural'*(not satz))
+            for versuch in 'late', 'neural':                            # "trial neural" ist dasselbe: Auch das stuende sonst beim naechsten Start wieder an, und "trial late" gibt ihr mehr zu tun
+                (run/'m5_aus').unlink(missing_ok=True)
+                umgebung.versuch_merken(versuch, self.lage.orte)
+                self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), json.loads(datei.read_text())['redstone_neural']), (satz, danach))
+                self.assertEqual(umgebung.versuch_gewaehlt(self.lage.orte), versuch*(not satz))
             umgebung.versuch_merken('wait', self.lage.orte)             # ein anderer Versuch bleibt
             (run/'m5_aus').unlink(missing_ok=True)
             self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), umgebung.versuch_gewaehlt(self.lage.orte)), (satz, 'wait'))

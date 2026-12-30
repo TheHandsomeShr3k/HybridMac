@@ -543,9 +543,12 @@ VERSUCHE = {
     'single-reads': ({'WINMAC_M5_WIDE_WINDOW': '0', 'WINMAC_M5_ADDR_WIDE_V2': '0', 'WINMAC_M5_RAW_COALESCE_V2': '0', 'WINMAC_M5_GATHER_OPT': '6'},
                      'shaders read numbers one by one that they otherwise read in one go, as with "checks", but nothing looks for the end of the data', None),
     'neural': ({'WINMAC_REDSTONE_NEURAL': '1'}, 'with AMD Redstone as frame generation, its two networks run on the Neural Engine, as with "Redstone on the Neural Engine (experimental)" in the window. A made picture that comes '
-               'too late is left out, and the first start with it takes up to a minute longer', 'nothing, it saves 1.2 ms for each made picture at 1080p (measured in the game on an M5 Pro)')}
+               'too late is left out, and the first start with it takes up to a minute longer', 'nothing, it saves 1.2 ms for each made picture at 1080p (measured in the game on an M5 Pro)'),
+    'late': ({'WINMAC_FG_LATE': '1'}, 'with AMD Redstone as frame generation, the window is asked for a picture only when there is one to show in it. So a made picture may take most of the time between two real '
+             'ones, and the Neural Engine can make them at 4K too, and with an M3 or M4', '0.2 to 0.5 ms for each picture that shows (measured in the game on an M5 Pro)')}
 # Wogegen ein Versuch ist, wenn nicht gegen Aussetzer
-GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red')}
+GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for',
+         **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red')}
 # Manche sind nur fuer manche Chips, und die Fassung muss es koennen: Familien, fuer wen, und woran man es winmac.exe oder der Bruecke ansieht (hair_atomic.rs sagt, wem es das nicht gibt)
 # Zaehlen kann ein winmac.exe erst, seit es dieses Wort kennt (ended.rs): Davor hiesse 'count' dasselbe wie 1, und bis 2026-12-29 tat auch die 1 nichts
 ZAEHLT = (1007, 1008, 1009, 1010, None), '', lambda f: kennt(f.exe, 'WINMAC_METAL_TARGET_EVICT=count')
@@ -555,8 +558,9 @@ NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start8')),
             'atomic64': ((1008,), 'M2', lambda f: not kennt(f.exe, 'the GPU family is below Apple9')),
             'layers': ((1007, 1008, 1009), 'M1 to M4', None),
             'neural': ((*range(1007, 1100), None), '', lambda f: not f.ohne_neural()),
+            'late': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_LATE')),
             'let-go': ZAEHLT, 'keep-all': ZAEHLT, **dict.fromkeys(('checks', 'single-reads'), (range(1010, 1100), 'M5 and later', None))}
-VON_DER_BRUECKE = 'compare', 'neural'           # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
+VON_DER_BRUECKE = 'compare', 'neural', 'late'           # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
 # Was Bruecke, Programm und Werkstatt von selbst tun, wenn einer der Schalter aus VERSUCHE nicht in der Umgebung steht. None: Das haengt am Chip, und den kennt der Starter dann nicht. So stellt ihn
 # ein Versuch auf jeden Fall um
 VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES': '0', 'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_M4_ROW_WAIT': '1', 'WINMAC_M4_COUNTS_CLEAR': '1', 'WINMAC_M4_GROUP_CHECK': '2', 'WINMAC_M4_ALTE_LUECKEN': '1', 'WINMAC_RT_FENCE_SPLIT': '1', 'WINMAC_M4_MARKS_AFTER_ERROR': '10', 'WINMAC_M4_SLOW_PASSES': '3',
@@ -567,7 +571,7 @@ VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES':
 NUR_MIT_STRAHLEN = {'WINMAC_M4_RT_ECKEN': '0', 'WINMAC_M4_TRIAL': '', 'WINMAC_M4_TRIAL_OUT': '3'}
 # Und nur ohne: das Ersatzlicht und wie viel Himmel es im Schatten draussen bekommt (ambient_estimate_set.rs)
 NUR_OHNE_STRAHLEN = {'WINMAC_AMBIENT_OPEN': '0.55'}
-NUR_MIT_REDSTONE = {'WINMAC_REDSTONE_NEURAL': '0'}      # und nur, wenn AMD Redstone die Zwischenbilder macht
+NUR_MIT_REDSTONE = {'WINMAC_REDSTONE_NEURAL': '0', 'WINMAC_FG_LATE': '0'}      # und nur, wenn AMD Redstone die Zwischenbilder macht
 
 
 def versuch_datei(orte):
@@ -679,7 +683,7 @@ def versuch_satz(lage, angaben):
     schalter, was, _ = VERSUCHE[name]
     if not angaben['versuch']:
         was = 'it changes nothing'+(versuch_geht_nicht(name, lage) or (' while ray tracing is off' if schalter.keys() <= {*GRUND['strahlen'], *NUR_MIT_STRAHLEN} else
-                                       ' unless "Frame generation" is "AMD Redstone" and that option is off' if schalter.keys() <= NUR_MIT_REDSTONE.keys() else ', this Mac does that anyway'))
+                                       ' unless "Frame generation" is "AMD Redstone"'+' and that option is off'*('WINMAC_REDSTONE_NEURAL' in schalter) if schalter.keys() <= NUR_MIT_REDSTONE.keys() else ', this Mac does that anyway'))
     elif angaben['versuch'].endswith(NOCH_NICHT):
         was += ('. Click "Make native" once before you play: it makes all shaders again for that, which takes as long as the first time and a few gigabytes. The ones you have stay' if
                 schalter.keys() <= LESEN.keys() else '. Click "Make native" once for that: until then the game uses the shaders you have')
