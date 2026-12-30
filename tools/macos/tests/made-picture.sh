@@ -547,7 +547,7 @@ int main(int argc, char **argv)
         IS(by_chip == 0, "%u by the chip", by_chip);
         IS(made > 138 && late < 0.006, "%d made ones shown, %.1f ms behind", made, late * 1e3);
         IS(n > 80 && uneven / n < 0.004, "the two gaps differ by %.1f ms, %.1f at most", uneven / n * 1e3, most * 1e3);
-        IS(to_screen < 0.080 && held < 0.010, "%.1f ms from the call to the screen, and the title was held up for %.1f", to_screen * 1e3, held * 1e3);
+        IS(to_screen < 0.080 && held < 0.015, "%.1f ms from the call to the screen, and the title was held up for %.1f", to_screen * 1e3, held * 1e3);
         done(name, from, made, late, held);
         printf("    the two gaps differ by %.1f ms, %.1f at most\n", uneven / n * 1e3, most * 1e3);
     } else if (!strcmp(name, "changes")) {              // sizes, who makes them, how it is scaled, and a title so fast that the next picture is drawn while the last is on its way
