@@ -115,8 +115,10 @@ def zwischenbilder(wahl, lage):
 
 
 def mehrfach(schalter):
-    """Welches Vielfache AMD Redstone in einer Sitzung hatte, aus ihren Schaltern: Ein Versuch oder jemand von Hand (gesetzt.py) kann es anders gestellt haben als die Wahl. '2' = wie immer"""
-    return schalter['WINMAC_FG_PICTURES'] if schalter.get('WINMAC_FG_PICTURES') in ('3', '4') and schalter.get('WINMAC_FG_LATE', '0') != '0' else '2'
+    """Welches Vielfache AMD Redstone in einer Sitzung hatte, aus ihren Schaltern: Ein Versuch oder --set kann es anders gestellt haben als die Wahl. '2' = wie immer. Mehr macht die Bruecke
+    nur, wenn auch der erste an ist (metal-bridge.sh, fg_most)"""
+    mal = schalter.get('WINMAC_FG_PICTURES')
+    return mal if mal in ('3', '4') and schalter.get('WINMAC_FG_LATE') in ('1', '2') else '2'
 
 
 def gerechnet(e, konsole):

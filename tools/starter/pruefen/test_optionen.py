@@ -1337,9 +1337,14 @@ class Regeln(unittest.TestCase):
             u.versuch_merken(versuch, lage.orte)
             wahl = dict(o.STANDARD, console='s', frame_generation='redstone', frame_multiplier=option)
             bilder = option if versuch == 'wait' and option > '2' else None
-            e = u.bauen(wahl, lage)[0]
+            e, a = u.bauen(wahl, lage)
             self.assertEqual((e.get('WINMAC_FG_PICTURES'), e.get('WINMAC_FG_LATE'), u.mehrfach(e)), (bilder, str(int(versuch == 'wait')), bilder or '2'), (versuch, option))
             self.assertEqual(u.mehrfach(u.bauen(wahl, lage, None, dict(WINMAC_FG_LATE='0'))[0]), '2')
+            if versuch != 'wait':
+                self.assertEqual(a['versuch'], versuch)
+        # Mit --set kann der erste Schalter auch auf 0 stehen. Dann macht die Bruecke nur eines je echtem, und das sagt auch die Sitzung. Und ein Log von einer spaeteren Fassung kennt vielleicht noch mehr
+        self.assertEqual([u.mehrfach(dict(WINMAC_FG_LATE=a, WINMAC_FG_PICTURES=b)) for a, b in ('13', '24', '04', '12', '19')]+[u.mehrfach(dict(WINMAC_FG_PICTURES='3'))], ['3', '4', '2', '2', '2', '2'])
+        self.assertEqual([o.vielfaches(dict(frame_generation='redstone', frame_multiplier=w)) for w in ('2', '3', '4', '6', 'auto', None)], [2, 3, 4, 2, 2, 2])
 
     def test_eine_bruecke_ohne_vielfaches(self):
         """Nach "Go back to previous version": Es bleibt bei 2×, die Option ist nicht mehr zu sehen, ein Satz sagt warum, und was gewaehlt war, bleibt gespeichert. Wer es dort verlangt, bekommt den Grund"""

@@ -635,7 +635,8 @@ class Lauf(Basis):
         datei, beide = self.w/'zustand/auswahl.json', '"Redstone on the Neural Engine (experimental)" and "Frame multiplier 3×" were on. They are off again now.'
         datei.parent.mkdir(exist_ok=True)
         for i, (e, satz, danach) in enumerate((({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}, '"Frame multiplier 4×" was on. It is off again now.', ('on', '2')),
-                                               ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3', 'WINMAC_REDSTONE_NEURAL': '1'}, beide, ('off', '2')), ({'WINMAC_FG_LATE': '1'}, '', ('on', '4')))):
+                                               ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3', 'WINMAC_REDSTONE_NEURAL': '1'}, beide, ('off', '2')), ({'WINMAC_FG_LATE': '1'}, '', ('on', '4')),
+                                               ({'WINMAC_FG_LATE': '0', 'WINMAC_FG_PICTURES': '4'}, '', ('on', '4')))):        # so macht die Bruecke nur eines
             run = self.w/('vielfach-%d' % i)
             run.mkdir()
             (run/'env.json').write_text(json.dumps(e))

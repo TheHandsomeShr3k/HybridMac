@@ -395,8 +395,9 @@ def ohne_experimente(namen):
 
 
 def vielfaches(wahl):
-    """So viele Bilder je echtem zeigen die Zwischenbilder hoechstens, dieses mitgezaehlt. Mehr als 2 macht nur AMD Redstone. Ein Log von frueher kennt die Option nicht"""
-    return int(wahl.get('frame_multiplier', '2')) if wahl.get('frame_generation') == 'redstone' else 2
+    """So viele Bilder je echtem zeigen die Zwischenbilder hoechstens, dieses mitgezaehlt. Mehr als 2 macht nur AMD Redstone. Ein Log von frueher kennt die Option nicht, und eines von einer
+    spaeteren Fassung vielleicht einen Wert, den es hier nicht gibt"""
+    return {'3': 3, '4': 4}.get(wahl.get('frame_multiplier'), 2) if wahl.get('frame_generation') == 'redstone' else 2
 
 
 def format_von(wahl):

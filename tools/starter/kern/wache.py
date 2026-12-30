@@ -128,10 +128,11 @@ def experimente(run):
     und ebenso 3× und 4×."""
     try:
         e = json.loads((run/'env.json').read_text(encoding='utf-8'))
+        mal = umgebung.mehrfach(e)
         an = dict(m5_shaders=e.get('WINMAC_METAL_BOUNDS') == '0',
                   metalfx_direct=e.get('WINMAC_METALFX_DIRECT') == '1' and e.get('WINMAC_FSR4') == '0' and int(e.get('WINMAC_METAL_GPU_FAMILY') or 0) in o.NUR_AUF['metalfx_direct'],
-                  redstone_neural=e.get('WINMAC_REDSTONE_NEURAL') == '1', frame_multiplier=e.get('WINMAC_FG_PICTURES') in ('3', '4'))
-        return {n: o.NACH_ID[n].titel+' {}×'.format(e.get('WINMAC_FG_PICTURES'))*(n == 'frame_multiplier') for n in o.EXPERIMENTE if an[n]}
+                  redstone_neural=e.get('WINMAC_REDSTONE_NEURAL') == '1', frame_multiplier=mal != '2')
+        return {n: o.NACH_ID[n].titel+' %s×' % mal*(n == 'frame_multiplier') for n in o.EXPERIMENTE if an[n]}
     except (OSError, ValueError, AttributeError):
         return {}
 
