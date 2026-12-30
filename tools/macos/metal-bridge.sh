@@ -17442,7 +17442,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     if (!wire_guard) break;
                     render_dirty = 1; pass_had_draw = 1;
                     FP_COUNT(fp_rp);
-                    if (prof_slot >= 0) { prof_r_ops++; prof_r_drawn++; }
+                    bb.n_draw_direct++;                                 // for the log of a hang. Its counts are the title's, so it is no indirect one there
+                    if (prof_slot >= 0) { prof_r_ops++; prof_r_dir_draws++; prof_r_drawn++; }
                     const MTLGPUAddress told = wire_guard.gpuAddress + wire_told_at(o[1]);
                     if (o[2] == 0) [re4 drawPrimitives:(MTLPrimitiveType)o[3] indirectBuffer:told];
                     else if (o[2] == 1) {

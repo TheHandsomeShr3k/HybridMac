@@ -12,6 +12,11 @@ trap 'rm -f "$parts" "$programs"' EXIT
 for line in 'case K_WIRE_GUARD: {' 'k == K_WIRE_GUARD && (w\[i + 1\] == WIRE_DECIDE || w\[i + 1\] == WIRE_LOOK)' 'wire_guard_begins()' '!wire_guard_ones(o + 1, len - 2, &ask) : o\[0\] != WIRE_LOOK || !heap || !wire_guard_looks(o + 1, len - 2, '; do
     [ "$(grep -c "$line" tools/macos/metal-bridge.sh)" = 2 ] || { echo "not twice in the bridge: $line"; exit 1; }
 done
+# When the graphics chip hangs the log says how many draws each program and each pass had, and by that number the wires were found once. So these draws count there like all others.
+for command in WIRE_DRAW K_DRAW_MESH; do
+    case $command in WIRE_DRAW) from='if (o\[0\] == WIRE_DRAW) {' ;; *) from='case K_DRAW_MESH:$' ;; esac
+    [ "$(grep -A 12 "$from" tools/macos/metal-bridge.sh | grep -c 'bb\.n_draw_direct++')" = 1 ] || { echo "the log of a hang does not count these draws: $command"; exit 1; }
+done
 
 {
     cat <<'OBJC'
