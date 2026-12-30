@@ -55,12 +55,54 @@ def mischer_text(x):
         '. The game fell behind with its sound, %.1f s of it is missing' % (x['missing_ms']/1e3) if x['missing_ms'] >= 100 else '')
 
 
+# Nur die Zeit seit der letzten Zeile. Hinter "| gesamt" stehen zwei der Zahlen noch einmal, seit dem Start des Stroms.
+PCM = re.compile(rb' spiel_loecher=(\d{1,10}) spiel_hart=(\d{1,10}) spiel_loch_ms=(\d{1,10}\.\d\d) '
+                 rb'spiel_loch_max_ms=(\d{1,10}\.\d\d) spiel_wieder=(\d{1,10}) ')
+
+
+PCM_SUMME = re.compile(rb' spiel_hart=(\d{1,20}) spiel_wieder=(\d{1,20})(?: ENDE)?\s*$')
+
+
 class Tonausgabe:
     """`was`: der Reihe nach {at: wann in ms, what: opened, closed, device, stuck, parked, used oder pause, ...}"""
 
-    def __init__(self):
+    def __init__(self, pcm=False):
         self.was, self.strom, self.wechsel, self.leer = [], {}, 0, []
         self.echt = self.spiel = 0.
+        self.pcm = pcm
+        self.zuletzt = {}  # letzte Uhrzeit je Nummer, auch nach ENDE
+        self.loecher = self.hart = self.dauer = self.lang = self.wieder = 0
+
+    def inhalt(self, z, nr, um, sek, gesamt):
+        """Wie ton_inhalt in 80-sound.patch: Stille im Signal, auch wenn der Ausgabe nichts fehlte.
+        Bei alten, zerrissenen oder doppelten Zeilen keine scheinbar richtige Summe ausgeben."""
+        vorn, _, hinten = z.partition(b' | gesamt ')
+        g = PCM_SUMME.search(hinten)
+        m = PCM.search(vorn)
+        strom = self.strom.get(nr)
+        # Gesamtzeit auf ganze Sekunden gerundet, der Abschnitt auf Hundertstel.
+        if (not m or vorn.count(b' spiel_') != 5 or not strom or not strom['auf']
+                or not g or hinten.count(b' spiel_') != 2 or b' | gesamt ' in hinten
+                or um <= self.zuletzt.get(nr, -TAG) or abs(gesamt-strom.get('pcm_s', 0)-sek) > 1.01):
+            self.pcm = False
+            return
+        n, hart, dauer, lang, wieder = (int(x.replace(b'.', b'')) for x in m.groups())  # Hundertstel ms
+        # Der Treiber rundet Summe und Maximum getrennt auf zwei Nachkommastellen.
+        if hart > n or lang > dauer or bool(n) != bool(lang) or dauer > n*lang+n//2:
+            self.pcm = False
+            return
+        # Gesamtzaehler je Strom nur zum Abgleich, nie zur Summe addieren.
+        h, w = strom.get('pcm_hart', 0)+hart, strom.get('pcm_wieder', 0)+wieder
+        if (h, w) != (int(g[1]), int(g[2])):
+            self.pcm = False
+            return
+        self.zuletzt[nr] = um
+        strom.update(pcm_s=gesamt, pcm_hart=h, pcm_wieder=w)
+        self.loecher += n
+        self.hart += hart
+        self.dauer += dauer
+        self.lang = max(self.lang, lang)
+        self.wieder += wieder
 
     def dazu(self, at, what, **mehr):
         self.was.append(dict(at=max(at, self.was[-1]['at']) if self.was else at, what=what, **mehr))      # die Uhrzeit der Zeile davor kann aelter sein als das Ereignis davor
@@ -72,11 +114,22 @@ class Tonausgabe:
         m = STAND.search(z)
         if m:
             t = (int(m[1])*3600+int(m[2])*60+float(m[3]))*1e3
-            return self.stand(t+round((jetzt-t)/TAG)*TAG, int(m[4]), float(m[5]), int(m[6]), float(m[7]), *map(int, m.groups()[7:12]), b'ENDE' in m[13])
+            um = t+round((jetzt-t)/TAG)*TAG
+            nr, sek, gesamt = int(m[4]), float(m[5]), int(m[12])
+            if self.pcm and (int(m[1]) >= 24 or int(m[2]) >= 60 or float(m[3]) >= 60):
+                self.pcm = False
+            if self.pcm:
+                self.inhalt(m[0], nr, um, sek, gesamt)
+            return self.stand(um, nr, sek, int(m[6]), float(m[7]), *map(int, m.groups()[7:11]), gesamt, b'ENDE' in m[13])
+        if b'winmac_ton zeit=' in z:
+            self.pcm = False
         m = STROM.search(z)
         if m:
             nr = int(m[1])
             if m[3]:
+                # Ohne ENDE ist ein Neustart nicht von einer doppelten Zeile zu unterscheiden.
+                if nr in self.strom or b', 32 Bit,' not in m[2]:
+                    self.pcm = False
                 if nr == 1:         # ein neues Programm zaehlt von vorn
                     self.wechsel = 0
                 self.strom[nr] = dict(auf=self.dazu(jetzt, 'opened', first_s=None), takt=int(m[4])/int(m[3]), s=0., geraet=None, halt=None)
@@ -87,6 +140,8 @@ class Tonausgabe:
             else:
                 self.dazu(jetzt, 'parked' if m[2] == b'geparkt' else 'used')
             return
+        if b'winmac_ton strom=' in z and b' angelegt:' in z:
+            self.pcm = False
         m = MINUTE.search(z)
         if m:
             if float(m[1]) < SCHLIEF_S:
@@ -134,8 +189,13 @@ class Tonausgabe:
             if x['what'] == 'pause' and x['after_s']:
                 x['empty_ms'] = round(sum(leer for ab, bis, _, leer, _ in self.leer if bis > x['at'] and ab < x['at']+SO_LANGE*1e3), 1)
         was = [dict(x, at=dt.datetime.fromtimestamp(x['at']/1e3, dt.timezone.utc).strftime('%H:%M:%S')) for x in sorted(self.was, key=lambda x: x['at'])]
-        return dict(events=was[-MERKEN:], more=max(len(was)-MERKEN, 0),
-                    empty=dict(times=sum(x[2] for x in self.leer), ms=round(sum(x[3] for x in self.leer), 1), no_room=sum(x[4] for x in self.leer)) if self.leer else None) if was else {}
+        aus = dict(events=was[-MERKEN:], more=max(len(was)-MERKEN, 0),
+                   empty=dict(times=sum(x[2] for x in self.leer), ms=round(sum(x[3] for x in self.leer), 1), no_room=sum(x[4] for x in self.leer)) if self.leer else None)
+        # Ohne ersten Bericht fehlt der ganze Strom. Ohne ENDE bleibt nur sein Schluss unbekannt.
+        if self.pcm and self.leer and all('pcm_s' in x for x in self.strom.values()):
+            aus['client_pcm'] = dict(windows=len(self.leer), open_streams=len(self.strom), holes=self.loecher, abrupt=self.hart,
+                                     total_ms=self.dauer/100, longest_ms=self.lang/100, repeats=self.wieder)
+        return aus if was or 'client_pcm' in aus else {}
 
 
 def satz(x):
@@ -164,6 +224,12 @@ def zeilen(x):
         return []
     was, leer = x['events'], x['empty']
     mehr = x['more']+max(len(was)-ZEILEN, 0)
-    return ['', KOPF]+['  %d earlier ones are left out here' % mehr]*bool(mehr)+['  %s  %s' % (e['at'], satz(e)) for e in was[-ZEILEN:]]+[
+    aus = ['', KOPF]+['  %d earlier ones are left out here' % mehr]*bool(mehr)+['  %s  %s' % (e['at'], satz(e)) for e in was[-ZEILEN:]]+[
         '  the output %s%s' % ('ran empty %d time%s, %.0f ms in all' % (leer['times'], 's'*(leer['times'] != 1), leer['ms']) if leer['times'] else 'never ran empty',
                                ', and had no room for %d blocks' % leer['no_room'] if leer['no_room'] else '') for leer in [leer] if leer]
+    if p := x.get('client_pcm'):
+        aus.append('  Client PCM: %d driver-detected silent runs (%d flagged abrupt), %.2f ms summed across %d recorded stream intervals '
+                   '(overlaps count separately), longest %.2f ms, %d repeated periods%s' %
+                   (p['holes'], p['abrupt'], p['total_ms'], p['windows'], p['longest_ms'], p['repeats'],
+                    ', streams without an observed end: %d' % p['open_streams'] if p.get('open_streams') else ''))
+    return aus

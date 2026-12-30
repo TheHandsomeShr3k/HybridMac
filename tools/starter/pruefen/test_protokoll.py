@@ -166,13 +166,13 @@ class MitLauf(unittest.TestCase):
         self.pfade = mac_bauen(self.w)
         self.orte = Orte.lesen(self.pfade)
 
-    def ton(self, zeit, strom, sek, geholt, gesamt=None, ende=False, **mehr):
+    def ton(self, zeit, strom, sek, geholt, gesamt=None, ende=False, hart=0, wieder=0, **mehr):
         """Eine Zeile des Tontreibers. Ihr Muster kommt aus seinem Quelltext, damit es auffaellt, wenn er sie einmal anders schreibt"""
         q = (HIER.parents[2]/'tools/macos/patches-arm64/80-sound.patch').read_text(encoding='utf-8')
         q = q[q.index('"winmac_ton zeit='):]
         vorn, hinten = ''.join(re.findall(r'"(.*?)"', q[:q.index(',\n')])).split(' | gesamt ')
         fuell = lambda t, w: re.sub(r'(\w+)=(%[.\d]*l?[sudf])(/%lu)?', lambda m: m[1]+'='+m[2] % w.get(m[1], 0)+'/0'*bool(m[3]), t)
-        z = fuell(vorn, dict(zeit=zeit, strom=strom, sek=sek, holen=geholt, takte=geholt, geraet=81, **mehr))+' | gesamt '+fuell(hinten, dict(sek=sek if gesamt is None else gesamt)).replace('%s\\n', ' ENDE'*ende)
+        z = fuell(vorn, dict(zeit=zeit, strom=strom, sek=sek, holen=geholt, takte=geholt, geraet=81, **mehr))+' | gesamt '+fuell(hinten, dict(sek=sek if gesamt is None else gesamt, spiel_hart=hart, spiel_wieder=wieder)).replace('%s\\n', ' ENDE'*ende)
         self.assertNotIn('%', z)
         return z
 
@@ -486,6 +486,101 @@ class Paket(MitLauf):
         self.assertEqual({x['frame']-1600: x['cause'] for x in st['worst']}, {i: x[3] for i, x in enumerate(faelle)})
         for x in (st, st['long']):
             self.assertEqual((x['count'], sum(x['by_cause'].values())), (len(faelle),)*2)
+
+    @mock.patch.dict(os.environ, WINMAC_LOG_CLIENT_PCM='1')
+    def test_pcm_im_paket(self):
+        """Zwei Stroeme, drei Abschnitte. Hinter gesamt steht beim zweiten Abschnitt die Summe beider."""
+        run = self.lauf(bilder=100, stufe='medium')
+        a = self.ton('10:00:05.000', 1, 5, 500, hart=1, spiel_loecher=2, spiel_hart=1, spiel_loch_ms=10.25, spiel_loch_max_ms=10)
+        b = self.ton('10:00:10.000', 1, 5, 500, 10, True, hart=2, spiel_loecher=1, spiel_hart=1, spiel_loch_ms=3, spiel_loch_max_ms=3)
+        c = self.ton('10:00:10.000', 2, 5, 500, wieder=3, spiel_wieder=3)
+        with (run/'Spiel.log').open('a') as log:
+            for z in (self.AUF % 1, a, self.AUF % 2, b, c):
+                print(z, file=log)
+        with zipfile.ZipFile(protokoll.packen(run, self.orte)['path']) as z:
+            ton = json.loads(z.read('summary.json'))['sound']
+            self.assertEqual(ton['empty']['times'], 0)
+            self.assertEqual(ton['client_pcm'], dict(windows=3, open_streams=1, holes=3, abrupt=2, total_ms=13.25, longest_ms=10, repeats=3))
+            self.assertIn('Client PCM: 3 driver-detected silent runs (2 flagged abrupt), 13.25 ms summed across 3 recorded stream intervals (overlaps count separately), longest 10.00 ms, 3 repeated periods, streams without an observed end: 1', z.read('summary.txt').decode())
+
+    def test_pcm_stroeme(self):
+        def lesen(*zeilen):
+            ton = tonausgabe.Tonausgabe(pcm=True)
+            for z in zeilen:
+                ton.zeile(z.encode(), 86400000)
+            return ton.ergebnis().get('client_pcm')
+
+        a, b = self.AUF % 1, self.AUF % 2
+        def bericht(nr, zeit=5, gesamt=5, ende=False, hart=1, wieder=2):
+            return self.ton('10:00:%02d.000' % zeit, nr, 5, 500, gesamt, ende, hart, wieder,
+                            spiel_loecher=1, spiel_hart=1, spiel_loch_ms=10, spiel_loch_max_ms=10, spiel_wieder=2)
+
+        x, y = bericht(1), bericht(2)
+        ende = bericht(1, ende=True)
+        zwei = dict(windows=2, open_streams=2, holes=2, abrupt=2, total_ms=20, longest_ms=10, repeats=4)
+        self.assertEqual(lesen(a, b, x, y), zwei)
+        self.assertEqual(lesen(a, ende, a, bericht(1, 10, ende=True)), dict(zwei, open_streams=0))
+        self.assertEqual(lesen(a, b, x, y, bericht(1, 10, 10, True, 2, 4)),
+                         dict(windows=3, open_streams=1, holes=3, abrupt=3, total_ms=30, longest_ms=10, repeats=6))
+        # Neue Uhrzeit, aber ohne ENDE erneut geoeffnet. Umgekehrt richtige Summen, aber aeltere Uhrzeit.
+        self.assertIsNone(lesen(a, x, a, bericht(1, 10)))
+        self.assertIsNone(lesen(a, x, a, bericht(1, 10, 10, hart=2, wieder=4)))
+        self.assertIsNone(lesen(a, x, bericht(1, 4, 10, hart=2, wieder=4)))
+        for fall in ((a, x, a, x), (a, ende, a, ende), (a, x, x), (a, x, b), (a, x, b[:35]), (a, x.replace("10:00:", "24:00:")), (x,), (a, b, x, y[:80]),
+                     (a, b, x, y, bericht(2, 15, 15, False, 2, 4)), (a, x, bericht(1, 10, 10, False, 1, 4)),
+                     (a, x, bericht(1, 10, 10, False, 2, 5)), (a, bericht(1, hart=0)), (a, bericht(1, wieder=0)),
+                     (a, x.rsplit(' spiel_hart=', 1)[0]), (a, x+' spiel_wieder=2'), (a, x[:-1]+'?')):
+            with self.subTest(fall=fall):
+                self.assertIsNone(lesen(*fall))
+
+    def test_pcm_ohne_felder(self):
+        """Altes Format nachgebildet: weder im Abschnitt noch hinter gesamt stehen PCM-Zahlen."""
+        z = self.ton('10:00:05.000', 1, 5, 500, ende=True, luecken=2, leer_ms=12.5, zu_voll=3)
+        alt = re.sub(r' (?:pegel|spiel_\w+|wieder_abstand)=[^ ]+', '', z)
+        self.assertNotIn('spiel_', alt)
+        self.pcm_unveraendert(alt)
+
+    def test_pcm_beschaedigt(self):
+        """Auch nach einem gueltigen Abschnitt bleiben alle Angaben zur Ausgabe erhalten."""
+        a = self.ton('10:00:05.000', 1, 5, 500, spiel_wieder=1, wieder=1)
+        b = self.ton('10:00:10.000', 1, 5, 500, 10, True, wieder=1, luecken=2, leer_ms=12.5, zu_voll=3)
+        self.pcm_unveraendert(a, b.replace('spiel_loch_ms=0.00', 'spiel_loch_ms=nan'))
+
+    def pcm_unveraendert(self, *berichte):
+        def lesen(pcm):
+            ton = tonausgabe.Tonausgabe(pcm=pcm)
+            for z in (self.AUF % 1, *berichte):
+                ton.zeile(z.encode(), 86400000)
+            return ton.ergebnis()
+
+        alt, neu = lesen(False), lesen(True)
+        self.assertEqual(alt['empty'], dict(times=2, ms=12.5, no_room=3))
+        self.assertEqual([x['what'] for x in alt['events']], ['opened', 'closed'])
+        self.assertNotIn('client_pcm', neu)
+        self.assertEqual(neu, alt)
+        self.assertEqual(tonausgabe.zeilen(neu), tonausgabe.zeilen(alt))
+
+    def test_pcm_fehlt_oder_null(self):
+        """Fehlende oder zerrissene Zahlen sind keine gemessene Null. Die Ausgabe bleibt getrennt."""
+        def lesen(*zeilen, pcm=True, auf=self.AUF % 1):
+            x = tonausgabe.Tonausgabe(pcm=pcm)
+            for z in (auf, *zeilen):
+                x.zeile(z.encode(), 86400000)
+            return x.ergebnis()
+        a = self.ton('23:59:55.000', 1, 5, 500, luecken=1, leer_ms=2)
+        b = self.ton('00:00:00.000', 1, 5, 500, 10)
+        alt = lesen(a, b, pcm=False)
+        self.assertNotIn('client_pcm', alt)
+        self.assertEqual(lesen(a, b, auf=(self.AUF % 1).replace('32 Bit', '16 Bit')), alt)
+        neu = lesen(a, b)
+        self.assertEqual(neu.pop('client_pcm'), dict(windows=2, open_streams=1, holes=0, abrupt=0, total_ms=0, longest_ms=0, repeats=0))
+        self.assertEqual(neu, alt)
+        self.assertEqual(neu['empty']['times'], 1)
+        for kaputt in (a, b[:80], b.replace('gesamt sek=10', 'gesamt sek=25'),
+                       b.replace('spiel_loecher=0 ', ''), b.replace('spiel_hart=0', 'spiel_hart=1'),
+                       b.replace('spiel_wieder=0', 'spiel_wieder=0 spiel_wieder=0'), b.replace('spiel_loch_ms=0.00', 'spiel_loch_ms=nan'),
+                       b.replace('spiel_loecher=0', 'spiel_loecher='+'9'*5000), b.replace('spiel_wieder=0', 'spiel_wieder=-1')):
+            self.assertNotIn('client_pcm', lesen(a, kaputt))
 
     def test_luecken_im_ton(self):
         """Wie viele es waren und wie lang die laengste war. In 5 s passen 937,5 Bloecke: Ein oder zwei, die in einer Zeile fehlen, sind nur gerundet. Zusammengezaehlt waren das nach
