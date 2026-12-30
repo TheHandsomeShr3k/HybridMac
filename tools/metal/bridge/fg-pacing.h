@@ -612,13 +612,15 @@ static void plan_learns(FGPlan *s, const FGPair *p)
         plan_goes_by(s, least, s->says_fine);
         return;
     }
-    // Only where it can be told whose doing it is: where a row fills the screen, one that is late pushes all behind it.
-    if (p->row) return;
+    // Only where it can be told whose doing it is: where a row fills the screen, one that is late pushes all behind it. Real ones by themselves are as far apart as the title makes them. And only where there may be
+    // more than one made picture, or a row of one: with the window's own three pictures (own is 0) nothing hangs on it, and a title of 30 on a screen of 120 has every picture 16.7 ms behind the one before, as on a slower one.
+    if (p->row || p->alone || !s->own) return;
     const double near = fmax(0.0015, 0.6 * p->step);
     const int good = p->planned && fabs(p->shown_real - p->real) < near && fabs(p->shown_made - p->made) < near;
     s->fits = good ? (s->fits < 2 * PLAN_KNOWN ? s->fits + 1 : s->fits) : s->fits > 2 ? s->fits - 2 : 0;
     s->unsure = s->fits < PLAN_KNOWN ? s->unsure + 1 : 0;
-    if (s->unsure < PLAN_UNSURE || p->called < s->learn) return;
+    // Where the last ones were in time it is about to be sure: then the screen does as it says, whatever was before.
+    if (s->unsure < PLAN_UNSURE || p->called < s->learn || s->fits > PLAN_KNOWN / 3) return;
     s->unsure = 0;
     const double step = plan_steps(s, s->least);
     if (!(step > 0) || (s->fine > 0 && step < 1.015 * s->least)) return;       // none, or as macOS says

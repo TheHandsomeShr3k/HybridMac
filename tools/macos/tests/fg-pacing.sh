@@ -58,6 +58,8 @@ static double unsure = .0007;           // with anti-lag the rule knows to so mu
 static int lagless;                     // anti-lag tells the rule when the chip will be done, and what the title takes: 1 by itself, 2 with what the window kept it waiting for, 3 as if it had no clock
 static double clocked;                  // the title's own clock lets it call once in so long, and the chip still has more than half of the picture to do then (0: it is not the clock it waits for)
 
+static int learnt, learnt_row;          // how many plans took the steps of a screen for other ones than macOS says, though they are what it says
+
 // `took`: what the title needs for a picture, `then`: every other 45 pictures. `every`: the screen is slow for two seconds of so many. `miss`: it misses one of so many.
 static Result run(double took, double then, double limit, Screen screen, int rule, double every, int miss)
 {
@@ -119,6 +121,7 @@ static Result run(double took, double then, double limit, Screen screen, int rul
         if (i == FROM) began = done;
         ended = done;
     }
+    learnt += plan.learn > 0;
     return (Result){ (ALL - 1 - FROM) / (ended - began), gaps ? off / gaps * 1e3 : 0, (double)alone / (ALL - 1 - FROM), delay / (ALL - 1 - FROM) * 1e3, gaps ? early * 2.0 / gaps : 0, most * 1e3 };
 }
 
@@ -259,6 +262,7 @@ static Row row(Title t, Screen s, int most, double seconds)
         const int third = (int)((called - BEGINS) * 3 / (seconds + 1 - BEGINS));
         if (third != 1) { sum[third > 1] += real - called; n[third > 1]++; }
     }
+    learnt_row += plan.learn > 0 && fabs(s.real - s.step) < 1e-6 && !(other_to > other_from);            // the screen does what macOS says of it, all the time
     return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, 2 * seen < firsts ? 0 : beside / fmax(1, seen) * 1e3, quicks, plan.shift * 1e3, late, jerk / jerks * 1e3, leap * 1e3, wide / (to - from) };
 }
 
@@ -744,6 +748,9 @@ int main(void)
         check(waits.early == 0, "the stand-in shows a picture that is not done on a screen that waits", whole.name, rates[i], waits, r);
     }
     rows();
+    // The pictures of a title at 30 a second are 16.7 ms apart with one made one ahead of each, on a screen of 120 as well, and at 25 a second 20 ms on one of 100. That is the title's step and not the screen's. Taken for
+    // the screen's it cost the plan, and both showed at once for ten seconds.
+    if (learnt || learnt_row) { printf("the steps of a screen were taken for longer than they are: %d plans with the window's own pictures, %d with the bridge's\n", learnt, learnt_row); bad = 1; }
     // This stand-in sees what was measured in a window with a rule that lets both wait for half the time: 28 pictures a second become 20.
     const Result halves = run(1 / 28.0, 1 / 28.0, 1 / 30.0, window, HALVES, 0, 0), planned = run(1 / 28.0, 1 / 28.0, 1 / 30.0, window, PLANNED, 0, 0);
     check(halves.rate < 22 && planned.rate > 27.3, "the stand-in does not see a title that is held up", window.name, 28, halves, planned);
