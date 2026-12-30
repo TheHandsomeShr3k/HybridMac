@@ -233,6 +233,18 @@ int main()
         // One that is both is counted once, as changed.
         a[0] = 0; g.seen[0] = 9999; const uint before = g.said.other; assert(g.run() == "01011" && g.said.other == before + 2 && g.said.large == 0);
     }
+    // A buffer that does not end with four numbers is looked at to its end, and one of fewer than four at all. Nothing is read behind it (the build of this test would say so).
+    {
+        std::vector<uint> seven{ 1, 2, 3, 4, 5, 6, 7 }, three{ 0, 0, 0 }, one{ 5 };
+        Guard g; g.entry(seven); g.entry(three); g.entry(one);
+        g.look(false);
+        g.wire(1, 100, 1); g.wire(1, 101, 1); g.wire(1, 102, 1);
+        assert(g.run() == "111");
+        for (size_t k = 4; k < 7; k++) { seven[k] ^= 1; assert(g.run() == "011"); seven[k] ^= 1; }
+        for (size_t k = 0; k < 3; k++) { three[k] = 1; assert(g.run() == "101"); three[k] = 0; }
+        one[0] = 6; assert(g.run() == "110"); one[0] = 5;
+        assert(g.run() == "111" && g.said.other == 7);
+    }
     return 0;
 }
 CPP

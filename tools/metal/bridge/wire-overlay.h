@@ -324,11 +324,17 @@ static const char *WIRE_GUARD_SOURCE =
     "    const ulong at = ulong(e.at), view = e.view, bytes = e.bytes;\n"
     "    device Note &n = notes[a.first + i];\n"
     "    const bool entry = a.compares == 0u || (n.at == at && n.view == view && n.bytes == bytes);\n"
-    "    const uint words = uint(bytes) / 4u;\n"
+    "    const uint words = uint(bytes) / 4u, looked = min(words, WHOLE);\n"
     "    uint4 sum = uint4(1u, 2u, 3u, 4u);\n"
-    "    if (entry && at != 0ul) for (uint k = 0; k + 4u <= min(words, WHOLE); k += 4u) sum = (sum ^ uint4(e.at[k], e.at[k + 1u], e.at[k + 2u], e.at[k + 3u])) * 0x9E3779B1u;\n"
+    // Four at a time. A buffer need not end with four: zeros stand for what it does not have.
+    "    if (entry && at != 0ul) for (uint k = 0; k < looked; k += 4u)\n"
+    "        sum = (sum ^ uint4(e.at[k], k + 1u < looked ? e.at[k + 1u] : 0u, k + 2u < looked ? e.at[k + 2u] : 0u, k + 3u < looked ? e.at[k + 3u] : 0u)) * 0x9E3779B1u;\n"
     "    if (a.compares == 0u) { n.at = at; n.view = view; n.bytes = bytes; n.sum = sum; return; }\n"
-    "    same[a.first + i] = entry && all(sum == n.sum) ? 1u : (entry ? words <= WHOLE : (at != 0ul || n.at != 0ul)) ? 0u : 2u;\n"
+    // 1: as noted. 0: the wire is left out. 2: it is drawn, and counted.
+    "    uint is = 1u;\n"
+    "    if (!entry) is = at != 0ul || n.at != 0ul ? 0u : 2u;\n"                   // another buffer; another texture
+    "    else if (!all(sum == n.sum)) is = words <= WHOLE ? 0u : 2u;\n"            // other numbers; of a larger buffer that is only its beginning
+    "    same[a.first + i] = is;\n"
     "}\n"
     "kernel void wire_decide(constant Ask &a [[buffer(0)]], constant One *wires [[buffer(1)]], device const uint *same [[buffer(2)]],\n"
     "    device const ulong *seen [[buffer(3)]], device uint *told [[buffer(4)]], device Said &said [[buffer(5)]]) {\n"
