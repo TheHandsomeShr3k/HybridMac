@@ -5628,7 +5628,9 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
 #include "fg-guard.h"
         OVERLAY_SUM
 #define FG_MARKS_LINES
+#define FG_MARKS_INSIDE
 #include "fg-marks.h"
+#undef FG_MARKS_INSIDE
 #undef FG_MARKS_LINES
         ;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ WM_X86_ORDER
@@ -7304,7 +7306,7 @@ static int rs_make(id<MTLCommandBuffer> cb, id<MTLTexture> now, id<MTLTexture> b
     return made;
 }
 // A made picture and all it is drawn with: `made` between `before` and `now`, `whole` the title's picture with its displays, `displays` the title's own picture of them if it
-// has one, `motion` for the marks on that one. `fence`: the one of the queue it is drawn on. `marks`: whether they have been found already (fg_marks), -1: not looked for yet.
+// has one, `motion` for the marks on that one. `fence`: the one of the queue it is drawn on. `marks`: what fg_marks said if it has looked for them already, -1: it has not.
 struct fg_sheet {
     __unsafe_unretained id<MTLTexture> target, made, before, now, whole, displays, motion;
     __unsafe_unretained id<MTLRenderPipelineState> pipeline;
@@ -7317,12 +7319,14 @@ struct fg_sheet {
     u64 frame;
 };
 // What of the title's own displays goes with the world is half way as well (fg-marks.h).
-// The motion is the one kept for whoever makes the pictures: MetalFX's in the title's units, AMD Redstone's in points already.
+// The motion is the one kept for whoever makes the pictures: MetalFX's in the title's units, AMD Redstone's in points already. 1: they are on the title's own picture of its displays. 2: the title draws
+// those into its picture, and they are what that has over the world kept ahead of them (`now`). 0: nothing is known of any, all of it is drawn as it is.
 static int fg_marks(id<MTLCommandBuffer> cb, const struct fg_sheet *s)
 {
     id<MTLTexture> mk_motion = s->motion;
     const float mk_x = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sx : fg_snap_mv_sx, mk_y = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sy : fg_snap_mv_sy;
     if (mk_motion.width != s->in_w || mk_motion.height != s->in_h) mk_motion = nil;
+    if (!s->displays && s->how.displays && marks_more()) return marks_find(cb, s->whole, s->now, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh) ? 2 : 0;
     return s->displays && overlay_pipeline && !hdr_now.overlay && marks_find(cb, s->displays, nil, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh);
 }
 // Draws it as the window shows it. Under submit_lock. With HDR it returns what is to be called when that is over, or if it never comes to it.
@@ -7342,16 +7346,21 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
     // picture of a window larger than the title's picture was coarser than the one before it.
     id<MTLTexture> iscaled = s->filter == 2 && !present_1to1(out_c, iviewport)
         ? fx_prepare(out_c, hdr_scaled(out_c, itarget.pixelFormat), (NSUInteger)iviewport.width, (NSUInteger)iviewport.height) : nil;
+    int marks = s->marks;
+    if (marks < 0 && !overlay && how.displays) marks = fg_marks(cb, s);        // these are drawn with the picture, ahead of the scaler
+    const int inside = marks == 2;
     // The guard compares with the two rendered pictures and the displays come from the title's, so all of it belongs in
     // front of the scaler.
-    void (^shown)(id<MTLRenderCommandEncoder>, id<MTLRenderPipelineState>, struct fg_show) =
-        ^(id<MTLRenderCommandEncoder> e, id<MTLRenderPipelineState> pso, struct fg_show as) {
+    void (^shown)(id<MTLRenderCommandEncoder>, id<MTLRenderPipelineState>, struct fg_show, MTLPixelFormat) =
+        ^(id<MTLRenderCommandEncoder> e, id<MTLRenderPipelineState> pso, struct fg_show as, MTLPixelFormat onto) {
             [e setRenderPipelineState:pso];
             [e setFragmentTexture:out_c atIndex:0];
             [e setFragmentTexture:before atIndex:1];
             [e setFragmentTexture:cur_c atIndex:2];
             [e setFragmentTexture:src atIndex:3];
             [e setFragmentBytes:&as length:sizeof(as) atIndex:0];
+            if (inside && marks_draw_inside(e, onto, 1 - s->t)) return;
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         };
     id<MTLRenderPipelineState> special = how.guard || how.displays
         ? fg_program(s->pq, iscaled ? fx_in.pixelFormat : hdr_now.on ? s->format : itarget.pixelFormat) : nil;
@@ -7366,11 +7375,10 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
         gpass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         gpass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> genc = [cb renderCommandEncoderWithDescriptor:gpass];
-        [genc waitForFence:fence beforeStages:MTLRenderStageFragment];
+        [genc waitForFence:fence beforeStages:inside ? MTLRenderStageVertex | MTLRenderStageFragment : MTLRenderStageFragment];
         struct fg_show texels = how;
         texels.linear = 0;
-        shown(genc, special, texels);
-        [genc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        shown(genc, special, texels, ahead.pixelFormat);
         if (!iscaled) [genc updateFence:fence afterStages:MTLRenderStageFragment];
         [genc endEncoding];
     }
@@ -7390,18 +7398,18 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
         fx_scaler.inputContentWidth = fx_iw; fx_scaler.inputContentHeight = fx_ih;
         [fx_scaler encodeToCommandBuffer:cb];
     }
-    const int marks = s->marks < 0 ? fg_marks(cb, s) : s->marks;
+    if (marks < 0) marks = fg_marks(cb, s);
     id<MTLRenderCommandEncoder> ienc = [cb renderCommandEncoderWithDescriptor:ipass];
     if (s->fit) set_picture_viewport(ienc, iviewport);
     [ienc waitForFence:fence beforeStages:marks ? MTLRenderStageVertex | MTLRenderStageFragment : MTLRenderStageFragment];
     // The same table as for the real one, and all that is drawn over it as there.
     if (hdr_now.on) for (NSUInteger at = 0; at <= 2; at += 2) [ienc setFragmentBuffer:hdr_tables offset:hdr_table_at() atIndex:at];
-    if (special && !iscaled) shown(ienc, special, how);
+    if (special && !iscaled) shown(ienc, special, how, itarget.pixelFormat);
     else {
         [ienc setRenderPipelineState:(s->filter == 1 && present_linear_pipeline) ? hdr_or(present_linear_pipeline, HDR_LINEAR) : s->pipeline];
         [ienc setFragmentTexture:iscaled ?: one atIndex:0];
+        [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
-    [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     if (overlay && overlay_pipeline) {
         atomic_store_explicit(&fg_layer, 1, memory_order_relaxed);
         if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {

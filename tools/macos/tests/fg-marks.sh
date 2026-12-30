@@ -25,6 +25,15 @@ if xcrun --find metal > /dev/null 2>&1; then
         echo 'static_assert(sizeof(MkMark) == 216 && sizeof(MkMarks) == 8 + 64 * 216 && sizeof(MkGoing) == 16 + 64 * 28 && sizeof(MkAsk) == 48, "the lengths of the buffers in marks_find");'
     } > "$tmp/whole.metal"
     xcrun metal -Wno-unused-variable -c "$tmp/whole.metal" -o "$tmp/whole.air" 2> "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+    # And with what draws them where the title has its displays in the picture itself, which is behind the bridge's drawing of a made picture.
+    {
+        printf '%s\n' '#import <Foundation/Foundation.h>' '#include <stdio.h>' 'int main(void) { fputs((@"#include <metal_stdlib>\nusing namespace metal;\n"' '#include "fg-guard.h"' \
+            '@"float4 overlay_sum(texture2d<float> plane, float2 uv) { constexpr sampler s(filter::linear); return plane.sample(s, uv); }\n"' \
+            '#define FG_MARKS_LINES' '#define FG_MARKS_INSIDE' '#include "fg-marks.h"' ').UTF8String, stdout); }'
+    } > "$tmp/inside.m"
+    /usr/bin/clang -fobjc-arc -I"$bridge" -framework Foundation "$tmp/inside.m" -o "$tmp/inside"
+    "$tmp/inside" > "$tmp/inside.metal"
+    xcrun metal -Wno-unused-variable -c "$tmp/inside.metal" -o "$tmp/inside.air" 2> "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
 fi
 
 # What its steps need of Metal, as C++.

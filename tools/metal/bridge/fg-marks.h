@@ -478,14 +478,39 @@
 @"    constant MkAsk &a [[buffer(1)]]) {\n"
 @"    return mk_goes(goes, a, v.uv) == v.id ? mk_shown(plane, v.uv) : float4(0.0f);\n"
 @"}\n"
+#ifdef FG_MARKS_INSIDE
+// The same where the title draws its displays into its picture (fg_show_fragment of fg-guard.h): first the made world with what of them stays, then each mark that goes, over the made world of
+// the place where it comes to stand. `to` is that place.
+@"fragment float4 mk_inside_rest(V v [[stage_in]], texture2d<float> mid [[texture(0)]], texture2d<float> prev [[texture(1)]], texture2d<float> curr [[texture(2)]],\n"
+@"    texture2d<float> whole [[texture(3)]], constant FgShow &s [[buffer(0)]], device const uchar *goes [[buffer(1)]], constant MkAsk &a [[buffer(2)]]) {\n"
+@"    float3 m = fg_at(mid, v.uv, s.linear), b = fg_at(curr, v.uv, s.linear);\n"
+@"    if (s.guard) m = fg_guarded(m, fg_at(prev, v.uv, s.linear), b);\n"
+@"    return float4(mk_goes(goes, a, v.uv) != 0u ? m : fg_laid(m, b, fg_at(whole, v.uv, s.linear)), 1);\n"
+@"}\n"
+@"struct MkI { float4 position [[position]]; float2 uv, to; uint id [[flat]]; };\n"
+@"vertex MkI mk_inside_vertex(uint corner [[vertex_id]], uint i [[instance_id]], device const MkGoing &going [[buffer(0)]], constant MkAsk &a [[buffer(1)]]) {\n"
+@"    MkGo g = going.at[i];\n"
+@"    float2 p = float2((corner & 1u) != 0u ? g.right : g.left, (corner & 2u) != 0u ? g.bottom : g.top);\n"
+@"    MkI v; v.to = (p - float2(g.dx, g.dy) * a.part) / a.size; v.position = float4(v.to.x * 2.0f - 1.0f, 1.0f - v.to.y * 2.0f, 0.0f, 1.0f); v.uv = p / a.size; v.id = g.id; return v;\n"
+@"}\n"
+@"fragment float4 mk_inside_mark(MkI v [[stage_in]], texture2d<float> mid [[texture(0)]], texture2d<float> prev [[texture(1)]], texture2d<float> curr [[texture(2)]],\n"
+@"    texture2d<float> whole [[texture(3)]], constant FgShow &s [[buffer(0)]], device const uchar *goes [[buffer(1)]], constant MkAsk &a [[buffer(2)]]) {\n"
+@"    if (mk_goes(goes, a, v.uv) != v.id) return float4(0.0f);\n"
+@"    float3 m = fg_at(mid, v.to, s.linear);\n"
+@"    if (s.guard) m = fg_guarded(m, fg_at(prev, v.to, s.linear), fg_at(curr, v.to, s.linear));\n"
+@"    float3 b = fg_at(curr, v.uv, 1u), w = fg_at(whole, v.uv, 1u), over = abs(w - b);\n"
+@"    return float4(fg_laid(m, b, w), smoothstep(0.0f, 0.03f, max(over.r, max(over.g, over.b))));\n"
+@"}\n"
+#endif
 #else
 struct mk_ask { float size[2], motion[2], view[2], side, part; uint32_t anew, inside; int32_t down; uint32_t more; };
 enum { MK_ACROSS = 120, MK_DOWN = 75 /* at most */, MK_TILES = MK_ACROSS * MK_DOWN, MK_MOST = 64, MK_PIECES = 128, MK_HOLES = 9216, MK_FLIGHT = 3, MK_STEPS = 5, MK_ALL = 8 };
 static id<MTLComputePipelineState> mk_run[MK_ALL];    // its steps, then those of the search, and what draws; there when fg_snap_made is 2
-static id<MTLFunction> mk_draws[3];                   // the rest, a mark's corners, a mark
+static id<MTLFunction> mk_draws[6];                   // the rest, a mark's corners, a mark; then the same for displays that are in the picture itself
 // `goes` and `going` are what a made picture is drawn by. Over the Neural Engine (fg-neural.h) that may still be under way when the next one is looked for, so they take turns.
 static struct { __strong id<MTLBuffer> hint, goes[MK_FLIGHT], going[MK_FLIGHT], bits, told, marks[2], cells[2]; int turn, flight, refused; u64 frame; struct mk_ask ask; } mk;
-// The search for what is left (6 and 7), and wider marks (mk_wide). Off until it has been measured in the title: MK_SEARCHES is all that has to change then. WINMAC_METALFX_FG_MARKS=2 has it on, and so has WINMAC_FG_PICTURES=3 or 4: with more made pictures a mark that is not told is wrong in most of what is shown.
+// The search for what is left (6 and 7), wider marks (mk_wide), and marks among displays that the title draws into its picture. Off until it has been measured in the title: MK_SEARCHES is all that
+// has to change then. WINMAC_METALFX_FG_MARKS=2 has it on, and so has WINMAC_FG_PICTURES=3 or 4: with more made pictures a mark that is not told is wrong in most of what is shown.
 enum { MK_SEARCHES = 0 };
 static int marks_more(void)
 {
@@ -496,8 +521,8 @@ static int marks_more(void)
 static void marks_programs(id<MTLLibrary> lib)
 {
     static NSString *const step[MK_ALL] = { @"mk_glance", @"mk_tiles", @"mk_marks", @"mk_sums", @"mk_match", @"mk_wide", @"mk_cells", @"mk_search" },
-        *const draw[3] = { @"mk_rest_fragment", @"mk_vertex", @"mk_fragment" };
-    const int steps = marks_more() ? MK_ALL : MK_STEPS;
+        *const draw[6] = { @"mk_rest_fragment", @"mk_vertex", @"mk_fragment", @"mk_inside_rest", @"mk_inside_vertex", @"mk_inside_mark" };
+    const int steps = marks_more() ? MK_ALL : MK_STEPS, draws = marks_more() ? 6 : 3;
     NSError *e = nil;
     int have = 0;
     for (int i = 0; i < steps; i++) {
@@ -505,8 +530,8 @@ static void marks_programs(id<MTLLibrary> lib)
         mk_run[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
         have += mk_run[i] != nil;
     }
-    for (int i = 0; i < 3; i++) have += (mk_draws[i] = [lib newFunctionWithName:draw[i]]) != nil;
-    mk.refused = have != steps + 3;
+    for (int i = 0; i < draws; i++) have += (mk_draws[i] = [lib newFunctionWithName:draw[i]]) != nil;
+    mk.refused = have != steps + draws;
     if (mk.refused) fprintf(stderr, "winmac_metal: a made picture's marks stay as the next real one has them: %s\n", e.localizedDescription.UTF8String ?: "a program is not there");
 }
 // On unless WINMAC_METALFX_FG_MARKS=0, for comparing. With frame generation's clean-up only.
@@ -576,33 +601,36 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
     mk.frame = frame;
     return 1;
 }
-// What draws the rest of the plane (0) or a mark (1) into a target of this format, laid over it as overlay_pipeline does.
+// What draws the rest of the plane (0) or a mark (1) into a target of this format, laid over it as overlay_pipeline does. And where the displays are in the picture itself, the picture with the rest
+// of them (2) and a mark (3).
 static id<MTLRenderPipelineState> marks_program(int which, MTLPixelFormat format)
 {
-    static struct { MTLPixelFormat format; int tried; __strong id<MTLRenderPipelineState> pso[2]; } have[3];
+    static struct { MTLPixelFormat format; int tried; __strong id<MTLRenderPipelineState> pso[4]; } have[3];
+    static const int corners[4] = { -1, 1, -1, 4 }, colours[4] = { 0, 2, 3, 5 };
+    const int first = which & 2;
     int i = 0;
     while (i < 3 && have[i].tried && have[i].format != format) i++;
     if (i == 3) return nil;
-    if (!have[i].tried) {
-        have[i].tried = 1;
+    if (!(have[i].tried & 1 << first)) {
+        have[i].tried |= 1 << first;
         have[i].format = format;
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
         c.pixelFormat = format;
-        c.blendingEnabled = YES;
         c.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
         c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         c.sourceAlphaBlendFactor = MTLBlendFactorZero;
         c.destinationAlphaBlendFactor = MTLBlendFactorOne;
-        for (int k = 0; k < 2; k++) {
+        for (int k = first; k < first + 2; k++) {
             NSError *e = nil;
-            d.vertexFunction = k ? mk_draws[1] : fg_guard_fn[0];
-            d.fragmentFunction = k ? mk_draws[2] : mk_draws[0];
+            c.blendingEnabled = k != 2;                     // that one is the picture itself
+            d.vertexFunction = corners[k] < 0 ? fg_guard_fn[0] : mk_draws[corners[k]];
+            d.fragmentFunction = mk_draws[colours[k]];
             have[i].pso[k] = [device newRenderPipelineStateWithDescriptor:d error:&e];
             if (!have[i].pso[k]) fprintf(stderr, "winmac_metal: a made picture's marks for format %lu: %s\n", (unsigned long)format, e.localizedDescription.UTF8String ?: "not to be had");
         }
     }
-    return have[i].pso[0] && have[i].pso[1] ? have[i].pso[which] : nil;
+    return have[i].pso[first] && have[i].pso[first + 1] ? have[i].pso[which] : nil;
 }
 // Lays the displays over a made picture, after marks_find. `part`: how far back a mark goes, of the way it came (half in the middle). The encoder has to wait for `fence` before its vertices already.
 // 0: not done, draw them as they are.
@@ -616,6 +644,23 @@ static int marks_draw(id<MTLRenderCommandEncoder> e, id<MTLTexture> plane, MTLPi
     [e setFragmentTexture:plane atIndex:0];
     [e setFragmentBuffer:mk.goes[mk.flight] offset:0 atIndex:0];
     [e setFragmentBytes:&ask length:sizeof ask atIndex:1];
+    [e setRenderPipelineState:rest];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e setVertexBuffer:mk.going[mk.flight] offset:0 atIndex:0];
+    [e setVertexBytes:&ask length:sizeof ask atIndex:1];
+    [e setRenderPipelineState:one];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:mk.going[mk.flight] indirectBufferOffset:0];
+    return 1;
+}
+// The same for displays that are in the picture itself: draws the made picture with them, in the place of fg_program's. Its textures and its fg_show are set already.
+static int marks_draw_inside(id<MTLRenderCommandEncoder> e, MTLPixelFormat format, float part)
+{
+    id<MTLRenderPipelineState> const rest = marks_program(2, format), one = marks_program(3, format);
+    if (!rest || !one) return 0;
+    struct mk_ask ask = mk.ask;
+    ask.part = part;
+    [e setFragmentBuffer:mk.goes[mk.flight] offset:0 atIndex:1];
+    [e setFragmentBytes:&ask length:sizeof ask atIndex:2];
     [e setRenderPipelineState:rest];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e setVertexBuffer:mk.going[mk.flight] offset:0 atIndex:0];
