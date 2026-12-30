@@ -669,6 +669,7 @@ impl MetalHeap {
     fn put(&self, stripe: &mut SlotMap, index: u32, key: u64, put: &Put, noted: &mut Vec<(u64, u32)>, drops: &mut impl Gone) {
         let idx = index as usize;
         let had_tex = self.tex_bits[idx >> 6].load(Ordering::Relaxed) & (1u64 << (idx & 63)) != 0;
+        put.entry.note_shown();
         self.slot_nulls[idx].store(put.null_view, Ordering::Relaxed);
         if put.wrap_id != 0 {
             let chunk = index >> WRAP_CHUNK_SHIFT;

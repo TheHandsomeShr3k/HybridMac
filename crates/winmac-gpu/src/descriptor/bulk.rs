@@ -639,6 +639,7 @@ impl MetalHeap {
                         }
                         // As `direct`'s `put`, in its order.
                         let new = made.holds();
+                        new.entry.note_shown();
                         // SAFETY: below our count.
                         unsafe {
                             (*nulls.add(idx * row)).store(new.null_view, Ordering::Relaxed);

@@ -32,13 +32,20 @@
 //! **Computed addresses.** A program that finds title memory through the page table may reach any page of it, always through the
 //! wrap's own address. It has no marks: the library keeps the option before and after it ([`Stream::ANY_MEMORY`]).
 //!
+//! **Addresses no view has any more.** The title puts a new buffer where an older one was. The new one has its home, and the old
+//! one's views had another address: these bytes clash from then on, for good, although nobody may have the old address any more. An
+//! address that was only ever put into the slots of heaps can be looked for there: if no slot names it, its marks are taken away
+//! ([`Away`]), and with them what clashed for nothing else. Whoever writes a slot says so first ([`shown`]), and if it is to name such
+//! an address, the marks are back before it does. What was written through it is waited for once, with the option, as for an address
+//! that goes.
+//!
 //! **Watch.** Every few seconds a thread of its own reads the addresses in the shader-visible heaps, and a submission those of
 //! the title's in its arguments, as they go to the library ([`seen`]). One without a mark would be a place this file does not
 //! know: from then on every barrier has the option, and the log says so ([`distrust`]).
 
 use super::stream::{Kind, Stream};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -136,6 +143,12 @@ impl Use {
         self.any_time() || matches!(self, Use::To | Use::Clear)
     }
 
+    /// Whether the address is written into a slot of a heap and nowhere else ([`Away`]).
+    #[inline]
+    fn in_slots(self) -> bool {
+        matches!(self, Use::Constants | Use::View | Use::ViewWrites)
+    }
+
     /// Whether a program writes there, or whoever does is not known: nobody says when. ([`Use::To`] and [`Use::Clear`] are of a
     /// command that names the place: `Stream::gives`.)
     #[inline]
@@ -168,6 +181,10 @@ struct Row {
     clash: AtomicU64,
     /// Of these, the ones a program may write at any time, through any of their addresses.
     loose: AtomicU64,
+    /// Lines given for anything but a view in a slot ([`Use::in_slots`]).
+    other: AtomicU64,
+    /// Lines that are in question, or whose marks are away ([`Away`]).
+    looked: AtomicU64,
     /// 1: the same bytes have another address.
     twice: AtomicU32,
     /// The [`Use`]s it was given for, as bits; for the log.
@@ -229,6 +246,11 @@ impl Row {
         (whole(&self.read) | read, whole(&self.write) | write)
     }
 
+    /// The lines with any marks.
+    fn given(&self) -> u64 {
+        self.read.load(Ordering::SeqCst) | self.write.load(Ordering::SeqCst) | self.fine().map_or(0, Fine::lines)
+    }
+
     /// Whether anything was given through this address for writing.
     fn written(&self) -> bool {
         self.write.load(Ordering::SeqCst) != 0 || self.fine().is_some_and(|f| f.write.iter().any(|w| w.load(Ordering::SeqCst) != 0))
@@ -238,7 +260,7 @@ impl Row {
 #[repr(C)]
 struct Chunk {
     rows: [Row; ROWS],
-    /// Of each block, 1: every line is marked as read, 2: as written, 4: as written at any time.
+    /// Of each block, 1: every line is marked as read, 2: as written, 4: as written at any time, 8: as given elsewhere than in a slot.
     full: [AtomicU32; BLOCKS],
 }
 
@@ -322,6 +344,64 @@ struct Twice {
     pairs: HashMap<(u32, u32, bool), u64>,
     /// The first ones, for the log.
     first: Vec<First>,
+    /// The rows of the buffers over the memory itself with lines that clash.
+    clashing: BTreeSet<u64>,
+    /// By the number of an address' row.
+    away: BTreeMap<u64, Away>,
+}
+
+/// Lines of one address that only views in slots had, and their marks, taken away because no slot names them any more.
+#[derive(Default)]
+struct Away {
+    /// Lines the slots are being searched for ([`question`]).
+    asked: u64,
+    lines: u64,
+    read: u64,
+    write: u64,
+    any_time: u64,
+    /// Of the lines a range ended in: the line, the 16 bytes of it read and written.
+    parts: Vec<(usize, u16, u16)>,
+}
+
+impl Away {
+    /// Takes the marks of `lines` off `row`. Whether any were for writing.
+    fn take(&mut self, row: &Row, lines: u64) -> bool {
+        let off = |marks: &AtomicU64| marks.fetch_and(!lines, Ordering::SeqCst) & lines;
+        let (read, write, any_time) = (off(&row.read), off(&row.write), off(&row.any_time));
+        let mut wrote = write != 0;
+        if let Some(fine) = row.fine() {
+            for line in (0..64).filter(|&l| lines >> l & 1 != 0) {
+                let (read, write) = (fine.read[line].swap(0, Ordering::SeqCst), fine.write[line].swap(0, Ordering::SeqCst));
+                if read | write != 0 {
+                    self.parts.push((line, read, write));
+                    wrote |= write != 0;
+                }
+            }
+        }
+        (self.lines, self.read) = (self.lines | lines, self.read | read);
+        (self.write, self.any_time) = (self.write | write, self.any_time | any_time);
+        wrote
+    }
+
+    /// Those of `lines` have the marks again that they had.
+    fn give_back(&mut self, row: &Row, lines: u64) {
+        let on = |marks: &AtomicU64, had: &mut u64| {
+            marks.fetch_or(*had & lines, Ordering::SeqCst);
+            *had &= !lines;
+        };
+        on(&row.any_time, &mut self.any_time);
+        on(&row.read, &mut self.read);
+        on(&row.write, &mut self.write);
+        self.parts.retain(|&(line, read, write)| {
+            if lines >> line & 1 != 0 {
+                let fine = row.fine_made();
+                fine.read[line].fetch_or(read, Ordering::SeqCst);
+                fine.write[line].fetch_or(write, Ordering::SeqCst);
+            }
+            lines >> line & 1 == 0
+        });
+        self.lines &= !lines;
+    }
 }
 
 /// Lines that clash as they were found: the row of the buffer over the memory itself, the lines of it, the row they were written
@@ -351,8 +431,10 @@ const SOON_AFTER: u32 = 4;
 static BROKEN: AtomicBool = AtomicBool::new(false);
 /// Counts up before marks are taken away, and after it: what a thread knows to be marked is no longer; odd: under way.
 static WIPED: AtomicU64 = AtomicU64::new(0);
-/// Held while they are.
+/// Held while they are; before [`TWICE`].
 static WIPING: Mutex<()> = Mutex::new(());
+/// Rows with anything in [`Row::looked`]: while there are none, nobody who writes a slot looks at more than this.
+static LOOKED: AtomicU64 = AtomicU64::new(0);
 /// Bytes were written through an address that is gone, and no batch of lists has begun since ([`gone`]).
 static GONE: AtomicBool = AtomicBool::new(false);
 
@@ -373,7 +455,7 @@ impl Twice {
     }
 
     /// The lines of `all`, the rows of the same bytes, that clash, but for those in `known`. `each`: what is said of them.
-    fn clashing(all: &[(&'static Row, bool)], known: u64, mut each: impl FnMut(usize, usize, u64)) -> u64 {
+    fn clash_of(all: &[(&'static Row, bool)], known: u64, mut each: impl FnMut(usize, usize, u64)) -> u64 {
         let marks: Vec<(u64, u64)> = all.iter().map(|(r, _)| (r.read.load(Ordering::SeqCst), r.write.load(Ordering::SeqCst))).collect();
         let mut new = 0;
         for (i, &(_, wrote)) in marks.iter().enumerate() {
@@ -408,7 +490,7 @@ impl Twice {
         let known = all.iter().fold(0, |c, (r, _)| c | r.clash.load(Ordering::Relaxed));
         let number_of = |k: usize| if k == 0 { first } else { self.spans[&first][k - 1] };
         let (pairs, found) = (&mut self.pairs, &mut self.first);
-        let new = Self::clashing(&all, known, |i, j, lines| {
+        let new = Self::clash_of(&all, known, |i, j, lines| {
             let uses = |k: usize| all[k].0.uses.load(Ordering::Relaxed);
             let uses = (uses(i), uses(j), all[i].1);
             *pairs.entry(uses).or_default() += u64::from(lines.count_ones());
@@ -419,6 +501,7 @@ impl Twice {
         let was = all.iter().fold(0, |l, (r, _)| l | r.loose.load(Ordering::Relaxed));
         let loose = (known | new) & Self::any_time(&all) & !was;
         if new | loose != 0 {
+            self.clashing.insert(first);
             for (r, _) in &all {
                 r.clash.fetch_or(new | known, Ordering::SeqCst);
                 r.loose.fetch_or(loose | was, Ordering::SeqCst);
@@ -435,6 +518,38 @@ impl Twice {
         all.iter().fold(0, |l, (r, _)| l | r.any_time.load(Ordering::SeqCst))
     }
 
+    /// A slot names `lines` of row `number`.
+    fn shown(&mut self, number: u64, lines: u64) {
+        let (Some(away), Some(row)) = (self.away.get_mut(&number), numbered(number)) else { return };
+        away.asked &= !lines;
+        let back = away.lines & lines;
+        away.give_back(row, back);
+        self.look(number);
+        if back != 0 {
+            BACK[1].fetch_add(u64::from(back.count_ones()), Ordering::Relaxed);
+            self.settle(number);
+        }
+    }
+
+    /// Brings [`Row::looked`] of row `number` up to date.
+    fn look(&mut self, number: u64) {
+        let looked = self.away.get(&number).map_or(0, |a| a.asked | a.lines);
+        if looked == 0 {
+            self.away.remove(&number);
+        }
+        if let Some(row) = numbered(number) {
+            row.looked.store(looked, Ordering::SeqCst);
+        }
+        LOOKED.store(self.away.len() as u64, Ordering::SeqCst);
+    }
+
+    /// Row `number` is of an address that is gone, or of a new buffer: nobody asks what it had.
+    fn forget(&mut self, number: u64) {
+        if self.away.remove(&number).is_some() {
+            self.look(number);
+        }
+    }
+
     /// One of the addresses of the bytes of row `first` is gone: what clashed with nothing but that does no longer.
     fn settle_again(&mut self, first: u64) {
         let Some(own) = numbered(first) else { return };
@@ -443,7 +558,10 @@ impl Twice {
             return;
         }
         let all = self.rows(first);
-        let left = Self::clashing(&all, 0, |_, _, _| {}) & before;
+        let left = Self::clash_of(&all, 0, |_, _, _| {}) & before;
+        if left == 0 {
+            self.clashing.remove(&first);
+        }
         let before_loose = own.loose.load(Ordering::SeqCst);
         let loose = left & Self::any_time(&all) & before_loose;
         for r in all.iter().map(|&(r, _)| r).chain([own]) {
@@ -487,9 +605,9 @@ fn mark_now(gpu: u64, len: u64, what: Use) {
     RECENT.with_borrow_mut(|r| r[slot] = (its, gpu));
 }
 
-/// Bit 0: reads, bit 1: writes, bit 2: writes at any time.
+/// Bit 0: reads, bit 1: writes, bit 2: writes at any time, bit 3: the address goes elsewhere than into a slot.
 fn needs(what: Use) -> u32 {
-    u32::from(what.reads()) | u32::from(what.writes()) << 1 | u32::from(what.any_time()) << 2
+    u32::from(what.reads()) | u32::from(what.writes()) << 1 | u32::from(what.any_time()) << 2 | u32::from(!what.in_slots()) << 3
 }
 
 fn mark_rows(gpu: u64, len: u64, what: Use) {
@@ -524,51 +642,204 @@ fn set(row: &Row, from: u64, to: u64, what: Use) {
     let read = if what.reads() { lines & !row.read.load(Ordering::Acquire) } else { 0 };
     let written = if what.writes() { lines & !row.write.load(Ordering::Acquire) } else { 0 };
     let any_time = if what.any_time() { lines & !row.any_time.load(Ordering::Acquire) } else { 0 };
-    let mut new = read | written | any_time;
+    let other = if what.in_slots() { 0 } else { lines & !row.other.load(Ordering::Acquire) };
+    let mut new = read | written | any_time | other;
     if new != 0
         && let Some(fine) = row.fine()
     {
         for (line, touched) in parts.into_iter().flatten() {
             let has = |asked: u64, marks: &AtomicU16| asked >> line & 1 == 0 || marks.load(Ordering::Acquire) & touched == touched;
-            if any_time >> line & 1 == 0 && has(read, &fine.read[line]) && has(written, &fine.write[line]) {
+            if (any_time | other) >> line & 1 == 0 && has(read, &fine.read[line]) && has(written, &fine.write[line]) {
                 new &= !(1 << line);
             }
         }
     }
     if new != 0 {
-        set_new(row, from / ROW, [read, written, any_time], parts, what);
+        set_new(row, from / ROW, [read, written, any_time], lines, parts, what);
     }
 }
 
+/// `new`: of `lines`, those without a mark for reading, for writing, for writing at any time.
 #[cold]
 #[inline(never)]
-fn set_new(row: &Row, number: u64, [read, written, any_time]: [u64; 3], parts: [Option<(usize, u16)>; 2], what: Use) {
+fn set_new(row: &Row, number: u64, new: [u64; 3], lines: u64, parts: [Option<(usize, u16)>; 2], what: Use) {
+    let put = |[read, written, any_time]: [u64; 3]| {
+        row.any_time.fetch_or(any_time, Ordering::SeqCst);
+        let mut whole = !0;
+        for (line, touched) in parts.into_iter().flatten() {
+            whole &= !(1 << line);
+            let fine = row.fine_made();
+            for (asked, marks) in [(read, &fine.read[line]), (written, &fine.write[line])] {
+                if asked >> line & 1 != 0 {
+                    marks.fetch_or(touched, Ordering::SeqCst);
+                }
+            }
+        }
+        row.read.fetch_or(read & whole, Ordering::SeqCst);
+        row.write.fetch_or(written & whole, Ordering::SeqCst);
+    };
     // With a second address the marks and what follows from them appear together: who finds them set need not ask.
     let held = (row.twice.load(Ordering::SeqCst) != 0).then(twice);
     row.uses.fetch_or(1 << what as u32, Ordering::Relaxed);
-    row.any_time.fetch_or(any_time, Ordering::SeqCst);
-    let mut whole = !0;
-    for (line, touched) in parts.into_iter().flatten() {
-        whole &= !(1 << line);
-        let fine = row.fine_made();
-        for (asked, marks) in [(read, &fine.read[line]), (written, &fine.write[line])] {
-            if asked >> line & 1 != 0 {
-                marks.fetch_or(touched, Ordering::SeqCst);
-            }
-        }
+    if !what.in_slots() {
+        row.other.fetch_or(lines, Ordering::SeqCst);
     }
-    row.read.fetch_or(read & whole, Ordering::SeqCst);
-    row.write.fetch_or(written & whole, Ordering::SeqCst);
+    put(new);
     // A second one may have come meanwhile.
     let mut held = match held {
         Some(held) => held,
         None if row.twice.load(Ordering::SeqCst) != 0 => twice(),
         None => return,
     };
+    // (Marks that were there when they were looked at may have been taken away before the lock was: all of them again.)
+    if row.looked.load(Ordering::SeqCst) & lines != 0 {
+        let all = |is: bool| if is { lines } else { 0 };
+        put([all(what.reads()), all(what.writes()), all(what.any_time())]);
+    }
     if let Some(t) = held.as_mut() {
         t.settle(number);
     }
 }
+
+/// A slot of a heap is to name the `len` bytes at `gpu`: called ahead of the write, inside the same hold of
+/// [`super::memory::BUILDING`]. (An entry that is kept is written into another slot without a mark. If its address had none left, it has
+/// them again.)
+#[inline]
+pub(crate) fn shown(gpu: u64, len: u64) {
+    if LOOKED.load(Ordering::Relaxed) != 0 && gpu != 0 {
+        shown_now(gpu, len.max(1));
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn shown_now(gpu: u64, len: u64) {
+    let end = gpu.saturating_add(len);
+    let looked = |at: u64, lines: u64| row(at).is_some_and(|r| r.looked.load(Ordering::SeqCst) & lines != 0);
+    // (A long view is over more rows than there are any to look for.)
+    if len <= 4 * ROW && !rows_of(gpu, len).any(|(at, lines)| looked(at, lines)) {
+        return;
+    }
+    if let Some(t) = twice().as_mut() {
+        let rows: Vec<u64> = t.away.range(gpu / ROW..end.div_ceil(ROW)).map(|(&n, _)| n).collect();
+        for number in rows {
+            t.shown(number, lines(gpu.max(number * ROW), end.min((number + 1) * ROW)));
+        }
+    }
+}
+
+/// With more rows than this that clash, some without would change nothing.
+const MOST_ASKED: usize = 4096;
+
+/// Which lines of which addresses are worth a look through the slots: those that clash, have marks, and were never given to anything
+/// but a view in a slot. By the number of the row, in order. From here on [`shown`] minds them.
+fn question() -> Vec<(u64, u64)> {
+    let mut held = twice();
+    let Some(t) = held.as_mut().filter(|t| t.clashing.len() <= MOST_ASKED) else { return Vec::new() };
+    t.clashing.retain(|&first| numbered(first).is_some_and(|r| r.clash.load(Ordering::SeqCst) != 0));
+    let mut all = Vec::new();
+    for &first in &t.clashing {
+        let clash = numbered(first).map_or(0, |r| r.clash.load(Ordering::SeqCst));
+        for number in std::iter::once(first).chain(t.spans.get(&first).into_iter().flatten().copied()) {
+            let Some(row) = numbered(number) else { continue };
+            let lines = clash & row.given() & !row.other.load(Ordering::SeqCst);
+            if lines != 0 {
+                all.push((number, lines));
+            }
+        }
+    }
+    all.sort_unstable();
+    all.dedup_by_key(|a| a.0);
+    for &(number, lines) in &all {
+        t.away.entry(number).or_default().asked = lines;
+        t.look(number);
+    }
+    all
+}
+
+/// Of the lines `asked` ([`question`]), those that a view of `len` bytes at `gpu` shows, added to `named`.
+fn name(asked: &[(u64, u64)], named: &mut [u64], gpu: u64, len: u64) {
+    let end = gpu.saturating_add(len.max(1));
+    let mut k = asked.partition_point(|a| a.0 < gpu / ROW);
+    while let Some(&(number, _)) = asked.get(k).filter(|a| a.0 * ROW < end) {
+        named[k] |= lines(gpu.max(number * ROW), end.min((number + 1) * ROW));
+        k += 1;
+    }
+}
+
+/// Takes the marks of the lines `asked` that no slot `named`, and that no slot was given since, and what clashed with nothing but these
+/// does no longer. How many lines that was.
+fn answer(asked: &[(u64, u64)], named: &[u64]) -> u64 {
+    let _wiping = WIPING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = twice();
+    let Some(t) = held.as_mut() else { return 0 };
+    let (mut taken, mut wrote, mut roots) = (0, false, BTreeSet::new());
+    // (What a thread knows to be marked, and what is said of a whole block, holds no longer.)
+    WIPED.fetch_add(1, Ordering::SeqCst);
+    for (&(number, _), &named) in asked.iter().zip(named) {
+        // (With an address that has gone meanwhile the question has.)
+        let (Some(away), Some(row), Some(chunk)) = (t.away.get_mut(&number), numbered(number), chunk(number * ROW)) else { continue };
+        let lines = std::mem::take(&mut away.asked) & !named & !row.other.load(Ordering::SeqCst);
+        if lines != 0 {
+            wrote |= away.take(row, lines);
+            chunk.full[(number * ROW % CHUNK / BLOCK) as usize].store(0, Ordering::SeqCst);
+            taken += u64::from(lines.count_ones());
+            roots.insert(t.under.get(&number).copied().unwrap_or(number));
+        }
+        t.look(number);
+    }
+    WIPED.fetch_add(1, Ordering::SeqCst);
+    // As for an address that goes ([`gone`]), and said before anything is known not to clash: a barrier recorded from then on may be
+    // without the option, and the submission it is in begins with it.
+    if wrote {
+        GONE.store(true, Ordering::SeqCst);
+    }
+    if taken != 0 {
+        SOON.store(SOON_AFTER, Ordering::SeqCst);
+    }
+    for first in roots {
+        t.settle_again(first);
+    }
+    taken
+}
+
+/// Looks through the slots of the heaps for the addresses that clash, and takes the marks of those no slot has any more. On the
+/// thread of [`watch`], and only while a program may write bytes that clash.
+fn look_for_unnamed() {
+    if none() || BROKEN.load(Ordering::Relaxed) {
+        return BACK[2].store(0, Ordering::Relaxed);
+    }
+    let (taken, left) = look(|name| {
+        // Who writes a slot holds `BUILDING` from before it says so. Whoever did before the question was put has written it when this
+        // comes back, and it is found below; all others find the question.
+        let settled = super::memory::BUILDING.settle(Duration::from_millis(100));
+        if settled {
+            crate::descriptor::metal::each_buffer_view(name);
+        }
+        settled
+    });
+    BACK[0].fetch_add(taken, Ordering::Relaxed);
+    BACK[2].store(left, Ordering::Relaxed);
+}
+
+/// Puts the question, has `each` tell of every view in a slot (`false`: it could not), and takes the answer. How many lines had their
+/// marks taken away, and how many of those asked about are in a slot.
+pub(crate) fn look(each: impl FnOnce(&mut dyn FnMut(u64, u64)) -> bool) -> (u64, u64) {
+    let asked = question();
+    if asked.is_empty() {
+        return (0, 0);
+    }
+    let mut named = vec![0; asked.len()];
+    if !each(&mut |gpu, len| name(&asked, &mut named, gpu, len)) {
+        named.fill(!0);
+    }
+    let left = asked.iter().zip(&named).map(|(a, n)| u64::from((a.1 & n).count_ones())).sum();
+    (answer(&asked, &named), left)
+}
+
+/// Lines whose marks were taken away, and those that had them back, since the last line of the log; those that clash and are in a slot
+/// still, when that was last looked at.
+static BACK: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// `[gpu, gpu + len)` is a new Metal buffer over title memory: what was at its address before had marks of its own. Before
 /// anybody is told the address.
@@ -584,7 +855,12 @@ pub(crate) fn fresh(gpu: u64, len: u64) {
     for (at, _) in rows_of(gpu, len) {
         if let Some(chunk) = chunk(at) {
             let row = &chunk.rows[(at % CHUNK / ROW) as usize];
-            for word in [&row.read, &row.write, &row.any_time, &row.clash, &row.loose] {
+            if row.looked.load(Ordering::SeqCst) != 0
+                && let Some(t) = twice().as_mut()
+            {
+                t.forget(at / ROW);
+            }
+            for word in [&row.read, &row.write, &row.any_time, &row.clash, &row.loose, &row.other] {
                 word.store(0, Ordering::SeqCst);
             }
             for word in row.fine().iter().flat_map(|f| f.read.iter().chain(&f.write)) {
@@ -660,11 +936,14 @@ pub(crate) fn shown_once(id: u64) {
             if let Some(row) = numbered(own + k) {
                 row.twice.store(0, Ordering::SeqCst);
             }
+            t.forget(own + k);
             let root = t.under.remove(&(own + k)).unwrap_or(first + k);
             if let Some(left) = t.spans.get_mut(&root) {
                 left.retain(|&n| n != own + k);
                 if left.is_empty() {
                     t.spans.remove(&root);
+                    // (With one address nobody looks at who has it. Should it get another one again, all it was given for counts.)
+                    t.shown(root, !0);
                     if let Some(row) = numbered(root) {
                         row.twice.store(0, Ordering::SeqCst);
                     }
@@ -849,6 +1128,9 @@ pub(crate) fn watch() {
                     fine
                 });
                 WATCHED[0].fetch_add(looked, Ordering::Relaxed);
+                if round % 3 == 0 {
+                    look_for_unnamed();
+                }
                 if round % 6 == 0 {
                     survey();
                 }
@@ -1126,7 +1408,7 @@ pub(crate) fn log() {
     tell_first(widened, for_that);
     tracing::info!(
         target: "winmac_gpu::metal",
-        "metal memory with two GPU addresses: {} MiB, written through the buffer itself {} MiB, through a span {} MiB, read through the one {} MiB, the other {} MiB; {} bytes clash, {} of them a program may write at any time (writer / other):{pairs}; {} title buffers ({} MiB) have a span as their one address, {} MiB beside them too; watched {heaps} views and {arguments} arguments{}",
+        "metal memory with two GPU addresses: {} MiB, written through the buffer itself {} MiB, through a span {} MiB, read through the one {} MiB, the other {} MiB; {} bytes clash, {} of them a program may write at any time (writer / other):{pairs}; {} title buffers ({} MiB) have a span as their one address, {} MiB beside them too; of an address no view has any more: {} bytes no longer count, {} do again, {} that clash are in a slot still; watched {heaps} views and {arguments} arguments{}",
         kib[4] >> 10,
         kib[0] >> 10,
         kib[1] >> 10,
@@ -1137,6 +1419,9 @@ pub(crate) fn log() {
         homes.0,
         homes.1 >> 20,
         super::memory::bare_homes() >> 20,
+        take(&BACK[0]) * LINE,
+        take(&BACK[1]) * LINE,
+        BACK[2].load(Ordering::Relaxed) * LINE,
         if BROKEN.load(Ordering::Relaxed) { ", ONE HAD NO MARK: every barrier has the option" } else { "" },
     );
 }
@@ -1177,7 +1462,7 @@ fn tell_first(widened: u64, for_that: u64) {
         let through = |number: u64, uses: u32| {
             let (ahead, on) = run_of_marks(number, line);
             let which = if number == f.root { "the buffer itself" } else { "a span" };
-            format!("{which} as {} (its marks begin {ahead} bytes ahead of them and go on for {on})", named_uses(uses))
+            format!("{which} as {} (marks for anything through it begin {ahead} bytes ahead of them and go on for {on})", named_uses(uses))
         };
         tracing::info!(
             target: "winmac_gpu::metal",
@@ -1222,6 +1507,7 @@ pub(crate) fn alone() -> impl Drop {
         SOON.store(0, Ordering::SeqCst);
         BROKEN.store(false, Ordering::SeqCst);
         GONE.store(false, Ordering::SeqCst);
+        LOOKED.store(0, Ordering::SeqCst);
         *twice() = None;
     }
     impl Drop for Alone {
@@ -1590,6 +1876,15 @@ mod tests {
             let asked = go(&|gpu| assert!(!clash(gpu, len)));
             println!("{name}: marked {first:.1} ns, again {again:.1} ns, asked {asked:.1} ns");
         }
+        // And to say that a slot is to have it, with nobody looking for any, and with some whose marks are away.
+        for name in ["none away", "some away"] {
+            for len in [0x100u64, 0x4000, 0x10_0000] {
+                let began = Instant::now();
+                (0..200_000u64).for_each(|k| shown(std::hint::black_box(a + 0x8000 + k % 64 * 0x100), len));
+                println!("{name}, {len:#x} bytes: {:.1} ns", began.elapsed().as_nanos() as f64 / 200_000.0);
+            }
+            look(|_| true);
+        }
         shown_once(950);
     }
 
@@ -1844,6 +2139,322 @@ mod tests {
         mark(a + 20 * ROW, 12 * ROW, Use::View);
         mark(a + 24 * ROW, 8 * ROW, Use::To);
         assert_eq!((read(19), read(20), written(23), written(24)), (0, !0, 0, !0));
+    }
+
+    /// The title makes a buffer anew over the end of a Metal buffer, where an older one lay whose views had the other address. As long as
+    /// a slot has one of these, its bytes clash; then no more, and the next batch waits for what was written through it. Should an entry
+    /// that was kept bring the address back, they clash again.
+    #[test]
+    fn an_address_no_slot_has_any_more_does_not_clash() {
+        let _one = alone();
+        let (a, span) = (at(50), at(51));
+        for old in [Use::View, Use::ViewWrites] {
+            fresh(a, 4 * ROW);
+            fresh(span, 4 * ROW);
+            shown_twice(910, span, std::iter::once((a, 4 * ROW as usize)));
+            mark(a + 0x1000, 0x480, old);
+            mark(a + 0x1000, 0x480, Use::Constants);
+            let mut slots = vec![(a + 0x1000, 0x480), (a + 0x1400, 0x80)];
+            // The new buffer's address, in a slot and as a root view.
+            mark(span + 0x800, 0x1000, Use::RootWrites);
+            mark(span + 0x800, 0x1000, Use::View);
+            slots.push((span + 0x800, 0x1000));
+            assert!(!none() && clash(a + 0x1000, 0x480) && !clash(a + 0x1500, 0x300));
+            let find = |slots: &[(u64, u64)]| look(|name| {
+                slots.iter().for_each(|&(gpu, len)| name(gpu, len));
+                true
+            });
+            // (The new one's is a root view's as well: it is not asked about. The older one's are five lines.)
+            assert_eq!(find(&slots), (0, 5));
+            assert_eq!(look(|_| false), (0, 5), "whoever could not look says nothing");
+            assert!(!none() && clash(a + 0x1000, 0x480));
+            // One of its views is left, of the last line.
+            slots.remove(0);
+            while SOON.load(Ordering::SeqCst) != 0 || GONE.load(Ordering::SeqCst) {
+                submission(&mut [Stream::BARRIER_WORD], None);
+            }
+            assert_eq!(find(&slots), (4, 1));
+            assert!(!none() && clash(a + 0x1400, 0x80) && !clash(a + 0x1000, 0x400) && !clash(span + 0x1000, 0x400));
+            slots.remove(0);
+            assert_eq!(find(&slots), (1, 0));
+            assert!(none() && no_clash());
+            assert_eq!(GONE.load(Ordering::SeqCst), old == Use::ViewWrites);
+            for k in 0..=SOON_AFTER {
+                let mut words = [Stream::BARRIER_WORD | Stream::NEAR];
+                submission(&mut words, Some(changed()));
+                assert_eq!(words[0] & Stream::START_WIDE != 0, k < SOON_AFTER, "the next ones begin with the option");
+            }
+            // An entry that was kept comes into a slot: nobody marks it.
+            let since = changed();
+            shown(a + 0x1800, 0x100);
+            shown(a + 0x800, 0x800);
+            assert!(none() && changed() == since, "its neighbours had no mark");
+            shown(a + 0x1000, 0x480);
+            assert!(!none() && changed() > since && clash(a + 0x1000, 0x480) && clash(span + 0x1000, 0x480) && !clash(a + 0x1500, 0x300));
+            // Away once more, and the span goes: what the buffer itself was given for counts when it has another address again.
+            assert_eq!(find(&[]), (5, 0));
+            assert!(no_clash());
+            shown_once(910);
+            assert_eq!(LOOKED.load(Ordering::SeqCst), 0);
+            fresh(span, 4 * ROW);
+            shown_twice(911, span, std::iter::once((a, 4 * ROW as usize)));
+            mark(span + 0x1000, 0x10, Use::To);
+            assert!(clash(a + 0x1000, 0x10));
+            shown_once(911);
+        }
+    }
+
+    /// What was given out for anything but a slot stays, whoever has it.
+    #[test]
+    fn an_address_given_out_elsewhere_is_never_taken_away() {
+        let _one = alone();
+        let (a, span) = (at(50), at(51));
+        for (k, what) in Use::ALL.into_iter().filter(|w| !w.in_slots()).enumerate() {
+            fresh(a, ROW);
+            fresh(span, ROW);
+            shown_twice(912, span, std::iter::once((a, ROW as usize)));
+            // Ahead of a view of the same bytes, behind it, and while its question is open.
+            for (at, order) in [(0u64, 0), (0x400, 1), (0x800, 2)] {
+                mark(span + at, 0x100, Use::RootWrites);
+                if order == 0 {
+                    mark(a + at, 0x90, what);
+                }
+                mark(a + at, 0x90, Use::ViewWrites);
+                if order == 1 {
+                    mark(a + at, 0x90, what);
+                }
+            }
+            let (taken, _) = look(|_| {
+                mark(a + 0x800, 0x90, what);
+                true
+            });
+            assert_eq!(taken, 0, "{k}: {what:?}");
+            assert!([0, 0x400, 0x800].iter().all(|at| clash(a + at, 0x90)), "{what:?}");
+            shown_once(912);
+        }
+    }
+
+    /// Views that come into slots and go, some of them from an entry that was kept, root views and copies, and looks through the slots
+    /// that others get ahead of at each step: whatever a list of all of it says needs the option has it, at every moment.
+    #[test]
+    fn slots_that_change_while_they_are_looked_through_agree_with_a_list() {
+        const PARTS: usize = (2 * ROW / PART) as usize;
+        #[derive(Clone, Copy, Debug)]
+        struct Given {
+            base: usize,
+            from: usize,
+            parts: usize,
+            what: Use,
+        }
+        let _one = alone();
+        let bases = [at(52), at(53), at(54)];
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 20) as usize % n
+        };
+        let (mut taken, mut needed, mut brought) = (0, 0u64, 0);
+        for round in 0..60u64 {
+            bases.iter().for_each(|&b| fresh(b, 2 * ROW));
+            shown_twice(920, bases[1], std::iter::once((bases[0], 2 * ROW as usize)));
+            shown_twice(921, bases[2], std::iter::once((bases[0], 2 * ROW as usize)));
+            let mut slots: [Option<Given>; 6] = [None; 6];
+            // Entries that were made and kept; what was given out for anything else.
+            let (mut kept, mut elsewhere) = (Vec::<Given>::new(), Vec::<Given>::new());
+            // A slot's writer that has its entry and has yet to write it.
+            let mut writer: Option<(usize, Given)> = None;
+            let mut open: Option<(Vec<(u64, u64)>, Vec<u64>, usize)> = None;
+            let gpu = |g: &Given| (bases[g.base] + g.from as u64 * PART, g.parts as u64 * PART);
+            for _ in 0..200 {
+                let (since, before) = (changed(), (0..PARTS).step_by(16).map(|p| clash(bases[0] + p as u64 * PART, LINE)).collect::<Vec<_>>());
+                match next(12) {
+                    0..=3 if writer.is_none() => {
+                        let made = if !kept.is_empty() && next(2) == 0 {
+                            brought += 1;
+                            kept[next(kept.len())]
+                        } else {
+                            let from = next(PARTS - 1);
+                            let most = [4, 60, PARTS][next(3)];
+                            let parts = 1 + next(most.min(PARTS - from));
+                            let made = Given { base: next(3), from, parts, what: [Use::View, Use::View, Use::ViewWrites, Use::Constants][next(4)] };
+                            mark(gpu(&made).0, gpu(&made).1, made.what);
+                            kept.push(made);
+                            made
+                        };
+                        writer = Some((next(slots.len()), made));
+                    }
+                    4..=6 => {
+                        if let Some((slot, made)) = writer.take() {
+                            slots[slot] = Some(made);
+                            shown(gpu(&made).0, gpu(&made).1);
+                        }
+                    }
+                    7 => slots[next(6)] = None,
+                    8 if elsewhere.len() < 2 && next(4) == 0 => {
+                        let from = next(PARTS - 20);
+                        let what = [Use::Root, Use::RootWrites, Use::To, Use::From][next(4)];
+                        let made = Given { base: next(3), from, parts: 1 + next(20), what };
+                        mark(gpu(&made).0, gpu(&made).1, what);
+                        elsewhere.push(made);
+                    }
+                    _ => match open.take() {
+                        None => {
+                            // (Whoever began ahead of the question has written its slot before the slots are looked at.)
+                            let asked = question();
+                            if let Some((slot, made)) = writer.take() {
+                                slots[slot] = Some(made);
+                                shown(gpu(&made).0, gpu(&made).1);
+                            }
+                            let named = vec![0; asked.len()];
+                            open = Some((asked, named, 0));
+                        }
+                        Some((asked, mut named, slot)) if slot < slots.len() => {
+                            if let Some(made) = &slots[slot] {
+                                name(&asked, &mut named, gpu(made).0, gpu(made).1);
+                            }
+                            open = Some((asked, named, slot + 1));
+                        }
+                        Some((asked, named, _)) => taken += answer(&asked, &named),
+                    },
+                }
+                let mut used = vec![[0u8; 2]; PARTS];
+                let mut loose = false;
+                for g in slots.iter().flatten().chain(&elsewhere) {
+                    for u in &mut used[g.from..g.from + g.parts] {
+                        u[0] |= 1 << g.base;
+                        u[1] |= u8::from(g.what.writes()) << g.base;
+                    }
+                }
+                for (p, [all, written]) in used.iter().enumerate() {
+                    if *written != 0 && all.count_ones() > 1 {
+                        needed += 1;
+                        assert!(bases.iter().all(|b| clash(b + p as u64 * PART, PART)), "round {round}: 16 bytes at {p}: {slots:?} {elsewhere:?}");
+                        let whose = slots.iter().flatten().chain(&elsewhere);
+                        loose |= whose.filter(|g| (g.from..g.from + g.parts).contains(&p)).any(|g| g.what.any_time());
+                    }
+                }
+                assert!(!loose || !none(), "round {round}");
+                let new = (0..PARTS).step_by(16).zip(before).any(|(p, was)| !was && clash(bases[0] + p as u64 * PART, LINE));
+                assert!(!new || changed() > since, "round {round}: a new clash is told");
+            }
+            // With nobody else at it, what is left has two addresses that somebody has.
+            if let Some((slot, made)) = writer.take() {
+                slots[slot] = Some(made);
+                shown(gpu(&made).0, gpu(&made).1);
+            }
+            look(|name| {
+                slots.iter().flatten().for_each(|g| name(gpu(g).0, gpu(g).1));
+                true
+            });
+            for line in (0..PARTS).step_by(16).filter(|&p| clash(bases[0] + p as u64 * PART, LINE)) {
+                let touches = |g: &&Given| g.from < line + 16 && g.from + g.parts > line;
+                let who = slots.iter().flatten().chain(&elsewhere).filter(touches).fold(0u8, |w, g| w | 1 << g.base);
+                assert!(who.count_ones() > 1, "round {round}: line at {line}");
+            }
+            shown_once(920);
+            shown_once(921);
+            assert!(no_clash() && LOOKED.load(Ordering::SeqCst) == 0, "round {round}");
+        }
+        assert!(taken > 100 && needed > 10_000 && brought > 100, "{taken} {needed} {brought}");
+    }
+
+    /// Threads that write slots, each its own, while another one looks through them: what a slot names clashes for as long.
+    #[test]
+    fn a_slot_written_while_the_slots_are_looked_through_keeps_its_clash() {
+        let _one = alone();
+        let (a, span) = (at(55), at(56));
+        fresh(a, ROW);
+        fresh(span, ROW);
+        shown_twice(930, span, std::iter::once((a, ROW as usize)));
+        // Something that a program may write and that clashes for good: or nobody would look.
+        mark(a, 0x100, Use::RootWrites);
+        mark(span, 0x100, Use::Root);
+        mark(span, ROW, Use::Root);
+        let gate = std::sync::RwLock::new(());
+        let slots: [AtomicU64; 3] = std::array::from_fn(|_| AtomicU64::new(0));
+        let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+        std::thread::scope(|scope| {
+            let (gate, slots, over, taken) = (&gate, &slots, &over, &taken);
+            let writers: Vec<_> = (0..slots.len() as u64)
+                .map(|k| {
+                    scope.spawn(move || {
+                        FORCED.set(Some(true));
+                        let (gpu, slot) = (a + 0x1000 * (k + 1), &slots[k as usize]);
+                        mark(gpu, 0x100, Use::ViewWrites);
+                        for turn in 0..20_000u32 {
+                            {
+                                let _in = gate.read().unwrap();
+                                if turn % 3 == 0 {
+                                    mark(gpu, 0x100, Use::ViewWrites);
+                                }
+                                shown(gpu, 0x100);
+                                slot.store(gpu, Ordering::Release);
+                            }
+                            assert!(clash(gpu, 0x100) && clash(gpu - a + span, 0x100), "slot {k}, turn {turn}");
+                            if turn % 7 == 0 {
+                                std::thread::yield_now();
+                                assert!(clash(gpu, 0x100), "slot {k}, turn {turn}, later");
+                            }
+                            slot.store(0, Ordering::Release);
+                        }
+                    })
+                })
+                .collect();
+            scope.spawn(move || {
+                FORCED.set(Some(true));
+                while !over.load(Ordering::Relaxed) {
+                    let (n, _) = look(|name| {
+                        drop(gate.write().unwrap());
+                        slots.iter().map(|s| s.load(Ordering::Acquire)).filter(|&gpu| gpu != 0).for_each(|gpu| name(gpu, 0x100));
+                        true
+                    });
+                    taken.fetch_add(n, Ordering::Relaxed);
+                }
+            });
+            let ended: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+            over.store(true, Ordering::Relaxed);
+            ended.into_iter().for_each(|e| e.unwrap());
+        });
+        assert!(taken.load(Ordering::Relaxed) > 0, "nothing was taken away meanwhile");
+        shown_once(930);
+    }
+
+    /// An address that slots alone had is given to a root view just as its marks are taken away: it has them all the same.
+    #[test]
+    fn a_root_view_that_comes_as_marks_go_has_its_own() {
+        const ROWS: u64 = 32;
+        let _one = alone();
+        let (a, span) = (at(57), at(58));
+        fresh(a, ROWS * ROW);
+        fresh(span, ROWS * ROW);
+        shown_twice(940, span, std::iter::once((a, (ROWS * ROW) as usize)));
+        let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+        let missed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                FORCED.set(Some(true));
+                while !over.load(Ordering::Relaxed) {
+                    taken.fetch_add(look(|_| true).0, Ordering::Relaxed);
+                    // (The lock goes to whoever asks first: not to this thread again.)
+                    std::thread::sleep(Duration::from_micros(5));
+                }
+            });
+            let missed = (0..ROWS * ROW / LINE).filter(|line| {
+                let at = a + line * LINE;
+                mark(at - a + span, LINE, Use::RootWrites);
+                mark(at, LINE, Use::View);
+                (0..line * 7 % 400).for_each(|_| std::hint::spin_loop());
+                mark(at, LINE, Use::Root);
+                !clash(at, LINE)
+            });
+            let missed = missed.count();
+            over.store(true, Ordering::Relaxed);
+            missed
+        });
+        assert_eq!(missed, 0);
+        assert!(taken.load(Ordering::Relaxed) > 0, "nothing was taken away meanwhile");
+        shown_once(940);
     }
 
     #[test]

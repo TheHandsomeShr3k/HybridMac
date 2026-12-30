@@ -480,7 +480,7 @@ fn every_address_a_slot_gets_is_noted_whoever_makes_it() {
         let before = given::changed();
         make(first);
         assert_eq!(given::changed(), before, "{way}: one address alone needs nothing");
-        for (slot, (at, writes, _)) in (first as usize..).zip(views) {
+        for (slot, &(at, writes, _)) in (first as usize..).zip(&views) {
             assert_eq!(w.twin.peek(slot).expect("a slot").0.gpu, own + at, "{way}: slot {slot}");
             let noted = [at - 1, at, at + 0x100, at + 0x2ff, at + 0x300].map(|at| given::seen(own + at));
             assert_eq!(noted, [false, true, true, true, false], "{way}: slot {slot}");
@@ -489,6 +489,21 @@ fn every_address_a_slot_gets_is_noted_whoever_makes_it() {
             assert_eq!(given::clash(own + at + 0x200, 0x100), writes, "{way}: slot {slot}");
             given::mark(other + at + 0x100, 1, Use::To);
             assert!(given::clash(own + at + 0x100, 0x100) && !given::clash(own + at, 0x100), "{way}: slot {slot}");
+        }
+        // The slots are looked through: they have these addresses, and none has the other one, which a copy was given as well.
+        given::look(|name| {
+            each_buffer_view(name);
+            true
+        });
+        assert!(views.iter().all(|v| given::clash(own + v.0 + 0x100, 0x100) && !given::clash(own + v.0 + 0x200, 0x100)), "{way}");
+        // Were they in none, their marks would go. The same views in other slots, from what is kept of them, bring them back.
+        given::look(|_| true);
+        assert!(views.iter().all(|v| !given::seen(own + v.0 + 0x100) && !given::clash(own + v.0, 0x300)), "{way}");
+        (first + 4..).zip(&views).for_each(|(slot, (_, _, view))| store(slot, view));
+        make(first + 4);
+        for (slot, (at, ..)) in (first as usize + 4..).zip(&views) {
+            assert_eq!(w.twin.peek(slot).expect("a slot").0.gpu, own + at, "{way}: slot {slot}");
+            assert!(given::seen(own + at + 0x100) && given::clash(own + at + 0x100, 0x100), "{way}: slot {slot}");
         }
     }
     // A constant view whose record alone says all of it (`WINMAC_BUFFER_CACHE_CONST_DIRECT=1`).

@@ -64,6 +64,20 @@ pub(crate) unsafe fn write_entry(dst: *mut Entry, entry: Entry) {
     words[2].store(entry.metadata, Ordering::Release);
 }
 
+impl Entry {
+    /// Of a buffer view: its GPU address and the bytes a shader may reach from there. Of any other: address 0.
+    fn shows(&self) -> (u64, u64) {
+        (self.gpu, self.metadata & 0xffff_ffff)
+    }
+
+    /// Ahead of the write of it into a slot, `BUILDING` held from here until it is written ([`given::shown`]).
+    #[inline]
+    pub(crate) fn note_shown(&self) {
+        let (gpu, len) = self.shows();
+        given::shown(gpu, len);
+    }
+}
+
 /// Sentinel stored in `MetalHeap::keys` by [`forget_uses`] so `mirror` still
 /// re-syncs a forgotten slot if the title later writes or clears it, while
 /// clean unwritten null slots (`0`) can be skipped without locking.
@@ -2905,6 +2919,7 @@ impl MetalHeap {
     /// entry still to write: work already submitted keeps reading the old
     /// one, and `old`, the texture it views, until then.
     fn set(&self, index: u32, entry: Entry, late: bool, old: Option<&Arc<crate::metal::texture::MetalTexture>>) {
+        entry.note_shown();
         let i = index as usize;
         if let Some(s) = self.slot_mip_idents.get(i) {
             s.store(0, Ordering::Relaxed);
@@ -3123,6 +3138,35 @@ pub(crate) fn watch_entries(fine: &dyn Fn(u64) -> bool) -> u64 {
     asked
 }
 
+/// mac (`WINMAC_M4_VIS_ALIAS=3`): tells `each` of every buffer view that is in a slot of a live view heap, or on its way into one, as
+/// its GPU address and its bytes. In the order an entry takes, as [`named_views`]. One that is written meanwhile may be missed, or
+/// told with too few bytes.
+pub(crate) fn each_buffer_view(each: &mut dyn FnMut(u64, u64)) {
+    let mut tell = |entry: Entry| {
+        let (gpu, len) = entry.shows();
+        if gpu != 0 {
+            each(gpu, len);
+        }
+    };
+    LATE.lock().unwrap_or_else(|e| e.into_inner()).iter().for_each(|&(_, _, entry, _)| tell(entry));
+    ON_THE_WAY.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|(_, entries)| entries).for_each(|&entry| tell(entry));
+    let live: Vec<Arc<MetalHeap>> = LIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or_else(Vec::new, |live| live.values().filter_map(Weak::upgrade).collect());
+    for heap in live.iter().filter(|h| !h.sampler) {
+        for i in 0..heap.count as usize {
+            // SAFETY: the heap has `count` entries as long as it lives, each of three aligned words.
+            let words = unsafe { &*heap.entries.add(i).cast::<[AtomicU64; 3]>() };
+            let gpu = words[0].load(Ordering::Acquire);
+            if gpu != 0 {
+                tell(Entry { gpu, view: 0, metadata: words[2].load(Ordering::Acquire) });
+            }
+        }
+    }
+}
+
 /// Which of the texture views `ids` an entry of a live view heap names, or one that waits to be written by the GPU
 /// ([`take_late`]) or is on its way through it ([`OnTheWay`]). These are asked in the order an entry takes, so that none slips by
 /// from one place to the next. Only the entries say what a slot shows of a texture the GPU writes: the slot does not hold it
@@ -3144,7 +3188,7 @@ fn named_views_by(ids: &[u64], run: impl FnOnce(&mut dyn FnMut())) -> HashSet<u6
         let late = LATE.lock().unwrap_or_else(|e| e.into_inner());
         named.extend(late.iter().map(|(_, _, entry, _)| entry.view).filter(|&view| ids.has(view)));
     }
-    named.extend(ON_THE_WAY.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|(_, views)| views).filter(|&&view| ids.has(view)));
+    named.extend(ON_THE_WAY.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|(_, entries)| entries).map(|e| e.view).filter(|&view| ids.has(view)));
     let live: Vec<Arc<MetalHeap>> = LIVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -3484,11 +3528,11 @@ pub(crate) fn remake_mips_cached(
 /// when it is dropped, once the GPU ran it.
 pub(crate) struct Published(Vec<(Arc<MetalHeap>, u32, Option<Arc<crate::metal::texture::MetalTexture>>)>, #[allow(dead_code)] OnTheWay);
 
-/// The views named by entries that are recorded for the GPU: they stand no longer in [`LATE`], and in no slot before the GPU has
+/// The entries that are recorded for the GPU: they stand no longer in [`LATE`], and in no slot before the GPU has
 /// run what was recorded, which after an error it has only once that was recorded again (`crate::metal::once`).
-/// [`named_views`] asks here too. By the number of what was recorded; 0: nothing.
+/// [`named_views`] and [`each_buffer_view`] ask here too. By the number of what was recorded; 0: nothing.
 struct OnTheWay(u64);
-static ON_THE_WAY: Mutex<Vec<(u64, Vec<u64>)>> = Mutex::new(Vec::new());
+static ON_THE_WAY: Mutex<Vec<(u64, Vec<Entry>)>> = Mutex::new(Vec::new());
 
 impl OnTheWay {
     /// Those of `entries`, which are taken from the list: under its lock, so that whoever looks for a view meanwhile finds it there
@@ -3499,8 +3543,8 @@ impl OnTheWay {
             return OnTheWay(0);
         }
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        let views = entries.iter().map(|(_, _, entry, _)| entry.view).collect();
-        ON_THE_WAY.lock().unwrap_or_else(|e| e.into_inner()).push((number, views));
+        let entries = entries.iter().map(|&(_, _, entry, _)| entry).collect();
+        ON_THE_WAY.lock().unwrap_or_else(|e| e.into_inner()).push((number, entries));
         OnTheWay(number)
     }
 }
@@ -7526,18 +7570,28 @@ mod tests {
         let late = || h.late_bits[0].load(Ordering::Acquire) & (1 << 5) != 0;
         h.set(5, entry(10), false, None);
         assert_eq!(read(5), entry(10), "written at once");
+        // Wherever an entry is on its way into the slot, whoever looks for its address finds it.
+        let found = |v: u64| {
+            let mut found = false;
+            each_buffer_view(&mut |gpu, len| found |= (gpu, len) == (v, v + 2));
+            found
+        };
         h.set(5, entry(20), true, None);
         assert_eq!(read(5), entry(10), "work submitted before reads the old entry");
+        assert!(found(10) && found(20));
         h.set(5, entry(30), false, None);
         assert_eq!(read(5), entry(10), "a later entry waits behind the late one");
+        assert!(found(10) && found(30));
         h.set(6, entry(40), false, None);
         assert_eq!(read(6), entry(40), "other slots are written at once");
         let mut stream = crate::metal::Stream::default();
         if let Some(staging) = take_late(&mut stream) {
+            assert!(found(30), "recorded for the GPU");
             let serial = m.submit(&mut stream).expect("submitted");
             assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
             drop(staging);
         }
+        assert!(found(30));
         // Another test's submission may have taken them: it writes them too.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while (read(5) != entry(30) || late()) && std::time::Instant::now() < until {
