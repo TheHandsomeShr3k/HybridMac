@@ -1,4 +1,15 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-30-2", "before": "fe85d65b04f148f6e1084a1a8d4199f29b5171a4",
+  "changes": [
+   {"text": "AMD Redstone: 3x and 4x, up to three made pictures for a real one.", "chips": "all"},
+   {"text": "AMD Redstone: even gaps between pictures, and button hints stay put.", "chips": "all"},
+   {"text": "Buttons and menus should no longer stall when every core is busy.", "chips": "all"},
+   {"text": "A left stick that macOS turned into the D-pad is a stick again.", "chips": "all"},
+   {"text": "Power lines no longer end early, and trees have no dark patches.", "chips": "all"},
+   {"text": "Power lines have far fewer gaps, and lamps cost a quarter of the time.", "chips": "all"},
+   {"text": "Fewer extra waits on the graphics chip after a while of play.", "chips": ["M1", "M2", "M3", "M4"]},
+   {"text": "A ticket after a crash or a long session, and a switch for dark mode.", "chips": "all"}],
+  "recommended": {"chips": "all", "why": "Smoother frame generation, a controller fix, and repairs for every Mac."}},
  {"id": "2026-12-30", "before": "647d142bd2773a7605a9e3cdd44ed0a64c89bbd1",
   "changes": [
    {"text": "M3 and M4: my own search after a stop of the chip made more. Fixed.", "chips": ["M3", "M4"]},
