@@ -1,4 +1,11 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-30-3", "before": "ed64c63f3bd82ba084c3f2a00d27ecca56655feb",
+  "changes": [
+   {"text": "AMD Redstone at 3x and 4x: no second car or torn edges at speed.", "chips": "all"},
+   {"text": "Every made picture comes from what the networks of AMD made now.", "chips": "all"},
+   {"text": "With it, what you do shows about 9 ms later at 3x and 4x (measured).", "chips": "all"},
+   {"text": "4x draws its third made picture at 24 to 29 real ones a second, too.", "chips": "all"}],
+  "recommended": {"chips": "all", "why": "If you use AMD Redstone at 3x or 4x: the car in front of you stays one car while you drive fast."}},
  {"id": "2026-12-30-2", "before": "fe85d65b04f148f6e1084a1a8d4199f29b5171a4",
   "changes": [
    {"text": "AMD Redstone: 3x and 4x, up to three made pictures for a real one.", "chips": "all"},
