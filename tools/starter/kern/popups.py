@@ -432,13 +432,16 @@ def update(lage, neu):
 
 
 def punkte(lage, updates):
-    """(Die Texte, alle Eintraege, eine Funktion, die sagt, ob einer diesen Chip betrifft). Was nur manche angeht, zuerst"""
+    """(Die Texte, alle Eintraege, eine Funktion, die sagt, ob einer diesen Chip betrifft). Was nur manche angeht, zuerst. Passt nicht alles ins Fenster, fehlt, was nur andere Chips angeht: Die Liste
+    vom 29.12.2026 hatte neun Zeilen, und auf jedem Mac stand am Ende "and 2 more", auch fuer etwas, das ihn anging"""
     chip = (re.match(r'Apple (M\d+)\b', lage.chip) or ['', ''])[1]
     alle_ = [c for x in updates for c in x['changes']]
 
     def betrifft(chips):
         return chips == 'all' or bool(chip) and chip in chips
-    return [c['text'] for c in sorted(alle_, key=lambda c: 1 if c['chips'] == 'all' else 0 if betrifft(c['chips']) else 2)], alle_, betrifft
+    texte = [c['text'] for c in sorted(alle_, key=lambda c: 1 if c['chips'] == 'all' else 0 if betrifft(c['chips']) else 2)]
+    eigene = [c['text'] for c in alle_ if betrifft(c['chips'])]
+    return texte if knapp(texte) == list(filter(None, dict.fromkeys(texte))) else [t for t in texte if t in eigene] or texte, alle_, betrifft
 
 
 def heisst(lage):

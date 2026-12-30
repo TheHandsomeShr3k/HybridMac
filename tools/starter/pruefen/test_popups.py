@@ -99,6 +99,12 @@ class Rat(unittest.TestCase):
             self.assertEqual(self.fenster('Apple M4', neues(titel=genau))[0], genau)
         self.assertEqual(self.fenster('Apple M4', neues(titel=['A', '', 'A']))[0], ['A'])
 
+    def test_was_nur_andere_angeht_fehlt_zuerst(self):
+        eintrag = lambda n: dict(id='2027-01-01', changes=[*[dict(text='Alle %d.' % i, chips='all') for i in range(n)], dict(text='Nur M5.', chips=['M5']), dict(text='Nur M4.', chips=['M4'])], recommended=None)
+        self.assertEqual(self.fenster('Apple M4', neues(eintrag(6)))[0], ['Nur M4.', *['Alle %d.' % i for i in range(6)], 'Nur M5.'])
+        self.assertEqual(self.fenster('Apple M4', neues(eintrag(7)))[0], ['Nur M4.', *['Alle %d.' % i for i in range(7)]])
+        self.assertEqual(self.fenster('Apple M4', neues(eintrag(9)))[0], ['Nur M4.', *['Alle %d.' % i for i in range(6)], 'and 3 more'])
+
     def test_unsere_liste(self):
         """tools/update/changes.json selbst: So steht es in DEVELOPING.md, und jedes Update passt ganz ins Fenster, auf jedem Chip"""
         daten = json.loads((REPO/update.NEUES).read_text(encoding='utf-8'))
@@ -111,8 +117,10 @@ class Rat(unittest.TestCase):
                 self.assertTrue(chips == 'all' or set(chips) <= {'M1', 'M2', 'M3', 'M4', 'M5'}, chips)
             for text in [c['text'] for c in x['changes']]+[x['recommended']['why']]:
                 self.assertTrue(text == update.fremd(text) and len(text) < 140 and text[-1] == '.', text)
-            for chip in (*CHIPS, *NEU, *FREMD):
-                self.assertEqual(sorted(self.fenster(chip, neues(x))[0]), sorted(c['text'] for c in x['changes']), 'es passt nicht alles hinein')
+            for chip in (*CHIPS, *NEU, *FREMD):         # alles, und reicht der Platz nicht, alles, was diesen Mac angeht
+                m = (re.match(r'Apple (M\d+)', chip or '') or ['', ''])[1]
+                da, alle = self.fenster(chip, neues(x))[0], [c['text'] for c in x['changes']]
+                self.assertEqual(sorted(da), sorted(alle if len(alle) <= popups.ZEILEN else [c['text'] for c in x['changes'] if c['chips'] == 'all' or m in c['chips']]), 'es passt nicht alles hinein')
         self.assertEqual([x['id'] for x in daten['updates']], [x['id'] for x in sorted(daten['updates'], key=lambda x: update.aenderungen(json.dumps(dict(v=1, updates=[x])))[0]['id'], reverse=True)])
         self.assertEqual(len({x['id'] for x in daten['updates']}), len(daten['updates']))
 
