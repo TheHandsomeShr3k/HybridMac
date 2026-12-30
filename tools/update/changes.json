@@ -1,4 +1,13 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-30-5", "before": "11ccd1d77627b01403dc82c84109426268663708",
+  "changes": [
+   {"text": "3x and 4x no longer drop to 2x after a while.", "chips": "all"},
+   {"text": "One late picture no longer makes all the following ones late.", "chips": "all"},
+   {"text": "Frame generation: hints on the screen cost far less time.", "chips": "all"},
+   {"text": "Before the start you hear if the game won't fit into memory.", "chips": "all"},
+   {"text": "One click there quits the apps that are in its way.", "chips": "all"},
+   {"text": "Ray tracing: a safeguard against stops while a world loads.", "chips": ["M3", "M4", "M5", "M6"]},
+   {"text": "Power lines: the guard against dark triangles is a little stricter.", "chips": "all"}]},
  {"id": "2026-12-30-4", "before": "dcbded1b342294bef6abfe160c43d7ebc38655fd",
   "changes": [
    {"text": "M1 and M2: the game no longer stops when power lines are in view.", "chips": ["M1", "M2"]},
