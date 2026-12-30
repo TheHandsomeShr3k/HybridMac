@@ -348,6 +348,8 @@ struct Twice {
     first: Vec<First>,
     /// The rows of the buffers over the memory itself with lines that clash.
     clashing: BTreeSet<u64>,
+    /// The row of [`Self::clashing`] the next [`question`] begins with.
+    next: u64,
     /// By the number of an address' row.
     away: BTreeMap<u64, Away>,
 }
@@ -742,32 +744,43 @@ fn shown_now(gpu: u64, len: u64) {
     }
 }
 
-/// With more rows than this that clash, some without would change nothing.
+/// Of the rows that clash as many are asked about at once, 64 MiB; the next time those behind them.
 const MOST_ASKED: usize = 4096;
+/// And as many while the lock is held, for which every submission waits ([`submission`]).
+const HELD: usize = 256;
 
 /// Which lines of which addresses are worth a look through the slots: those that clash, have marks, and were never given to anything
 /// but a view in a slot. By the number of the row, in order. From here on [`shown`] minds them.
 fn question() -> Vec<(u64, u64)> {
-    let mut held = twice();
-    let Some(t) = held.as_mut().filter(|t| t.clashing.len() <= MOST_ASKED) else { return Vec::new() };
-    t.clashing.retain(|&first| numbered(first).is_some_and(|r| r.clash.load(Ordering::SeqCst) != 0));
+    let firsts: Vec<u64> = twice().as_mut().map_or_else(Vec::new, |t| {
+        let firsts: Vec<u64> = t.clashing.range(t.next..).chain(t.clashing.range(..t.next)).take(MOST_ASKED).copied().collect();
+        t.next = firsts.last().map_or(0, |last| last + 1);
+        firsts
+    });
     let mut all = Vec::new();
-    for &first in &t.clashing {
-        let clash = numbered(first).map_or(0, |r| r.clash.load(Ordering::SeqCst));
-        for number in std::iter::once(first).chain(t.spans.get(&first).into_iter().flatten().copied()) {
-            let Some(row) = numbered(number) else { continue };
-            let lines = clash & row.given() & !row.other.load(Ordering::SeqCst);
-            if lines != 0 {
-                all.push((number, lines));
+    for some in firsts.chunks(HELD) {
+        let (mut held, from) = (twice(), all.len());
+        let Some(t) = held.as_mut() else { break };
+        for &first in some {
+            let clash = numbered(first).map_or(0, |r| r.clash.load(Ordering::SeqCst));
+            if clash == 0 {
+                t.clashing.remove(&first);
             }
+            for number in std::iter::once(first).chain(t.spans.get(&first).into_iter().flatten().copied()) {
+                let Some(row) = numbered(number) else { continue };
+                let lines = clash & row.given() & !row.other.load(Ordering::SeqCst);
+                if lines != 0 {
+                    all.push((number, lines));
+                }
+            }
+        }
+        for &(number, lines) in &all[from..] {
+            t.away.entry(number).or_default().asked = lines;
+            t.look(number);
         }
     }
     all.sort_unstable();
     all.dedup_by_key(|a| a.0);
-    for &(number, lines) in &all {
-        t.away.entry(number).or_default().asked = lines;
-        t.look(number);
-    }
     all
 }
 
@@ -784,6 +797,11 @@ fn name(asked: &[(u64, u64)], named: &mut [u64], gpu: u64, len: u64) {
 /// Takes the marks of the lines `asked` that no slot `named`, and that no slot was given since, and what clashed with nothing but these
 /// does no longer. How many lines that was.
 fn answer(asked: &[(u64, u64)], named: &[u64]) -> u64 {
+    asked.chunks(HELD).zip(named.chunks(HELD)).map(|(asked, named)| answer_some(asked, named)).sum()
+}
+
+/// [`answer`], of no more than the lock is held for.
+fn answer_some(asked: &[(u64, u64)], named: &[u64]) -> u64 {
     let _wiping = WIPING.lock().unwrap_or_else(|e| e.into_inner());
     let mut held = twice();
     let Some(t) = held.as_mut() else { return 0 };
@@ -2284,6 +2302,36 @@ mod tests {
         }
         assert!(long > 100, "{long}");
         shown_once(913);
+    }
+
+    /// However much clashes, all of it is asked about: 64 MiB at a time, those behind the last ones next.
+    #[test]
+    fn more_rows_than_are_asked_about_at_once_come_in_turn() {
+        let _one = alone();
+        const PART: u64 = MOST_ASKED as u64;
+        const ROWS: u64 = 2 * PART + 100;
+        let (a, span, lines) = (at(61), at(62), |rows: u64| rows * ROW / LINE);
+        fresh(a, ROWS * ROW);
+        fresh(span, ROWS * ROW);
+        shown_twice(914, span, std::iter::once((a, (ROWS * ROW) as usize)));
+        mark(a, ROWS * ROW, Use::ViewWrites);
+        mark(span, ROWS * ROW, Use::View);
+        assert_eq!(CLASHES.load(Ordering::SeqCst), lines(ROWS));
+        // Slots have both addresses of all of the first part: nothing of it goes, and the turn of the others comes all the same.
+        let each = |name: &mut dyn FnMut(u64, u64)| {
+            [a, span].into_iter().for_each(|gpu| name(gpu, PART * ROW));
+            true
+        };
+        for left in [ROWS, ROWS - PART, PART] {
+            look(each);
+            assert_eq!(CLASHES.load(Ordering::SeqCst), lines(left));
+        }
+        // Then from the first one on again.
+        assert_eq!(look(each), (0, 2 * lines(PART)));
+        assert_eq!(look(|_| true), (2 * lines(PART), 0));
+        assert!(no_clash());
+        shown_once(914);
+        assert!(twice().as_ref().is_some_and(|t| t.clashing.is_empty() && t.away.is_empty()));
     }
 
     /// What was given out for anything but a slot stays, whoever has it.
