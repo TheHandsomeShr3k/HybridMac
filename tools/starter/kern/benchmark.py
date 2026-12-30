@@ -25,8 +25,8 @@ PROFIL = {'x': 'standard', 's': 'compact'}      # beide: 1280 x 720 auf 1080p, S
 FEST = dict(aspect=o.NORMAL, prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off', frame_rate_shown='max', anti_lag='off', hdr='off', texture_filter='game', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100,
             frame_rate='30', first_person='off', input_guide='off', metalfx_direct='off', redstone_neural='off')
 FREI = 'version', 'controller'                  # das waehlt jeder selbst, und es steht im Ergebnis
-# Das alles bleibt, wie es jemand eingestellt hat. Maus und Zeichen kosten nichts, und "M3/M4 Experimental Shader Speedup" steht im Ergebnis (anders)
-EIGEN = (*FREI, 'mouse', *o.MAUS, 'button_symbols', 'm5_shaders')
+# Das alles bleibt, wie es jemand eingestellt hat. ARM64EC und "M3/M4 Experimental Shader Speedup" stehen im Ergebnis (anders).
+EIGEN = (*FREI, 'engine', 'mouse', *o.MAUS, 'button_symbols', 'm5_shaders')
 RESERVE_S = 2
 # Drei Wochen nach dem Speichern faengt das Spiel mit diesem Spielstand woanders an. Kennt winmac.exe den Schalter fuer die Uhr, beginnt der Tag im Spiel immer
 # gleich, und der Spielstand laeuft nie ab. Sonst gilt er einen Tag weniger als drei Wochen
@@ -118,7 +118,7 @@ def fehlt(art, wahl, lage):
 def anders(art, wahl):
     """Was auf diesem Mac anders ist als im Benchmark vorgesehen, weil er es nicht kann: [Satz]. Dazu "M3/M4 Experimental Shader Speedup": Vorgesehen ist es aus. Wer es an hat,
     faehrt den Benchmark trotzdem damit, denn dafuer hat er seine Shader vorbereitet, und nur so sieht er, was es bringt."""
-    soll = dict(wunsch(art, wahl), m5_shaders='off')
+    soll = dict(wunsch(art, wahl), engine='hybrid', m5_shaders='off')
     return ['%s %s' % (o.NACH_ID[n].titel, o.zeigen(n, wahl[n])) for n in soll if n not in FREI and wahl[n] != soll[n]]
 
 

@@ -28,6 +28,8 @@ from kern import benchmark, bildformat, fenster, kopie, lage as kern_lage, lauf,
 from kern.lage import M3, M5, RAM_X, Lage                   # noqa: E402
 from kern.orte import AELTER, ALT_REDSTONE, DURCHGEFALLEN_REDSTONE, OHNE_GROESSE_REDSTONE, Fassung, Orte      # noqa: E402
 from kern.orte import OHNE_REDSTONE as SATZ             # noqa: E402
+import einrichten                                           # noqa: E402
+from einrichten import Abbruch, DuBistDran, Setup, Reden     # noqa: E402
 
 OHNE_REDSTONE = SATZ % 'Get FSR 4 and Redstone'             # in diesen Ordnern ist auch FSR 4 nicht fertig
 REGLER = {'draw_distance': (0.2, 0.7, 1.0, 1.5), 'pedestrians': (0.0, 0.5, 1.5), 'traffic': (0.0, 1.0, 1.5), 'sharpness': (0, 50, 100), 'mouse_speed': (0.5, 1.0, 3.0), 'mouse_updown': (0.5, 1.0, 2.0), 'mouse_aim': (0.25, 1.0, 1.5), 'vignette': (0, 50, 100)}
@@ -882,7 +884,9 @@ class Bildformat(unittest.TestCase):
         self.assertEqual(fenster.groessenhinweis(dict(o.STANDARD, aspect='21x9', inner='1920x1080'), lage), 'Native: rendered and shown at 2560 × 1080, nothing is scaled up. 33 % more pixels than 16:9, and they cost time.')
         self.assertEqual(fenster.groessenhinweis(dict(o.STANDARD, aspect='16x10', output='4k', inner='960x544'), lage),
                          'Rendered at 960 × 600, made 2560 × 1600 first, shown at 3456 × 2160. Softer, with 44 % fewer pixels than 1280 × 800. Faster only where the graphics chip is what holds the game back.')
-        self.assertEqual(o.zeilen(dict(o.STANDARD, aspect='21x9', output='4k'))[8:11], [('Aspect ratio', '21:9'), ('Output', '4K'), ('Rendered at', '1712 × 720')])
+        zeilen = o.zeilen(dict(o.STANDARD, aspect='21x9', output='4k'))
+        bild = next(i for i, (titel, _) in enumerate(zeilen) if titel == 'Screen')
+        self.assertEqual(zeilen[bild+1:bild+4], [('Aspect ratio', '21:9'), ('Output', '4K'), ('Rendered at', '1712 × 720')])
 
     def test_was_nur_bei_16_9_stimmt(self):
         """Keine gemessene Zahl von 16:9 und kein "Tested" steht bei einem anderen Format"""
@@ -3349,6 +3353,137 @@ class RedstoneGehtAn(MitAuswahl):
         for rechte, soll in ((0o500, ('off', False)), (0o700, ('redstone', True))):
             self.d.chmod(rechte)
             self.assertEqual(self.fenster(), soll)
+
+
+class Engines(unittest.TestCase):
+    def test_direct64_und_subrender_log_nur_auf_arm64ec(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'winmac.exe'
+            exe.touch()
+            exe.with_name('winmac-arm64ec.exe').touch()
+            lage = Lage(Orte({'hybrid': {'exe': str(exe)}}, Path(d)), dict(geraet=geraet('M5 Pro 24'), optionen={}))
+            switch_name = 'WINMAC_TRACK_X64_CACHE'
+            logging = (('off', 'high'), ('on', 'low'), ('on', 'medium'), ('on', 'high'))
+            for engine, switch, (log, level) in itertools.product(('hybrid', 'arm64ec'), (None, '', '0', '1'), logging):
+                with self.subTest(engine=engine, switch=switch, log=log, level=level), mock.patch.dict(os.environ):
+                    if switch is None:
+                        os.environ.pop(switch_name, None)
+                    else:
+                        os.environ[switch_name] = switch
+                    wahl = dict(o.STANDARD, engine=engine, fsr4='off', log=log, log_level=level)
+                    env, _ = u.bauen(wahl, lage)
+                    self.assertEqual(env.get(switch_name), '1' if engine == 'arm64ec' and switch == '1' else None)
+                    self.assertNotIn('WINMAC_TRACK_CACHE', env)
+                    subrender = engine == 'arm64ec' and log == 'on' and level in ('medium', 'high')
+                    self.assertEqual(env['WINMAC_LOG'].split(',').count('winmac::subrender=info'), int(subrender))
+
+    def test_hybrid_ist_standard_motor(self):
+        """Ohne Angabe des Motors ist Hybrid die Vorgabe."""
+        self.assertEqual(o.fertig({})['engine'], 'hybrid')
+        self.assertEqual(o.fertig(dict(engine='hybrid'))['engine'], 'hybrid')
+
+    def test_arm64ec_auswahl_und_persistenz(self):
+        """ARM64EC kann ausgewaehlt und in einer bestehenden Einstellung beibehalten werden."""
+        with tempfile.TemporaryDirectory() as d:
+            ordner = Path(d).resolve()
+            (ordner/'auswahl.json').write_text(json.dumps(dict(version='hybrid', console='s')))
+            lage = mac(ordner=ordner)
+            wahl = starter.auswahl_lesen(lage)
+            self.assertEqual((wahl['engine'], wahl['console']), ('hybrid', 's'))
+            starter.auswahl_merken(lage, dict(wahl, engine='arm64ec'))
+            neugelesen = starter.auswahl_lesen(mac(ordner=ordner))
+            self.assertEqual((neugelesen['engine'], neugelesen['console']), ('arm64ec', 's'))
+
+    def test_fehlende_arm64ec_exe(self):
+        """Ohne ARM64EC-Programmdatei liefert engine_exe('arm64ec') None."""
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'winmac.exe'
+            exe.touch()
+            f = Fassung({'exe': str(exe)})
+            self.assertEqual(f.engine_exe('hybrid'), exe.resolve())
+            self.assertIsNone(f.engine_exe('arm64ec'))
+            exe.with_name('winmac-arm64ec.exe').mkdir()
+            self.assertIsNone(f.engine_exe('arm64ec'))
+            f2 = Fassung({})
+            self.assertIsNone(f2.engine_exe('arm64ec'))
+            self.assertIsNone(f2.engine_exe('hybrid'))
+
+    def test_richtige_exe_fuer_beide_motoren(self):
+        """engine_exe liefert fuer Hybrid das eigene Programm, fuer ARM64EC die arm64ec-Datei."""
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'winmac.exe'
+            arm64ec = exe.with_name('winmac-arm64ec.exe')
+            exe.touch()
+            arm64ec.touch()
+            f = Fassung({'exe': str(exe)})
+            self.assertEqual(f.engine_exe('hybrid'), exe.resolve())
+            self.assertEqual(f.engine_exe('arm64ec'), arm64ec.resolve())
+
+
+class Arm64ecFehlerTests(unittest.TestCase):
+    """ARM64EC Fehler waehrend normaler Updates duerfen Hybrid nicht invalidieren;
+    explizit gewünschter ARM64EC-Setup-Fehler muss echtes Scheitern melden."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.heim = Path(self.tmp.name)
+        self.reden = Reden()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _bauen_mock(self, wahl, arm64ec_gewollt=True, arm64ec_dazu_fehlt=True):
+        """Ein Setup-Mock, bei dem alle Methoden ausser arm64ec_dazu sofort durchlaufen."""
+        s = Setup(self.reden, dict(wahl))
+        s.heim = self.heim
+        s.ziel = self.heim / 'target'
+        s.r = mock.MagicMock()
+        s.r.jemand.return_value = False
+        s.m = mock.MagicMock()
+        s.haken = mock.MagicMock()
+        s.voraussetzungen = mock.MagicMock()
+        s.merke_wahl = mock.MagicMock()
+        s.privates = mock.MagicMock()
+        s.fsr4_suchen = mock.MagicMock()
+        s.toolkit_suchen = mock.MagicMock(return_value=True)
+        s.fertig = mock.MagicMock(return_value='abc123')
+        s.strahlen_lage = mock.MagicMock(return_value={})
+        s.klein_lage = mock.MagicMock(return_value={})
+        s.fragen = mock.MagicMock(return_value=({}, {}))
+        s.plan = mock.MagicMock(return_value=[])
+        s.klein_offen = mock.MagicMock(return_value=[])
+        s.klein_machen = mock.MagicMock(return_value=False)
+        s.fs4_messen = mock.MagicMock()
+        s.strahlen_bauen = mock.MagicMock()
+        s.strahlen_einsetzen = mock.MagicMock()
+        s.arm64ec_gewollt = mock.MagicMock(return_value=arm64ec_gewollt)
+        if arm64ec_dazu_fehlt:
+            s.arm64ec_dazu = mock.MagicMock(side_effect=Abbruch('ARM64EC build failed'))
+        else:
+            s.arm64ec_dazu = mock.MagicMock(return_value=None)
+        s.fassung = mock.MagicMock(return_value='abc123')
+        return s
+
+    def test_optional_arm64ec_failure_does_not_invalidate_hybrid(self):
+        """ARM64EC ist nicht explizit gewünscht, aber als persistiert gewollt.
+        Bei ARM64EC-Fehler bleibt Hybrid verfuegbar und bauen() liefert k."""
+        s = self._bauen_mock(wahl={}, arm64ec_gewollt=True, arm64ec_dazu_fehlt=True)
+        k = s.bauen()
+        self.assertEqual(k, 'abc123')
+        s.r.sag.assert_any_call('you', mock.ANY, id='arm64ec')
+
+    def test_explicit_arm64ec_failure_returns_genuine_failure(self):
+        """ARM64EC ist explizit gewünscht (wahl['arm64ec'] True). Bei Fehler
+        muss bauen() mit Abbruch scheitern, nicht Hybrid zurueckgeben."""
+        s = self._bauen_mock(wahl={'arm64ec': True}, arm64ec_gewollt=True, arm64ec_dazu_fehlt=True)
+        with self.assertRaises(Abbruch):
+            s.bauen()
+
+    def test_explicit_arm64ec_success_returns_k(self):
+        """ARM64EC explizit gewünscht und erfolgreich: bauen() liefert k."""
+        s = self._bauen_mock(wahl={'arm64ec': True}, arm64ec_gewollt=True, arm64ec_dazu_fehlt=False)
+        k = s.bauen()
+        self.assertEqual(k, 'abc123')
 
 
 @unittest.skipUnless(os.environ.get('WINMAC_HYBRID_PFADE'), 'nur mit WINMAC_HYBRID_PFADE=.../pfade.json')

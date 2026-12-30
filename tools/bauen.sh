@@ -3,6 +3,7 @@
 # missing is named, and Setup (Start.command) asks before it fetches anything.
 #
 #   tools/bauen.sh exe           aus/winmac.exe      the program itself, the same file for Hybrid and Classic
+#   tools/bauen.sh exe-arm64ec   aus/winmac-arm64ec.exe  the optional ARM64EC executable
 #   tools/bauen.sh bruecke       aus/bruecke/        the Metal bridge for Classic (x86_64, runs under Rosetta)
 #   tools/bauen.sh bruecke-arm   aus/bruecke-arm/    the Metal bridge for Hybrid (arm64, runs natively), the same source
 #   tools/bauen.sh helfer        aus/helfer/         the Hybrid's small start helpers (tools/hybrid)
@@ -31,8 +32,11 @@ AUS=${AUS:-$ROOT/aus}
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 TARGET=x86_64-pc-windows-gnullvm
 BREW=${HOMEBREW_PREFIX:-/opt/homebrew}
-CORES=$(sysctl -n hw.ncpu)
-JOBS=${WINMAC_JOBS:-$((CORES > 4 ? CORES - 2 : CORES))}
+JOBS=${WINMAC_JOBS:-}
+if [ -z "$JOBS" ]; then
+    CORES=$(sysctl -n hw.ncpu)
+    JOBS=$((CORES > 4 ? CORES - 2 : CORES))
+fi
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 clone() { cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
@@ -95,11 +99,11 @@ dxc() {
 
 exe() {
     originals; rust; dxc
-    say "building winmac.exe"
+    say "building $1"
     # shellcheck disable=SC2086
     cargo build --release $LOCK --target $TARGET -j "$JOBS" -p winmac
-    clone "$CARGO_TARGET_DIR/$TARGET/release/winmac.exe" "$AUS/winmac.exe"
-    say "$AUS/winmac.exe"
+    clone "$CARGO_TARGET_DIR/$TARGET/release/winmac.exe" "$AUS/$1"
+    say "$AUS/$1"
 }
 
 # bridge NAME ARCH: tools/macos/metal-bridge.sh into AUS/NAME, with FSR 4 if there is a prepared folder to build it from.
@@ -159,11 +163,16 @@ helpers() {
 }
 
 case "${1:-}" in
-exe) folders; exe ;;
+exe) folders; exe winmac.exe ;;
+exe-arm64ec)
+    folders
+    TARGET=arm64ec-pc-windows-msvc
+    if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+    exe winmac-arm64ec.exe ;;
 bruecke) folders; bridge bruecke x86_64 ;;
 bruecke-arm) folders; bridge bruecke-arm arm64 ;;
 helfer) folders; helpers "$AUS/helfer" ;;
-alles) folders; exe; bridge bruecke x86_64; bridge bruecke-arm arm64; helpers "$AUS/helfer" ;;
+alles) folders; exe winmac.exe; bridge bruecke x86_64; bridge bruecke-arm arm64; helpers "$AUS/helfer" ;;
 check)
     folders; originals; rust; dxc; shift
     # shellcheck disable=SC2086

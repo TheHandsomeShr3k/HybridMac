@@ -212,8 +212,11 @@ def orte_eintragen(e, wahl, lage, lauf, bruecke):
         e['WINE'] = str(f.lader)
     if f.bruecke:
         e.update(WINEDLLPATH=str(f.bruecke), WINMAC_METAL_DLL=win(f.dll))
-    if f.exe:
-        e['WINMAC_BIN'] = str(f.exe)
+    engine = wahl.get('engine', 'hybrid')
+    if exe := f.engine_exe(engine):
+        e['WINMAC_BIN'] = str(exe)
+        if engine == 'arm64ec' and os.environ.get('WINMAC_TRACK_X64_CACHE') == '1':
+            e['WINMAC_TRACK_X64_CACHE'] = '1'
     if not lage.einmal('tabellen', lambda: tabellen_am_stueck(f.exe)):
         for n in TABELLEN:
             e.pop(n, None)
@@ -749,6 +752,8 @@ def bauen(wahl, lage, lauf=None):
     stufe = wahl['log_level'] if wahl['log'] == 'on' else 'off'
     e.update(STUFEN[stufe])
     e['WINMAC_LOG'] = LOG+(LOG_DAZU if stufe in ('medium', 'high') else '')
+    if wahl.get('engine') == 'arm64ec' and stufe in ('medium', 'high'):
+        e['WINMAC_LOG'] += ',winmac::subrender=info'
     if wahl['frame_rate'] != '30':          # 30 verlangt das Spiel selbst, dafuer gibt es keinen Schalter
         e['WINMAC_FRAME_HZ'] = wahl['frame_rate']
         e['WINMAC_LOG'] += LOG_TAKT
@@ -793,12 +798,10 @@ def bauen(wahl, lage, lauf=None):
     e.update(hanglog(lage, lauf))
     e.update(speedlog(lage))
     pruefen(e, konsole, wahl['frame_generation'])
-    return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.ausgabe(wahl), skaliert=o.ausgabe(wahl, o.skaliert_auf(wahl)), ersatz=len(ersatz),
+    return e, dict(konsole=konsole, fassung=wahl['version'], engine=wahl['engine'], innen=gerechnet(e, konsole), ausgabe=o.ausgabe(wahl), skaliert=o.ausgabe(wahl, o.skaliert_auf(wahl)), ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
                    korrekturen='WINMAC_CODE_FIXES' in e, tasten=len(tasten.eigene(tasten.lesen(lage.orte)[0])) if tasten.SCHALTER in e else 0, jeder_controller='WINMAC_NATIVE_PADS' in e, pad=controller.zusammen(controller.lesen(lage.orte)[0]) if controller.SCHALTER in e else '', versuch=versuch+('' if versuch_shader(versuch, lage.orte) else NOCH_NICHT) if anders else '', hanglog=mit_hanglog(e), speedlog=mit_speedlog(e),
                    fsr4_gemessen=messlauf.satz(lage.fsr4_gemessen()) if wahl['fsr4'] == 'on' else '')
-
-
 def pruefen(e, konsole, gewollt='off'):
     """Letzte Pruefung vor dem Start, unabhaengig davon, wie die Umgebung entstanden ist. `gewollt`: welche Zwischenbilder gewaehlt sind"""
     def muss(ok, was):
@@ -827,7 +830,8 @@ def pruefen(e, konsole, gewollt='off'):
 def befehl(wahl, orte, konsole):
     """Der Aufruf selbst. Davor setzt lauf.py nur noch den Zaun von macOS (sandbox-exec)."""
     f = orte.hybrid
-    return [str(f.programm(wahl['display'] == 'gamemode')), str(f.exe), 'run', '--execute', win(orte.spiel_exe), '--console', konsole]
+    return [str(f.programm(wahl['display'] == 'gamemode')), str(f.engine_exe(wahl.get('engine', 'hybrid'))),
+            'run', '--execute', win(orte.spiel_exe), '--console', konsole]
 
 
 def unterschiede(lage, angaben):

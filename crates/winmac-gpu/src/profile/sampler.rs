@@ -305,7 +305,7 @@ pub(super) fn start(config: Config, title: Vec<(String, u64, u64)>) -> Result<()
         #[cfg(target_arch = "arm64ec")]
         {
             use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
-            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            // Wine enters the x86-64 wrapper in `tools/macos/arm64ec/handlers.s`.
             unsafe extern "system" {
                 fn winmac_x64_handler_sampler(info: *mut EXCEPTION_POINTERS) -> i32;
             }

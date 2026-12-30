@@ -8,6 +8,8 @@
 
 use super::{MARKS, copy, tell_copy};
 use std::sync::OnceLock;
+#[cfg(not(target_arch = "x86_64"))]
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// What the title's `memcpy` and `memmove` are bound to: `ours` (marks after every copy), or one of these in front of it.
@@ -60,6 +62,7 @@ pub(super) fn beside_of(value: Option<&str>, own_copy: bool) -> Beside {
 }
 
 /// The code of [`copy_beside`]; a copy that meets the heap goes on to `$tell`.
+#[cfg(target_arch = "x86_64")]
 macro_rules! copy_beside_or {
     ($tell:path) => {
         core::arch::naked_asm!(
@@ -83,6 +86,27 @@ macro_rules! copy_beside_or {
     };
 }
 
+/// Copies `[from..from+n)` to `to` with `memmove` overlap semantics if `[to..to+n)` does not meet the marked heap.
+/// Loads `MARKS.len` (`Acquire`) before `MARKS.start` (`Relaxed`) so a heap published after its start is observed whole.
+///
+/// # Safety
+/// As `memmove`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+unsafe fn copy_if_beside(to: *mut u8, from: *const u8, n: usize) -> Option<*mut u8> {
+    let len = MARKS.len.load(Acquire);
+    if len != 0 {
+        let start = MARKS.start.load(Relaxed);
+        let offset = (to as usize as u64).wrapping_sub(start);
+        if offset < len || offset.wrapping_neg() < n as u64 {
+            return None;
+        }
+    }
+    // SAFETY: by the caller; `std::ptr::copy` preserves `memmove` overlap semantics.
+    unsafe { std::ptr::copy(from, to, n) };
+    Some(to)
+}
+
 /// The title's `memcpy` and `memmove` with `WINMAC_COPY_BESIDE=1`.
 ///
 /// Two comparisons say whether the copy meets the heap; one that does goes to [`copy`], which marks. The heap's length is
@@ -91,14 +115,26 @@ macro_rules! copy_beside_or {
 ///
 /// # Safety
 /// As `memmove`.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 pub(super) unsafe extern "system-unwind" fn copy_beside(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
     copy_beside_or!(copy)
 }
 
+/// ARM64EC equivalent of [`copy_beside`]: checks heap overlap first and falls back to [`copy`] when the copy meets it.
+///
+/// # Safety
+/// As `memmove`.
+#[cfg(not(target_arch = "x86_64"))]
+pub(super) unsafe extern "system-unwind" fn copy_beside(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: by the caller.
+    unsafe { copy_if_beside(to, from, n).unwrap_or_else(|| copy(to, from, n)) }
+}
+
 /// With `WINMAC_COPY_BESIDE=check`: copies that were the copy alone, and those of them that met the heap after all.
 pub(super) static CHECKED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+#[cfg(target_arch = "x86_64")]
 unsafe extern "system-unwind" fn handed_on(_: *mut u8, _: *const u8, _: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
@@ -107,9 +143,20 @@ unsafe extern "system-unwind" fn handed_on(_: *mut u8, _: *const u8, _: usize) -
 ///
 /// # Safety
 /// As `memmove`.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 pub(super) unsafe extern "system-unwind" fn copy_beside_only(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
     copy_beside_or!(handed_on)
+}
+
+/// ARM64EC equivalent of [`copy_beside_only`]: copies when beside the heap, returns null when it meets the heap.
+///
+/// # Safety
+/// As `memmove`.
+#[cfg(not(target_arch = "x86_64"))]
+pub(super) unsafe extern "system-unwind" fn copy_beside_only(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: by the caller.
+    unsafe { copy_if_beside(to, from, n) }.unwrap_or(std::ptr::null_mut())
 }
 
 /// The title's `memcpy` and `memmove` with `WINMAC_COPY_BESIDE=check`: a copy that was the copy alone is asked once more

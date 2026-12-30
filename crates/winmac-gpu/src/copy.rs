@@ -11,6 +11,7 @@
 //! The names are defined here, so the linker takes them for every crate and library of the program. While the switch is
 //! off they go on to the C runtime's (from [`choose`] on, which `main` calls first).
 
+#[cfg(target_arch = "x86_64")]
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -28,7 +29,7 @@ pub(crate) unsafe extern "system-unwind" fn fast(to: *mut u8, from: *const u8, n
 }
 
 // In an ARM64EC build this is the title's copy only and stays x86-64 code (an object file made of `copy.s`,
-// `tools/macos/arm64ec/stubs.py`): the title calls it from x86-64 code, and going over into ARM64EC code and back takes
+// `tools/macos/arm64ec/copy.s`): the title calls it from x86-64 code, and going over into ARM64EC code and back takes
 // longer than a short copy. The program's own `memcpy` and `memmove` are ARM64 there (`tools/macos/arm64ec/runtime.c`).
 #[cfg(target_arch = "arm64ec")]
 unsafe extern "system-unwind" {

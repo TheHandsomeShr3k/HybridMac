@@ -41,9 +41,8 @@ const NORMALS: u32 = 0x7f00_0000;
 /// Wine's function.
 static HOST: OnceLock<Fmodf> = OnceLock::new();
 
-// ARM64EC: `divided`, `fmodf` and `counted` below stay x86-64 code, compiled for it from this text
-// (`tools/macos/arm64ec/stubs.py`), once without zeros and denormal numbers and once with them: the title calls them from
-// x86-64 code, and going over into ARM64EC code and back takes longer than a division. They find Wine's function here.
+// ARM64EC: `divided`, `fmodf` and `counted` stay x86-64 code, compiled from the shared core
+// (`tools/macos/arm64ec/fmodf.rs`), once without zeros and denormal numbers and once with them.
 #[cfg(target_arch = "arm64ec")]
 #[unsafe(export_name = "winmac_x64_FMODF_HOST")]
 static X64_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -76,77 +75,29 @@ fn host() -> Option<Fmodf> {
     }
 }
 
-/// The remainder where the number itself is it or one division gives it. Zeros and denormal numbers are left to Wine's
-/// without `BELOW`.
+#[path = "fmodf_direct_core.rs"]
+mod x64;
+
 #[cfg(target_arch = "x86_64")]
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn divided<const BELOW: bool>(x: f32, y: f32) -> Option<f32> {
-    let (ax, ay) = (x.to_bits() & !SIGN, y.to_bits() & !SIGN);
-    if ay.wrapping_sub(NORMAL) >= NORMALS || !BELOW && ax.wrapping_sub(NORMAL) >= NORMALS {
-        return None;
-    }
-    // A zero and a denormal number too: Wine's compares the same bits and hands the number back.
-    if ax < ay {
-        return Some(x);
-    }
-    if ax >= NORMAL + NORMALS || ax - ay >= 26 << 23 {
-        return None;
-    }
-    let (dx, dy) = (f64::from(x), f64::from(y));
-    let rest = dx - (dx / dy).trunc() * dy;
-    let short = rest as f32;
-    if short.to_bits() & !SIGN >= NORMAL {
-        Some(short)
-    } else if rest == 0.0 {
-        Some(f32::from_bits(x.to_bits() & SIGN))
-    } else {
-        None
-    }
+use x64::{counted, fmodf};
+#[cfg(all(test, target_arch = "x86_64"))]
+use x64::divided;
+#[cfg(test)]
+use x64::class;
+
+#[cfg(target_arch = "x86_64")]
+fn host_fallback() -> Option<Fmodf> {
+    HOST.get().copied()
 }
 
-/// # Safety
-/// SSE4.1, which Rosetta has and the title asks for (it needs AVX2).
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.1")]
-unsafe extern "C" fn fmodf<const BELOW: bool>(x: f32, y: f32) -> f32 {
-    match divided::<BELOW>(x, y) {
-        Some(rest) => rest,
-        // SAFETY: the host's function of this type; it is there, or this one is not bound.
-        None => HOST.get().map_or(f32::NAN, |host| unsafe { host(x, y) }),
-    }
+fn record_call(index: usize) {
+    CALLS[index].fetch_add(1, Relaxed);
 }
 
 /// Calls with a zero, by the quotient: below 1, 2, 2^3, 2^9, 2^26, and those left to Wine's.
 #[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_CALLS"))]
 static CALLS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-
-#[cfg_attr(target_arch = "arm64ec", allow(dead_code))] // tests only: `counted` has it compiled into x86-64 code
-fn class<const BELOW: bool>(x: f32, y: f32) -> usize {
-    let (ax, ay) = (x.to_bits() & !SIGN, y.to_bits() & !SIGN);
-    if ay.wrapping_sub(NORMAL) >= NORMALS || ax >= NORMAL + NORMALS || !BELOW && ax < NORMAL {
-        return 6;
-    }
-    match (ax < ay, ax.wrapping_sub(ay) >> 23) {
-        _ if ax == 0 => 0,
-        (true, _) => 1,
-        (_, 0) => 2,
-        (_, 1..=2) => 3,
-        (_, 3..=8) => 4,
-        (_, 9..=25) => 5,
-        _ => 6,
-    }
-}
-
-/// # Safety
-/// As [`fmodf`].
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.1")]
-unsafe extern "C" fn counted<const BELOW: bool>(x: f32, y: f32) -> f32 {
-    CALLS[class::<BELOW>(x, y)].fetch_add(1, Relaxed);
-    // SAFETY: as this function.
-    unsafe { fmodf::<BELOW>(x, y) }
-}
 
 fn report_every_ten_seconds() {
     let _ = std::thread::Builder::new().name("winmac fmodf census".into()).spawn(|| {

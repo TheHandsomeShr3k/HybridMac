@@ -71,6 +71,7 @@ PLACES = [(re.compile(p), why) for p, why in (
     (r'tools/starter/[^/]+\.command$', 'start files of the starter'),
     (r'docs/images/[^/]+\.svg$', 'drawings of our own'),
     (r'crates/[^/]+/src/.+\.s$', 'assembly of our own'),
+    (r'tools/macos/arm64ec/(helpers|hooks|subrender|frame_waits|copy|clock|after|replay|handlers)\.s$', 'our x86-64 routines for ARM64EC'),
     (r'crates/.+\.hlsl$', 'helper shaders of the layer (each by its checksum)'),
     (r'crates/[^/]+/tests/[^/]+/[^/]+\.(c|h)$', 'test programs of the layer'),
     (r'crates/winmac-metal-proto/tests/metal/[^/]+\.(m|c|h|metal)$', 'test programs of the layer'),

@@ -26,6 +26,18 @@ struct GameCard: View {
                 Button(chosen ? "Change…" : "Choose game…", action: starter.chooseGame).fixedSize()
             }
             if let saves { SavesPart(saves: saves) }
+            if let engine = status.option("engine"), engine.applies {
+                VStack(alignment: .leading, spacing: Look.Card.after) {
+                    OptionRow(option: engine, reasons: false)
+                    if let reason = engine.values.first(where: { $0.id == "arm64ec" })?.blocked, !reason.isEmpty {
+                        Caption(reason)
+                        if status.setup.done {
+                            Button("Set up ARM64EC", action: starter.setUpARM64EC).disabled(!status.setup.possible)
+                        }
+                    }
+                }
+                .padding(.top, Look.Card.after)
+            }
         }
     }
 }

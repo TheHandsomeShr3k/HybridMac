@@ -532,6 +532,12 @@
    "rule": "email",
    "words": ["noreply@anthropic.com"],
    "why": "nobody's address: it marks commits that were written with an assistant"
+  },
+  {
+   "rule": "email",
+   "words": ["217193249+MemeLover2007@users.noreply.github.com"],
+   "in": "commit",
+   "why": "GitHub-provided public noreply address used for contributor attribution"
   }
  ]
 }

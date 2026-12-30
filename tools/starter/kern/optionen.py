@@ -109,6 +109,9 @@ OPTIONEN = (
            'Which build of WinMac runs the game. With Hybrid only the game and WinMac itself are translated. Original uses its own settings, and generated '
            'frames are off.',
            (Beleg('', 'tools/starter/kern/orte.py', 'class Fassung'),)),
+    Option('engine', 'Engine', 'game', (Wert('hybrid', 'Hybrid'), Wert('arm64ec', 'ARM64EC (Experimental)')),
+           'Hybrid is the default. ARM64EC runs WinMac natively and uses the same Wine profile and graphics bridge.',
+           (Beleg('', 'tools/starter/kern/orte.py', 'def engine_exe'),)),
     Option('console', 'Console', 'game', (Wert('x', 'Series X'), Wert('s', 'Series S')),
            'The console the game believes it runs on. Series S shows less detail and needs less memory.',
            (Beleg('', 'apps/winmac/src/main.rs', 'console: Console'),
@@ -300,11 +303,9 @@ FRUEHERE_OPTIONEN = {'frame_generation_cleanup': Option('frame_generation_cleanu
 
 # So lief der Hybrid am 24.12.2026 ab 11:27, auch die Aufzeichnung lief dort mit. Bis zum 26.12.2026 war sie hier trotzdem aus. Jetzt ist sie an: Geht etwas
 # schief, gibt es das Log schon, und niemand muss den Fehler noch einmal herbeispielen. Wer eine Fassung von vorher hat, kommt einmal darauf (umstieg.py)
-STANDARD = dict(version='hybrid', console='x', controller='dualsense', mouse='on', mouse_speed=1.0, mouse_updown=1.0, mouse_aim=1.0, input_guide='off', button_symbols='auto', first_person='off', display='gamemode', aspect=NORMAL, output='1080p', inner='1280x720',
+STANDARD = dict(version='hybrid', engine='hybrid', console='x', controller='dualsense', mouse='on', mouse_speed=1.0, mouse_updown=1.0, mouse_aim=1.0, input_guide='off', button_symbols='auto', first_person='off', display='gamemode', aspect=NORMAL, output='1080p', inner='1280x720',
                 fsr4='on', metalfx_direct='off', sharpness='game', texture_filter='auto', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100, frame_rate='30', frame_generation='off', redstone_neural='on', frame_rate_shown='max', anti_lag='on', hdr='on', raytracing='on', draw_distance=0.7, pedestrians=0.5,
                 traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='on', log_level='medium')
-
-
 def fertig(wahl, grund=STANDARD):
     """Wahl mit allen Optionen und erlaubten Werten; fehlt eine, gilt `grund`. ValueError bei Unbekanntem."""
     aus = dict(grund)
@@ -577,15 +578,13 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann das Bildformat, die Ausgabe und die innere Groesse
-REIHE = ('version', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'button_symbols',
+REIHE = ('version', 'engine', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'button_symbols',
          'first_person', 'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
-
-
 def angepasst(wahl, lage=None):
     """Die Wahl ohne gesperrte Werte, dazu je Aenderung ein Satz. Gibt es fuer eine Option gar keinen Wert, bleibt sie stehen."""
     wahl, saetze = dict(wahl), []
     for name in REIHE:
-        grund = sperre(name, wahl[name], wahl, lage)
+        grund = sperre(name, wahl.get(name, STANDARD[name]), wahl, lage)
         if not grund:
             continue
         frei = [w for w in moeglich(name, wahl, lage) if w != 'original']      # auf das unveraenderte WinMac wechselt nur der Mensch
@@ -602,8 +601,8 @@ def angepasst(wahl, lage=None):
 
 def fehler(wahl, lage=None):
     """Alle gesperrten Werte der Wahl mit Grund."""
-    return [('HybridMac cannot start here. ' if n == 'version' else '%s "%s" does not work here. ' % (NACH_ID[n].titel, zeigen(n, wahl[n], wahl)))+g for n in REIHE
-            for g in [sperre(n, wahl[n], wahl, lage)] if g]
+    return [('HybridMac cannot start here. ' if n == 'version' else '%s "%s" does not work here. ' % (NACH_ID[n].titel, zeigen(n, wert, wahl)))+g for n in REIHE
+            for wert in [wahl.get(n, STANDARD[n])] for g in [sperre(n, wert, wahl, lage)] if g]
 
 
 # Bilder je Sekunde je Konsole und Paar aus Ausgabe und innerer Groesse: kurze Fahrten am 25.12.2026 (Series S am 27.12.) auf einem M5 Pro mit 16 GPU-Kernen,
@@ -636,6 +635,8 @@ def redstone_gefahren(wahl):
 
 def stand(name, wert, wahl, lage=None):
     """(tested | older | untested, Satz dazu) fuer diesen Wert in dieser Einstellung, mit `lage` auch auf diesem Mac."""
+    if (name, wert) == ('engine', 'arm64ec'):
+        return UNTESTED, 'Startup and graphics initialization are checked in Setup. Gameplay is experimental.'
     if (name, wert) == ('input_guide', 'on'):
         return UNTESTED, 'Try F9 to hide the guide. The guide still needs a test in the game.'
     if (name, wert) == ('mouse', 'off'):

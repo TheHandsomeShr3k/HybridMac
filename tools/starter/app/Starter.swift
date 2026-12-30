@@ -456,6 +456,7 @@ final class Starter {
 
     /// Checks this Mac and builds what is missing. The first time Installer does that.
     func runSetup() { setUp(["setup", "--json"], title: "Setup") }
+    func setUpARM64EC() { setUp(["setup", "--arm64ec", "--json"], title: "ARM64EC Setup") }
 
     func choosePrivateFolder() {
         if let url = folder("Choose the private folder from your other Mac: nur-lokal, or a folder around it. It is copied, and nothing of yours is overwritten.") {

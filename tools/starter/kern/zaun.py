@@ -39,7 +39,7 @@ def darf_lesen(lage, wahl):
     if lage.redstone:           # auch ohne die Wahl: F10 schaltet im Spiel um
         ordner.append(lage.redstone)
     eigene = [p for p in (orte.gepackt(), orte.notizen, schattenliste(lage), orte.korrekturen) if p]
-    return ordner, [f.exe, orte.msc]+eigene
+    return ordner, [f.engine_exe(wahl.get('engine', 'hybrid')), orte.msc]+eigene
 
 
 def pfade_ok(lage, wahl):
@@ -96,7 +96,8 @@ def bauen(run, lage, wahl):
     aussen, innen = run/'zaun-offen', w/'bereit'
     muss(not aussen.exists() and not aussen.is_symlink(), 'Unexpected test file.')
     f = lage.orte.hybrid
-    probe = [('the graphics bridge', f.so), ('the program of the Hybrid', f.exe), ("the game's own program", lage.orte.spiel_exe), ("Apple's shader converter", lage.orte.msc)]
+    exe = f.engine_exe(wahl.get('engine', 'hybrid'))
+    probe = [('the graphics bridge', f.so), ('the selected engine', exe), ("the game's own program", lage.orte.spiel_exe), ("Apple's shader converter", lage.orte.msc)]
     if wahl['fsr4'] == 'on':
         probe += [('the FSR 4 runtime', p) for p in sorted((lage.orte.fsr4/'build').glob('*/bindings.json'))[:1]]
     if lage.redstone:

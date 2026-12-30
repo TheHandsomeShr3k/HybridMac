@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 new="$work/HybridMac.app/Contents"
 mkdir -p "$new/MacOS" "$new/Resources" "$work/WinMac.iconset"
 swift=(swiftc -target arm64-apple-macos15.0 -module-cache-path "$work/cache" -file-prefix-map "$HERE=app")
-$swift -O -swift-version 6 -parse-as-library -o "$new/MacOS/HybridMac" "$HERE"/*.swift
+$swift -j "${WINMAC_JOBS:-4}" -O -swift-version 6 -parse-as-library -o "$new/MacOS/HybridMac" "$HERE"/*.swift
 $swift -o "$work/icon" "$HERE/icon/Icon.swift"
 "$work/icon" "$work/WinMac.iconset"
 iconutil -c icns -o "$new/Resources/WinMac.icns" "$work/WinMac.iconset"

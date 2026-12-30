@@ -1384,6 +1384,9 @@ class Benchmark(Basis):
             soll = benchmark.wunsch(art, o.STANDARD)
             anders = {x.id for x in o.OPTIONEN for w in werte(x) if benchmark.wunsch(art, dict(o.STANDARD, **{x.id: w})) != soll}
             self.assertEqual(anders, set(benchmark.EIGEN)-{'version'})      # das Original kann ihn nicht fahren, da nimmt er den Hybrid
+            arm64ec = benchmark.wunsch(art, dict(o.STANDARD, engine='arm64ec'))
+            self.assertEqual(arm64ec['engine'], 'arm64ec')
+            self.assertIn('Engine ARM64EC (Experimental)', benchmark.anders(art, arm64ec))
         self.assertEqual({n: soll[n] for n in ('first_person', 'input_guide', 'frame_rate_shown')}, dict(first_person='off', input_guide='off', frame_rate_shown='max'))
 
     def test_was_ein_mac_nicht_kann(self):
@@ -2274,6 +2277,63 @@ class ZweiOrdner(Basis):
             with zipfile.ZipFile(lauf.protokoll.packen(run, self.lage.orte)['path']) as paket:
                 s = json.loads(paket.read('summary.json'))
             self.assertEqual((s['version']['commit'], s['launcher']['note'].split(',')[0]), (programm, satz))
+
+
+class Uebersicht(unittest.TestCase):
+    """uebersicht() muss den Startusammenhang ohne NameError ausgeben: Hybrid und ARM64EC, mit und ohne Skalierung."""
+
+    def setUp(self):
+        self.sagen = []
+        self.patcher_sagen = mock.patch('kern.lauf.wache.sagen',
+                                        side_effect=lambda text, art='text', **mehr: self.sagen.append((text, art)))
+        self.patcher_sagen.start()
+        self.addCleanup(self.patcher_sagen.stop)
+        self.patcher_grosse = mock.patch('kern.lauf.nebenbei.grosse_programme', return_value=[])
+        self.patcher_grosse.start()
+        self.addCleanup(self.patcher_grosse.stop)
+        self.patcher_knapp = mock.patch('kern.lauf.nebenbei.speicher_knapp', return_value=False)
+        self.patcher_knapp.start()
+        self.addCleanup(self.patcher_knapp.stop)
+        self.patcher_f10 = mock.patch('kern.lauf.f10.satz', return_value=None)
+        self.patcher_f10.start()
+        self.addCleanup(self.patcher_f10.stop)
+
+    def lage_mock(self):
+        lage = mock.MagicMock()
+        lage.geraet.get.return_value = 64
+        lage.orte.hybrid.starter_zu_alt.return_value = []
+        return lage
+
+    def texte(self):
+        return [t for t, a in self.sagen if a == 'text']
+
+    def test_hybrid_keine_skalierung(self):
+        """Hybrid, innere Groesse = Ausgabe, keine Skalierung dazwischen."""
+        lage = self.lage_mock()
+        wahl = dict(engine='hybrid', version='hybrid', console='x', fsr4='on', raytracing='on',
+                    draw_distance=0.7, pedestrians=0.5, traffic=0.5, hdr='on', m5_shaders='off')
+        angaben = dict(innen=(1280, 720), ausgabe=(1920, 1080), skaliert=(1920, 1080))
+        lauf.uebersicht(lage, wahl, angaben, [])
+        self.assertTrue(any('Hybrid' in t and '1280 × 720 → 1920 × 1080' in t for t in self.texte()))
+
+    def test_arm64ec_mit_skalierung(self):
+        """ARM64EC, Skalierung ueber 1440p bei 4K."""
+        lage = self.lage_mock()
+        wahl = dict(engine='arm64ec', version='hybrid', console='s', fsr4='on', raytracing='on',
+                    draw_distance=0.7, pedestrians=0.5, traffic=0.5, hdr='off', m5_shaders='on')
+        angaben = dict(innen=(1280, 720), ausgabe=(3840, 2160), skaliert=(2560, 1440))
+        lauf.uebersicht(lage, wahl, angaben, [])
+        self.assertTrue(any('ARM64EC' in t and '1280 × 720 → 2560 × 1440 → 3840 × 2160' in t for t in self.texte()))
+
+    def test_uebersicht_kein_name_error(self):
+        """uebersicht() darf nicht mit NameError abbrechen (der Merge-Fehler ib/ih/ab/ah)."""
+        lage = self.lage_mock()
+        wahl = dict(o.STANDARD, engine='arm64ec', console='s')
+        angaben = dict(innen=(1280, 720), ausgabe=(1920, 1080), skaliert=(1920, 1080))
+        try:
+            lauf.uebersicht(lage, wahl, angaben, [])
+        except NameError:
+            self.fail('uebersicht() warf NameError: ib/ih/ab/ah nicht definiert')
 
 
 if __name__ == '__main__':

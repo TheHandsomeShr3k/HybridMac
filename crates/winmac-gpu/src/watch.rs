@@ -3567,7 +3567,7 @@ fn install() {
         AddVectoredExceptionHandler(1, Some(on_write));
         #[cfg(target_arch = "arm64ec")]
         {
-            // The handler's entry has to be x86-64 code there (`tools/macos/arm64ec/stubs.py`, `HANDLERS`).
+            // Wine enters the x86-64 wrapper in `tools/macos/arm64ec/handlers.s`.
             unsafe extern "system" {
                 fn winmac_x64_handler_watch(info: *mut EXCEPTION_POINTERS) -> i32;
             }

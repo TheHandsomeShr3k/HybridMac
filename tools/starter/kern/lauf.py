@@ -186,7 +186,7 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
         weg = [angaben['innen'], *[x for x in [angaben.get('skaliert')] if x and x != angaben['ausgabe']], angaben['ausgabe']]
         ziel = bericht.ziel(wahl)
         wache.sagen('%s, %s, %s, FSR 4 %s, ray tracing %s, draw distance %s, pedestrians %s, traffic %s%s%s%s' % (
-            o.zeigen('version', wahl['version']), o.zeigen('console', wahl['console']), ' → '.join('%d × %d' % tuple(x) for x in weg), wahl['fsr4'], wahl['raytracing'],
+            o.zeigen('engine', wahl.get('engine', 'hybrid')), o.zeigen('console', wahl['console']), ' → '.join('%d × %d' % tuple(x) for x in weg), wahl['fsr4'], wahl['raytracing'],
             *(o.zeigen(n, wahl[n]) for n in ('draw_distance', 'pedestrians', 'traffic')),
             '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', HDR if the screen can show it'*(wahl['hdr'] == 'on'),
             o.experimente({n: x for n, x in wahl.items() if lage.bietet(n, wahl)})))

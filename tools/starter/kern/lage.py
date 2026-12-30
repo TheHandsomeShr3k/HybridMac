@@ -399,6 +399,10 @@ class Lage:
             return self.einmal('original', lambda: original.fehlt(self.orte))
         if wahl.get('version') == 'original' and name != 'version':
             return ''
+        if (name, wert) == ('engine', 'arm64ec'):
+            grund = self.einmal('version', self.orte.hybrid.fehlt)
+            exe = self.orte.hybrid.engine_exe(wert)
+            return grund or ('Run ARM64EC Setup to build and test this engine for the current version.' if exe is None else '')
         if name == 'aspect':
             return '' if wert == o.NORMAL else AELTER if wert not in self.bildformate() else self.ohne_notizen(name, wert, wahl)
         return self._vom_chip(name, wert) or self._ohne_ordner(name, wert, wahl) or (self._von_den_teilen(name, wert, wahl) if self.orte.da else '')

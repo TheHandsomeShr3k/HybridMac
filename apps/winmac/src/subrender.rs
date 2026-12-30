@@ -113,8 +113,33 @@ impl Live {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-#[repr(align(128))]
-struct TrackCells([std::sync::atomic::AtomicU64; 6]);
+#[repr(C, align(128))]
+struct TrackCells([std::sync::atomic::AtomicU64; 6], #[cfg(target_arch = "arm64ec")] usize);
+
+// subrender.s publishes an aligned pointer to this allocation and compares its
+// immutable key. The six cells fit in the first alignment unit, even after reset.
+#[cfg(target_arch = "arm64ec")]
+const _: () = {
+    assert!(std::mem::offset_of!(TrackCells, 0) == 0);
+    assert!(std::mem::offset_of!(TrackCells, 1) == 48);
+    assert!(std::mem::align_of::<TrackCells>() == 128 && BUILT == 5);
+};
+
+#[cfg(target_arch = "arm64ec")]
+#[unsafe(export_name = "winmac_track_x64_mode")]
+static TRACK_X64_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_arch = "arm64ec")]
+fn configure_x64_cache() {
+    let enabled = std::env::var_os("WINMAC_TRACK_X64_CACHE").is_some_and(|value| value == "1");
+    TRACK_X64_MODE.store(u8::from(enabled), Ordering::Release);
+    if enabled {
+        tracing::info!("WINMAC_TRACK_X64_CACHE=1: Direct64 track-cell cache enabled");
+    }
+}
+
+#[cfg(all(test, target_arch = "arm64ec"))]
+static TRACK_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 
 const TRACK_SHARDS: usize = 64;
 static TRACK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -131,6 +156,8 @@ fn track_shard(entry: usize) -> usize {
 /// (5 to 7).
 #[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_track_cell"))]
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
+    #[cfg(all(test, target_arch = "arm64ec"))]
+    TRACK_CALLBACKS.fetch_add(1, Ordering::Relaxed);
     let at = ((slot - BUILT) * 2 + kind).min(5);
     let shard = &TRACK[track_shard(entry)];
     if let Some(cells) = shard.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
@@ -139,7 +166,11 @@ extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::
     let mut map = shard.write().unwrap_or_else(|e| e.into_inner());
     let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| {
         TRACK_COUNT.fetch_add(1, Ordering::Relaxed);
-        Box::leak(Box::new(TrackCells([const { std::sync::atomic::AtomicU64::new(0) }; 6])))
+        Box::leak(Box::new(TrackCells(
+            [const { std::sync::atomic::AtomicU64::new(0) }; 6],
+            #[cfg(target_arch = "arm64ec")]
+            entry,
+        )))
     });
     &cells.0[at]
 }
@@ -204,7 +235,7 @@ unsafe extern "C" {
 // the slot and the kind on the stack, returns the cell in rax and keeps
 // every other register and the flags; the two that clear keep the flags
 // themselves, the others stand before a `test` or a `cmp`.
-// ARM64EC: the same text, assembled as an x86-64 object (tools/macos/arm64ec/stubs.py).
+// ARM64EC: the same text, assembled as an x86-64 object (tools/macos/arm64ec/subrender.s).
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     "
@@ -868,6 +899,8 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     for bound in &s.rank_bounds {
         patch("a rank bound", bound.rva, bound.old, &with_last(bound, &[(BUILT + s.added.len() - 1) as u8]))?;
     }
+    #[cfg(target_arch = "arm64ec")]
+    configure_x64_cache();
     let routines: [unsafe extern "C" fn(); 6] = [
         winmac_track_load_first,
         winmac_track_store_first,
@@ -908,12 +941,125 @@ mod bath;
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "arm64ec")]
+    static X64_WRAPPER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_arch = "arm64ec")]
+    #[test]
+    fn x64_track_cache() {
+        use super::bath::{RAX, RCX, RDX, Regs};
+        unsafe extern "C" { fn winmac_track_cell(); }
+
+        let _exclusive = X64_WRAPPER_TEST.lock().unwrap();
+        struct Restore(u8);
+        impl Drop for Restore {
+            fn drop(&mut self) { TRACK_X64_MODE.store(self.0, Ordering::Release); }
+        }
+        let _restore = Restore(TRACK_X64_MODE.swap(0, Ordering::AcqRel));
+
+        // Adapt the register bath to the production wrapper's private stack ABI:
+        // push rcx (entry), rdx (slot), r8 (kind); call rax; lea rsp,[rsp+24]; ret.
+        let adapter = bath::code_page(&[0x51, 0x52, 0x41, 0x50, 0xff, 0xd0, 0x48, 0x8d, 0x64, 0x24, 0x18, 0xc3], 0);
+        let lookup = |entry: usize, slot: usize, kind: usize| {
+            let mut before = Regs::filled((entry ^ slot ^ kind) as u64);
+            before.gpr[RAX] = winmac_track_cell as *const () as u64;
+            before.gpr[RCX] = entry as u64;
+            before.gpr[RDX] = slot as u64;
+            before.gpr[8] = kind as u64;
+            let mut after = before;
+            // SAFETY: adapter calls our AMD64 wrapper with the three arguments above.
+            unsafe { after.run(adapter) };
+            before.gpr[RAX] = after.gpr[RAX];
+            assert_eq!(before, after);
+            after.gpr[RAX] as usize
+        };
+        let entry = |i: usize| 0x8251_0000 + (i / 8) * 0x40000 + (i % 8) * 16;
+        let cells: Vec<[usize; 6]> = (0..=56).map(|i| std::array::from_fn(|n| {
+            track_cell(entry(i), BUILT + n / 2, n % 2) as usize
+        })).collect();
+        let expected = |i: usize, slot: usize, kind: usize| cells[i][(slot - BUILT) * 2 + kind];
+        let callbacks = || TRACK_CALLBACKS.load(Ordering::Relaxed);
+
+        let before_disabled = callbacks();
+        for _ in 0..2 {
+            assert_eq!(lookup(entry(0), 5, 0), expected(0, 5, 0));
+        }
+        assert_eq!(callbacks() - before_disabled, 2);
+
+        TRACK_X64_MODE.store(1, Ordering::Release);
+        let before_warmup = callbacks();
+        for i in 0..8 {
+            assert_eq!(lookup(entry(i), 6, 1), expected(i, 6, 1));
+        }
+        assert_eq!(callbacks() - before_warmup, 8, "disabled calls must not prime a bucket");
+        let before_hits = callbacks();
+        for slot in 5..8 {
+            for kind in 0..2 {
+                for i in 0..8 {
+                    assert_eq!(lookup(entry(i), slot, kind), expected(i, slot, kind));
+                }
+            }
+        }
+        for (slot, kind) in [(8, 0), (10, 1), (5, 17)] {
+            assert_eq!(lookup(entry(0), slot, kind), expected(0, 7, 1));
+        }
+        for slot in 5..8 {
+            for kind in 0..2 {
+                // SAFETY: permanent cells owned by TRACK.
+                unsafe { &*(expected(0, slot, kind) as *const std::sync::atomic::AtomicU64) }.store(42, Ordering::Relaxed);
+            }
+        }
+        track_made(entry(0), 0);
+        for slot in 5..8 {
+            for kind in 0..2 {
+                let p = expected(0, slot, kind) as *const std::sync::atomic::AtomicU64;
+                assert_eq!(lookup(entry(0), slot, kind), p as usize);
+                assert_eq!(unsafe { &*p }.load(Ordering::Relaxed), 0);
+            }
+        }
+        assert_eq!(callbacks(), before_hits);
+
+        let before_collision = callbacks();
+        for i in [8, 0, 8, 0] {
+            assert_eq!(lookup(entry(i), 7, 1), expected(i, 7, 1));
+        }
+        assert_eq!(callbacks() - before_collision, 4);
+
+        let barrier = std::sync::Barrier::new(8);
+        let workers = |collide: bool| std::thread::scope(|scope| {
+            for worker in 0..8 {
+                let start = &barrier;
+                scope.spawn(move || {
+                    let i = if collide { worker * 8 } else { worker };
+                    let wanted = expected(i, 6, 0);
+                    start.wait();
+                    for _ in 0..256 {
+                        assert_eq!(lookup(entry(i), 6, 0), wanted);
+                    }
+                });
+            }
+        });
+        for i in 0..8 {
+            // Restore the warm buckets after the collision sequence.
+            for _ in 0..2 {
+                assert_eq!(lookup(entry(i), 6, 0), expected(i, 6, 0));
+            }
+        }
+        let before_workers = callbacks();
+        workers(false);
+        assert_eq!(callbacks(), before_workers);
+        workers(true);
+        assert!(callbacks() > before_workers);
+    }
+
     /// mac: the routines that stand in the title's code for single instructions of it. In an ARM64EC build they are x86-64 code that
     /// calls ARM64 code: whatever runs there, every register stays as it was but the one the instruction writes, and so do the flags
     /// where the title goes on to read them.
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "arm64ec")))]
     #[test]
     fn the_routines_in_the_titles_code_change_nothing_else() {
+        #[cfg(target_arch = "arm64ec")]
+        let _exclusive = X64_WRAPPER_TEST.lock().unwrap();
         use super::bath::{FLAGS, RAX, RBX, RCX, RDI, RDX, Regs};
         const NONE: usize = usize::MAX;
         // Calls `routine` with the registers `set` and everything else from `seed`, and gives registers `out` and `also` as they are

@@ -2218,6 +2218,197 @@ class DieFassung(unittest.TestCase):
                 self.assertEqual(self.lauf(None, vorher, (n,))[0], 'The graphics bridge for Hybrid is incomplete.')
 
 
+class Arm64ec(Ausgedacht):
+    shader_key = '0123456789abcdef'
+    chpe = 'CHPEMetadata [\n CodeMap [\n 0x1000 - 0x2000 ARM64EC\n 0x2000 - 0x3000 X64\n ]\n]'
+
+    def setUp(self):
+        super().setUp()
+        self.heim = e.heim()
+        self.target = self.heim/'target'
+        self.sdk = self.heim/'sdk'
+        self.rust = self.heim/'rust'
+        self.wine = self.heim/'wine-arm/w1'
+        self.prefix = self.heim/'prefix/hybrid-w1'
+        self.s = e.Setup(mock.Mock())
+        self.s.r.gefragt.return_value = True
+        self.s.m = mock.Mock()
+        self.s.m.pfade = {'fassung': 'alt'}
+        self.s.m.brew.return_value = None
+        self.s.m.wine_da.return_value = self.wine
+        self.s.m.wine_aus.return_value = 'own'
+        self.s.wine = mock.Mock(return_value=self.wine)
+        self.s.profil = mock.Mock(return_value=self.prefix)
+        self.s.fsr4 = mock.Mock(return_value=None)
+        self.s.eigene_summe = mock.Mock(return_value=None)
+        self.s.toolkit_suchen = mock.Mock(return_value=True)
+        self.s.fertig = mock.Mock(return_value=None)
+        self.s.strahlen_lage = mock.Mock(return_value=None)
+        self.s.klein_lage = mock.Mock(return_value={})
+        self.s.fragen = mock.Mock(return_value=(None, {}))
+        self.s.online = {}
+        self.s.plan = mock.Mock(return_value=[])
+        self.s.kisten_da = mock.Mock(return_value=True)
+        self.s.umgebung = mock.Mock(side_effect=lambda **kw: dict(PATH='/bin', **kw))
+        self.s.rufe = mock.Mock(side_effect=self.artifact)
+        for name in ('haken', 'voraussetzungen', 'merke_wahl', 'privates', 'fsr4_suchen', 'werkzeuge', 'original', 'fsr4_messen'):
+            setattr(self.s, name, mock.Mock())
+        e.schreib_json(self.heim/'pfade.json', self.s.m.pfade)
+        self.alt = self.heim/'fassungen/alt/winmac.exe'
+        self.alt.parent.mkdir(parents=True)
+        self.alt.write_text('working Hybrid')
+        self.neu = self.heim/'fassungen/neu'
+        for name in ('clang', 'arm64ec-w64-mingw32-clang', 'lld-link', 'llvm-readobj'):
+            datei = self.target/'llvm-mingw/bin'/name
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            datei.touch()
+            datei.chmod(0o700)
+        for name in ('crt/lib/arm64ec/msvcrt.lib', 'sdk/lib/ucrt/arm64/ucrt.lib', 'sdk/lib/um/arm64/kernel32.lib'):
+            datei = self.sdk/name
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            datei.touch()
+        for arch in (e.ZIEL, e.ARM64EC):
+            datei = self.target/arch/'release/build/winmac-shader-test/output'
+            datei.parent.mkdir(parents=True)
+            datei.write_text('WINMAC_SHADER_SOURCE_HASH='+self.shader_key)
+        self.s.ziel = self.target
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.dict(os.environ, WINMAC_ARM64EC_TARGET_DIR=str(self.target),
+                                            WINMAC_ARM64EC_SDK=str(self.sdk), WINMAC_LLVM_MINGW=str(self.target/'llvm-mingw')))
+        stack.enter_context(mock.patch.object(e, 'rust_ordner', side_effect=lambda: self.rust))
+        stack.enter_context(mock.patch.object(e, 'baum_kennung', return_value='neu'))
+        self.readobj = stack.enter_context(mock.patch.object(e, 'lauf', return_value=sp.CompletedProcess([], 0, self.chpe, '')))
+        self.smoke = stack.enter_context(mock.patch.object(wine_bau, 'antwortet', return_value=''))
+
+    def artifact(self, cmd, env, was):
+        if was == 'rust-arm64ec':
+            return
+        dateien = {'exe': ['winmac.exe'], 'exe-arm64ec': [e.ARM64EC_EXE],
+                   'bruecke-arm': ['bruecke-arm/aarch64-unix/winmac_metal.so', 'bruecke-arm/x86_64-windows/winmac_metal.dll']}
+        for name in dateien[was]:
+            datei = Path(env['AUS'])/name
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            datei.write_text(self.shader_key)
+
+    def rust_targets(self, *targets):
+        for arch in targets:
+            (self.rust/'lib/rustlib'/arch).mkdir(parents=True, exist_ok=True)
+
+    def test_only_missing_targets_need_consent_and_use_the_pinned_toolchain(self):
+        arm, x64 = 'arm64ec-pc-windows-msvc', 'x86_64-pc-windows-msvc'
+        for i, (installed, missing) in enumerate((((), (arm, x64)), ((arm,), (x64,)), ((x64,), (arm,)), ((arm, x64), ()))):
+            with self.subTest(installed=installed):
+                self.rust = self.heim/('rust%d' % i)
+                self.rust_targets(*installed)
+                ordner = self.heim/('version%d' % i)
+                ordner.mkdir()
+                self.s.r.gefragt.reset_mock()
+                self.s.rufe.reset_mock()
+                self.s.arm64ec_bauen(ordner, self.wine, self.shader_key)
+                self.assertTrue((ordner/e.ARM64EC_EXE).is_file())
+                if missing:
+                    self.s.r.gefragt.assert_called_once()
+                    self.assertEqual([p['was'] for p in self.s.r.gefragt.call_args.kwargs['posten']],
+                                     ['Rust target '+arch for arch in missing])
+                    cmd, _, was = self.s.rufe.call_args_list[0].args
+                    self.assertEqual((Path(cmd[0]).name, cmd[1:], was),
+                                     ('rustup', ['target', 'add', '--toolchain', e.rust_version(), *missing], 'rust-arm64ec'))
+                else:
+                    self.s.r.gefragt.assert_not_called()
+                self.assertEqual([call.args[2] for call in self.s.rufe.call_args_list],
+                                 ['rust-arm64ec', 'exe-arm64ec'] if missing else ['exe-arm64ec'])
+
+    def test_ordinary_hybrid_does_not_require_the_extra_targets(self):
+        self.assertEqual(self.s.bauen(), 'neu')
+        self.s.r.gefragt.assert_not_called()
+        self.s.kisten_da.assert_not_called()
+        self.assertEqual([call.args[2] for call in self.s.rufe.call_args_list], ['exe', 'bruecke-arm'])
+        self.assertFalse((self.neu/e.ARM64EC_EXE).exists())
+
+    def test_declining_optional_downloads_in_fresh_setup_asks_once(self):
+        self.s.merke(arm64ec=True)
+        self.s.r.gefragt.return_value = False
+        self.assertEqual(self.s.bauen(), 'neu')
+        self.s.r.gefragt.assert_called_once()
+        self.s.r.sag.assert_any_call('you', mock.ANY, id='arm64ec')
+        self.assertEqual([call.args[2] for call in self.s.rufe.call_args_list], ['exe', 'bruecke-arm'])
+        self.assertTrue(e.fassung_ganz(self.neu))
+        self.assertFalse((self.neu/e.ARM64EC_EXE).exists())
+
+    def test_declining_explicit_downloads_leaves_the_active_version(self):
+        self.s.wahl['arm64ec'] = True
+        self.s.r.gefragt.return_value = False
+        with self.assertRaises(e.DuBistDran):
+            self.s.bauen()
+        self.s.r.gefragt.assert_called_once()
+        self.assertFalse(self.neu.exists())
+        self.assertEqual(self.alt.read_text(), 'working Hybrid')
+        self.assertEqual(e.lies_json(self.heim/'pfade.json')['fassung'], 'alt')
+
+    def test_successful_fresh_setup_validates_and_builds_once(self):
+        self.s.wahl['arm64ec'] = True
+        self.assertEqual(self.s.bauen(), 'neu')
+        self.s.r.gefragt.assert_called_once()
+        self.readobj.assert_called_once()
+        self.assertEqual([call.args[3].name for call in self.smoke.call_args_list], ['winmac.exe', e.ARM64EC_EXE])
+        self.assertTrue((self.neu/e.ARM64EC_EXE).is_file())
+        self.assertTrue(e.lies_json(self.heim/'einrichten.json')['arm64ec'])
+
+    def test_explicit_gpu_failure_does_not_publish_a_fresh_version(self):
+        self.rust_targets(e.ARM64EC, 'x86_64-pc-windows-msvc')
+        self.s.wahl['arm64ec'] = True
+        self.smoke.side_effect = ['', 'GPU failed']
+        with self.assertRaisesRegex(e.Abbruch, 'GPU failed'):
+            self.s.bauen()
+        self.assertFalse(self.neu.exists())
+        self.assertEqual(e.lies_json(self.heim/'pfade.json')['fassung'], 'alt')
+        self.assertFalse(e.lies_json(self.heim/'einrichten.json').get('arm64ec', False))
+        self.assertEqual(self.smoke.call_count, 2)
+
+    def test_existing_executable_is_revalidated_without_build_dependencies(self):
+        self.neu.mkdir(parents=True)
+        exe = self.neu/e.ARM64EC_EXE
+        exe.write_text(self.shader_key)
+        self.s.arm64ec_bauen(self.neu, self.wine, self.shader_key)
+        self.s.r.gefragt.assert_not_called()
+        self.s.rufe.assert_not_called()
+        self.s.kisten_da.assert_not_called()
+        self.readobj.assert_called_once_with(self.target/'llvm-mingw/bin/llvm-readobj', '--file-headers', '--coff-load-config', exe)
+        self.smoke.assert_called_once_with(self.wine, self.prefix, self.heim, exe, self.neu/'bruecke-arm')
+        self.assertEqual(exe.read_text(), self.shader_key)
+
+    def test_existing_invalid_executable_is_taken_out_of_use(self):
+        for check in ('architecture', 'shader key', 'GPU'):
+            with self.subTest(check=check):
+                ordner = self.heim/check
+                ordner.mkdir()
+                exe = ordner/e.ARM64EC_EXE
+                content = 'wrong key' if check == 'shader key' else self.shader_key
+                exe.write_text(content)
+                self.readobj.return_value.stdout = '' if check == 'architecture' else self.chpe
+                self.smoke.return_value = 'GPU failed'
+                self.smoke.reset_mock()
+                reason = 'CHPE code map' if check == 'architecture' else 'different shader keys' if check == 'shader key' else 'GPU failed'
+                with self.assertRaisesRegex(e.Abbruch, reason):
+                    self.s.arm64ec_bauen(ordner, self.wine, self.shader_key)
+                self.assertFalse(exe.exists())
+                self.assertEqual(exe.with_suffix('.exe.invalid').read_text(), content)
+                self.assertEqual(self.smoke.call_count, int(check == 'GPU'))
+        self.s.r.gefragt.assert_not_called()
+        self.s.rufe.assert_not_called()
+
+    def test_cancelling_revalidation_preserves_the_existing_executable(self):
+        self.neu.mkdir(parents=True)
+        exe = self.neu/e.ARM64EC_EXE
+        exe.write_text(self.shader_key)
+        self.smoke.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.s.arm64ec_versuch(lambda: self.s.arm64ec_bauen(self.neu, self.wine, self.shader_key))
+        self.assertTrue(exe.is_file())
+        self.s.rufe.assert_not_called()
+
+
 class Startprogramm(unittest.TestCase):
     """lader.py: nur die sechs Dateien, nur geprueft, nie etwas anderes"""
 

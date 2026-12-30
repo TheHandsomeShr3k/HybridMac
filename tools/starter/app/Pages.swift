@@ -15,7 +15,7 @@ struct GamePage: View {
             if let version { VersionCard(option: version).column(0, ofThree: next) }       // only next to the original WinMac
             GameCard(status: status).column(version == nil ? 0 : 1, ofThree: version == nil ? next : next + 1)
             ProfileCard(status: status).column(1, ofThree: next)
-            PlayCard(options: status.options(on: "game", but: ["version"]), fixed: status.fixed, isBrief: version != nil).column(1, ofThree: next + 1)
+            PlayCard(options: status.options(on: "game", but: ["version", "engine"]), fixed: status.fixed, isBrief: version != nil).column(1, ofThree: next + 1)
             if !steps, !status.notes.isEmpty { NotesCard(notes: status.notes).column(0, ofThree: 2) }        // one thing after the other
         }
         .disabled(starter.busy)

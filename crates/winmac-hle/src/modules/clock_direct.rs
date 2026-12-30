@@ -102,7 +102,7 @@ extern "system" fn QueryPerformanceCounter(out: *mut i64) -> i32 {
     1
 }
 
-// ARM64EC: the title's function stays x86-64 code, the two above compiled for it (`tools/macos/arm64ec/stubs.py`): going
+// ARM64EC: the title's function stays x86-64 code (`tools/macos/arm64ec/clock.s`): going
 // over into ARM64EC code and back takes longer than all it does.
 #[cfg(target_arch = "arm64ec")]
 unsafe extern "system" {

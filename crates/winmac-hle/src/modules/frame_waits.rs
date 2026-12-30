@@ -193,7 +193,7 @@ fn report(seconds: f64) {
     tracing::info!("title waits, last {seconds:.0} s ({SWITCH}): {}", text.join("; "));
 }
 
-// ARM64EC: the same nine functions, assembled as x86-64 objects (tools/macos/arm64ec/stubs.py).
+// ARM64EC: the same nine functions, assembled as x86-64 COFF (tools/macos/arm64ec/frame_waits.s).
 #[cfg(target_arch = "arm64ec")]
 unsafe extern "system" {
     #[link_name = "winmac_x64_Sleep"]

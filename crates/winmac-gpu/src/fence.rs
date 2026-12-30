@@ -221,6 +221,35 @@ pub mod sleep {
         }
     }
 
+    #[inline]
+    fn monotonic_ns() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: reads the time stamp counter.
+        unsafe {
+            std::arch::x86_64::_rdtsc()
+        }
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
+        {
+            // SAFETY: CNTVCT_EL0 and CNTFRQ_EL0 are user-readable ARM64 system counter registers.
+            let (ticks, freq): (u64, u64) = unsafe {
+                let ticks: u64;
+                let freq: u64;
+                std::arch::asm!(
+                    "mrs {}, cntvct_el0",
+                    "mrs {}, cntfrq_el0",
+                    out(reg) ticks,
+                    out(reg) freq,
+                    options(nomem, nostack, preserves_flags),
+                );
+                (ticks, freq)
+            };
+            if freq == 0 {
+                return 0;
+            }
+            ((u128::from(ticks) * 1_000_000_000) / u128::from(freq)) as u64
+        }
+    }
+
     fn resting() -> bool {
         static EVERY: OnceLock<i64> = OnceLock::new();
         static START: OnceLock<u64> = OnceLock::new();
@@ -229,8 +258,7 @@ pub mod sleep {
         if every == 0 {
             return false;
         }
-        // SAFETY: reads the time stamp counter.
-        let now = unsafe { std::arch::x86_64::_rdtsc() };
+        let now = monotonic_ns();
         let on = turn(now.saturating_sub(*START.get_or_init(|| now)), every);
         if LAST.swap(u32::from(on), SeqCst) != u32::from(on) {
             println!("winmac fence: pid {} wechsel an={} uptime {now} ns", std::process::id(), u32::from(on));

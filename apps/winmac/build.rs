@@ -35,7 +35,96 @@ use std::time::SystemTime;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    arm64ec_objects();
     replacements();
+}
+
+/// Assemble the routines entered by x86-64 code as genuine AMD64 COFF objects.
+fn arm64ec_objects() {
+    if std::env::var("TARGET").as_deref() != Ok("arm64ec-pc-windows-msvc") {
+        return;
+    }
+
+    println!("cargo:rerun-if-env-changed=WINMAC_LLVM_MINGW");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let sources = repo.join("tools").join("macos").join("arm64ec");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    let compiler = arm64ec_assembler(&repo);
+
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo.join("crates/winmac-gpu/src/copy.s").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo.join("crates/winmac-hle/src/modules/fmodf_direct_core.rs").display()
+    );
+    for name in ["helpers", "hooks", "subrender", "frame_waits", "clock", "copy", "after", "replay", "handlers"] {
+        let source = sources.join(format!("{name}.s"));
+        println!("cargo:rerun-if-changed={}", source.display());
+        let object = out.join(format!("arm64ec-{name}.obj"));
+        let assembled = Command::new(&compiler)
+            .args(["--target=x86_64-pc-windows-msvc", "-c", "-x", "assembler", "-I"])
+            .arg(&repo)
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .unwrap_or_else(|e| panic!("{} did not start: {e}", compiler.display()));
+        assert!(
+            assembled.status.success(),
+            "assembling {} failed:\n{}",
+            source.display(),
+            String::from_utf8_lossy(&assembled.stderr)
+        );
+        println!("cargo:rustc-link-arg={}", object.display());
+    }
+    arm64ec_fmodf_object(&sources, &out);
+}
+
+fn arm64ec_fmodf_object(sources: &Path, out: &Path) {
+    let source = sources.join("fmodf.rs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let object = out.join("arm64ec-fmodf.obj");
+    let rustc = std::env::var_os("RUSTC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("rustc"));
+    let compiled = Command::new(&rustc)
+        .args([
+            "--crate-name=winmac_arm64ec_fmodf",
+            "--crate-type=lib",
+            "--edition=2024",
+            "--target=x86_64-pc-windows-msvc",
+            "-Copt-level=3",
+            "-Cpanic=abort",
+            "-Cdebug-assertions=no",
+        ])
+        .arg(format!("--emit=obj={}", object.display()))
+        .arg(&source)
+        .output()
+        .unwrap_or_else(|e| panic!("{} did not start: {e}", rustc.display()));
+    assert!(
+        compiled.status.success(),
+        "compiling {} failed:\n{}",
+        source.display(),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    println!("cargo:rustc-link-arg={}", object.display());
+}
+
+fn arm64ec_assembler(repo: &Path) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Some(bin) = std::env::var_os("WINMAC_LLVM_MINGW") {
+        candidates.push(PathBuf::from(bin).join("bin").join("clang"));
+    }
+    candidates.push(repo.join("target/llvm-mingw/bin/clang"));
+    if let Some(home) = std::env::var_os("HOME") {
+        let cache = PathBuf::from(home);
+        candidates.push(cache.join("Library/Caches/winmac-macos-arm64/target/llvm-mingw/bin/clang"));
+        candidates.push(cache.join("Library/Caches/winmac-hybrid/target/llvm-mingw/bin/clang"));
+    }
+    candidates.push(PathBuf::from("/opt/homebrew/opt/llvm/bin/clang"));
+    candidates.into_iter().find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("clang"))
 }
 
 /// A replacement's stage names and dxc's target profiles.

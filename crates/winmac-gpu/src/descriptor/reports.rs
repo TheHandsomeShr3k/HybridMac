@@ -67,7 +67,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::VIEW_TAG;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
 mod beside;
 
 /// The switch's forms.
@@ -711,7 +711,7 @@ pub fn import(name: &str, address: usize) -> usize {
     }
     REAL[which].store(address, Relaxed);
     IMPORTS.fetch_add(1, Relaxed);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
     let ours = beside::bound(ours);
     ours
 }
@@ -853,9 +853,9 @@ pub(crate) fn log(frames: f64) {
         c[FOUND_OTHER_TOLD],
         c[TOLD_SAME],
     );
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
     let checked = beside::checked();
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
     let checked = "";
     let since = format!(
         "since the start {} view records told by nothing, the last write faults on their blocks from: {writers}; \
@@ -1159,7 +1159,7 @@ pub(crate) mod tests {
 
     /// Wherever a copy lies to the heap, `copy_beside` copies and marks as `copied` does, and hands on the copies that
     /// meet the heap and no others.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
     #[test]
     fn a_copy_beside_the_heap_is_the_copy_alone() {
         use beside::{Beside, CHECKED, beside_of, copy_beside, copy_beside_only, copy_checked};
@@ -1217,7 +1217,7 @@ pub(crate) mod tests {
     }
 
     /// Overlapping memory is copied as `memmove` does, both ways: Wine's `memcpy` is its `memmove`, so the title may count on it.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
     #[test]
     fn a_copy_beside_the_heap_may_overlap() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

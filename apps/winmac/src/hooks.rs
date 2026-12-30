@@ -151,7 +151,7 @@ density_hook!(traffic_hook, ORIG_TRAFFIC, SCALE_TRAFFIC);
 #[cfg(target_arch = "x86_64")]
 density_hook!(traffic_parked_hook, ORIG_TRAFFIC_PARKED, SCALE_TRAFFIC);
 
-// ARM64EC: the same text, assembled as x86-64 objects (tools/macos/arm64ec/stubs.py).
+// ARM64EC: the same text, assembled as x86-64 objects (tools/macos/arm64ec/hooks.s).
 #[cfg(target_arch = "arm64ec")]
 unsafe extern "C" {
     #[link_name = "winmac_x64_crowd_active_hook"]
@@ -527,6 +527,7 @@ struct View {
 
 /// In front of the title's choice of camera. Nobody here knows what that function takes, so everything a call may
 /// change is kept: the title's function then finds every argument where its caller left it, on the stack too.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 extern "system" fn choose_camera() {
     core::arch::naked_asm!(
@@ -566,6 +567,66 @@ extern "system" fn choose_camera() {
     )
 }
 
+#[cfg(target_arch = "x86_64")]
+fn choose_camera_addr() -> Result<usize, &'static str> {
+    Ok(choose_camera as *const () as usize)
+}
+
+/// The title enters as x86-64 code. Only the call to `before_choosing` crosses into ARM64EC.
+#[cfg(target_arch = "arm64ec")]
+fn choose_camera_addr() -> Result<usize, &'static str> {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualProtect(base: *const c_void, size: usize, protection: u32, old: *mut u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn FlushInstructionCache(process: *mut c_void, base: *const c_void, size: usize) -> i32;
+    }
+
+    static ENTRY: OnceLock<Result<usize, &'static str>> = OnceLock::new();
+    *ENTRY.get_or_init(|| {
+        let mut code = vec![
+            0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, // push rax, rcx, rdx, r8..r11
+            0x48, 0x81, 0xec, 0x80, 0, 0, 0, // sub rsp, 0x80 (aligned, including 32 bytes of shadow space)
+        ];
+        for xmm in 0..6 {
+            code.extend([0x0f, 0x11, 0x44 + 8 * xmm, 0x24, 0x20 + 16 * xmm]); // movups [rsp+offset], xmmN
+        }
+        code.extend([0x48, 0xb8]); // mov rax, before_choosing
+        code.extend((before_choosing as *const () as usize).to_le_bytes());
+        code.extend([0xff, 0xd0]); // call rax
+        for xmm in 0..6 {
+            code.extend([0x0f, 0x10, 0x44 + 8 * xmm, 0x24, 0x20 + 16 * xmm]); // movups xmmN, [rsp+offset]
+        }
+        code.extend([
+            0x48, 0x81, 0xc4, 0x80, 0, 0, 0, // add rsp, 0x80
+            0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x5a, 0x59, 0x58, // pop r11..r8, rdx, rcx, rax
+            0xff, 0x25, // jmp qword ptr [rip + disp32]
+        ]);
+        // detour() publishes the original in this slot after we build the bridge. Read it at each jump.
+        let slot = CHOOSE_CAMERA.as_ptr() as usize;
+        let len = code.len() + 4;
+        let entry = winmac_loader::near_data(slot, len).map_err(|_| "no room near the camera trampoline slot")?;
+        let disp = i32::try_from(slot as i64 - (entry + len) as i64).map_err(|_| "camera trampoline out of reach")?;
+        code.extend(disp.to_le_bytes());
+
+        // SAFETY: near_data allocated a private writable page. Publish it only after the complete code is executable.
+        unsafe {
+            let base = entry as *mut u8;
+            base.copy_from_nonoverlapping(code.as_ptr(), len);
+            let mut old = 0;
+            const PAGE_EXECUTE_READ: u32 = 0x20;
+            if VirtualProtect(base.cast(), len, PAGE_EXECUTE_READ, &mut old) == 0
+                || FlushInstructionCache(GetCurrentProcess(), base.cast(), len) == 0
+            {
+                return Err("could not make the camera bridge executable");
+            }
+        }
+        Ok(entry)
+    })
+}
+
 extern "system" fn before_choosing() {
     let Some(v) = VIEW.get() else { return };
     // SAFETY: called on the thread on which the title is about to ask the same function for the same state, which then
@@ -589,7 +650,11 @@ pub fn first_person(base: usize) {
         None if asked => return println!("first person   WINMAC_FIRST_PERSON=1 left out: no [first_person] in a title profile"),
         None => return,
     };
-    let group = [("the choice of camera", &t.choose, choose_camera as *const () as usize, &CHOOSE_CAMERA)];
+    let hook = match choose_camera_addr() {
+        Ok(hook) => hook,
+        Err(why) => return println!("first person   not there: {why}"),
+    };
+    let group = [("the choice of camera", &t.choose, hook, &CHOOSE_CAMERA)];
     if !group_matches(base, &group) || VIEW.set(View { state: base + t.view, number_at: t.number_at, number: t.number }).is_err() {
         return println!("first person   not there: the title's code is not the one the profile names");
     }
@@ -615,7 +680,7 @@ fn the_choice_of_camera_keeps_its_arguments() {
     assert!(VIEW.set(View { state: state as *const () as usize, number_at: 16, number: 7 }).is_ok());
     STATE[2].store(3, Ordering::Release);
     // SAFETY: the detour has the signature of the function behind it.
-    let call: extern "system" fn(u64, f64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(choose_camera as *const ()) };
+    let call: extern "system" fn(u64, f64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(choose_camera_addr().unwrap()) };
     for (on, number) in [(false, 3), (true, 7), (true, 7), (false, 3)] {
         winmac_hle::first_person::set(on);
         assert_eq!(call(1, 2.5, 3, 4, 5, 6), number);
@@ -623,10 +688,13 @@ fn the_choice_of_camera_keeps_its_arguments() {
 }
 
 /// The title's function that runs in every frame while its map is open, as it was, and whether it ran since somebody asked.
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_MAP_FRAME"))]
 static MAP_FRAME: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_arch = "arm64ec", unsafe(export_name = "winmac_x64_MAP_OPEN"))]
 static MAP_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// In front of that function: takes a note, and changes nothing the title could see, no register and no flag.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 extern "system" fn map_frame() {
     core::arch::naked_asm!(
@@ -635,6 +703,12 @@ extern "system" fn map_frame() {
         open = sym MAP_OPEN,
         title = sym MAP_FRAME,
     )
+}
+
+#[cfg(target_arch = "arm64ec")]
+unsafe extern "system" {
+    #[link_name = "winmac_x64_map_frame"]
+    fn map_frame();
 }
 
 /// Whether the player sits at the wheel (`winmac_hle::seat`), so that the driving keys go on and off by themselves. The
