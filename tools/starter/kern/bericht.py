@@ -552,7 +552,7 @@ def eckdaten(s):
     z += ['Shaders    '+x for x in [shader_text(s.get('shaders'), 200)] if x]
     if k['peak_GB']:
         z += ['Memory     game up to %.1f GB, graphics chip up to %.1f GB, swap up to %.1f GB, %d s under pressure' % (k['peak_GB'], k['device_GB'], k['swap_GB'], k['seconds_under_pressure']),
-              *['           it '+t for t in [speicher.text(k.get('growth'))] if t],
+              *['           of the Mac '+t for t in [speicher.knapp_text(k.get('short'))] if t], *['           it '+t for t in [speicher.text(k.get('growth'))] if t],
               'Heat       level %d at most (0 = normal)' % s['thermal_max']]
     else:
         z += ['Memory     graphics chip up to %.1f GB. %s' % (k['device_GB'], nicht_gemessen(s)), *['           it '+t for t in [speicher.text(k.get('growth'))] if t]]

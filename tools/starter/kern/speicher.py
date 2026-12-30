@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Wurde der Speicher des Spiels waehrend der Sitzung immer mehr, und wessen Teil davon am meisten? In sechs langen Protokollen bis zum 28.12.2026 (54 bis 136 Minuten) waren es 23 bis
 37 MB je Minute ohne Ende, auf einem Mac mit 16 GB also irgendwann mehr, als er hat, und kein Protokoll sagte, bei wem. Aus den Zeilen der Bruecke: alle 5 s, was macOS dem Spiel anrechnet
-und was in den Vorraeten der Karte liegt (metal-bridge.sh, say_memory), einmal je Minute, wem der Rest gehoert (tools/metal/bridge/memory-posts.h)."""
+und was in den Vorraeten der Karte liegt (metal-bridge.sh, say_memory), einmal je Minute, wem der Rest gehoert (tools/metal/bridge/memory-posts.h).
+Und reichte der Speicher des Macs fuer alles, was offen war (knapp)?"""
+import bisect
 import collections
 import re
 import statistics
@@ -17,6 +19,8 @@ TEIL = re.compile(rb'[:,] ([a-z ]+) (-?\d+)(?= \(|[,;])')
 GELADEN = 4             # Minuten nach dem Start: Bis dahin laedt die Welt, und die Vorraete fuellen sich
 MINDESTENS = 10         # Minuten dazwischen. Kuerzer sagt es nichts
 NENNEN = 300            # MB. Weniger schwankt auch so
+AUSPACKEN = 2000        # MB je Sekunde, die macOS auspackt, was es eben erst zusammenpresste: ab da bremst es das Spiel. In fuenf Protokollen mit genug Speicher (5 h in der Welt) kam das in keiner Sekunde vor
+KNAPP_S, KNAPP_TEIL, LANGSAMER = 60, .05, .9     # erst wenn es so viele Sekunden und so viel von der Zeit in der Welt waren und das Spiel darin so viel langsamer lief, ist es der Rede wert
 NAMEN = {'title': 'the game itself', 'low': 'the game\'s program', 'our heap': 'HybridMac\'s own data', 'native heap': 'macOS and Metal within the game', 'translator': 'the translation to Apple\'s '
          'processor', 'stacks': 'stacks', 'high': 'Wine', 'other': 'other', 'rest': 'not known', 'outside': 'all but the graphics', 'textures': 'textures', 'targets': 'pictures the game draws into',
          'buffers': 'buffers on the graphics chip', 'rays': 'ray tracing', 'graphics': 'other graphics'}
@@ -75,3 +79,38 @@ def text(w):
     gross = [t for t in w['parts'] if t['to_MB']-t['from_MB'] >= max(100, mehr/10)][:3]
     return 'grew from %.1f to %.1f GB in %d minutes (%.0f MB a minute)%s' % (w['from_MB']/1024, w['to_MB']/1024, w['minutes'], mehr/w['minutes'], ', the most by '*bool(gross)+', '.join(
         '%s: +%d MB' % (NAMEN.get(t['what'], t['what']), t['to_MB']-t['from_MB']) for t in gross))
+
+
+def knapp(ram, bilder):
+    """{} = der Speicher des Macs reichte. Sonst wie viele Sekunden (seconds) von denen in der Welt (world_seconds) macOS staendig auspacken musste, wie schnell das Spiel darin lief (fps) und wie
+    schnell sonst (other_fps), und was andere Programme beim Start schon fuellten. Mit 16 GB lief dasselbe Spiel auf demselben Mac mit 11,8 oder mit 7,0 Bildern je Sekunde, und wer das nur sah, hielt
+    das neue Update fuer langsamer. `ram`: Zeilen aus ram.tsv, `bilder`: die aus der Welt (bericht.in_der_welt)"""
+    enden, voll, davor = [], [], None
+    for z in ram:
+        t, mehr = int(z['monotonic_ns']), 0
+        if davor and z.get('decompressed_B') and davor.get('decompressed_B'):
+            mehr = (int(z['decompressed_B'])-int(davor['decompressed_B']))/2**20/max((t-int(davor['monotonic_ns']))/1e9, .5)
+        enden.append(t)
+        voll.append(mehr >= AUSPACKEN)
+        davor = z
+    zeit, n = [0., 0.], [0, 0]
+    for b in bilder:
+        i = bisect.bisect_left(enden, b[1])
+        if i < len(voll):
+            zeit[voll[i]] += b[2]/1000
+            n[voll[i]] += 1
+    if min(zeit) < KNAPP_S or zeit[1] < KNAPP_TEIL*sum(zeit) or n[1]/zeit[1] > LANGSAMER*n[0]/zeit[0]:
+        return {}
+    gb = lambda name: round(float(ram[0].get(name) or 0)/2**30, 1)
+    return dict(seconds=round(zeit[1]), world_seconds=round(sum(zeit)), fps=round(n[1]/zeit[1], 1), other_fps=round(n[0]/zeit[0], 1),
+                full_at_start=ram[0].get('pressure') not in ('1', '-1'), compressed_at_start_GB=gb('compressor_B'), swap_at_start_GB=gb('swap_B'))
+
+
+def knapp_dauer(w):
+    return '%d of %d minutes' % (max(round(w['seconds']/60), 1), max(round(w['world_seconds']/60), 1))
+
+
+def knapp_text(w):
+    """Ein Satz fuer Menschen, '' = der Speicher des Macs reichte"""
+    return 'ran short: for %s macOS had to make room all the time, and the game ran at %.1f FPS then, at %.1f in the rest%s' % (knapp_dauer(w), w['fps'], w['other_fps'], (
+        '. Other programs had filled it before the game started: %.1f GB compressed, %.1f GB moved to the disk' % (w['compressed_at_start_GB'], w['swap_at_start_GB']))*w['full_at_start']) if w else ''

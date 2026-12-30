@@ -2401,6 +2401,48 @@ class LangeSitzung(MitLauf):
         self.assertEqual(protokoll.SEKUNDEN[-4:], ['generated_fps', 'game_page_ins', 'decompressed_MB', 'swapped_in_MB'])
         self.assertTrue({'pageins', 'decompressed_B', 'swapin_B'} <= {*monitor.SPALTEN})
 
+    @staticmethod
+    def packt_aus(run, wann, druck=1, voll=0):
+        """ram.tsv dazu: In den Sekunden `wann` packte macOS 2.500 MB aus, sonst 900. Beim Start meldete es `druck`, und so viele GB waren schon zusammengepresst und ausgelagert"""
+        kopf, *zeilen = (run/'ram.tsv').read_text().splitlines()
+        n, aus = 7*2**30, []
+        for i, z in enumerate(zeilen):
+            n += (2500 if i in wann else 900)*2**20
+            w = z.split('\t')
+            if not i:
+                w[3:6] = str(int(voll*2**29)), str(voll*2**30), str(druck)
+            aus.append('\t'.join([*w, str(n)]))
+        (run/'ram.tsv').write_text('\n'.join([kopf+'\tdecompressed_B', *aus])+'\n')
+
+    def test_ob_der_speicher_des_macs_reichte(self):
+        """Mit dem Update vom 29.12.2026 lief es auf einem M4 mit 16 GB viel langsamer, schrieb ein Spieler. Es lag nicht daran: Schon vor dem Start hatten andere Programme den Speicher gefuellt"""
+        run = self.lauf(bilder=6000)          # 5 Minuten mit 20 Bildern je Sekunde, davon knapp 4 in der Welt
+        packen = lambda: protokoll.lesen(Path(protokoll.packen(run, self.orte)['path']))[:2]
+        s, text = packen()
+        self.assertEqual((s['memory']['short'], 'Memory of the Mac' in text), ({}, False))                      # ein Log von frueher misst es nicht
+        ram = (run/'ram.tsv').read_text()
+        lange = range(100, 200)
+        for wann, langsam in ((range(0), True), (range(100, 150), True), (lange, False)):       # genug Speicher; zu kurz; und auspacken, ohne dass das Spiel davon langsamer wurde
+            (run/'ram.tsv').write_text(ram)
+            self.packt_aus(run, wann, 2, 6)
+            self.assertEqual(packen()[0]['memory']['short'], {}, wann)
+        # Dieselben 100 Sekunden, in denen es halb so schnell lief: jedes zweite Bild fehlt
+        zeilen, t0 = (run/'Spiel.log').read_text().splitlines(True), 10**12
+        def da(z):
+            w = z.split()
+            return not (z.startswith('GPUCLOCK') and 100 <= (int(w[-2])-t0)/1e9 < 200 and int(w[2]) % 2)
+        (run/'Spiel.log').write_text(''.join(filter(da, zeilen)))
+        for druck, dazu in ((2, '. Other programs had filled it before the game started: 6.0 GB compressed, 3.0 GB moved to the disk'), (1, '')):
+            (run/'ram.tsv').write_text(ram)
+            self.packt_aus(run, lange, druck, 6)
+            s, text = packen()
+            w = s['memory']['short']
+            self.assertEqual((w['full_at_start'], w['compressed_at_start_GB'], w['swap_at_start_GB']), (druck == 2, 6, 3))
+            self.assertTrue(95 <= w['seconds'] <= 105 and 220 <= w['world_seconds'] <= 230 and 9 <= w['fps'] <= 11 and 19 <= w['other_fps'] <= 21, w)
+            satz = 'ran short: for 2 of 4 minutes macOS had to make room all the time, and the game ran at %.1f FPS then, at %.1f in the rest%s' % (w['fps'], w['other_fps'], dazu)
+            self.assertIn('\nMemory of the Mac '+satz+'\n', text)
+            self.assertIn('           of the Mac '+satz, protokoll.bericht.eckdaten(s))
+
     def test_die_zahlen_bleiben_richtig(self):
         run = self.lauf(bilder=20000)
         self.assertTrue(rohlog.kuerzen(run/'Spiel.log'))

@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-"""Dem Grafikchip ging der Speicher aus, und er liess Arbeit fallen ("out of memory"): was der Spieler davon erfaehrt und was hilft. Nur wenn es wirklich geschah, und je Sitzung einmal."""
+"""Dem Grafikchip ging der Speicher aus, und er liess Arbeit fallen ("out of memory"): was der Spieler davon erfaehrt und was hilft. Nur wenn es wirklich geschah, und je Sitzung einmal.
+Und: Der Speicher des ganzen Macs war so voll, dass es das Spiel bremste (speicher.knapp). Das sagt das Fenster einmal je Fassung, denn auf einem Mac mit 16 GB ist es sonst jeden Tag da."""
 import contextlib
 
-from . import optionen as o
+from . import optionen as o, speicher
+from .orte import dieses_update
 
 VOLL = 'memory-full-'       # so beginnt die Kennung des Fensters, dahinter steht das Log, um das es geht
+KNAPP = VOLL+'short-'       # und so die des zweiten, dahinter die Fassung
 GRUND = 'out of memory'     # so heisst es in error-reason.h und in der Zusammenfassung (protokoll.GRUND)
 ZEILE = b', inner 8, out of memory'      # und so steht es in jeder Zeile der Bruecke ueber so einen Fehler
 KLEIN = '1280x720'
@@ -67,21 +70,25 @@ def fenster(orte, wahl):
     from . import protokoll
     try:
         p = protokoll.alle(orte)[0]
-        kennung = VOLL+p.name
-        if gefragt(orte).exists() and gefragt(orte).read_text(encoding='utf-8') == kennung:
-            return None
         s = protokoll.lesen(p)[0]
-        neu = leichter(wahl)
-        if not verlor(s) or not neu and leichter(s['settings']):
+        neu, knapp = leichter(wahl), {} if verlor(s) else (s.get('memory') or {}).get('short') or {}
+        kennung = KNAPP+dieses_update() if knapp else VOLL+p.name
+        if not (verlor(s) or knapp) or not neu and leichter(s['settings']):
+            return None
+        if gefragt(orte).exists() and gefragt(orte).read_text(encoding='utf-8') == kennung:
             return None
     except Exception:       # keines da, halb geschrieben, oder ein anderer Starter loescht es gerade
         return None
     knopf = lambda kennung, titel, main: dict(id=kennung, title=titel, main=main, go='')
-    return dict(id=kennung, title='The graphics memory was full', advice=None, wait=0,
-                text='In your last session the graphics chip ran out of memory and dropped %s. Parts of the picture can go black then, and the game can end.' % verlor(s),
-                points=[*[rat(wahl)+'.']*bool(neu),
+    andere = ('Other apps had filled it before the game started. Quit them first, above all the browser.' if knapp.get('full_at_start') else
+              'Other apps use the same memory. Close the ones you do not need%s.' % (', above all the browser'*bool(knapp)))
+    return dict(id=kennung, title='Your Mac ran short of memory' if knapp else 'The graphics memory was full', advice=None, wait=0,
+                text='In your last session macOS had to make room in memory for %s. The game ran at %.1f frames per second then, and at %.1f in the rest of the time.' % (
+                    speicher.knapp_dauer(knapp), knapp['fps'], knapp['other_fps']) if knapp else
+                'In your last session the graphics chip ran out of memory and dropped %s. Parts of the picture can go black then, and the game can end.' % verlor(s),
+                points=[*[andere]*bool(knapp), *[rat(wahl)+'.']*bool(neu),
                         *['Ray tracing off needs less%s.' % (' too' if neu else '')]*(wahl['raytracing'] == 'on'),
-                        'Other apps use the same memory. Close the ones you do not need.',
+                        *[andere]*(not knapp),
                         'The game needs more the longer you play. Save, quit and start it again when it has run for long.'],
                 buttons=[knopf('use', ('Use Series S at 1080p' if 'console' in neu else 'Use 1080p' if 'output' in neu else 'Use 1280 × 720' if 'inner' in neu else 'Use 1080p')+' in 16:9'*('aspect' in neu), True), knopf('no', 'Not now', False)] if neu else
                 [knopf('ok', 'OK', True)])

@@ -517,7 +517,8 @@ def zusammenfassung(run, orte, d, notiz):
     zaehlt = lambda bild: strecke[0][0] <= bild <= strecke[-1][0] if strecke else bild > wache.GELADEN
     f = start.get('fassungen') or {}
     programm, starter = f.get('programm') or fassung_text(orte, wahl['version']), f.get('starter') or {}
-    stockt, geruckelt = ruckler.zaehlen(((x[0], x[2]) for x in bericht.in_der_welt(d['bilder'][wache.GELADEN-1:])), ((bild, x[0], x[2]) for bild, x in d['hitch'].items()), zaehlt)
+    welt = bericht.in_der_welt(d['bilder'][wache.GELADEN-1:])
+    stockt, geruckelt = ruckler.zaehlen(((x[0], x[2]) for x in welt), ((bild, x[0], x[2]) for bild, x in d['hitch'].items()), zaehlt)
     schlimmste = sorted(((ms, bild, d['hitch'][bild][1], warum, d['hitch'][bild][3], ab) for bild, ms, warum, ab in geruckelt), reverse=True)[:20]
     ziel = 30 if (end.get('belege') or {}).get('frame_rate') is False else bericht.ziel(wahl)       # eine Grenze, die nie stieg, hat nichts gebremst
     fenster = d.get('fenster') or ()
@@ -539,7 +540,7 @@ def zusammenfassung(run, orte, d, notiz):
         suddenly_slow=d.get('langsam') or [] if wahl['log'] == 'on' else [], shaders=d.get('shader') or {} if wahl['log'] == 'on' else {}, audio=d['ton'] if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
         sound=d.get('klang') or {} if wahl['log'] == 'on' else {}, game_clock=d.get('tempo') or {} if wahl['log'] == 'on' else {},
         memory=dict(peak_GB=gross('peak_B'), swap_GB=gross('swap_B'), swap_delta_GB=dazu, device_GB=d['geraet_GB'], growth=d.get('speicher') or {} if wahl['log'] == 'on' else {},
-                    seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram)),
+                    seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram), short=speicher.knapp(ram, welt)),
         thermal_max=max((int(z['thermal']) for z in ram), default=0), power=dict(start=start.get('strom') or {}, end=end.get('strom') or {}),
         other_programs=ohne_namen(start.get('fremdlast')), chip_shared=mitrechner.ergebnis(tafel(run/'karte.tsv'), start.get('monotonic_ns') or 0),
         earlier=bisher(run, orte), guard=dict(confirmed=bool(p.get('schutz')), longest_gap_s=w.get('laengste_pause_s'), finished_buffers=w.get('auftraege'), dropouts_survived=w.get('weiter', 0), restarts=neustarts(start, end), without_rays=bool(w.get('ohne_strahlen')), new_queues=w.get('schlangen') or {}, at_the_end=bool(w.get('zuletzt')),
@@ -689,7 +690,7 @@ def als_text(s):
             k['peak_GB'], k['device_GB'], k['swap_GB'], k['seconds_under_pressure']), 'Heat level of macOS: %d at most (0 = normal)' % s['thermal_max']]
     else:
         z.append('Memory: graphics chip up to %.1f GB. %s' % (k['device_GB'], bericht.nicht_gemessen(s)))
-    z += ['Memory of the game '+t for t in [speicher.text(k.get('growth'))] if t]
+    z += ['Memory of the '+t for t in ['Mac '+speicher.knapp_text(k.get('short'))]*bool(k.get('short'))+['game '+t for t in [speicher.text(k.get('growth'))] if t]]
     z += ['Power: '+t for t in [bericht.strom_text(s)] if t]
     if s.get('chip_shared'):
         z.append('Others on the graphics chip: '+(mitrechner.text(s['chip_shared']) or 'nobody with more than %d %% of its time' % mitrechner.AB))

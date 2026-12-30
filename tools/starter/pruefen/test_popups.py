@@ -616,6 +616,36 @@ class KarteVoll(tp.MitLauf):
         self.sitzung(self.GROSS, 0, '20261224-120000-000001_Hybrid_1')
         self.assertIsNone(karte_voll.fenster(self.orte, self.GROSS))                # es zaehlt nur die letzte
 
+    def test_der_speicher_des_macs_reichte_nicht(self):
+        """War der Speicher des ganzen Macs so voll, dass es das Spiel bremste (speicher.knapp), sagt es dasselbe Fenster mit anderen Worten, und zwar einmal je Fassung"""
+        starter.auswahl_merken(self.lage, self.GROSS)
+        knapp = dict(seconds=722, world_seconds=2313, fps=7., other_fps=11.8, full_at_start=True, compressed_at_start_GB=5.9, swap_at_start_GB=2.9)
+        def spielen(name, wahl=self.GROSS, verloren=0, **w):
+            with mock.patch.object(protokoll.speicher, 'knapp', return_value=dict(knapp, **w)):
+                return self.sitzung(wahl, verloren, name)
+        fragen = lambda: [z for z in zustand(self.lage)['popups'] if z['id'].startswith(karte_voll.VOLL)]
+        spielen('20261224-100000-000001_Hybrid_1')
+        [z] = fragen()
+        self.assertEqual((z['id'], z['title'], [(b['id'], b['title']) for b in z['buttons']]),
+                         ('memory-full-short-'+orte.dieses_update(), 'Your Mac ran short of memory', [('use', 'Use 1080p'), ('no', 'Not now')]))
+        self.assertEqual(z['text'], 'In your last session macOS had to make room in memory for 12 of 39 minutes. The game ran at 7.0 frames per second then, and at 11.8 in the rest of the time.')
+        self.assertEqual(z['points'][:3], ['Other apps had filled it before the game started. Quit them first, above all the browser.',
+                                           'Output 1080p, rendered at 1280 × 720, needs about 1 GB less.', 'Ray tracing off needs less too.'])
+        self.assertEqual(sum('apps' in x for x in z['points']), 1)
+        self.assertNotRegex(' '.join([z['title'], z['text'], *z['points']]), r"(?i)\b(we|us|our|ours|let's)\b")
+        klein = dict(self.GROSS, output='1080p', inner='960x544', raytracing='off')
+        self.assertIsNone(karte_voll.fenster(self.orte, klein))                 # hat es schon selbst umgestellt
+        zustand(self.lage, '--popup', z['id'], '--button', 'no')
+        spielen('20261224-110000-000001_Hybrid_1')
+        self.assertEqual(fragen(), [])                                          # in dieser Fassung nicht noch einmal
+        spielen('20261224-120000-000001_Hybrid_1', verloren=3)
+        self.assertEqual(fragen()[0]['title'], 'The graphics memory was full')  # das geht immer vor
+        with mock.patch.object(karte_voll, 'dieses_update', return_value='2027-01-09'):
+            spielen('20261224-130000-000001_Hybrid_1', klein, full_at_start=False)
+            z = karte_voll.fenster(self.orte, klein)
+            self.assertEqual((z['id'], [b['id'] for b in z['buttons']], z['points'][0]),
+                             ('memory-full-short-2027-01-09', ['ok'], 'Other apps use the same memory. Close the ones you do not need, above all the browser.'))
+
     def test_ohne_die_zeiten_der_karte(self):
         """Fehlen im Log die Zeilen mit den Zeiten der Karte, weiss es nur der Blick am Ende (nachher.belege), und wie oft es geschah, sagt dann niemand"""
         starter.auswahl_merken(self.lage, self.GROSS)
