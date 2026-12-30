@@ -385,6 +385,8 @@ static void fn_anew(void)
     fn_turn.looks = 0;
     fn_turn.row = 0;
     fn_turn.rests = fn_turn.again = 0;
+    fn_turn.tight = 0;                              // there may be time for it this way where there was none the other
+    fn_turn.stay = fn_turn.stays = fn_turn.back = 0;
     os_unfair_lock_unlock(&fn_turn.lock);
 }
 // The chip makes this one, and `cb` is its order. What the plan knows of the chip's pace is that of pictures it did not make.

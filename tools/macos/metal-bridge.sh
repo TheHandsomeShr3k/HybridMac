@@ -5146,6 +5146,7 @@ static int fg_pacing(void)
 // WINMAC_FG_LATE=1 (off unless set): the window is asked for a picture only when there is something to show in it (fg-late.h). Only while AMD Redstone makes pictures in between.
 // 2: that way and the usual one in turn, FL_TURN seconds each, to compare the two in one session.
 enum { FL_TURN = 10 };
+static int fl_turns(void) { const char *e = getenv("WINMAC_FG_LATE"); return e && !strcmp(e, "2"); }
 static int fl_on(void)
 {
     static int mode = -1;
@@ -7397,7 +7398,7 @@ static NTSTATUS present(void *p)
         static int was_late = -1;
         if (late != was_late && was_late >= 0) fn_anew();
         was_late = late;
-        const u64 lets = late ? fl_lets() : (fl_drain(), 0);        // it is held up as by the window; or what went the other way comes first
+        const u64 lets = late ? fl_lets() : (fl_drain(fl_turns()), 0);        // it is held up as by the window; or what went the other way comes first
         id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next() : [layer nextDrawable];
         id<CAMetalDrawable> drawable = late ? fl_next() : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;

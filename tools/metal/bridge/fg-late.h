@@ -43,6 +43,7 @@ static struct { __strong id<MTLTexture> of; int used; } fl_places[FL_MOST];
 static dispatch_semaphore_t fl_free;                // counts the places
 static id<MTLCommandQueue> fl_queue;
 static _Atomic int fl_ever;                         // a picture went this way
+static int fl_going;                                // the usual way is on again: whose place comes free now gives its texture back. Under fl_lock
 static struct { double since, copies, waits, longest, ways, farthest; int n, lost; } fl_told;       // for the log, under fl_lock
 
 @implementation WinMacLate
@@ -94,6 +95,7 @@ static struct { double since, copies, waits, longest, ways, farthest; int n, los
     const int was = place;
     place = -1;
     if (was >= 0) fl_places[was].used = 0;
+    if (was >= 0 && fl_going) fl_places[was].of = nil;
     pthread_mutex_unlock(&fl_lock);
     if (was >= 0) dispatch_semaphore_signal(fl_free);
 }
@@ -289,6 +291,7 @@ static id<CAMetalDrawable> fl_next(void)
             if (!fl_places[i].used && (pass || (t && t.width == w && t.height == h && t.pixelFormat == format))) place = i;
         }
     fl_places[place].used = 1;
+    fl_going = 0;
     id<MTLTexture> t = fl_places[place].of;
     pthread_mutex_unlock(&fl_lock);
     WinMacLate *const l = [[WinMacLate alloc] initAt:place];           // from here on the place is free again when that goes
@@ -308,10 +311,13 @@ static id<CAMetalDrawable> fl_next(void)
     return (id)l;
 }
 // Until all that went this way is with the window, also what is still to be named to it. Whoever asks the window itself again comes behind them then.
-static void fl_drain(void)
+// `keeps`: it is back in a moment, so the textures stay. At 3840x2160 they are up to 200 MB.
+static void fl_drain(int keeps)
 {
     if (!atomic_exchange(&fl_ever, 0)) return;
     pthread_mutex_lock(&fl_lock);
     while (fl_open > 0) pthread_cond_wait(&fl_news, &fl_lock);
+    fl_going = !keeps;
+    for (int i = 0; i < FL_MOST && !keeps; i++) if (!fl_places[i].used) fl_places[i].of = nil;
     pthread_mutex_unlock(&fl_lock);
 }
