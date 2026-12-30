@@ -287,9 +287,11 @@ static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov
 //
 // And whether it is still what the title drew can be seen: in the order in which the title draws a wire, behind its draws, WIRE_LOOK notes what the wire
 // reads, before the title can be told that the GPU is done with it. That is each entry of its tables, and what is in the constants and buffers they
-// name. Right ahead of the real draws it looks again, on the GPU, some microseconds before the program reads the same. A wire that has another
-// buffer in an entry, or the numbers in a buffer of up to 4 KB, gets zeros too. Of a larger buffer only the beginning is looked at, and that need not be
-// this wire's: such a wire is drawn, and only counted. So is one that has another texture. No processor reads any of it.
+// name. Right ahead of the real draws it looks again, on the GPU, once for all wires. The first of them reads the same some microseconds later, but the
+// last of a thousand draws nearly 1 ms later, and of two thousand 1.5 ms (calculated from 0.8 us for each on an M5 Pro): what the title changes in
+// that time nobody sees. But it was 35 ms before. A wire that has another buffer in an entry, or other numbers in a buffer of up to 4 KB, gets zeros too.
+// Of a larger buffer only the beginning is looked at, and that need not be this wire's: such a wire is drawn, and only counted. So is one that has
+// another texture. No processor reads any of it.
 //
 // Its operands: WIRE_COUNT, which: the samples of the draws that follow are that wire's (in a pass with WIRE_SEES). WIRE_DECIDE, struct wire_ask,
 // as many struct wire_one as it says (outside of a pass). WIRE_DRAW, which, the kind (0 a draw, 1 with indices, 3 of mesh groups), then what a draw has
