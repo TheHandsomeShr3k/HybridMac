@@ -147,8 +147,8 @@ def zurueck(orte, run):
     satz += 'was on. ' if eine else 'were on. '
     try:
         ablegen(datei, dict(json.loads(datei.read_text(encoding='utf-8')), **dict.fromkeys(an, 'off')))
-        versuch = orte.ordner/'trial'       # "trial neural" (umgebung.py) macht dasselbe und stuende sonst beim naechsten Start wieder an, und "trial late" gibt ihr mehr zu tun
-        if 'redstone_neural' in an and versuch.is_file() and versuch.read_text(encoding='utf-8').split()[:1] in (['neural'], ['late']):
+        versuch = orte.ordner/'trial'       # "trial neural" (umgebung.py) macht dasselbe und stuende sonst beim naechsten Start wieder an, und mit "late", "three" und "four" hat sie mehr zu tun
+        if 'redstone_neural' in an and versuch.is_file() and versuch.read_text(encoding='utf-8').split()[:1] in (['neural'], ['late'], ['three'], ['four']):
             versuch.unlink()
         erledigt.touch()
     except (OSError, ValueError, TypeError):
