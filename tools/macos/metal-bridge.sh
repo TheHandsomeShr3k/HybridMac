@@ -5343,6 +5343,9 @@ told:
         if (fg_plan.says_least > 0) n += snprintf(more + n, sizeof more - n, "; steps of %.2f ms, as seen", fg_plan.least * 1e3);
         else if (fg_plan.coarse > 0) n += snprintf(more + n, sizeof more - n, "; whole steps");
         if (fg_plan.blind) n += snprintf(more + n, sizeof more - n, "; this screen does not wait for the chip, %d were on it before that was done", fg_told.early);
+        if (fg_plan.anew) n += snprintf(more + n, sizeof more - n, "; real ones showed late again and again: planned anew %d times", fg_plan.anew);
+        if (fg_plan.at_once) n += snprintf(more + n, sizeof more - n, "; real ones showed late again and again: no plan for ten seconds, %d times", fg_plan.at_once);
+        fg_plan.anew = fg_plan.at_once = 0;
     }
     if (fg_told.wanted > fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f drawn, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",
                                     (double)fg_told.wanted / fg_told.rows, fg_told.rows, (double)fg_told.drawn / fg_told.rows, (double)fg_told.row_n / fg_told.rows, fg_told.apart * 1e3 / fg_told.rows, fg_told.farthest * 1e3);

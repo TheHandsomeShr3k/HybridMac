@@ -85,6 +85,7 @@ typedef struct {
     double comes; int brief;    // how far apart its pictures come over as long, whatever they waited for; and how many of them in a row came much sooner
     int known;                  // how many pairs with one made picture showed when they were to: the screen is learned with those, where there is room to tell what is whose doing
     int missed, push; unsigned freed;           // how often of late a real one showed after its time; whether the next pair leaves out one made picture for that, and the last one that did
+    int anew, at_once;          // and how often that was too often since the log last said so: the row began anew, or all showed at once for ten seconds
     double rose, stay, more;    // since when there are more of them, how long they stayed fewer the last time, and when there may be more again
     double end, real;           // when the last real one was due, and on which picture of the screen that was
     double spare;               // so long ahead of its time the first made one is to be done
@@ -525,8 +526,8 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
             if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) s->way = s->low - half;
             // Not so where two are more than the screen shows: at once they would queue up, a picture of it later each second. There the row begins anew.
             // On a screen without steps nothing ever makes up for what is late, so there it needs a little to spare: with 30 on one of 40 to 60 the ten seconds were spent 60 ms late (report of a player).
-            else if (p->many < 2 && plan_pace(s) < (p->step > 0 ? 1.995 : 2.1) * s->least) s->due = 0;
-            else if (p->many < 2) s->loose = p->called + 10;
+            else if (p->many < 2 && plan_pace(s) < (p->step > 0 ? 1.995 : 2.1) * s->least) { s->due = 0; s->anew++; }
+            else if (p->many < 2) { s->loose = p->called + 10; s->at_once++; }
         }
         return;
     }
