@@ -30,6 +30,7 @@ static const Screen steps_late = { "120 Hz, whole steps, late", 1 / 120.0, 1 / 1
 static const Screen hundred = { "100 Hz, shown late", 1 / 100.0, 1 / 100.0, 1 / 100.0, .0140, .0095, 0, -.0004 };               // supposed, after those of 60 and 120
 static const Screen blind = { "MacBook Pro, whole screen, does not wait", 1 / 240.0, 1 / 120.0, 1 / 240.0, .0025, -.0004, 0, 0, 1 };      // read in the log of an M3 Pro
 static const Screen any = { "Adaptive-Sync up to 144 Hz", 0, 1 / 144.0, 0, .0038, -.0004, 0 };
+static const Screen variable = { "variable, 40 to 60 Hz", 0, 1 / 60.0, 0, .0045, -.0004, 0 };          // read in the report of an M5 Pro with a screen of its own
 
 static double at(double from, Screen s) { return s.real > 0 ? ceil(from / s.real - 1e-6) * s.real : from; }
 static unsigned seed;
@@ -138,6 +139,7 @@ typedef struct {
     int spurt;                  // every so many pictures its clock holds one back for half a picture, and the next three each come a sixth of one sooner
     int ramp;                   // it goes from the one rate to the other little by little, and back
     double less;                // the plan is told a pace that is short of the title's by so much of it
+    double behind, lasts, again;                // every `again` s, for `lasts` s, each picture is copied to the window up to `behind` s late
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 // how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average (nothing, where fewer than half were in a row); and how often the first one did
@@ -216,7 +218,7 @@ static Row row(Title t, Screen s, int most, double seconds)
             const int is_made = k < made;
             const int quick = p->quick && !k;       // it goes to the window with an order of its own
             const double until = is_made && row ? plan_last(&plan, k + 1 < made ? p->at[k + 1] : p->real) : 1e9, drawn = fmax(fmax(thread, quick ? 0 : named), quick ? p->soon : is_made ? done : own);
-            const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0) + (t.stuck && i % t.stuck == t.stuck - 1 && k == made ? .060 : 0);
+            const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0) + (t.stuck && i % t.stuck == t.stuck - 1 && k == made ? .060 : 0) + (t.again > 0 && fmod(called, t.again) < t.lasts ? t.behind * (.6 + .4 * even()) : 0);
             thread = got + .0002;
             p->got[is_made ? k : PLAN_MOST] = got;
             free_at[taken++] = got + .0004;
@@ -421,6 +423,15 @@ static void rows(void)
     const Title twenty = { .rate = 20, .shake = .002, .chip = .012, .limit = 1 / 30.0 };
     const Row three = row(twenty, sixty, 3, 40);
     holds(three.all > 59 && three.uneven < .4, "no third one", "20 a second", sixty.name, 3, three, two);
+    // 30 a second with one made picture each fill a screen of 60. Where that has no steps, what is late stays late until one is left out. Ten seconds of showing all at once, as elsewhere, are the worst then: the copies to the
+    // window were late now and then in the log of a player, and the time from done to the screen went from 10 ms to 60 and back.
+    const Title thirty_full = { .rate = 30, .shake = .002, .chip = .018, .nets = .008, .limit = 1 / 30.0, .any = 1, .wild = .15, .shown = 60, .behind = .045, .lasts = .8, .again = 7 };
+    const Row copies_late = row(thirty_full, variable, 1, 90);
+    Title copies_calm = thirty_full;
+    copies_calm.again = 0;
+    const Row none_late = row(copies_calm, variable, 1, 90);
+    if (getenv("SHOW")) printf("%s, 30 a second, copies late now and then: %.1f of %.1f, %.1f ms from the call to the screen (never late: %.1f)\n", variable.name, copies_late.all, copies_late.rate, copies_late.last, none_late.last);
+    holds(copies_late.last < none_late.last + 25 && copies_late.all > 52, "what is late stays late", "30 a second, copies late now and then", variable.name, 1, copies_late, none_late);
     // The player's own limit of what is shown (WINMAC_FRAME_HZ_SHOWN) holds for them as well.
     Title few = of[1].t;
     few.shown = 60;
