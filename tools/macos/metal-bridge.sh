@@ -13883,7 +13883,10 @@ static void m4_marken_stand(const struct m4_prof_pass *pass, int n, const u64 *t
         if ((int)p->s_idx != von || p->kind != 1 || p->pipes_overflow || p->n_pipes > MK_APART) continue;
         for (int q = 0; q < p->n_pipes; q++) program[q] = m4_ph_get(p->pipes[q]);
         const int neu = mk_stood(program, p->n_pipes);
-        if (neu) hf_sag("[winmac-hang]   it stood in pass %d. From here on %d of its programs get a pass of their own while there are time marks, so that the next error can say which one it was\n", i + 1, neu);
+        static _Atomic int ganz;
+        if (neu > 0) hf_sag("[winmac-hang]   it stood in pass %d. From here on %d of its programs get a pass of their own while there are time marks, so that the next error can say which one it was\n", i + 1, neu);
+        else if (neu && !atomic_exchange(&ganz, 1))
+            hf_sag("[winmac-hang]   it stood in pass %d. Its %d programs stay in one pass: parting them made chips like this one stop more often (WINMAC_M4_RAY_START)\n", i + 1, p->n_pipes);
         return;
     }
 }

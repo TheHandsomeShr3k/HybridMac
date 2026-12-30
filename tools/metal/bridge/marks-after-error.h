@@ -8,6 +8,10 @@
 // the program. That is how WINMAC_M4_PASS_PROFILE=3 does it, for these few alone. They stay so for the rest of the session, whenever there are marks. If the GPU does not stand still there any more because they
 // are apart, that is worth to know as well, and the log shows it.
 //
+// Not on an M3 or M4, which have WINMAC_M4_RAY_START: parting is what makes these stop. At one and the same place of the game an M4 Pro stood still 19 times in 19,773 pictures with a pass for every program and
+// once in 11,536 with whole passes. And in the logs of two players an M4 Max and an M4 Pro stood 22 times in a program that this here had parted, 19 of them in the same one: it traces rays, and a program with a
+// single group ran right ahead of it, alone in its pass then (8 in ray-start.h says why that may be). Which programs these chips stand in is known by now, and a pass is named as before.
+//
 // WINMAC_M4_MARKS_AFTER_ERROR=<minutes>, 10 without it, 0: never. So long after the last error they end. Where WINMAC_M4_PASS_PROFILE is set already, that holds and nothing here runs.
 enum { M4_PROF_OFF = -3 };                          // the place for time marks of an order that was to have none (-1, -2: it was to, m4_prof_acquire)
 static int mk_minutes(void)
@@ -29,11 +33,19 @@ static int mk_apart(u64 program)
     for (int i = 0; i < n; i++) if (mk_program[i] == program) return program != 0;
     return 0;
 }
-// On a handler's thread: the GPU stood still in a pass with these programs, 0 for one of our own. Returns how many of them get a pass of their own from now on that had none before.
+static int mk_whole(void)                           // passes stay whole on this chip
+{
+    static int is = -1;
+    if (is < 0) { const char *e = getenv("WINMAC_M4_RAY_START"); is = e && atoi(e) > 0; }
+    return is;
+}
+// On a handler's thread: the GPU stood still in a pass with these programs, 0 for one of our own. Returns how many of them get a pass of their own from now on that had none before, -1: they would, but this chip has
+// whole passes.
 static int mk_stood(const u64 *program, int n)
 {
     const int set = m4_pass_profile_on();
     if (n < 2 || n > MK_APART || set > 1 || (set ? m4_prof_log() : !mk_minutes())) return 0;      // with "hanglog on" as well, but not where somebody measures
+    if (mk_whole()) return -1;
     os_unfair_lock_lock(&mk_lock);
     const int had = atomic_load_explicit(&mk_programs, memory_order_relaxed);
     int have = had, more = 0;

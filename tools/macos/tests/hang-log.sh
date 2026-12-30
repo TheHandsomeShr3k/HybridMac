@@ -557,6 +557,13 @@ static void apart(void)
         assert(!stood(2 * PASSES, last + .5) && !said[0] && mk_now(t) == (profile ? usual : 0) && !mk_apart(m4_ph_get(401)));
         return;
     }
+    if (atoi(getenv("WINMAC_M4_RAY_START") ?: "0")) {   // an M3 or M4: the pass is named, and it stays whole
+        assert(!stood(2 * PASSES, last + .5) && mk_now(t) == usual && !mk_apart(m4_ph_get(401)));
+        SAYS("it stood in pass 5. Its 5 programs stay in one pass: parting them made chips like this one stop more often (WINMAC_M4_RAY_START)");
+        SAYS_NOT("a pass of their own");
+        assert(!stood(2 * PASSES, last + .5) && !said[0] && mk_now(t) == usual);        // said once
+        return;
+    }
     assert(stood(2 * PASSES, last + .5) == 4);
     SAYS("it stood in pass 5. From here on 4 of its programs get a pass of their own while there are time marks");
     assert(mk_now(t) == 3 && mk_apart(m4_ph_get(401)) && mk_apart(m4_ph_get(405)) && !mk_apart(m4_ph_get(406)) && !mk_apart(0));
@@ -897,8 +904,13 @@ sed -n '/^static inline int m4_prof_is_target_pipe(/,/^}/p' "$bridge" | grep -q 
 
 clang -Wall -Wno-unused-function -Wno-unused-variable -Wno-unguarded-availability-new -Wno-format -fobjc-arc -fsanitize=address,undefined -mmacosx-version-min=26.0 \
     -framework Foundation -framework Metal "$tmp/check.m" -o "$tmp/check"
-unset WINMAC_M4_PASS_PROFILE WINMAC_M4_PROF_LOG WINMAC_M4_MARKS_AFTER_ERROR
+unset WINMAC_M4_PASS_PROFILE WINMAC_M4_PROF_LOG WINMAC_M4_MARKS_AFTER_ERROR WINMAC_M4_RAY_START
 for minutes in 0 3; do WINMAC_M4_MARKS_AFTER_ERROR=$minutes "$tmp/check" marks; done
 for profile in 1 2 3; do WINMAC_M4_PASS_PROFILE=$profile "$tmp/check" marks; done
 WINMAC_M4_PASS_PROFILE=1 WINMAC_M4_PROF_LOG=0 "$tmp/check" marks
+# An M3 or M4: no pass is parted because the GPU stood in it, with "hanglog on" neither
+WINMAC_M4_RAY_START=6 "$tmp/check" marks
+WINMAC_M4_RAY_START=6 WINMAC_M4_PASS_PROFILE=1 WINMAC_M4_PROF_LOG=0 "$tmp/check" marks
+WINMAC_M4_RAY_START=6 WINMAC_M4_PASS_PROFILE=2 "$tmp/check" marks
+WINMAC_M4_RAY_START=0 "$tmp/check" marks
 "$tmp/check"

@@ -400,6 +400,11 @@ the last error. The log says both, in lines with `time mark`. `WINMAC_M4_MARKS_A
 there are marks. The log says so in a line with `it stood in pass`, and the next error then names one program instead of a pass. It is the same with the hang log on. At most 16 programs are parted like that in a
 session. That is more waiting, and a stop that stays away from then on says something as well.
 
+**An M3 or M4 no longer gets that**, with the hang log on neither: there it did harm. At one and the same place of the game an M4 Pro lost 19 orders in 19,773 frames with a pass for every program and one in 11,536 with
+whole passes. Versions 2026-12-29 and 2026-12-29-2 parted programs on these chips too once they had stopped, and in the logs of two players the chip then stood 22 times in a program that had been parted like that, 19 of
+them in the same one (counted). It traces rays, and what runs right ahead of it is a program with a single group, which had a pass of its own then too (see `8` under `WINMAC_M4_RAY_START`). The marks themselves stay:
+in one of these logs a frame took the chip 27.8 ms with them and 27.8 without. How much rarer the dropouts get, the next logs will tell.
+
 **A handful of marks for the first loss:** most sessions lose one order and end with it, so nobody learns where in it the chip stood. `WINMAC_M4_FEW_MARKS=1` sets
 at most 16 marks in an order from the start on: one on each side of every pass that traces rays, one behind the wires that are drawn again, and one at every eighth pass. The log then names the pass, if it
 traces rays or draws these wires, or eight passes at most that it must have been one of. It says so too if the chip never gets done and the emergency brake ends the game. Off without it, because nobody has measured in the game yet what they cost. While every pass has marks,
@@ -940,6 +945,8 @@ its numbers from memory counts as often as it may draw. That matters on an M1 or
 Each number is the median over the four minutes. The rows are named by checksums HybridMac makes itself, and by their kind: draw, compute, ray tracing structures, copy,
 upscaling. No name from the game is in it. On top stand the chip, its cores, macOS, the version, the size of the picture, the upscaler, and how much of the time of the
 chip the passes cover.
+
+On an M3 or M4 the one frame in 31 that is measured program by program also makes a dropout likelier, by what was counted above about one in 32,000 frames of play (worked out).
 
 It costs roughly 5 ms a frame. That is an estimate, nobody has measured it on an M3 or M4. So the frames per second of such a benchmark are too low, and the result says so:
 switch it off again to play. It is never on by itself. It goes together with the hang log: both use the same time marks, and with both on they cost what the speed log costs
