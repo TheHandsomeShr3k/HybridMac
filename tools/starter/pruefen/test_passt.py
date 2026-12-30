@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Passt das Spiel neben das, was offen ist (kern/passt.py)? Was die App dazu fragt und was im Protokoll davon steht, prueft test_lauf.py.
    /usr/bin/python3 -I -B test_passt.py"""
+import subprocess as sp
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -11,7 +13,7 @@ from unittest import mock
 
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
-from kern import optionen as o, passt      # noqa: E402
+from kern import nebenbei, optionen as o, passt      # noqa: E402
 
 LEICHT = dict(o.STANDARD, console='s', output='1080p', inner='1280x720', raytracing='off', frame_generation='off', aspect='16x9', draw_distance=.7, pedestrians=.5, traffic=.5)
 
@@ -23,6 +25,32 @@ def wahl(**w):
 def offen(macos=4., **apps):
     """Was nebenbei.belegt() dann sagte. Ein Name mit _ davor ist ein Browser"""
     return {('macOS', 'kernel_task'): [macos, 0.], **{('browsers' if n[0] == '_' else 'apps', n.strip('_')): [gb, 0.] for n, gb in apps.items()}}
+
+
+class Namen(unittest.TestCase):
+    def test_wie_sie_heissen(self):
+        """Eine App mit einem Umlaut im Namen steht richtig im Fenster. Mit dem Namen, den ps sonst schreibt, findet und beendet sie niemand"""
+        weg = '/Applications/Übung.app/Contents/MacOS/Übung'
+        p = sp.Popen(['/bin/zsh', '-fc', 'exec -a "$0" /bin/sleep 30', weg])
+        try:
+            for _ in range(50):
+                name = nebenbei.ausgabe('/bin/ps', '-p', str(p.pid), '-o', 'comm=').strip()
+                if name.endswith('bung'):
+                    break
+                time.sleep(.1)
+        finally:
+            p.kill()
+            p.wait()
+        self.assertEqual(name, weg)
+        self.assertEqual(nebenbei.wessen('1', weg), ('apps', 'Übung'))
+
+    def test_was_ein_browser_ist(self):
+        """In „knowledge" steckt „edge": Was zu macOS gehoert, ist kein Browser, nur Safari und seine Seiten"""
+        for weg, wer in (('/usr/libexec/knowledge-agent', ('macOS', 'knowledge-agent')), ('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', ('browsers', 'Microsoft Edge')),
+                         ('/Applications/Safari.app/Contents/MacOS/Safari', ('browsers', 'Safari')), ('/System/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari', ('browsers', 'Safari')),
+                         ('/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent', ('browsers', 'Safari'))):
+            with self.subTest(weg=weg):
+                self.assertEqual(nebenbei.wessen('1', weg), wer)
 
 
 class Bedarf(unittest.TestCase):

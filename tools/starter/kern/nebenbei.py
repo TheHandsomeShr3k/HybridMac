@@ -10,12 +10,12 @@ import time
 
 from . import wache
 
-SYSENV = wache.SYSENV
+SYSENV = dict(PATH=wache.SYSENV['PATH'], LC_CTYPE='UTF-8')       # sonst schreibt ps ein ä im Namen einer App als M-CM-$, und so kennt sie niemand. Alles andere bleibt wie mit LC_ALL=C
 
 
 def ausgabe(*befehl, zeit=8):
     try:
-        return sp.run(befehl, env=SYSENV, capture_output=True, text=True, errors='replace', timeout=zeit).stdout
+        return sp.run(befehl, env=SYSENV, capture_output=True, encoding='utf-8', errors='replace', timeout=zeit).stdout
     except (OSError, sp.SubprocessError):
         return ''
 
@@ -30,7 +30,7 @@ def wessen(pid, weg):
     name = m[1] if m else weg.rsplit('/', 1)[-1] or ('kernel_task' if pid == '0' else '')
     if re.search(r'(?i)wine|\.exe$', name) or '/wine' in weg:
         return 'Windows programs', name
-    if BROWSER.search(name):
+    if BROWSER.search(name) and (not weg.startswith(MACOS) or re.search('Safari|WebKit', name)):        # macOS hat eigene Programme mit "knowledge" im Namen, und darin steckt "edge"
         return 'browsers', 'Safari' if 'WebKit' in name else name
     return 'macOS' if pid == '0' or weg.startswith(MACOS) else 'apps' if m else 'others', name
 
