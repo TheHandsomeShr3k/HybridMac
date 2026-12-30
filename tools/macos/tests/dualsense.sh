@@ -24,6 +24,8 @@ cat > "$tmp/cases.m" <<'OBJC'
 #import <AppKit/AppKit.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -60,6 +62,7 @@ static _Atomic int app_active = 1;
 static _Atomic int profiles;                            // how often a controller was asked for its profile
 static _Atomic int asked_for_all;                       // and for all of its buttons
 static _Atomic int told_share, share_is = -1;           // whether macOS may take pictures with Share
+static _Atomic int deaf;                                // a DualSense is told its effects and does none of them
 static _Atomic int no_loops, refused;                   // as on macOS 27.2.1: a player that loops is refused, and its engine is of no use then
 
 static void system_call(int place, BOOL gone)
@@ -120,6 +123,7 @@ struct Pad {
 - (id)left { return left; }
 - (id)right { return right; }
 - (void)be:(int)m with:(float)s { system_call(TRIGGER, pad->gone); strength = s; mode = m; }
+- (GCDualSenseAdaptiveTriggerMode)mode { return deaf || !mode ? GCDualSenseAdaptiveTriggerModeOff : GCDualSenseAdaptiveTriggerModeFeedback; }
 - (void)setModeOff { [self be:0 with:0]; }
 - (void)setModeVibrationWithStartPosition:(float)p amplitude:(float)a frequency:(float)f { [self be:1 with:a]; }
 - (void)setModeFeedbackWithStartPosition:(float)p resistiveStrength:(float)s { [self be:2 with:s]; }
@@ -1087,6 +1091,63 @@ static BOOL effects(void)
     NEED(within(500, ^BOOL { return a->lt->mode == 2 && a->lt->strength == 0.5f; }), "the lasting resistance is not back");
     return YES;
 }
+// How often the log says it. Its file is where this process writes what goes wrong.
+static int said(const char *text)
+{
+    static char path[PATH_MAX], log[1 << 16];
+    fflush(stderr);
+    int file = fcntl(2, F_GETPATH, path) ? -1 : open(path, O_RDONLY), n = 0;
+    ssize_t size = file < 0 ? 0 : read(file, log, sizeof log - 1);
+    if (file >= 0) close(file);
+    log[size > 0 ? size : 0] = 0;
+    for (const char *at = log; (at = strstr(at, text)); at += strlen(text)) n++;
+    return n;
+}
+static BOOL effects_answered(void)
+{
+    // The controller says itself what its triggers are at: once the log knows whether macOS passes the effects on.
+    static const char *const good = "triggers: the controller does what they are told", *const bad = "triggers: told three times";
+    for (int i = 0; i < 2; i++) {
+        deaf = i;
+        Pad *p = new_pad(OWN);
+        comes(p);
+        NEED(comes_back(p, 1500), why);
+        rest(300);
+        NEED(said(good) == i && !said(bad), "the log knows it before there was an effect");
+        say(PUSH(1), 0);
+        NEED(mode_is(p->lt, 4), "no resistance");
+        say(0, 0);
+        NEED(mode_is(p->lt, 0), "it does not let go");
+        rest(300);
+        NEED(said(good) == i && !said(bad), "an effect that was over at once counts");
+        for (int n = 1; n <= 5; n++) {
+            for (int k = 0; k < 4; k++) { say(n % 2 ? PUSH(1) : 0, n % 2 ? 0 : POINT(2, 6, 8)); rest(80); }
+            NEED(said(good) == 1 && said(bad) == (i && n >= 3), i ? "three effects without an answer, and the log does not say so, or says it too soon or twice" :
+                                                                    "the log does not say once that the controller does it");
+            say(0, 0);
+            NEED(mode_is(p->lt, 0) && mode_is(p->rt, 0), "a trigger does not let go");
+        }
+        goes(p);
+        NEED(is_connected(NO, 1500), "the disconnect never showed");
+    }
+    NEED(!said("refused"), "the question about the triggers fails");
+    return YES;
+}
+static BOOL light_told(void)
+{
+    Pad *a = new_pad(OWN);
+    comes(a);
+    NEED(comes_back(a, 1500), why);
+    Args c = { .op = 3, .light_b = 0.25f, .flags = 1 };
+    wm_dualsense_call(&c);
+    NEED(within(500, ^BOOL { return a->light->blue == 0.25f; }), "no light");
+    c.light_r = 1;
+    wm_dualsense_call(&c);
+    NEED(within(500, ^BOOL { return a->light->red == 1; }), "the light does not change");
+    rest(50);
+    NEED(said("light: red 0.00, green 0.00, blue 0.25") == 1 && said("native controller light: ") == 1, "the log does not say the first light once");
+    return YES;
+}
 static BOOL effects_end(void)
 {
     Pad *a = new_pad(OWN), *b = new_pad(OWN);
@@ -1647,6 +1708,8 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; BOO
     CASE(slow_haptics, "every haptic request takes 60 ms")
     CASE(two_controllers, "two DualSense, used in turn")
     CASE(effects, "what the triggers do, said again and again, and no longer")
+    CASE(effects_answered, "whether the controller does what its triggers are told")
+    CASE(light_told, "the log says once which light it has")
     CASE(effects_end, "the triggers in the background, with the next one and at the end")
     FROM_OFF(another_kind_too, "a pad of another kind beside it")
     FROM_OFF(another_kind_will_do, "a pad of another kind, and any will do")

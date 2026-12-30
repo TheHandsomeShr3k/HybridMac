@@ -139,6 +139,8 @@ enum {
     DS_HUNG_MS     = 2000,  // no answer about rumble or light for this long: say so once
     DS_SHUTDOWN_MS = 500,   // the longest wait at shutdown
     DS_SAID_MS     = 250,   // what the triggers do is over when nobody has said it again for this long
+    DS_ANSWER_MS   = 150,   // so long after an effect the controller says that it does it (measured: 19 ms)
+    DS_ASKS        = 3,     // this many effects without an answer, and the log says so
     DS_ANEW_MS     = DS_EVENT - DS_EVENT / 6,   // a rumble that has gone on for this long with a player that does not loop begins anew
 };
 
@@ -211,6 +213,9 @@ typedef struct {
     float                  rt_val;
     u64                    lt_word;
     u64                    rt_word;
+    int                    asked;       // how many effects the controller did not answer; DS_ASKS: the log has said what is
+    BOOL                   asking;
+    BOOL                   lit;         // the log has said that there is a light
     // Guarded by ds_lock.
     uint64_t               busy_ms;     // since when it passes a wish on; 0: it does not
     uint64_t               anew_ms;     // when a player that does not loop has to begin anew; 0: none plays
@@ -580,6 +585,30 @@ static void ds_try(dispatch_block_t request)
     }
 }
 
+// Whether the controller does what its triggers are told: it says itself what they are at. The log says it once. A player
+// on a beta of macOS felt nothing in them, and his log could not tell whether there was nothing to feel or macOS did not
+// pass it on.
+static void ds_triggers_ask(WinMacDSOutputs *o)
+{
+    const BOOL lt = o->lt_mode > 0, rt = o->rt_mode > 0;
+    if (o->asked >= DS_ASKS || o->asking || (!lt && !rt)) return;
+    o->asking = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DS_ANSWER_MS * (int64_t)NSEC_PER_MSEC), o->queue, ^{
+        o->asking = NO;
+        if (lt != (o->lt_mode > 0) || rt != (o->rt_mode > 0)) return;       // it was over sooner: the next one will do
+        ds_try(^{
+            GCDualSenseGamepad *gp = ds_own_profile(o->controller);
+            if (!gp) return;
+            const BOOL does = (!lt || gp.leftTrigger.mode != GCDualSenseAdaptiveTriggerModeOff) &&
+                              (!rt || gp.rightTrigger.mode != GCDualSenseAdaptiveTriggerModeOff);
+            if (!does && ++o->asked < DS_ASKS) return;
+            o->asked = DS_ASKS;
+            fprintf(stderr, "winmac_metal: native controller triggers: %s\n",
+                    does ? "the controller does what they are told" : "told three times, and the controller did not do it: macOS does not pass it on");
+        });
+    });
+}
+
 // Passes the newest wishes on until there is none left.
 static void ds_outputs_run(WinMacDSOutputs *o)
 {
@@ -601,9 +630,15 @@ static void ds_outputs_run(WinMacDSOutputs *o)
         @autoreleasepool {
             // The rumble last: of the three it is the one that has been seen to fail.
             if (light) ds_try(^{
-                o->controller.light.color = [[GCColor alloc] initWithRed:w.r green:w.g blue:w.b];
+                GCDeviceLight *lamp = o->controller.light;
+                lamp.color = [[GCColor alloc] initWithRed:w.r green:w.g blue:w.b];
+                if (o->lit) return;
+                o->lit = YES;
+                if (lamp) fprintf(stderr, "winmac_metal: native controller light: red %.2f, green %.2f, blue %.2f\n", w.r, w.g, w.b);
+                else fprintf(stderr, "winmac_metal: native controller light: macOS has none for this one\n");
             });
             if (motors) ds_try(^{ ds_triggers_apply(o, &w); });
+            if (motors) ds_triggers_ask(o);
             if (motors) ds_try(^{ ds_haptics_apply(o, &w); });
         }
     }

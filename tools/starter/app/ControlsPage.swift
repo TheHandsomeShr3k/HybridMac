@@ -246,7 +246,7 @@ struct LightCard: View {
                 Button("Automatic") { controls.set(light: "auto", on: kind) }.disabled(!on || light == "auto")
                 if let own { Circle().fill(own).frame(width: Look.Controls.swatch, height: Look.Controls.swatch).accessibilityHidden(true) }
             }
-            if !told { Caption(!on ? "It is off." : light == "auto" ? "Now the game picks the colour." : "Your controller shows it at once.") }
+            if !told { Caption(!on ? "It is off." : light == "auto" ? "Automatic is a dim blue." : "Your controller shows it at once.") }
         }
         .disabled(controls.isLocked)
         .onChange(of: kind) { ColourPanel.shared.close() }.onDisappear { ColourPanel.shared.close() }       // or it would go on changing this one
