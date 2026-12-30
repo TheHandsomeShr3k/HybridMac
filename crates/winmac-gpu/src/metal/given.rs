@@ -406,6 +406,12 @@ impl Away {
         });
         self.lines &= !lines;
     }
+
+    /// What line `line` had, as [`Row::parts`].
+    fn parts_of(&self, line: usize) -> (u16, u16) {
+        let whole = |word: u64| if word >> line & 1 != 0 { !0 } else { 0 };
+        self.parts.iter().filter(|p| p.0 == line).fold((whole(self.read), whole(self.write)), |t, p| (t.0 | p.1, t.1 | p.2))
+    }
 }
 
 /// Lines that clash as they were found: the row of the buffer over the memory itself, the lines of it, the row they were written
@@ -1077,6 +1083,12 @@ pub(crate) fn seen(gpu: u64) -> bool {
 pub(crate) fn uses_of(gpus: impl Iterator<Item = u64>, len: u64) -> (u64, u64) {
     let marked: Vec<(u64, &'static Row)> = gpus.filter_map(|gpu| row(gpu).map(|r| (gpu, r))).collect();
     let Some(&(gpu, _)) = marked.first() else { return (0, 0) };
+    // (Marks that were taken away since say what was given all the same.)
+    let held = marked.iter().any(|(_, r)| r.looked.load(Ordering::SeqCst) != 0).then(twice);
+    let away: Vec<&Away> = match held.as_ref().and_then(|t| t.as_ref()) {
+        Some(t) => marked.iter().filter_map(|m| t.away.get(&(m.0 / ROW))).collect(),
+        None => Vec::new(),
+    };
     let (mut read, mut unwritten) = (0, 0);
     let mut at = gpu % ROW;
     let end = at + len;
@@ -1086,7 +1098,11 @@ pub(crate) fn uses_of(gpus: impl Iterator<Item = u64>, len: u64) -> (u64, u64) {
             let p = r.parts((at / LINE) as usize);
             (t.0 | p.0, t.1 | p.1)
         };
-        let (r, w) = marked.iter().fold((0, 0), of_line);
+        let had = |t: (u16, u16), a: &&Away| {
+            let p = a.parts_of((at / LINE) as usize);
+            (t.0 | p.0, t.1 | p.1)
+        };
+        let (r, w) = away.iter().fold(marked.iter().fold((0, 0), of_line), had);
         let touched = (!0u16 >> (15 - (next - 1) % LINE / PART)) & (!0u16 << (at % LINE / PART));
         read += u64::from((r & touched).count_ones()) * PART;
         unwritten += u64::from((r & !w & touched).count_ones()) * PART;
@@ -1591,6 +1607,18 @@ mod tests {
         fresh(a, 2 * ROW);
         fresh(b, 2 * ROW);
         assert_eq!(uses(0, ROW), (0, 0));
+        // Marks that were taken away, of whole lines and of the end of a range, are of bytes that were given to be written.
+        shown_twice(915, b, std::iter::once((a, 2 * ROW as usize)));
+        mark(a + 0x100, 0x210, Use::ViewWrites);
+        mark(b + 0x100, 0x300, Use::View);
+        assert_eq!(uses(0, ROW), (0x300, 0xf0));
+        let of_b = |name: &mut dyn FnMut(u64, u64)| {
+            name(b, ROW);
+            true
+        };
+        assert_eq!((look(of_b), uses(0, ROW)), ((3, 3), (0x300, 0xf0)));
+        shown_once(915);
+        assert_eq!(uses(0, ROW), (0x300, 0xf0));
     }
 
     #[test]
