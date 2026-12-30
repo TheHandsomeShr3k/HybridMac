@@ -5204,14 +5204,21 @@ static int fg_plan_two(u64 now, int *bare)
         cap = shown > 0 ? 1 / shown : 0;        // and where the title is slower than that there are no more of them than it allows
     }
     os_unfair_lock_lock(&spacing_lock);
-    const int new = fg_plan.least != least || fg_plan.fine != fine;
+    const int learned = fg_plan.says_least > 0;                 // the plan goes by what the screen was seen to do (plan_learns), and this is what macOS says of it
+    const int new = (learned ? fg_plan.says_least : fg_plan.least) != least || (learned ? fg_plan.says_fine : fg_plan.fine) != fine;
     if (new) fg_plan = (FGPlan){ .least = least, .fine = fine, .limit = limit, .nr = fg_plan.nr };
     fg_plan.own = fg_plan.any = fl_on();
     fg_plan.most = made;
     fg_plan.cap = cap;
     const int two = plan_many(&fg_plan, now * 1e-9);
     *bare = plan_bare(&fg_plan);
+    static double told;
+    const double steps = fg_plan.says_least > 0 ? fg_plan.least : 0;
+    const int other = steps != told;
+    told = steps;
     os_unfair_lock_unlock(&spacing_lock);
+    if (other && steps > 0) fprintf(stderr, "winmac_metal: frame generation: this screen shows a picture for %.2f ms or whole times that, other than macOS says. Planned for that from now on\n", steps * 1e3);
+    else if (other) fprintf(stderr, "winmac_metal: frame generation: this screen does as macOS says again\n");
     if (new) fprintf(stderr, "winmac_metal: frame generation: even gaps, planned for a screen that shows a picture for %.2f ms at least, in steps of %.2f ms\n", least * 1e3, fine * 1e3);
     return two;
 }
@@ -5317,7 +5324,7 @@ static void fg_tell(double made, double real, int alone, int row)       // row: 
     fg_told.real = real;
 told:
     if (now - fg_told.since < 5000000000ull) return;
-    char more[900];
+    char more[1200];
     int n = 0;
     more[0] = 0;
     if (fg_told.costs) n += snprintf(more + n, sizeof more - n, "; %.2f ms", fg_told.cost / fg_told.costs);         // what it cost the graphics chip
@@ -5333,7 +5340,8 @@ told:
                       fg_plan.took * 1e3, fg_told.held * 1e3 / followed, fg_told.way * 1e3 / followed);
         n += snprintf(more + n, sizeof more - n, "; %d by the chip's pace of %.1f ms, which waited for the window %d times", fg_told.by_chip, fg_plan.pair * 1e3, fg_told.idle);
         if (fg_told.alone) n += snprintf(more + n, sizeof more - n, "; %d real ones alone%s", fg_told.alone, fg_plan.tight ? ", the title is too fast for two" : "");
-        if (fg_plan.coarse > 0) n += snprintf(more + n, sizeof more - n, "; whole steps");
+        if (fg_plan.says_least > 0) n += snprintf(more + n, sizeof more - n, "; steps of %.2f ms, as seen", fg_plan.least * 1e3);
+        else if (fg_plan.coarse > 0) n += snprintf(more + n, sizeof more - n, "; whole steps");
         if (fg_plan.blind) n += snprintf(more + n, sizeof more - n, "; this screen does not wait for the chip, %d were on it before that was done", fg_told.early);
     }
     if (fg_told.wanted > fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f drawn, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",

@@ -48,7 +48,7 @@
 #include <math.h>
 #include <string.h>
 
-enum { PLAN_MOST = 3 };         // so many made pictures ahead of a real one at the most
+enum { PLAN_MOST = 3, PLAN_SHOWS = 32 };         // so many made pictures ahead of a real one at the most; and of so many pictures it is kept when they showed
 typedef struct {
     double fine, least;         // the steps macOS names for the screen (0: none), and the shortest time it shows a picture for
     double limit;               // the shortest time the title is allowed to take for a picture (0: any)
@@ -92,6 +92,11 @@ typedef struct {
     double firm, low;           // until then the way from the chip to the screen is not taken to be shorter: it was not, the last time. And the shortest it was of late while they showed after their time
     int placed;                 // the last real one that was seen showed when it was to, but for whole pictures of the screen
     int bare;                   // so many of the title's in a row have no made one ahead of them: there is no room for one on the screen
+    // Where the screen does other than macOS says (plan_learns)
+    double says_fine, says_least;               // what macOS says, while the plan goes by what was seen (says_least 0: it goes by that)
+    double shows[PLAN_SHOWS]; unsigned shows_n; // when the last ones showed, made and real
+    int fits, unsure, finer;                    // as `known`, with any number of made ones; for how many pairs it was not enough; and how often of late the screen was not as it was seen to be
+    double learn, rests;                        // when to look again, or since when it goes by what was seen; and how long it was left alone the last time
     int any, row;               // a made picture can be of any time between the two real ones: so there are rows of one as well, where two pictures fill the screen. And for how many the last pair had a row (0: it had none)
 } FGPlan;
 typedef struct {
@@ -101,6 +106,7 @@ typedef struct {
     double clock, before;       // how far the title's clock went for this pair, about, and when the real one ahead of it showed
     double shown_made, shown_real;
     int planned, alone;         // alone: without a made picture
+    int learned;                // it goes by what the screen was seen to do
     unsigned nr; double guess_call, guess_chip; // which pair it is, and when the chip will be done with it, guessed from the call and from its pace (0: none)
     int by_chip; double given, begun;           // the second one counted; and when the pair was handed to the chip, and begun
     // With more than one made picture ahead of the real one: how many were asked for (told ahead of plan_pair; 0: one, and none of this counts; 1: it may be a row of one), how many of them are to show, when, how far each is
@@ -113,7 +119,7 @@ typedef struct {
     // When the window had something to draw to for each of them, and behind those for the real one (fg-late.h; 0: nobody says). While pictures queue up that is later than when they were done, and it is no part of the way.
     double got[PLAN_MOST + 1];
 } FGPair;
-enum { PLAN_COARSE = 90, PLAN_AGAIN = 12 };
+enum { PLAN_COARSE = 90, PLAN_AGAIN = 12, PLAN_UNSURE = 60, PLAN_FINER = 8 };
 // It does not do fine steps after all, for now. Tried again after a while, and each time in vain costs a few late pictures: so after twice as long the next time, up to 15 to 30 seconds.
 static void plan_coarse(FGPlan *s)
 {
@@ -124,6 +130,8 @@ static void plan_coarse(FGPlan *s)
 #define PLAN_DONE 0.0005        // sooner after the chip is done than this a screen that waits for it shows nothing: 0.96 ms was the least of 16,000 on an M5 Pro
 #define PLAN_SPARE 0.0025       // and so long before its time a picture is to be done on one that does not
 #define PLAN_OWN 0.004          // where the next pair waits for nothing (FGPlan.own) there is room to show both much later. That much of it is taken for even gaps, as there was before: it all adds to what the player waits
+
+#define PLAN_PROBES 0.55        // of a step ahead of its time a picture is asked for where the steps were learned
 
 static double plan_middle(double a, double b, double c) { return fmax(fmin(a, b), fmin(fmax(a, b), c)); }
 static double plan_slot(FGPlan *s, double due, double step)
@@ -358,6 +366,7 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
     s->over = over;
     p->held = held;
     p->shift = s->shift;
+    p->learned = s->says_least > 0;
     p->alone = alone;
     p->planned = p->row = 0;
     if (alone) { s->due = 0; s->full = 0; s->bare++; return 0; }
@@ -428,7 +437,7 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
 // Until when a made one has to be done with to show ahead of the one that shows at `next`: from there to the screen, and a picture of the screen's for itself. The one behind it never waits for one that is later.
 static double plan_last(const FGPlan *s, double next) { return next - s->least - s->way; }
 // What to ask the window for: a little before, so that it is not the one after.
-static double plan_ask(const FGPair *p, double at) { return at - p->shift - 0.25 * p->step; }
+static double plan_ask(const FGPair *p, double at) { return at - p->shift - (p->learned ? PLAN_PROBES : 0.25) * p->step; }
 
 // How long made picture `i` took from when it was done, and the window had room for it, until it showed. 1: nobody knows. PLAN_MOST: the real one.
 static double plan_gap(const FGPair *p, int i)
@@ -510,7 +519,8 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
         const double gap = plan_gap(p, p->n && first >= 0 ? first : PLAN_MOST);
         s->low = s->missed ? fmin(s->low, gap) : gap;
         if (!waits && ++s->missed >= PLAN_MISSES) {
-            s->missed = s->known = s->push = 0;
+            s->missed = s->known = s->push = s->fits = 0;
+            s->unsure = PLAN_UNSURE;                    // the screen may do other than macOS says: it is looked into at once
             // One less did not help: it is not behind, it takes that long. Is the way as long as that already it does as it likes: at once for a while.
             if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) s->way = s->low - half;
             // Not so where two are more than the screen shows: at once they would queue up, a picture of it later each second. There the row begins anew.
@@ -528,9 +538,105 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
     // Whether less would do is tried a little at a time, until it does not; that costs two late pictures, so it is then left alone for a minute.
     if (gap > PLAN_DONE) s->way = fmax(s->blind ? PLAN_SPARE : 0, fmin(s->way, gap) - (s->blind ? 0.000002 : p->called < s->firm ? 0 : 0.00001));
 }
+// A screen does not always do what macOS says of it. One that was set to 48 to 150 pictures a second, "at any time", showed each of them 2.8 ms beside its time on average, for 95 seconds (the log of an M4 with a
+// screen of its own). The same comes out for one that goes on at 120 a second in fixed steps all the while (worked out). A MacBook that saves power may be another: 120 said and 60 shown (supposed, no log has it).
+// The plan was never sure of such a screen, and so three or four pictures were two for as long as the game ran.
+//
+// So when it has not been sure for PLAN_UNSURE pairs, or gave up a row, it looks at when the last pictures showed: the longest step of which all of them are apart by whole numbers is what the screen does. The plan goes
+// by that then, and each picture is asked for more than half a step ahead of its time. A screen with these steps shows none sooner for that. One that has finer ones after all does, and then macOS is believed again:
+// four pictures after the player turns the saving off.
+#define PLAN_SLOWEST (1 / 47.0) // no screen is taken to be slower than that: pictures of a slow title are as far apart by themselves
+static double plan_steps(const FGPlan *s, double least)
+{
+    double gap[PLAN_SHOWS], low[5] = { 1, 1, 1, 1, 1 }, best = 0;
+    int n = 0;
+    for (unsigned i = s->shows_n > PLAN_SHOWS ? s->shows_n - PLAN_SHOWS + 1 : 1; i < s->shows_n; i++) {
+        const double g = s->shows[i % PLAN_SHOWS] - s->shows[(i - 1) % PLAN_SHOWS];
+        if (!(g > 0.9 * least && g < 0.2)) continue;
+        gap[n++] = g;
+        for (int k = 0; k < 5; k++) if (g < low[k]) { memmove(low + k + 1, low + k, sizeof *low * (size_t)(4 - k)); low[k] = g; break; }
+    }
+    if (n < PLAN_SHOWS / 2) return 0;
+    for (int k = 0; k < 5; k++) for (int of = 1; low[k] < 1 && low[k] / of > 0.98 * least; of++) {
+        double step = low[k] / of;
+        int good = 0;
+        for (int again = 0; again < 3; again++) {               // the step from one gap, then from all that go by it
+            double sum = 0, many = 0;
+            good = 0;
+            for (int i = 0; i < n; i++) {
+                const double times = round(gap[i] / step);
+                if (times < 1 || fabs(gap[i] - times * step) > 0.0004) continue;
+                sum += gap[i];
+                many += times;
+                good++;
+            }
+            if (good < n * 0.88) break;
+            step = sum / many;
+        }
+        if (good >= n * 0.88 && step > best && step < PLAN_SLOWEST) best = step;
+    }
+    return best;
+}
+static void plan_goes_by(FGPlan *s, double least, double fine)
+{
+    s->least = least;
+    s->fine = fine;
+    s->way = least * 0.5;
+    s->due = s->end = s->shift = s->shift_seen = s->off = s->firm = 0;
+    s->known = s->coarse = s->odd = s->rough = s->moved = s->missed = s->push = s->late = s->before = s->fits = s->unsure = s->finer = 0;
+}
+static void plan_learns(FGPlan *s, const FGPair *p)
+{
+    double at[PLAN_MOST + 1];
+    int n = 0, off = 0;
+    if (p->row) for (int i = 0; i < p->n; i++) at[n++] = p->was[i];
+    else if (!p->alone) at[n++] = p->shown_made;
+    at[n++] = p->shown_real;
+    for (int i = 0; i < n; i++) {
+        const double last = s->shows_n ? s->shows[(s->shows_n - 1) % PLAN_SHOWS] : 0, gap = at[i] - last;
+        if (!(gap > 0)) continue;                   // that one never showed
+        if (gap > 0.2) s->shows_n = 0;
+        else off |= fabs(gap - round(gap / s->least) * s->least) > 0.15 * s->least;
+        s->shows[s->shows_n++ % PLAN_SHOWS] = at[i];
+    }
+    if (s->says_least > 0) {
+        // Ahead of its time, or not by whole steps from the one before: the screen has finer ones after all.
+        off |= p->planned && p->learned && p->shown_real < p->real - 0.2 * p->step;
+        s->finer = off ? s->finer + 2 : s->finer > 0 ? s->finer - 1 : 0;
+        if (s->finer < PLAN_FINER) return;
+        s->rests = p->called - s->learn > 60 ? 10 : fmin(160, 2 * s->rests);
+        s->learn = p->called + s->rests;
+        const double least = s->says_least;
+        s->says_least = 0;
+        plan_goes_by(s, least, s->says_fine);
+        return;
+    }
+    // Only where it can be told whose doing it is: where a row fills the screen, one that is late pushes all behind it.
+    if (p->row) return;
+    const double near = fmax(0.0015, 0.6 * p->step);
+    const int good = p->planned && fabs(p->shown_real - p->real) < near && fabs(p->shown_made - p->made) < near;
+    s->fits = good ? (s->fits < 2 * PLAN_KNOWN ? s->fits + 1 : s->fits) : s->fits > 2 ? s->fits - 2 : 0;
+    s->unsure = s->fits < PLAN_KNOWN ? s->unsure + 1 : 0;
+    if (s->unsure < PLAN_UNSURE || p->called < s->learn) return;
+    s->unsure = 0;
+    const double step = plan_steps(s, s->least);
+    if (!(step > 0) || (s->fine > 0 && step < 1.015 * s->least)) return;       // none, or as macOS says
+    // Pictures that all stand for the shortest time macOS names say nothing about steps: the screen may just be full.
+    if (step < 1.015 * s->least) {
+        int more = 0;
+        for (unsigned i = s->shows_n > PLAN_SHOWS ? s->shows_n - PLAN_SHOWS + 1 : 1; i < s->shows_n; i++) more += s->shows[i % PLAN_SHOWS] - s->shows[(i - 1) % PLAN_SHOWS] > 1.5 * step;
+        if (more < 4) return;
+    }
+    if (!(s->rests > 0)) s->rests = 5;
+    s->learn = p->called;
+    s->says_least = s->least;
+    s->says_fine = s->fine;
+    plan_goes_by(s, step, step);
+}
 // All of it was on the screen.
 static void plan_shown(FGPlan *s, const FGPair *p)
 {
+    plan_learns(s, p);
     const double before = s->seen, had = p->called + p->held, back = had - before;
     s->done += 0.1 * (p->ready - p->called - s->done);
     s->seen = p->shown_real;

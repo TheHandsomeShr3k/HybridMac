@@ -32,7 +32,12 @@ static const Screen blind = { "MacBook Pro, whole screen, does not wait", 1 / 24
 static const Screen any = { "Adaptive-Sync up to 144 Hz", 0, 1 / 144.0, 0, .0038, -.0004, 0 };
 static const Screen variable = { "variable, 40 to 60 Hz", 0, 1 / 60.0, 0, .0045, -.0004, 0 };          // read in the report of an M5 Pro with a screen of its own
 
-static double at(double from, Screen s) { return s.real > 0 ? ceil(from / s.real - 1e-6) * s.real : from; }
+static double other_from, other_to, other_steps;        // for so long the screen changes at multiples of `other_steps` (0: at any time), whatever it did before
+static double at(double from, Screen s)
+{
+    const double real = from >= other_from && from < other_to ? other_steps : s.real;
+    return real > 0 ? ceil(from / real - 1e-6) * real : from;
+}
 static unsigned seed;
 static double noise(void)               // -1 to 1, mostly near 0
 {
@@ -423,6 +428,35 @@ static void rows(void)
     const Title twenty = { .rate = 20, .shake = .002, .chip = .012, .limit = 1 / 30.0 };
     const Row three = row(twenty, sixty, 3, 40);
     holds(three.all > 59 && three.uneven < .4, "no third one", "20 a second", sixty.name, 3, three, two);
+    // A screen that does other than macOS says: it is seen by when the pictures show, and then there are as many as on one that is what macOS says. "At any time, up to 150 Hz" it says of the first four.
+    static const struct { double steps; double all[4]; } does[] = { { 1 / 150.0, { 48, 75, 105, 122 } }, { 1 / 144.0, { 47, 78, 108, 124 } }, { 1 / 120.0, { 47, 74, 107, 114 } }, { 1 / 100.0, { 47, 74, 94, 94 } }, { 1 / 60.0, { 47, 57, 55, 58 } } };
+    for (int k = 0; k < 6; k++) for (int r = 0; r < 4; r++) {
+        const double rate = (const double[4]){ 12.8, 20, 28, 35 }[r];
+        const Title t = { .rate = rate, .shake = .004, .chip = .030, .nets = .010, .any = 1, .wild = .15 };
+        const Screen says = { "said to be variable, 48 to 150 Hz, in fixed steps", 0, 1 / 150.0, k < 5 ? does[k].steps : 0, .0114, -.0004, 0 }, on = k < 5 ? says : saving;
+        const Row one = row(t, on, 1, 60), r3 = row(t, on, 3, 60);
+        char name[48];
+        snprintf(name, sizeof name, "%.1f a second, steps of %.2f ms", rate, on.real * 1e3);
+        if (getenv("SHOW")) printf("%-50s %-34s %5.1f of %4.1f, %4.1f at the most, uneven %.1f, %d changes\n", on.name, name, r3.all, r3.rate, r3.most, r3.uneven, r3.changes);
+        holds(r3.all > does[k < 5 ? k : 4].all[r] && r3.changes < 5, "it does not find out what the screen does", name, on.name, 3, r3, one);
+        holds(one.all > 1.99 * fmin(one.rate, .5 / fmax(on.real, 1 / 150.0)) - .5, "one made picture is missing", name, on.name, 1, one, one);
+    }
+    // And it is known when that is over: a MacBook that saves power for a third of the time. In the end it is as if it had not.
+    for (int most = 1; most <= 3; most += 2) for (int r = 0; r < 4; r++) {
+        const double rate = (const double[4]){ 12.8, 20, 28, 35 }[r];
+        const Title t = { .rate = rate, .shake = .004, .chip = .020, .nets = .010, .any = 1, .wild = .15 };
+        const Row never = row(t, whole, most, 60);
+        other_from = 21; other_to = 41; other_steps = 1 / 60.0;
+        const Row was = row(t, whole, most, 60);
+        other_from = other_to = 0;
+        char name[48];
+        snprintf(name, sizeof name, "%.1f a second, saves power in between", rate);
+        if (getenv("SHOW")) printf("%-26s %-40s up to %d: %5.1f of %4.1f (never: %5.1f), %5.1f ms in the end (%5.1f), %d changes\n", whole.name, name, most + 1, was.all, was.rate, never.all, was.last, never.last, was.changes);
+        // For 20 of 56 seconds there are no more than 60, and for up to 5 it learns.
+        holds(was.all > (never.all * 36 + fmin(never.all, 59) * 20) / 56 * .9, "it does not find back", name, whole.name, most, was, never);
+        // With three of them at 12.8 all of it fits a screen of 60 as well, so nothing had to be learned, and the way to the screen is still taken to be as long as it was there. That wears off.
+        holds(was.last < never.last + (most > 1 && !r ? 25 : 6), "the real ones show later in the end", name, whole.name, most, was, never);
+    }
     // 30 a second with one made picture each fill a screen of 60. Where that has no steps, what is late stays late until one is left out. Ten seconds of showing all at once, as elsewhere, are the worst then: the copies to the
     // window were late now and then in the log of a player, and the time from done to the screen went from 10 ms to 60 and back.
     const Title thirty_full = { .rate = 30, .shake = .002, .chip = .018, .nets = .008, .limit = 1 / 30.0, .any = 1, .wild = .15, .shown = 60, .behind = .045, .lasts = .8, .again = 7 };
