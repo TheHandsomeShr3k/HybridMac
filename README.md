@@ -169,6 +169,10 @@ tools/bauen.sh test                   # tests that need no game
 Made by **bobaknabe** ([TheHandsomeShr3k](https://github.com/TheHandsomeShr3k)), based on [WinMac](https://github.com/sahib453/WinMac) by
 sahib453 and contributors.
 
+Ideas of players that are in here: [sashalikesplanes](https://github.com/sashalikesplanes) worked out why late pictures of frame generation
+stay late on a screen with a variable rate, how to begin again there, and that the log should say so
+([141](https://github.com/TheHandsomeShr3k/HybridMac/issues/141)).
+
 GPL-3.0-or-later, like the original. See [LICENSE](LICENSE) and [NOTICE](NOTICE). You may use, change and share it. If you take something from
 here, name HybridMac by bobaknabe as its source, keep the notices, and pass your version on under the same licence with its complete source.
 [NOTICE](NOTICE) has the exact terms and the line to copy. The patches in `tools/macos/patches` and

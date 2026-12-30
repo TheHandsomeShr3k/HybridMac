@@ -525,7 +525,8 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
             // One less did not help: it is not behind, it takes that long. Is the way as long as that already it does as it likes: at once for a while.
             if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) s->way = s->low - half;
             // Not so where two are more than the screen shows: at once they would queue up, a picture of it later each second. There the row begins anew.
-            // On a screen without steps nothing ever makes up for what is late, so there it needs a little to spare: with 30 on one of 40 to 60 the ten seconds were spent 60 ms late (report of a player).
+            // On a screen without steps nothing ever makes up for what is late, so there it needs a little to spare: with 30 on one of 40 to 60 the ten seconds were spent 60 ms late. sashalikesplanes
+            // worked that out from this code, and that the row should begin anew here as well (issue 141).
             else if (p->many < 2 && plan_pace(s) < (p->step > 0 ? 1.995 : 2.1) * s->least) { s->due = 0; s->anew++; }
             else if (p->many < 2) { s->loose = p->called + 10; s->at_once++; }
         }
