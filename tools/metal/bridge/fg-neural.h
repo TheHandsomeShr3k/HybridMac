@@ -393,6 +393,14 @@ static void fn_paced(u64 called, u64 held)
     static struct rt_pace own = { .takes = 1 / 30.0 };
     fn_pace = rt_paced(&fn_turn, &own, called * 1e-9, held * 1e-9, rt_worked(&fn_work));
 }
+// WINMAC_FG_QUICK=1: the first of several made pictures does without the networks (rb_first) and shows while they run. It goes by the title's own motion, which knows no shadow and no light: beside a car at speed the
+// edge of its shadow is there twice, or full of crumbs. So by itself it waits for the networks like the others and comes out of the picture they made.
+static int fn_quick(void)
+{
+    static int quick = -1;
+    if (quick < 0) { const char *e = getenv("WINMAC_FG_QUICK"); quick = e && !strcmp(e, "1"); }
+    return quick;
+}
 // fg_plan_pair for a picture that goes this way. What it knows is until when a picture is done; and one that is later than that is still in time until the title's own is due.
 static int fn_plan(FGPair *pair, u64 frame, u64 called, u64 held, int fresh)
 {
@@ -402,7 +410,7 @@ static int fn_plan(FGPair *pair, u64 frame, u64 called, u64 held, int fresh)
     const double half = fn_pace / (row ? pair->many + 1 : 2), room = fmax(0, half - fg_plan.least) + (row ? 0.5 * PLAN_OWN : 0);
     os_unfair_lock_unlock(&spacing_lock);
     const double most = fl_on() ? 0.9 * fn_pace : half;                                 // of the time behind the first act. Where the window holds nobody up it is only to be over before the next one
-    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace, row ? fn_front : 0 };
+    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace, row && fn_quick() ? fn_front : 0 };
     return fg_plan_pair(pair, frame, called, held, 0, fresh, &by);
 }
 // From here on the pictures come to the window in another way (fg-late.h): what is known of the times, and of late ones, is that of the one before.

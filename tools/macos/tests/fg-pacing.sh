@@ -461,7 +461,7 @@ static void rows(void)
     for (size_t i = 0; i < sizeof about_full / sizeof *about_full; i++) for (int e = 0; e < 4; e++) {
         const Title t = { .rate = about_full[i], .shake = e & 1 ? .002 : .001, .chip = .014, .nets = e & 2 ? .007 : 0, .limit = 1 / 60.0 };
         const Row r = row(t, window, 3, 40), with_two = row(t, window, 1, 40);
-        char title[60];
+        char title[80];
         snprintf(title, sizeof title, "%.2f a second", about_full[i]);
         holds(r.changes <= 1 && r.all > 97, "it takes its pictures for late ones", title, window.name, 3, r, with_two);
     }
@@ -469,14 +469,14 @@ static void rows(void)
     // that. Every picture of the screen is a new one then, in its time. With as many each time it was 93 to 102 a second at the first and 82 to 86 at the second, and a title that went there came back only after seconds.
     static const struct { double rate; int most, on; } fills[] = { { 30.75, 3, 0 }, { 31, 3, 0 }, { 31.5, 3, 0 }, { 32, 3, 0 }, { 33, 3, 0 }, { 34, 3, 0 }, { 36, 3, 0 }, { 41.5, 3, 0 }, { 43, 3, 0 }, { 41.5, 2, 0 }, { 42, 2, 0 }, { 43, 2, 0 },
                                                                    { 15.5, 3, 1 }, { 16.5, 3, 1 }, { 20.75, 2, 1 }, { 21.25, 2, 1 } };
-    for (size_t k = 0; k < sizeof fills / sizeof *fills; k++) for (int s = 0; s < (fills[k].on ? 1 : 3); s++) for (int e = 0; e < 4; e++) {
+    for (size_t k = 0; k < sizeof fills / sizeof *fills; k++) for (int s = 0; s < (fills[k].on ? 1 : 3); s++) for (int e = 0; e < 6; e++) {
         const Screen on = fills[k].on ? sixty : fast[s];
-        Title t = { .rate = fills[k].rate, .shake = e & 1 ? .002 : .0005, .chip = .012, .nets = e & 2 ? .008 : 0, .first = .0015, .limit = 1 / 60.0 };
+        Title t = { .rate = fills[k].rate, .shake = e & 1 ? .002 : .0005, .chip = .012, .nets = e > 1 ? .008 : 0, .first = e > 3 ? .0015 : 0, .limit = 1 / 60.0 };      // with networks the first one waits for them, or goes ahead (WINMAC_FG_QUICK=1)
         const Row r = row(t, on, fills[k].most, 40), as_two = row(t, on, 1, 40);
         t.rate = 1 / on.least / ceil(1 / t.rate / on.least);            // the next slower title, which has as many each time
         const Row full = row(t, on, fills[k].most, 40);
         char title[60];
-        snprintf(title, sizeof title, "%.2f a second, trembling by %.1f ms%s", fills[k].rate, t.shake * 1e3, t.nets > 0 ? ", networks" : "");
+        snprintf(title, sizeof title, "%.2f a second, trembling by %.1f ms%s", fills[k].rate, t.shake * 1e3, t.first > 0 ? ", the first ahead of the networks" : t.nets > 0 ? ", networks" : "");
         if (getenv("SHOW")) printf("%-28s %-50s %d: %5.1f of %5.1f (%5.1f at %.0f), real %5.1f (%5.1f; with 2 %5.1f), jerk %.2f, leap %4.1f, %.2f wide a second, %d changes fills\n", on.name, title, fills[k].most + 1, r.all, r.rate, full.all, t.rate, r.last, full.last, as_two.last,
                                    r.jerk, r.leap, r.wide, r.changes);
         holds(r.rate > as_two.rate * .995, "it holds the title up", title, on.name, fills[k].most, r, full);
@@ -517,8 +517,8 @@ static void rows(void)
         holds(r.jerk < fmax(1.5, as_two.jerk + .1), "it is seen", title, fast[s].name, 3, r, as_two);
     }
     // A pace told too short must not cost the made pictures either: each ms of it is one that the first is late by.
-    for (int s = 0; s < 3; s++) {
-        const Title t = { .rate = 30, .shake = .002, .chip = .012, .nets = .006, .first = .001, .limit = 1 / 60.0, .less = .1 };
+    for (int s = 0; s < 3; s++) for (int ahead = 0; ahead < 2; ahead++) {
+        const Title t = { .rate = 30, .shake = .002, .chip = .012, .nets = .006, .first = ahead ? .001 : 0, .limit = 1 / 60.0, .less = .1 };
         const Row r = row(t, fast[s], 3, 40), as_two = row(t, fast[s], 1, 40);
         if (getenv("SHOW")) printf("%-28s 30 a second, taken for 33: %5.1f of %5.1f, real %5.1f (%5.1f) short\n", fast[s].name, r.all, r.rate, r.last, as_two.last);
         holds(r.all > 115, "made pictures are missing", "30 a second, taken for 33", fast[s].name, 3, r, as_two);
@@ -527,9 +527,9 @@ static void rows(void)
     // that. And where the title's work takes 5 ms more for a second the next ones are late as well. The next made picture was planned for a time at which it was not done then, one after the other up to 55 times in 36
     // seconds (which cost the title the Neural Engine), and what stood ahead of it on a full screen was taken for the window's doing: all showed 25 ms later than they could for the rest of the session.
     static const char *const between[3] = { "the Neural Engine is busy at times", "the window is stuck at times", "the title's work changes" };
-    for (int s = 0; s < 2; s++) for (int most = 1; most <= 3; most += 2) for (int what = 0; what < 3; what++) {
+    for (int s = 0; s < 2; s++) for (int most = 1; most <= 3; most += 2) for (int what = 0; what < 3; what++) for (int ahead = 0; ahead < 2; ahead++) {
         const Screen on = s ? steps : whole;
-        const Title calm = { .rate = most > 1 ? 30 : 60, .shake = .002, .chip = most > 1 ? .022 : .0066, .nets = .006, .any = 1, .first = .001 };
+        const Title calm = { .rate = most > 1 ? 30 : 60, .shake = .002, .chip = most > 1 ? .022 : .0066, .nets = .006, .any = 1, .first = ahead ? .001 : 0 };
         Title t = calm;
         if (what == 0) t.engaged = 40; else if (what == 1) t.stuck = 200; else t.heavy = .005;
         const Row r = row(t, on, most, 40), as_ever = row(calm, on, most, 40);

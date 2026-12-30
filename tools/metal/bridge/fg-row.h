@@ -7,8 +7,8 @@
 //
 // With three pictures for each of the title's the two are at a third and at two thirds, and the middle is calculated and not shown.
 //
-// Where the Neural Engine calculates, the first of them does without the networks (rb_first, FGPair.quick): it is made and drawn right behind the first act, in the title's own queue, and is on the screen while
-// they run. All the others follow sooner with it, for the plan need not leave room for the networks ahead of the first one. The chip's own way has all of it in one order, so there it would be no sooner.
+// With WINMAC_FG_QUICK=1, where the Neural Engine calculates, the first of them does without the networks (rb_first, FGPair.quick): it is made and drawn right behind the first act, in the title's own queue, and is on
+// the screen while they run. All the others follow sooner with it, for the plan need not leave room for the networks ahead of the first one. The chip's own way has all of it in one order, so there it would be no sooner.
 //
 // Where two pictures fill the screen a row can be of one, or of none (FGPlan.any): the one in the middle, wherever the plan has it. A row of none is calculated all the same, for the networks go on from it.
 #pragma once

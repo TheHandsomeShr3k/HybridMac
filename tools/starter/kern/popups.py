@@ -504,7 +504,7 @@ def mehr_bilder(lage, wunsch):
                 frames=dict(name=o.NACH_ID['frame_multiplier'].titel, chosen='3' if alt else '4', soon=['MetalFX with more than 2×', 'Coming soon!'],
                             values=[dict(id=w.id, name=w.name, real=TACHO[w.id][0], shown=TACHO[w.id][1]) for w in o.NACH_ID['frame_multiplier'].werte],
                             facts=['Smoother gameplay', 'Up to three made pictures for each real one, and all of them at even gaps.',
-                                   'Reacts as fast as 2×', 'The first picture with your move in it comes as early, the real one up to 10 ms later (measured).',
+                                   'A little later than 2×', 'All of them come from what the networks of AMD made. What you do shows about 9 ms later (measured).',
                                    'On the Neural Engine', 'From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game.']),
                 buttons=([knopf('get', holen, 'amd', main=True)] if holen else [knopf(w.id, 'Use '+w.name) for w in o.NACH_ID['frame_multiplier'].werte])+[knopf('no', 'Not now')])
 

@@ -491,7 +491,7 @@ extension Click {
         check("and the ticket", try height(shared) <= small)
         var wordy = get
         wordy.text = "When it is ready, choose 3× or 4× on the tab Picture, in the menu under Frame generation. The numbers were measured on an M5 Pro at 1440p, and nobody has measured it on an M3 Ultra yet."
-        wordy.frames!.facts = ["Smoother gameplay", "Up to three made pictures for each real one, and all of them at even gaps.", "Reacts as fast as 2×", "The first picture with your move in it comes as early, the real one up to 10 ms later (measured).",
+        wordy.frames!.facts = ["Smoother gameplay", "Up to three made pictures for each real one, and all of them at even gaps.", "A little later than 2×", "All of them come from what the networks of AMD made. What you do shows about 9 ms later (measured).",
                                "On the Neural Engine", "From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game."]
         check("and the dial, with every line it can have", try height(wordy) <= small)
         check("and the one with new settings", try height(better) == height(better, room: small))

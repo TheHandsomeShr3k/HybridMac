@@ -3,7 +3,8 @@
 // Pictures at other times than the middle (WINMAC_FG_PICTURES=3 or 4). AMD's networks make the one in the middle. The others are made of that one, by a step of our own that costs the graphics chip a
 // fraction of it: every place of the middle goes on along the way that the first network found for it, to the time asked for, and what is seen there is mixed out of the middle and the real picture that
 // is nearer in time. Thin things (a wire, a pole) are smaller than the network's field of ways, so they go along the title's own motion, moved to that time by the plan's own programs.
-// Measured on the processor with ten painted scenes of known truth, at a quarter and at three quarters: 38.3 and 39.1 dB. AMD's own network asked for those times: 35.5 and 36.5.
+// Measured on the processor with painted scenes of known truth, at a quarter and at three quarters: 38.0 and 38.2 dB with ten of them, and with twelve more behind a car at 45 to 100 km/h 36.9 and 37.5, or 35.0 and 35.6
+// around the car. AMD's own network asked for those times, with three of the twelve: 31.9 dB at a quarter, where this has 32.6.
 // Nothing here is AMD's. C++ on top of redstone-net.h.
 #pragma once
 #include "redstone-net.h"
@@ -232,6 +233,23 @@ kernel void rb_between(texture2d<half> before [[texture(0)]], texture2d<half> no
                     mine *= 1.0f - ramp(0.02f * unlike, 0.10f * unlike, worse) * (one_thing ? ramp(0.3f, 0.6f, worse / max(apart(own, there), 0.01f * unlike)) : 1.0f);
                 }
             }
+            // The road goes on under the shadow of a car, and the shadow stays beside the car. So a place of the road takes the light along that it had in the picture before, and the new one shows it otherwise or not at
+            // all. Then the network's way is right where all three pictures look alike along it. Told by the light around and not by one point: a wire is thinner than that. (At three quarters nothing gains by it.)
+            if (back && found && apart(own, there) > 0.02f * alike(own, there)) {
+                const float2 onward = at + (1.0f - c.t) * V, further = from + OTHER_WAY(from);
+                const bool twice = a.there && b.there;
+                half3 o = own, n = there, m = shown, x = OTHER(further), f = twice ? OTHER(onward) : own;
+                for (int k = 0; k < 4; k++) {
+                    const float2 beside = float2(k % 2 ? 5.0f : -5.0f, k / 2 ? 5.0f : -5.0f) * c.unit / SIZE;
+                    o += NEAR(real + beside);
+                    n += NEAR(nearer + beside);
+                    m += middle.sample(soft, inside(from + beside), level(0)).xyz;
+                    x += OTHER(further + beside);
+                    if (twice) f += OTHER(onward + beside);
+                }
+                const float unlike = 5.0f * alike(o / 5.0h, n / 5.0h), light = apart(o, n), agree = max(apart(n, x), apart(n, m)), again = twice ? apart(o, f) : light;
+                mine *= 1.0f - ramp(1.0f, 2.0f, light / (agree + 0.025f * unlike)) * ramp(0.3f, 0.7f, again / max(light, 0.001f));
+            }
             const half3 along = mix(own, halfway, half(!shown_there ? 0.0f : sees ? same * (1.0f - c.real) : max(same, 0.5f)));
             seen = half3((float3(seen) * share + float3(along) * mine) / (share + mine));
         }
@@ -251,7 +269,7 @@ inline bool goes_along(float there, float2 goes, float near, float2 V, float uni
     return abs(there - near) < 0.10f * max(there, near) + 0.0006f && goes.x < 60000.0f && pixels(goes + V) < 2.0f * unit + 0.05f * pixels(V);
 }
 
-// The first of several made pictures, without the networks: while they still run it can be on the screen. It goes by the title's own motion alone, moved to that time by the plan's own programs, and knows no other
+// The first of several made pictures, without the networks (WINMAC_FG_QUICK=1): while they still run it can be on the screen. It goes by the title's own motion alone, moved to that time by the plan's own programs, and knows no other
 // (a shadow, a light, water). Measured like the one above: 37.2 dB at a quarter with the painted scenes, AMD's own network asked for that time 35.5. Twelve more follow a car at 45 to 100 km/h: 36.1 dB, and 33.2 around the
 // car. That was 34.4 and 29.4 while the road went over the bumper and the tail lights came twice (rb_depths).
 kernel void rb_first(texture2d<half> before [[texture(0)]], texture2d<half> now [[texture(1)]], texture2d<float, access::read> depth_before [[texture(2)]], texture2d<float, access::read> depth_now [[texture(3)]],
