@@ -518,7 +518,13 @@ static struct rt m;
 static _Atomic int in_use, wrong, let_loose, hung;  // who works in the buffers
 static dispatch_semaphore_t comes;
 static struct one *_Atomic next;
-static void drop(struct one *o) { if (atomic_fetch_sub(&o->refs, 1) == 1) free(o); }
+// Both are through with it: by then the made one and the title's have each been handed over once. Not when rt_run is back: the clock may just have taken it from there, and shows the title's a moment later.
+static void drop(struct one *o)
+{
+    if (atomic_fetch_sub(&o->refs, 1) != 1) return;
+    if (atomic_load(&o->made) != 1 || atomic_load(&o->real) != 1) atomic_fetch_add(&wrong, 100000000);
+    free(o);
+}
 static void enter(void) { if (atomic_fetch_add(&in_use, 1)) atomic_fetch_add(&wrong, 1); }
 static void leave(void) { atomic_fetch_sub(&in_use, 1); }
 static int m_reached(void *who, int act, double until)
@@ -565,7 +571,6 @@ static void *thread(void *arg)
         char said[1000];
         rt_run(&m, &o->j, &many_hands, o, said, sizeof said);
         rt_told(&m, &o->j, o->j.given, o->takes, m_now(), said, sizeof said);
-        if (atomic_load(&o->made) != 1 || atomic_load(&o->real) != 1) atomic_fetch_add(&wrong, 100000000);
         drop(o);
         atomic_fetch_add(&runs, 1);
     }
