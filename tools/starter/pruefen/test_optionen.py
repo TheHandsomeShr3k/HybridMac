@@ -2543,7 +2543,7 @@ class Werkstatt(unittest.TestCase):
                      **{'WINMAC_'+n: '0' for n in ('METAL_ATOMIC_ROOM', 'HAIR_ATOMIC64', 'M4_HANDOFF_GATE', 'M4_WAKE', 'M4_ROW_WAIT', 'M4_COUNTS_CLEAR', 'M4_GROUP_CHECK', 'M4_ALTE_LUECKEN', 'RT_FENCE_SPLIT', 'M4_MARKS_AFTER_ERROR', 'M4_SLOW_PASSES', 'CLOUD_MOTION', 'METALFX_MOTION_SHARP', 'METALFX_DROPS', 'METALFX_DIRECT',
                                                    'WATER_FLOW', 'CONSERVATIVE_RASTER', 'METALFX_FG_DISPLAYS', 'METALFX_FG_MARKS', 'METALFX_FG_PACING',
                                                    'M4_MESH_OWN_COUNT', 'METAL_WHOLE_PRIMITIVES', 'METAL_ATOMIC_LAYERS', 'M4_LODBIAS', 'SECOND_LODBIAS', 'ANISOTROPY', 'METAL_ALIAS_OWN', 'M4_RT_ECKEN', 'M4_RT_NIE',
-                                                   'M4_RAY_START', 'M4_RAY_START_AFTER_ERROR', 'METAL_FWD_PROGRESS', 'M4_TURNS', 'M4_FSR4_BLAME', 'HAIR_ORDER', 'METAL_TARGET_EVICT', 'METAL_TIGHT', 'METAL_VIEW_AGE', 'WIRE_GUARD', 'AMBIENT_OPEN')})
+                                                   'M4_RAY_START', 'M4_RAY_START_AFTER_ERROR', 'METAL_FWD_PROGRESS', 'M4_TURNS', 'M4_FSR4_BLAME', 'HAIR_ORDER', 'METAL_TARGET_EVICT', 'METAL_TIGHT', 'METAL_VIEW_AGE', 'WIRE_GUARD', 'WIRE_AA', 'AMBIENT_OPEN')})
         self.assertEqual({n: schalter for n, (schalter, _, _) in u.VERSUCHE.items()},
                          {'compare': {'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'}, 'overlap': {'WINMAC_M4_TURNS': '0'}, 'whole-passes': {'WINMAC_M4_RAY_START': '5', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0'}, 'layers': {'WINMAC_METAL_ATOMIC_LAYERS': '0'},
                           'wait': warten, 'no-wait': weiter, 'wait-gpu': dict(weiter, WINMAC_M4_K_DRAIN_EVENT='1'), 'one-queue': {'WINMAC_M4_RT_QUEUE2': '0'},
@@ -2554,7 +2554,7 @@ class Werkstatt(unittest.TestCase):
                           'let-go': {'WINMAC_METAL_TARGET_EVICT': '1'}, 'keep-all': {'WINMAC_METAL_TARGET_EVICT': 'count'},
                           'checks': {'WINMAC_METAL_BOUNDS': '1'}, 'single-reads': {'WINMAC_M5_WIDE_WINDOW': '0', 'WINMAC_M5_ADDR_WIDE_V2': '0', 'WINMAC_M5_RAW_COALESCE_V2': '0', 'WINMAC_M5_GATHER_OPT': '6'},
                           'neural': {'WINMAC_REDSTONE_NEURAL': '1'}, 'late': {'WINMAC_FG_LATE': '1'},
-                          'three': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3'}, 'four': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'} **{'wires-'+w: {'WINMAC_WIRE_AA': w} for w in ('9x1', '9x4', '5x8', '9x8')}})
+                          'three': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3'}, 'four': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}, **{'wires-'+w: {'WINMAC_WIRE_AA': w} for w in ('9x1', '5x4', '3x8', '5x8')}})
         rust = (HIER.parents[2]/'crates/winmac-gpu/src/metal/wire_overlay.rs').read_text(encoding='utf-8')
         self.assertEqual({'wires-'+w for w in re.findall(r'(?m)^        "(\d+x\d+)" => \(', rust)}, {n for n in u.VERSUCHE if n.startswith('wires-')})      # winmac.exe kennt genau diese
         self.assertEqual({n for n in u.LESEN if n != 'WINMAC_METAL_BOUNDS'}, {*u.VERSUCHE['single-reads'][0]})
@@ -2587,6 +2587,7 @@ class Werkstatt(unittest.TestCase):
                               {'compare': 'nothing while ray tracing is off'} if strahlen == 'off' else {})
                 nichts.update({} if familie and familie < M5 else {'layers': 'nothing, it is only for M1 to M4'})
                 nichts['keep-all' if familie and familie < M5 else 'let-go'] = 'nothing, this Mac does that anyway'
+                nichts.update({'wires-3x8': 'nothing, this Mac does that anyway'} if familie and familie >= M5 else {})
                 nichts['neural'] = 'nothing unless "Frame generation" is "AMD Redstone" and that option is off.'       # hier gibt es keine Zwischenbilder
                 nichts.update(dict.fromkeys(('late', 'three', 'four'), 'nothing unless "Frame generation" is "AMD Redstone".'))
                 nichts.update({} if familie and familie >= M5 else dict.fromkeys(('checks', 'single-reads'), 'nothing, it is only for M5 and later'))

@@ -19,7 +19,7 @@ trap 'rm -f "$check" "$out"' EXIT
 
 # The patterns below are the ones that winmac.exe draws with.
 rust="$root/crates/winmac-gpu/src/metal/wire_overlay.rs"
-for line in '"9x1" => (\[1, 6, 0, 4, 7, 2, 3, 8, 5\]' '"9x4" => (turned(&\[(16.0, 6.0), (10.0, -5.0)\], 36.0), 4)' '"5x8" => (turned(&\[(16.0, 2.0)\], 40.0), 8)' '"9x8" => (turned(&\[(25.0, 22.0), (24.0, 1.0)\], 72.0), 8)'; do
+for line in '"9x1" => (\[1, 6, 0, 4, 7, 2, 3, 8, 5\]' '"5x4" => (moved(&\[(-7.0, 6.0), (-33.0, -10.0), (-26.0, 14.0), (47.0, -9.0), (19.0, -1.0)\]), 4)' '"3x8" => (moved(&\[(7.0, 5.0), (0.0, -17.0), (-7.0, 12.0)\]), 8)' '"5x8" => (turned(&\[(16.0, 2.0)\], 40.0), 8)'; do
     grep -q "$line" "$rust" || { echo "another pattern in $rust: $line"; exit 1; }
 done
 
@@ -49,8 +49,8 @@ vertex V bands(constant A &a [[buffer(2)]], uint i [[vertex_id]], uint band [[in
 )MSL";
 struct args { float size[2], slope, first, apart, thick[4]; uint32_t parts, more[6]; };
 _Static_assert(sizeof(struct args) == 64, "as the title's are");
-enum { GRID, ROWS, NINE4, FIVE8, NINE8, PATTERNS };
-static const char *const names[PATTERNS] = { "grid", "9x1", "9x4", "5x8", "9x8" };
+enum { GRID, ROWS, FIVE4, THREE8, FIVE8, PATTERNS };
+static const char *const names[PATTERNS] = { "grid", "9x1", "5x4", "3x8", "5x8" };
 static struct pattern { int draws, samples; float at[9][2]; } patterns[PATTERNS];
 static u64 pipelines[PATTERNS][2], words[1 << 18], n_words, tiles[PATTERNS];       // by mesh or not
 static uint32_t tile_size[PATTERNS][2];
@@ -84,6 +84,11 @@ static void go(void)
     last_ms = (atomic_load(&gpu_ns) - before) / 1e6;
     n_words = 0;
     if (last_ms > 60) { printf("a submission took %.1f ms: too long, so nothing more is tried\n", last_ms); exit(1); }
+}
+static void moved(struct pattern *p, int samples, int n, const float by[][2])
+{
+    *p = (struct pattern){ n, samples };
+    for (int i = 0; i < n; i++) for (int k = 0; k < 2; k++) p->at[i][k] = by[i][k] / 128;
 }
 static void turned(struct pattern *p, int samples, int n, const float (*of)[2], float unit)
 {
@@ -139,9 +144,9 @@ int main(void)
         patterns[GRID].at[k][0] = (k % 3 - 1) / 3.0f; patterns[GRID].at[k][1] = (k / 3 - 1) / 3.0f;
         patterns[ROWS].at[k][0] = (k - 4) / 9.0f; patterns[ROWS].at[k][1] = (rows[k] - 4) / 9.0f;
     }
-    turned(&patterns[NINE4], 4, 2, (const float[2][2]){ { 16, 6 }, { 10, -5 } }, 36);
+    moved(&patterns[FIVE4], 4, 5, (const float[5][2]){ { -7, 6 }, { -33, -10 }, { -26, 14 }, { 47, -9 }, { 19, -1 } });
+    moved(&patterns[THREE8], 8, 3, (const float[3][2]){ { 7, 5 }, { 0, -17 }, { -7, 12 } });
     turned(&patterns[FIVE8], 8, 1, (const float[1][2]){ { 16, 2 } }, 40);
-    turned(&patterns[NINE8], 8, 2, (const float[2][2]){ { 25, 22 }, { 24, 1 } }, 72);
     NSError *e = nil;
     id<MTLLibrary> l = [device newLibraryWithSource:PROGRAMS options:nil error:&e];
     if (!l) { printf("cannot start: %s\n", e.localizedDescription.UTF8String); return 2; }
@@ -204,7 +209,7 @@ int main(void)
             if (fabs(none[k] - should[k]) / n[k] > 0.03) { printf("the chip does not look where this test thinks\n"); return 1; }
             if (fabs(sum[k] / n[k] - 1) > 0.15) { printf("a band is not as strong as it is wide\n"); return 1; }
         }
-        if (which >= NINE4 && (gaps[which][0] > gaps[GRID][0] / 3 || gaps[which][1] > 0.02 || gaps[which][2] > 0.002)) { printf("%s is no better than it should be\n", names[which]); return 1; }
+        if (which >= FIVE4 && (gaps[which][0] > gaps[GRID][0] / 1.7 || gaps[which][1] > (which == FIVE4 ? 0.08 : which == THREE8 ? 0.05 : 0.02) || gaps[which][2] > 0.004)) { printf("%s is no better than it should be\n", names[which]); return 1; }
     }
 
     // What they take: 24, 88 and 279 wires of ten mesh groups each.

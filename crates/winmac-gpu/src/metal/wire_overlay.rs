@@ -33,7 +33,7 @@
 //! - `WINMAC_WIRE_OVERLAY=1`: on (off by default; unset or `0`: off).
 //! - `WINMAC_WIRE_OVERLAY_COLOR=r,g,b` (or one value): linear colour wires darken toward (0.05).
 //! - `WINMAC_WIRE_OVERLAY_SAMPLES=1|4|9`: draws per wire at sub-pixel offsets (9, a 3x3 grid).
-//! - `WINMAC_WIRE_AA=9x1|9x4|5x8|9x8`: so many draws per wire with so many samples a pixel each, in places that lie better than the grid's ([`Pattern`];
+//! - `WINMAC_WIRE_AA=9x1|5x4|3x8|5x8`: so many draws per wire with so many samples a pixel each, in places that lie better than the grid's ([`Pattern`];
 //!   off by default). Without what it needs, and with [`keeps_depth`] where a mean of depths would be none, a picture is drawn with the grid.
 //! - `WINMAC_WIRE_OVERLAY_GAIN`: coverage multiplier (0.85).
 //! - `WINMAC_WIRE_OVERLAY_BIAS`: relative depth tolerance (0.01).
@@ -79,9 +79,10 @@ struct Pattern {
 
 /// The pattern `name`. A thin wire is whole where it meets a sample in every pixel that it goes through. The grid of nine has only three heights, so a
 /// wire that is nearly level is missed by all of them for many pixels in a row. `9x1` has nine heights and nine columns for the same nine draws. In the
-/// others the places of the draws turn around the middle, so that those of the chip fall between each other. By our own calculation, in all directions
-/// and in those of up to 7 degrees beside level and upright, a wire of a tenth of a pixel is missed in so many of 100 pixels along it: the grid 27 and 58,
-/// `9x1` 27 and 18, `9x4`, `5x8` and `9x8` none.
+/// others the draws are moved by so much that the samples of the chip fall between each other: `5x8` turns them around the middle, `3x8` and `5x4` are the
+/// best that a search over all places found (in 1/128 of a pixel). By my own calculation, in all directions and in those of up to 7 degrees beside level and
+/// upright, a wire of a tenth of a pixel is missed in so many of 100 pixels along it: the grid 27 and 58, `9x1` 27 and 18, `5x4` 6 and 1, `3x8` 3 and 0,
+/// `5x8` none. On an M5 Pro `3x8` takes as long as the grid at 1080p (measured, wire-patterns-chip.sh).
 fn pattern(name: &str) -> Option<Pattern> {
     let turned = |of: &[(f32, f32)], unit: f32| {
         let mut draws = vec![(0.0, 0.0)];
@@ -90,11 +91,12 @@ fn pattern(name: &str) -> Option<Pattern> {
         }
         draws
     };
+    let moved = |by: &[(f32, f32)]| by.iter().map(|&(x, y)| (x / 128.0, y / 128.0)).collect::<Vec<_>>();
     let (draws, samples) = match name {
         "9x1" => ([1, 6, 0, 4, 7, 2, 3, 8, 5].iter().enumerate().map(|(x, &y)| ((x as f32 - 4.0) / 9.0, (y as f32 - 4.0) / 9.0)).collect(), 1),
-        "9x4" => (turned(&[(16.0, 6.0), (10.0, -5.0)], 36.0), 4),
+        "5x4" => (moved(&[(-7.0, 6.0), (-33.0, -10.0), (-26.0, 14.0), (47.0, -9.0), (19.0, -1.0)]), 4),
+        "3x8" => (moved(&[(7.0, 5.0), (0.0, -17.0), (-7.0, 12.0)]), 8),
         "5x8" => (turned(&[(16.0, 2.0)], 40.0), 8),
-        "9x8" => (turned(&[(25.0, 22.0), (24.0, 1.0)], 72.0), 8),
         _ => return None,
     };
     Some(Pattern { draws, samples })
@@ -778,7 +780,7 @@ mod tests {
 
     #[test]
     fn patterns_lie_around_the_middle_and_fall_back_to_the_grid() {
-        for (name, draws, samples) in [("9x1", 9, 1), ("9x4", 9, 4), ("5x8", 5, 8), ("9x8", 9, 8)] {
+        for (name, draws, samples) in [("9x1", 9, 1), ("5x4", 5, 4), ("3x8", 3, 8), ("5x8", 5, 8)] {
             let p = pattern(name).unwrap();
             assert_eq!((p.draws.len(), p.samples), (draws, samples), "{name}");
             let sum = p.draws.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -789,7 +791,7 @@ mod tests {
         }
         let rows = |p: &[(f32, f32)]| p.iter().map(|d| d.1.to_bits()).collect::<std::collections::HashSet<_>>().len();
         assert_eq!((rows(&sample_offsets(9)), rows(&pattern("9x1").unwrap().draws)), (3, 9));
-        assert!(["", "0", "9", "8x8", "5X8", "24x1"].iter().all(|n| pattern(n).is_none()));
+        assert!(["", "0", "9", "8x8", "5X8", "24x1", "9x4", "9x8"].iter().all(|n| pattern(n).is_none()));
 
         let grid = sample_offsets(9);
         let (one, many) = (pattern("9x1").unwrap(), pattern("5x8").unwrap());
@@ -848,9 +850,9 @@ mod tests {
         assert!(all > 0.24 && level > 0.5, "the grid: {all} {level}");
         let [all, level] = of(&pattern("9x1").unwrap());
         assert!(all < 0.3 && level < 0.25, "9x1: {all} {level}");
-        for name in ["9x4", "5x8", "9x8"] {
+        for (name, most) in [("5x4", [0.07, 0.02]), ("3x8", [0.04, 0.01]), ("5x8", [0.01, 0.01])] {
             let [all, level] = of(&pattern(name).unwrap());
-            assert!(all < 0.01 && level < 0.01, "{name}: {all} {level}");
+            assert!(all < most[0] && level < most[1], "{name}: {all} {level}");
         }
     }
 

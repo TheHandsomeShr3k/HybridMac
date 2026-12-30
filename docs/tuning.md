@@ -315,6 +315,7 @@ Some switches for the graphics chip depend on which one it is. HybridMac's windo
 | `WINMAC_ANISOTROPY` | `4` | `8` | `16` | How many samples a texture is read with at least where you see it at a low angle, such as the road ahead (section 6). What it costs is not measured yet, so older chips get less. **Texture filter** in the window sets another number |
 | `WINMAC_METAL_TARGET_EVICT` | `count` | `count` | `1` | Whether pictures the game drew into leave the graphics memory once the game has given back the memory they lay in and nothing shows them any more. `count`: all of them stay, as up to version 2026-12-29, and the session log says once a minute how many could go (`metal targets: ...`). `1`: they go, so the game needs less memory the longer you play. Should one go too early, the chip would read memory that is gone, and drop out. On an M1 to M4 some of them lie alone in a piece of memory of their own that goes with them (`WINMAC_METAL_ATOMIC_ROOM`). An M5 has none of those, so playing on one says nothing about them, and these chips only count for now, however full the graphics memory is. `0` does neither |
 | `WINMAC_METALFX_DIRECT` | `0` | `1` | `1` | Whether MetalFX works inside each frame, as FSR 4 does, or beside it, as work of its own (section 6). Beside it the graphics chip stands still before and after: about 2.5 ms a frame on an M5 Pro (measured). The A17 Pro of an iPhone, which has graphics cores of the same kind as an M3 and M4, saved 2.0 to 2.5 ms (measured outside the game), so these work inside, too. I have never seen that on an M1 or M2, so there it stays as up to version 2026-12-29, and the switch **Experimental faster MetalFX** on the tab **Picture** turns it on. An M5 with 20 GPU cores or more mostly gets another kind of MetalFX from macOS, and that one works beside the frame, too. With FSR 4 none of this changes anything |
+| `WINMAC_WIRE_AA` | not set | not set | `3x8` | In how many places of a pixel a power line is looked for that is drawn again (section 6): three times eight instead of nine. Not tried on an M1 to M4 yet, there it is on trial (`wires-3x8`) |
 
 An M1 or M2 with less than 24 GB of memory gets `WINMAC_M4_VIS_ALIAS` and `WINMAC_METAL_ALIAS_OWN` as an M5 does (next heading). A chip that HybridMac does not know gets what an M5 gets, but the locks for hair and the game's own texture filter. Shaders that are ready stay valid with every value, except that "Make native" makes those for hair once more
 when `WINMAC_HAIR_ATOMIC64` or `WINMAC_HAIR_ORDER` changes.
@@ -602,7 +603,7 @@ the four around a place, one that is near used to take the wire away there altog
 Now each of the four hides as much as it has of the place. In a calculation with edges, masts and leaves the result is wrong by a third to less than half of what it was, and flickers by 60 to 70 % of that
 (calculated, not yet seen in the game). `WINMAC_WIRE_OVERLAY_SEEN=0` brings the earlier rule back, for comparing.
 
-**In how many places of a pixel a wire is looked for** (`WINMAC_WIRE_AA`, off by itself; `./Start.command trial wires-5x8` and three more, below). Each wire is drawn nine times, each time moved by a third of a pixel, so
+**In how many places of a pixel a wire is looked for** (`WINMAC_WIRE_AA`: `3x8` on an M5 or M6, off by itself on an M1 to M4; `./Start.command trial wires-3x8` and three more, below). Each wire is drawn nine times, each time moved by a third of a pixel, so
 it is found where it meets one of nine places. They lie in three rows of three, and a thin wire that is nearly level passes between the rows for many pixels. The first number is how often each wire is
 drawn, the second how many samples of a pixel the chip looks at in each draw. The picture for them is in the memory of the chip's tiles only, so it takes no other. This is how many of 100 pixels
 along a wire miss it, over all directions and only over those of up to 7 degrees beside level and upright, and by how much its strength is wrong there on average (calculated; a cable that is 0.1 of a pixel wide at 4K is 0.05 at 1080p):
@@ -611,12 +612,19 @@ along a wire miss it, over all directions and only over those of up to 7 degrees
 |---|---|---|---|---|---|
 | (not set) | 9 | 57, 73 near level | 27, 58 near level | 5, 28 near level | 81 %, 131 % near level |
 | `9x1` | 9 | 57, 55 | 27, 18 | 3, 0 | 80 %, 55 % |
-| `9x4` | 9 | 9, 6 | 0, 0 | 0, 0 | 32 %, 20 % |
+| `5x4` | 5 | 27, 19 | 5, 1 | 0, 0 | 53 %, 35 % |
+| `3x8` | 3 | 21, 12 | 3, 0 | 0, 0 | 46 %, 32 % |
 | `5x8` | 5 | 8, 7 | 0, 0 | 0, 0 | 36 %, 26 % |
-| `9x8` | 9 | 1, 0 | 0, 0 | 0, 0 | 23 %, 23 % |
 
 If the chip has no eight samples, or anything else is missing, the picture is drawn as without the switch, and the log says so. With `WINMAC_REDSTONE_CLEAN=1` at 1080p the same picture also
-holds how far each wire is, and a mean of that would be wrong: there only `9x1` changes anything. **Nobody has measured yet what they cost.**
+holds how far each wire is, and a mean of that would be wrong: there only `9x1` changes anything. On an M5 Pro 88 straight bands of mine in place of the game's wires took this many ms of the graphics chip (measured, `tools/macos/tests/wire-patterns-chip.sh`):
+
+| | 1920x1080 | 2560x1440 | 3840x2160 |
+|---|---|---|---|
+| (not set) and `9x1` | 0.52 | 0.58 | 0.73 |
+| `5x4` | 0.56 | 0.71 | 0.99 |
+| `3x8` | 0.46 | 0.63 | 0.97 |
+| `5x8` | 0.85 | 1.14 | 1.70 |
 
 ### What a program that traces rays starts behind (`WINMAC_M4_RAY_START`, `WINMAC_M4_TRIAL`)
 
@@ -750,7 +758,7 @@ cause, and our M5 Pro does it far too rarely for us to look for it here. If your
 see whether it matters.
 
 ```bash
-./Start.command trial compare    # or whole-passes, overlap, no-wait, wait, wait-gpu, one-queue, full-waits, part-waits, mesh-passes, counts, clean, as-before, alias, one-address, tables, rules, no-wake, no-check, locks, atomic64, layers, soft, let-go, keep-all, checks, single-reads, neural, late, wires-9x1, wires-9x4, wires-5x8, wires-9x8
+./Start.command trial compare    # or whole-passes, overlap, no-wait, wait, wait-gpu, one-queue, full-waits, part-waits, mesh-passes, counts, clean, as-before, alias, one-address, tables, rules, no-wake, no-check, locks, atomic64, layers, soft, let-go, keep-all, checks, single-reads, neural, late, wires-9x1, wires-5x4, wires-3x8, wires-5x8
 ./Start.command trial            # says what holds, and what there is to try
 ./Start.command trial off        # back to what this Mac gets
 ```
@@ -788,6 +796,10 @@ see whether it matters.
 | `late` | `WINMAC_FG_LATE=1` | **With AMD Redstone only, and not against dropouts.** The window is asked for a picture only when there is one to show in it, so a made picture may take most of the time between two real ones (section 6) | If you play at 4K, or if the log of an M3 or M4 says that there is no time for the Neural Engine: this way it can make the pictures there, too. Not tried with a window yet, so tell how even it looks and how the controls feel | One more copy for each picture that shows, 0.2 to 0.5 ms (measured in the game on an M5 Pro). At 4K the graphics chip has about 4 ms less to do for each made picture then |
 | `three` | `WINMAC_FG_LATE=1`, `WINMAC_FG_PICTURES=3` | **With AMD Redstone only, and not against dropouts.** Up to two made pictures ahead of each real one, where the screen has room for them: at 120 Hz 120 a second with 40 to 43 real ones, and 90 with 30 (section 6) | If you have a screen of 120 Hz or more and the game makes 30 to 45 pictures a second. Tell how smooth it looks, and what is torn or doubled | 0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K). A real picture shows a few ms later than with one (worked out) |
 | `four` | `WINMAC_FG_LATE=1`, `WINMAC_FG_PICTURES=4` | **With AMD Redstone only, and not against dropouts.** The same with up to three: at 120 Hz 120 a second with 30 to 43 real ones | The same, where the game makes 25 to 45 | The same for each. In the game at 4K on an M5 Pro with the Neural Engine 23 real pictures a second became 78 (measured) |
+| `wires-9x1` | `WINMAC_WIRE_AA=9x1` | **Not against dropouts.** Power lines are drawn a second time as often as always, but in nine heights and nine columns of a pixel instead of three (section with the heading "Wires that are drawn again") | If power lines break into pieces where they are nearly level. It is the only one of the four that also goes with `WINMAC_REDSTONE_CLEAN=1` | On an M5 Pro nothing (above) |
+| `wires-5x4` | `WINMAC_WIRE_AA=5x4` | **Not against dropouts.** Power lines are drawn a second time five times instead of nine, with four samples a pixel | If the log says that your Mac has no eight samples. Every Mac has four | On an M5 Pro next to nothing at 1080p, 0.3 ms at 4K (above) |
+| `wires-3x8` | `WINMAC_WIRE_AA=3x8` | **Not against dropouts.** Power lines are drawn a second time three times instead of nine, with eight samples a pixel | An M5 or M6 has it by itself. If power lines break into pieces or flicker on your M1 to M4, compare it with `trial off` at the same place. It misses a tenth of what is missed without it, for about the same work | On an M5 Pro nothing at 1080p, 0.2 ms at 4K (above) |
+| `wires-5x8` | `WINMAC_WIRE_AA=5x8` | **Not against dropouts.** Power lines are drawn a second time five times instead of nine, with eight samples a pixel | The finest of the four | On an M5 Pro 0.3 ms at 1080p, 1 ms at 4K (above) |
 
 **What `as-before` takes back:** `WINMAC_DRAIN_BEFORE` gets `:cut`, `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=1`, `WINMAC_METAL4_TBDR_OVERLAP=1`, `WINMAC_M4_SHADOW_OVERLAP=2`, `WINMAC_METALFX_EXPOSURE=1`,
 `WINMAC_M4_VIS_ALIAS=2` on an M3 or M4 and `1` on an M1 or M2, on an M1 to M4 with less than 24 GB `WINMAC_METAL_ATOMIC_ROOM=0`, with 48 GB or more `WINMAC_KEPT_MIPS_AUTO_MB=1024`, and `WINMAC_TIME_STEP_MAX=` (empty). These are `0`: `WINMAC_HAIR_ATOMIC64`, `WINMAC_M4_HANDOFF_GATE`, `WINMAC_M4_WAKE`,

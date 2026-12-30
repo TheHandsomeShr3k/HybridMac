@@ -429,6 +429,9 @@ WARTEN = ABGEBEN.partition(':')[0]
 #                brauchte 2,0 bis 2,5 ms weniger (gemessen, ausserhalb des Spiels). Auf M1 und M2 lief es noch nie, darum bleibt es dort beim eigenen, bis jemand "Experimental faster MetalFX"
 #                einschaltet. Verliert ein M1 bis M4 einen Auftrag, in dem MetalFX steckt, geht die Bruecke bis zum Ende des Spiels auf den eigenen zurueck. Auf einem M5 ab 20 GPU-Kernen nimmt macOS
 #                eine andere Art Hochrechner, und mit der laesst es die Bruecke auch (mfx-kind.h). Fehlt der Schalter, entscheidet sie nach dem Chip, genau wie hier (mfx-direct.h)
+# WIRE_AA        Leitungen zeichnet unser Programm in voller Groesse noch einmal (metal/wire_overlay.rs): bisher neunmal mit je einer Stelle im Bildpunkt, mit 3x8 dreimal mit je acht. Eine Leitung von einem
+#                Zehntel Bildpunkt fehlt so an 3 statt 29 von 100 Punkten, und auf dem M5 Pro kostet es bei 1080p gleich viel (0,46 statt 0,52 ms bei 88 Leitungen, bei 4K 0,97 statt 0,73, gemessen mit eigenen
+#                Leitungen). Auf M1 bis M4 lief es noch nie, darum gibt es das dort erst als Versuch ('wires-3x8')
 KARTE = {
     #                                        M1, M2   M3, M4   M5, M6
     'WINMAC_METAL_DIRECT_INDIRECT_COMPUTE': ('1',     '1',     '1'),
@@ -449,7 +452,8 @@ KARTE = {
     'WINMAC_M4_FSR4_BLAME':                 (None,    '1',     None),
     'WINMAC_ANISOTROPY':                    ('4',     '8',     '16'),
     'WINMAC_METAL_TARGET_EVICT':            ('count', 'count', '1'),
-    'WINMAC_METALFX_DIRECT':                ('0',     '1',     '1')}
+    'WINMAC_METALFX_DIRECT':                ('0',     '1',     '1'),
+    'WINMAC_WIRE_AA':                       (None,    None,    '3x8')}
 
 
 # Eine Adresse fuer jedes Byte kostet Grafikspeicher: Mit allem, was ein M4 bekommt (auch dem Platz hinter kleinen Texturen), mussten auf einem M5 Pro 0,5 GB mehr bereitliegen, das
@@ -492,7 +496,7 @@ DAVOR = {'WINMAC_M4_VIS_ALIAS': '2', 'WINMAC_DRAIN_BEFORE': ABGEBEN, 'WINMAC_MET
                           'WINMAC_METALFX_FG_DISPLAYS', 'WINMAC_METALFX_FG_MARKS', 'WINMAC_METALFX_FG_PACING',
                           'WINMAC_M4_MESH_OWN_COUNT', 'WINMAC_METAL_WHOLE_PRIMITIVES', 'WINMAC_METAL_ATOMIC_LAYERS', 'WINMAC_M4_LODBIAS', 'WINMAC_SECOND_LODBIAS', 'WINMAC_ANISOTROPY',
                           'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_M4_RAY_START_AFTER_ERROR', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_HAIR_ORDER',
-                          'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_WIRE_GUARD', 'WINMAC_AMBIENT_OPEN'), '0')}
+                          'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_WIRE_GUARD', 'WINMAC_WIRE_AA', 'WINMAC_AMBIENT_OPEN'), '0')}
 VERSUCHE = {
     'compare': ({'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'},
                 'every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short, which most hangs in a small test of mine '
@@ -547,12 +551,13 @@ VERSUCHE = {
     'late': ({'WINMAC_FG_LATE': '1'}, 'with AMD Redstone as frame generation, the window is asked for a picture only when there is one to show in it. So a made picture may take most of the time between two real '
              'ones, and the Neural Engine can make them at 4K too, and with an M3 or M4', '0.2 to 0.5 ms for each picture that shows (measured in the game on an M5 Pro)'),
     **{n: ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': str(k)}, 'with AMD Redstone as frame generation, up to %s made pictures show ahead of each real one, as many as your screen has room for: at 120 Hz %s. The window is asked for '
-           'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K)# Wie genau die Bruecke Leitungen in voller Groesse nachzeichnet (WINMAC_WIRE_AA, metal/wire_overlay.rs): Zeichnungen je Leitung x Stellen je Bildpunkt
-    'wires-9x1': ({'WINMAC_WIRE_AA': '9x1'}, 'power lines are drawn as often as always, but at nine heights in a pixel instead of three, so level ones have fewer gaps', None),
-    'wires-9x4': ({'WINMAC_WIRE_AA': '9x4'}, 'power lines are drawn as often as always, and the graphics chip looks at four places of each pixel at once', None),
-    'wires-5x8': ({'WINMAC_WIRE_AA': '5x8'}, 'power lines are drawn five times instead of nine, and a real picture shows a few ms later')
-       for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))}the graphics chip looks at eight places of each pixel at once', None),
-    'wires-9x8': ({'WINMAC_WIRE_AA': '9x8'}, 'power lines are drawn as often as always, and the graphics chip looks at eight places of each pixel at once', None)}
+           'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K), and a real picture shows a few ms later')
+       for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))},
+    # Wie genau die Bruecke Leitungen in voller Groesse nachzeichnet (WINMAC_WIRE_AA, metal/wire_overlay.rs): Zeichnungen je Leitung x Stellen je Bildpunkt
+    'wires-9x1': ({'WINMAC_WIRE_AA': '9x1'}, 'power lines are drawn as often as always, but at nine heights in a pixel instead of three, so level ones have fewer gaps', 'nothing'),
+    'wires-5x4': ({'WINMAC_WIRE_AA': '5x4'}, 'power lines are drawn five times instead of nine, and the graphics chip looks at four places of each pixel at once', 'next to nothing at 1080p and 0.3 ms a frame at 4K'),
+    'wires-3x8': ({'WINMAC_WIRE_AA': '3x8'}, 'power lines are drawn three times instead of nine, and the graphics chip looks at eight places of each pixel at once', 'nothing at 1080p and 0.2 ms a frame at 4K'),
+    'wires-5x8': ({'WINMAC_WIRE_AA': '5x8'}, 'power lines are drawn five times instead of nine, and the graphics chip looks at eight places of each pixel at once', '0.3 ms a frame at 1080p and 1 ms at 4K')}
 # Wogegen ein Versuch ist, wenn nicht gegen Aussetzer
 GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for',
          **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'),
