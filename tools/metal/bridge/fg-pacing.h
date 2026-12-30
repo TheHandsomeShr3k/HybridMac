@@ -82,6 +82,7 @@ typedef struct {
     int most; double cap;       // so many at the most; and the shortest time for which a picture may stand by the player's own limit (0: none)
     int many, before;           // how many there are now, and how many the last pair planned had
     double mean;                // what the title takes for a picture, over the last second about
+    double comes; int brief;    // how far apart its pictures come over as long, whatever they waited for; and how many of them in a row came much sooner
     int known;                  // how many pairs with one made picture showed when they were to: the screen is learned with those, where there is room to tell what is whose doing
     int missed, push; unsigned freed;           // how often of late a real one showed after its time; whether the next pair leaves out one made picture for that, and the last one that did
     double rose, stay, more;    // since when there are more of them, how long they stayed fewer the last time, and when there may be more again
@@ -158,19 +159,30 @@ static int plan_two(FGPlan *s, double now)
 }
 
 enum { PLAN_KNOWN = 20, PLAN_MISSES = 10 };      // so many pairs with one made picture have to show in time before there are more, and after so many that did not it begins with one again
+enum { PLAN_BRIEF = 8 };        // and so many have to come one right behind the other before there are fewer for that. With five a title that goes from 30 to 45 a second and back changes with it (worked out)
 #define PLAN_JOINS 0.06         // of a picture of the screen may be missing for one made picture more, and
 #define PLAN_STAYS 0.25         // so much for one that is there already: between the two it stays as it is
 // As plan_two, with more than one made picture ahead of the real one where the title leaves room for them: how many. A title that stays about there would go to and fro, and each time would be seen; so
 // there are fewer at once, and more only after a while, twice as long each time it went back within half a minute.
 static double plan_pace(const FGPlan *s) { return s->took < 0.8 * s->mean ? s->took : fmax(s->mean, s->limit); }
-// Whether the title leaves room on the screen for so many made pictures and its own, each standing for `stands` at the least (and for a picture of the screen's anyway), all but `less` of one.
-static int plan_fits(const FGPlan *s, int made, double less, double stands) { return plan_pace(s) >= (made + 1 - less) * fmax(s->least, stands); }
+// The player's own limit asks for no more than what the screen shows each picture for anyway.
+static int plan_free(const FGPlan *s) { return s->cap < 1.001 * s->least; }
+// For what is there already it counts how often pictures come. What the title takes by itself is much less for a while where it was held longer than the plan knows a reason for, as behind a picture that took long, and
+// for each such time there was one made picture for seconds. A title that really is that much faster is no trouble in the meantime: a row has no more than there is room for (plan_row). But it knows nothing of the
+// player's limit.
+static double plan_steady(const FGPlan *s) { return s->brief < PLAN_BRIEF && plan_free(s) ? fmax(s->comes, s->limit) : plan_pace(s); }
+// Whether the title leaves room on the screen for so many made pictures and its own, each standing for `stands` at the least (and for a picture of the screen's anyway).
+static int plan_fits(const FGPlan *s, int made, double stands)
+{
+    const int there = made <= s->many;
+    return (there ? plan_steady(s) : plan_pace(s)) >= (made + 1 - (there ? PLAN_STAYS : PLAN_JOINS)) * fmax(s->least, stands);
+}
 static int plan_many(FGPlan *s, double now)
 {
     const int two = plan_two(s, now);
     if (s->most < 2 || !s->own) { s->many = s->known = 0; return two; }
     int many = two;
-    if (two && s->known >= PLAN_KNOWN) while (many < s->most && many < PLAN_MOST && plan_fits(s, many + 1, many < s->many ? PLAN_STAYS : PLAN_JOINS, s->cap)) many++;
+    if (two && s->known >= PLAN_KNOWN) while (many < s->most && many < PLAN_MOST && plan_fits(s, many + 1, s->cap)) many++;
     if (many < s->many) {
         s->stay = s->rose && now - s->rose < 30 ? fmin(fmax(2 * s->stay, 2), 60) : 2;       // the first time as well: twice nothing is nothing
         s->more = now + s->stay;
@@ -186,8 +198,8 @@ static const char *plan_why(const FGPlan *s, double now)
 {
     if (s->most < 2 || !s->own || s->many != 1) return NULL;
     if (s->known < PLAN_KNOWN) return "the plan is not sure of this screen yet";
-    if (!plan_fits(s, 2, PLAN_JOINS, 0)) return "the title is too fast for more on this screen";
-    if (!plan_fits(s, 2, PLAN_JOINS, s->cap)) return "the player's limit of pictures shown has no room for more";
+    if (!plan_fits(s, 2, 0)) return "the title is too fast for more on this screen";
+    if (!plan_fits(s, 2, s->cap)) return "the player's limit of pictures shown has no room for more";
     return now < s->more ? "there were fewer a moment ago, and each change is seen" : NULL;
 }
 
@@ -314,6 +326,8 @@ static int plan_pair(FGPlan *s, FGPair *p, double called, double held, int alone
         const double x = s->n < 3 ? own : plan_middle(s->last[(s->n - 1) % 6], s->last[(s->n - 2) % 6], s->last[(s->n - 3) % 6]);
         s->took += 0.5 * (x - s->took);
         s->mean += s->mean > 0 ? 0.05 * (fmin(own, 2 * s->mean) - s->mean) : x;
+        s->brief = called - s->called < 0.8 * s->comes ? s->brief + 1 : 0;
+        s->comes += s->comes > 0 ? 0.05 * (fmin(called - s->called, 2 * s->comes) - s->comes) : called - s->called;
     }
     p->nr = ++s->nr;
     p->clock = s->clock;

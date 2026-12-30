@@ -132,6 +132,8 @@ typedef struct {
     double heavy;               // so much more of it in every other second
     int engaged;                // every so many pictures the Neural Engine is still at the one before for two: they have no made one, and the plan does not hear of them
     int stuck;                  // every so many the window gives nothing to copy to for 60 ms
+    double stop;                // for how long it stops with `hitch` (0: 40 ms)
+    int amiss;                  // every so many pictures the plan is told for five of them that the title was held up for half a picture more than it was, so by itself it seems that much faster
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 // how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average (nothing, where fewer than half were in a row); and how often the first one did
@@ -153,7 +155,7 @@ static Row row(Title t, Screen s, int most, double seconds)
     memset(unknown, 0, sizeof unknown);
     seed = 7;
     for (int i = 0; i < ALL && tick < 1 + seconds; i++) {
-        tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? .040 : 0);
+        tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? t.stop > 0 ? t.stop : .040 : 0);
         const double called = fmax(returned + (t.bound ? .008 : .002), t.bound ? 0 : tick + t.shake * even()), ready = fmax(chip, called - .005) + t.chip * (1 + (t.wild > 0 ? t.wild : .05) * even()) + (fmod(tick, 2) > 1 ? t.heavy : 0);
         tick = fmax(tick, called - .1);
         for (; known < i && way[known].ready + .0005 < called; known++) if (!unknown[known]) plan_done(&plan, &way[known]);
@@ -174,7 +176,7 @@ static Row row(Title t, Screen s, int most, double seconds)
         plan.sure = t.nets > 0 ? act + t.nets * 1.05 + .0025 : 0;
         p->early = t.nets > 0 && t.first > 0 ? act + t.first : 0;
         plan.sure_took = plan.took > 0 ? plan.took : 1 / 30.0;
-        const int planned = !unknown[i] && plan_pair(&plan, p, called, returned - called, !many, !i), row = p->row, made = !many ? 0 : !row ? 1 : t.none && i % t.none == t.none - 1 ? (p->n = 0) : p->n, lost = t.lost && i % t.lost == t.lost - 1;
+        const int planned = !unknown[i] && plan_pair(&plan, p, called, returned - called + (t.amiss && i % t.amiss >= t.amiss - 5 ? .5 / t.rate : 0), !many, !i), row = p->row, made = !many ? 0 : !row ? 1 : t.none && i % t.none == t.none - 1 ? (p->n = 0) : p->n, lost = t.lost && i % t.lost == t.lost - 1;
         p->given = given;
         p->begun = begun;
         p->ready = done;
@@ -392,6 +394,22 @@ static void rows(void)
     for (int s = 0; s < 4; s++) {
         const Row often = row(streets, fast[s], 3, 40), calm = row(streets, fast[s], 1, 40);
         holds(often.changes <= 12, "it goes to and fro", "30 and 45 a second", fast[s].name, 3, often, calm);
+    }
+    // Behind a stop it is held up for longer than the plan knows a reason for, and by itself it seems to take next to nothing then. That was no reason for fewer: it was one made picture for seconds, each time for longer,
+    // and 57 pictures a second for 29 real ones where the screen has room for four of each.
+    for (int s = 0; s < 4; s++) for (int e = 0; e < 2; e++) {
+        const Title t = { .rate = s < 3 ? 30 : 36, .shake = e ? .002 : .001, .chip = .012, .limit = 1 / 60.0, .hitch = 60, .stop = .120 };
+        const Row r = row(t, fast[s], 3, 40), with_two = row(t, fast[s], 1, 40);
+        if (getenv("SHOW")) printf("%-42s %.0f a second, stops for 120 ms at times: %5.1f of %5.1f, real %5.1f (%5.1f), %d changes\n", fast[s].name, t.rate, r.all, r.rate, r.last, with_two.last, r.changes);
+        holds(!r.changes && r.all > 105, "a stop costs it the made pictures", "stops for 120 ms at times", fast[s].name, 3, r, with_two);
+    }
+    // The same without a stop, as the log of a drive has it: the pictures come as they did, and the title's own clock says for a moment that it takes much less. How the title is held does not matter here.
+    // Twice is no more than anywhere here: in a window the plan may still try whether the title is faster without any (plan_two).
+    for (int s = 0; s < 4; s++) for (int e = 0; e < 6; e++) {
+        const Title t = { .rate = (s < 3 ? 30 : 36) + e / 2 * 1.5, .shake = e % 2 ? .002 : .0005, .chip = .012, .limit = 1 / 60.0, .amiss = 150 };
+        const Row r = row(t, fast[s], 3, 40), one = row(t, fast[s], 1, 40);
+        if (getenv("SHOW")) printf("%-42s %.1f a second, its clock is amiss at times: %5.1f of %5.1f, real %5.1f (%5.1f), %d changes\n", fast[s].name, t.rate, r.all, r.rate, r.last, one.last, r.changes);
+        holds(r.changes <= 2 && r.all > 2.9 * r.rate, "a clock that is amiss for a moment costs it the made pictures", "its clock is amiss at times", fast[s].name, 3, r, one);
     }
     // In a window the pictures go by whole ones of the screen, though macOS names half ones. Around these rates a row fills the screen at times and at times does not, and there it once stood half of one off.
     static const double about_full[] = { 25, 25.25, 25.5, 25.75, 33.5, 33.75 };
