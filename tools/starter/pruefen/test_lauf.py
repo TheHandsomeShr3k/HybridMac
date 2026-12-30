@@ -664,9 +664,15 @@ class Lauf(Basis):
                 self.assertEqual([x.args[1] for x in sagt.call_args_list if x.args[1] != 'note'], ['step']*setup)
                 self.assertEqual([x.args[0][3:] for x in run.call_args_list], [[str(lauf.EINRICHTEN), 'neural', '2560x1440', '--json']]*setup)
                 self.assertEqual([x.kwargs['env']['WINMAC_HYBRID_PFADE'] for x in run.call_args_list], ['/z/pfade.json']*setup)
-        with mock.patch.object(lauf, 'neural_stand') as stand:
+        with mock.patch.object(lauf, 'neural_stand', return_value=('gut', '')) as stand, mock.patch.object(wache, 'sagen') as sagt:
             lauf.neural_bereiten(lage, wahl, {}, {})
-        self.assertFalse(stand.called)
+            # "trial neural" und --set schalten sie auch ein, wo es die Dateien von AMD Redstone gar nicht gibt. Dann ist nichts vorzubereiten und nichts zu sagen
+            e = {'WINMAC_REDSTONE_NEURAL': '1'}
+            lauf.neural_bereiten(types.SimpleNamespace(redstone=None, geraet=lage.geraet, orte=lage.orte), dict(wahl, frame_generation='off'), e, {})
+            self.assertEqual((e, stand.called, sagt.called), ({'WINMAC_REDSTONE_NEURAL': '1'}, False, False))
+            # Gibt es sie, wird auch mit MetalFX vorbereitet: F10 kann im Spiel zu AMD Redstone wechseln, und die Bruecke oeffnet nur, was hier geprobt ist
+            lauf.neural_bereiten(lage, dict(wahl, frame_generation='on'), e, {})
+            self.assertTrue(stand.called)
         self.assertTrue(lauf.EINRICHTEN.is_file())
         quelle = Path(lauf.__file__).read_text(encoding='utf-8')
         self.assertLess(quelle.index('umgebung.bauen(wahl, lage, run, gesetzt)'), quelle.index('        neural_bereiten(lage, wahl, e, angaben)\n'))

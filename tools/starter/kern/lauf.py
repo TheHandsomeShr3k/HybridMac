@@ -567,7 +567,7 @@ def neural_bereiten(lage, wahl, e, angaben):
     """AMD Redstone auf der Neural Engine: Dafür schreibt Setup seine beiden Netze für diese Ausgabe und probt sie auf diesem Chip mit diesem macOS (tools/einrichten, "neural"): beim ersten Start
     damit, bei einer anderen Ausgabe und nach einem Update. Ging die Probe hier schon einmal schief, fragt niemand noch einmal. Geht es nicht, beginnt das Spiel trotzdem, und der Schalter
     kommt aus der Umgebung `e`: Dann rechnet die Grafikkarte alles, wie ohne die Option. "trial neural" (umgebung.py) hat dann auch nichts geaendert."""
-    if e.get('WINMAC_REDSTONE_NEURAL') != '1':
+    if e.get('WINMAC_REDSTONE_NEURAL') != '1' or not lage.redstone:        # ohne die Dateien von AMD Redstone stellen ihn nur --set und "trial neural" an, und dann tut er nichts
         return
     groesse = '%dx%d' % o.ausgabe(wahl, o.skaliert_auf(wahl))
     stand = lambda: neural_stand(lage.redstone, groesse, lage.geraet.get('chip'), lage.geraet.get('build'))
