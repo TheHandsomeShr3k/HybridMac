@@ -552,7 +552,7 @@ int main(int argc, char **argv)
         printf("    the two gaps differ by %.1f ms, %.1f at most\n", uneven / n * 1e3, most * 1e3);
     } else if (!strcmp(name, "changes")) {              // sizes, who makes them, how it is scaled, and a title so fast that the next picture is drawn while the last is on its way
         atomic_store(&fg_over_on, 1);
-        chip_takes = ^double(NSString *on, NSString *order) { return cost ?: [on hasPrefix:@"order"] ? 0.0004 : chance(0, 1) < 0.05 ? 0.03 : chance(0.0002, 0.0008); };       // now and then an act stands behind something long
+        chip_takes = ^double(NSString *on, NSString *order) { return cost ?: [on hasPrefix:@"order"] ? 0.0004 : chance(0, 1) < 0.05 ? 0.03 : chance(0.0002, 0.0008); };       // now and then an act stands behind something long, and by chance two in a row
         for (int i = 0; i < 36; i++) {
             lay = i % 3;
             if (i % 4 == 3) { broad = broad == 1920 ? 2560 : 1920; high = broad * 9 / 16; sizes(); }
@@ -571,7 +571,7 @@ int main(int argc, char **argv)
         IS(made > 150, "%d made ones shown", made);
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);             // it takes 12 and 20 for a picture
         const struct seen *const f = &seen[farthest];
-        IS(to_screen < (fl_on() ? 0.070 : 0.050), "%.1f ms from the call to the screen: picture %llu, the %lluth of turn %llu; present() %.1f ms, the made one %.1f, planned for %.1f, the one before %.1f, called %.1f later", to_screen * 1e3,
+        IS(to_screen < (fl_on() ? 0.095 : 0.050), "%.1f ms from the call to the screen: picture %llu, the %lluth of turn %llu; present() %.1f ms, the made one %.1f, planned for %.1f, the one before %.1f, called %.1f later", to_screen * 1e3,
            farthest, (farthest - from) % 12 + 1, (farthest - from) / 12, (f->back - f->called) * 1e3, f->made ? (f->made->time - f->called) * 1e3 : 0, (f->real->wanted - f->called) * 1e3, (f[-1].real->time - f->called) * 1e3, (f->called - f[-1].called) * 1e3);
         done(name, from, made, late, held);
     } else if (more) {
