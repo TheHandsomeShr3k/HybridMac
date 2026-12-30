@@ -12,7 +12,7 @@ import statistics as st
 import urllib.parse
 import zipfile
 
-from . import karte_voll, langsam, menue, mitrechner, optionen as o, privat, profile, ruckler, schirme, speicher, umgebung, verloren, wache, zeittafel
+from . import karte_voll, langsam, lesefehler, menue, mitrechner, optionen as o, privat, profile, ruckler, schirme, speicher, umgebung, verloren, wache, zeittafel
 from .kopie import muss
 
 QUELLE = 'https://github.com/TheHandsomeShr3k/HybridMac'
@@ -529,7 +529,7 @@ def eckdaten(s):
                                                       ', from one on without ray tracing' if g.get('without_rays') else '')]*bool(n),
          *['Queues     '+x for x in [schlangen_text(s)] if x],
          *['GPU errors '+x for x in [fehler_text(s)] if x],
-         *['Full       '+x for x in [karte_voll.text(s)] if x],
+         *['Full       '+x for x in [karte_voll.text(s)] if x], *lesefehler.zeilen(s.get('files')),
          *verloren.zeilen(s.get('lost_orders')),
          *['Restarts   '+x for x in [neustarts_text(s)] if x],
          *['Earlier    '+x for x in [bisher_text(s.get('earlier'))] if x],

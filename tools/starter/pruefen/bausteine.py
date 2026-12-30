@@ -76,6 +76,9 @@ case "$art" in
   gut|still) exit 0 ;;
   falle) bilder 1 1500; echo "WinMac: first-chance exception 0xc000001d at title.dll+0x1000 (code 0f 0b cc)"
     echo '2026-12-24T10:00:01.000001Z  WARN winmac_loader::trap_returns: the title called a function that is nothing but a trap, as `delete` calls; the call returns 0 and the title goes on (WINMAC_TRAP_RETURNS) n=1 limit=32'; exit 0 ;;
+  dateien*) bilder 1 1500; w='2026-12-24T10:00:01.000001Z  WARN winmac_hle::modules::dstorage: dstorage: a'; p='path="D:/pack.rpf" offset=64'
+    echo "$w read failed at first and went well when it was tried again $p hr=0x80070006 tries=3 after_ms=5 saved=1"
+    [ "$art" = dateien ] || exit 0; for i in 20 3000; do echo "$w file of the title's cannot be read any more $p error=The device is not ready. (os error 21) lost=$i"; done; exit 3 ;;
   voll) bilder 1 1500; echo 'winmac_metal: MTL4 command buffer 0 failed: code 1, The operation (MTL4CommandQueueErrorDomain error 1.), inner 8, out of memory'; exit 0 ;;
   benchmark|kurz) ( cd "$stand" && /usr/bin/find . -type f -exec /usr/bin/stat -f 'save: %N %z %m' {} + )
     welt 1 400 2; welt 401 3000 8

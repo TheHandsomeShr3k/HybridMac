@@ -795,6 +795,20 @@ class Weiter(Basis):
         code, zeilen, run = self.starten(art='gut')         # sonst steht nirgends etwas davon
         self.assertEqual(([z for z in zeilen if 'error of its own' in z['text']], self.art(zeilen, 'log')), ([], []))
 
+    def test_dateien_die_nicht_mehr_zu_lesen_sind(self):
+        """Ein Spiel ging nach 3.568 misslungenen Lesestellen von selbst zu (dstorage.rs, read_again). Nun steht im Log, woran es lag, und der Spieler erfaehrt es auch. Ging es beim zweiten Mal gut, steht es nur im Log"""
+        text = (HIER.parents[2]/'crates/winmac-hle/src/modules/dstorage.rs').read_text(encoding='utf-8')
+        for zeile in "%error, lost, \"dstorage: a file of the title's cannot be read any more\"", '"dstorage: a read failed at first and went well when it was tried again"':
+            self.assertIn(zeile, text)
+        einmal = 'Files      1 read went well only when tried again\n'
+        for art, ende, saetze, drin in (('dateien', 3, ['The game could not read its own files any more: the disk they are on was not there. It closes then. If they are on an external disk, see that it stays connected.'],
+                                         'Files      could not be read any more, 3000 times or more: the disk they are on was not there (21)\n'+einmal), ('dateien_gut', 0, [], einmal)):
+            code, zeilen, run = self.starten('--log', 'on', art=art)
+            self.assertEqual((code, [z for z in self.art(zeilen, 'note') if 'its own files' in z]), (ende, saetze), zeilen)
+            with zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']) as z:
+                self.assertIn('\n'+drin, z.read('summary.txt').decode())
+                self.assertIn('\n'+drin, z.read('issue.txt').decode() if 'issue.txt' in z.namelist() else '\n'+drin)
+
     def test_nach_einem_aussetzer_bleibt_alles_eingestellt(self):
         """Auf M3 und M4: Ein Aussetzer, den das Spiel uebersteht, stellt nichts um, auch nicht, wenn es danach aus einem anderen Grund endet. Das naechste Spiel beginnt genauso"""
         os.environ['WINMAC_PRUEFUNG_M4'] = '1'          # siehe bausteine.py

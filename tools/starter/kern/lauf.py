@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import benchmark, bericht, controller, f10, haengt, karte_voll, kopie, loslassen, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
+from . import benchmark, bericht, controller, f10, haengt, karte_voll, kopie, lesefehler, loslassen, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
 from .kopie import muss
 from .monitor import Monitor, uhr_ns
 from .orte import bauart, neural_stand
@@ -359,6 +359,8 @@ def abschluss(run, wahl, end):
             wahl = dict(wahl, aspect=o.NORMAL)
         if p.get('karte_voll'):
             wache.sagen(karte_voll.satz(wahl), 'note')
+        if lesefehler.satz(p.get('dateien')):
+            wache.sagen(lesefehler.satz(p['dateien']), 'note')
         if p.get('fallen'):
             wache.sagen('The game had an error of its own that would have ended it, %s, and went on. If something is wrong with your progress now, choose the save from before this session '
                         'under "Go back…".' % ('once' if p['fallen'] == 1 else '%d times' % p['fallen']), 'note')
