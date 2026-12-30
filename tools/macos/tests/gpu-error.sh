@@ -94,6 +94,14 @@ static void reasons(void)
     assert(!strcmp(er_whole(around(driver(3)), text), ", inner 3, hang") && !strcmp(er_whole(around(driver(77)), text), ", inner 77"));
     assert(!strcmp(er_whole(around(other), text), ", inner NSPOSIXErrorDomain 3") && !strcmp(er_whole(metal4(1), text), ", no inner error"));
     assert(!strcmp(er_text(4, text), ", inner 4, submissions ignored") && !er_text(0, text)[0]);
+    // A pass into tile memory only that had to be interrupted: only these two sentences of macOS are about it (wire_tile_for).
+    assert(strstr(er_text(12, text), ", inner 12, too many viewports") && strstr(er_text(13, text), ", inner 13, too much geometry"));
+    const int before = atomic_load(&er_interrupted);
+    for (long code = 0; code < 20; code++) er_count(code);
+    assert(atomic_load(&er_interrupted) == before + 2);
+    er_count(er_code(around(driver(12))));
+    assert(atomic_load(&er_interrupted) == before + 3);
+    atomic_store(&er_interrupted, before);
 }
 
 static int picture(char kind, int queue, u64 needs, u64 window)

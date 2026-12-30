@@ -14,6 +14,8 @@ static const char *er_name(long code)               // the words are those of th
     case 8: return "out of memory";
     case 9: return "invalid resource";
     case 11: return "page fault";
+    case 12: return "too many viewports for a picture in tile memory only";
+    case 13: return "too much geometry for a picture in tile memory only";
     case 14: return "impacting interactivity";
     default: return NULL;
     }
@@ -33,6 +35,10 @@ static long er_code(NSError *e)
     }
     return 0;
 }
+// How many orders ended because a render pass that draws into tile memory only (memoryless) would have had to be interrupted: macOS has two sentences for that (12, 13), and both say "to support memoryless render
+// pass attachments". The one pass here that does so asks for it and then draws into memory (wire_tile_for in wire-overlay.h).
+static _Atomic int er_interrupted;
+static void er_count(long code) { if (code == 12 || code == 13) atomic_fetch_add(&er_interrupted, 1); }
 // Who looks what lay at the address when an order of this submission ended with a page fault (fault-address.h). Tests that take in the guard without that file go without.
 static void (*er_page_fault)(unsigned long long submission);
 // ", inner 3, hang", to go behind the code. Nothing if the error did not say.

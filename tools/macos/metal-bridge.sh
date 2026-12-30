@@ -1326,6 +1326,7 @@ static void hf_fehler(u64 serie, NSError *e)        // e: nil for one that is on
     hw_hoch(&hf_fehler_bis, atomic_load(&hf_nr));
     if (!e || er_code(e) != 8) atomic_store_explicit(&hf_fehler_zuletzt, now_ns(), memory_order_relaxed);         // 8: no memory, and the chip goes on as fast as before
     if (!e || er_code(e) == 8) atomic_fetch_add(&hf_fehler_voll, 1);
+    er_count(er_code(e));
     atomic_fetch_add_explicit(&hf_fehler_n, 1, memory_order_release);
     if (er_code(e) == 11 && er_page_fault) er_page_fault(serie);        // fault-address.h
 }
@@ -18670,7 +18671,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 } else if (m4_rp_sees) { pass.visibilityResultBuffer = nil; m4_rp_sees = 0; }
                 if (o[2] & WIRE_TILE) {
                     pass.colorAttachments[0].resolveTexture = pass.colorAttachments[0].texture;
-                    pass.colorAttachments[0].texture = OBJ(o[6]);
+                    pass.colorAttachments[0].texture = wire_tile_for(OBJ(o[6]), atomic_load(&er_interrupted), m4_ensure_resident);
                     pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
                     m4_rp_tile = 1;
                 } else if (m4_rp_tile) { pass.colorAttachments[0].resolveTexture = nil; m4_rp_tile = 0; }
@@ -21729,7 +21730,7 @@ static NTSTATUS submit(void *p)
                 wire_sees = (o[2] & WIRE_SEES) && (pass.visibilityResultBuffer = wire_guard_begins());
                 if (o[2] & WIRE_TILE) {
                     pass.colorAttachments[0].resolveTexture = pass.colorAttachments[0].texture;
-                    pass.colorAttachments[0].texture = OBJ(o[6]);
+                    pass.colorAttachments[0].texture = wire_tile_for(OBJ(o[6]), atomic_load(&er_interrupted), make_resident);
                     pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
                 }
                 if (gt_sb && gt_n < GT_MAX) {

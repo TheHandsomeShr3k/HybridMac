@@ -12,6 +12,9 @@ trap 'rm -f "$parts" "$programs"' EXIT
 for line in 'case K_WIRE_GUARD: {' 'k == K_WIRE_GUARD && (w\[i + 1\] == WIRE_DECIDE || w\[i + 1\] == WIRE_LOOK)' 'wire_guard_begins()' '!wire_guard_ones(o + 1, len - 2, &ask) : o\[0\] != WIRE_LOOK || !heap || !wire_guard_looks(o + 1, len - 2, '; do
     [ "$(grep -c "$line" tools/macos/metal-bridge.sh)" = 2 ] || { echo "not twice in the bridge: $line"; exit 1; }
 done
+# A pass that could not be interrupted: both ways ask for a picture in memory then, and an order that was lost counts for it on both.
+[ "$(grep -c 'texture = wire_tile_for(OBJ(o\[6\]), atomic_load(&er_interrupted), ' tools/macos/metal-bridge.sh)" = 2 ] || { echo "not twice in the bridge: wire_tile_for"; exit 1; }
+[ "$(sed -n '/^static void hf_fehler(/,/^}/p' tools/macos/metal-bridge.sh | grep -c 'er_count(er_code(e));')" = 1 ] || { echo "a lost order is not counted for wire_tile_for"; exit 1; }
 # When the graphics chip hangs the log says how many draws each program and each pass had, and by that number the wires were found once. So these draws count there like all others.
 for command in WIRE_DRAW K_DRAW_MESH; do
     case $command in WIRE_DRAW) from='if (o\[0\] == WIRE_DRAW) {' ;; *) from='case K_DRAW_MESH:$' ;; esac

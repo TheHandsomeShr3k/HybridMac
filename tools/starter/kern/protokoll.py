@@ -46,7 +46,8 @@ FUENFER = re.compile(rb'metal frame summary frame=(\d+) fps=([\d.]+)')
 GERAET = re.compile(rb'memory at periodic: device ([\d.]+) GiB')
 ZAHL = re.compile(r'\b0x[0-9a-f]+\b|\b(?=[a-f]*\d)[0-9a-f]{8,}\b|\d+')
 # Warum die Karte einen Auftrag beendet hat: die Nummer hinter der 0 am Ende seiner Zeile (tools/metal/bridge/error-reason.h, er_name)
-GRUND = {2: 'timeout', 3: 'hang', 4: 'submissions ignored', 5: 'innocent victim', 8: 'out of memory', 9: 'invalid resource', 11: 'page fault', 14: 'impacting interactivity'}
+GRUND = {2: 'timeout', 3: 'hang', 4: 'submissions ignored', 5: 'innocent victim', 8: 'out of memory', 9: 'invalid resource', 11: 'page fault', 12: 'too many viewports for a picture in tile memory only',
+         13: 'too much geometry for a picture in tile memory only', 14: 'impacting interactivity'}
 # Alle 5 s, solange es Zwischenbilder gibt (metal-bridge.sh, fg_tell): So viele echte Bilder waren es, und so oft hatte die Karte nichts mehr zu tun, weil das Fenster keins zurueckgab (fg-pacing.h, plan_idle)
 ZWISCHEN = b'winmac_metal: frame generation (5 s): '
 WARTETE = re.compile(rb'; planned: \d+ of (\d+),.*, which waited for the window (\d+) times(?:; (\d+) real ones alone)?')

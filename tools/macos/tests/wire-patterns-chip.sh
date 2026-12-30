@@ -212,6 +212,24 @@ int main(void)
         if (which >= FIVE4 && (gaps[which][0] > gaps[GRID][0] / 1.7 || gaps[which][1] > (which == FIVE4 ? 0.08 : which == THREE8 ? 0.05 : 0.02) || gaps[which][2] > 0.004)) { printf("%s is no better than it should be\n", names[which]); return 1; }
     }
 
+    // Where the chip had to interrupt such a pass, the picture with several samples is one in memory from then on (wire_tile_for): the same mask, also in the pictures after it.
+    for (int which = FIVE4; which < PATTERNS; which++) {
+        if (!pipelines[which][1]) continue;
+        static uint16_t tile[SIZE * SIZE];
+        struct args a = { { SIZE, SIZE }, 0.31f, 40, 27.236f, { thick[0], thick[1], thick[2], thick[3] }, 128 };
+        for (int turn = 0; turn < 3; turn++) {
+            if (turn == 1) er_count(12);
+            draw_all(which, 1, to, &a, 1, BANDS);
+            go();
+            [to getBytes:turn ? got : tile bytesPerRow:2 * SIZE fromRegion:MTLRegionMake2D(0, 0, SIZE, SIZE) mipmapLevel:0];
+            if (turn && memcmp(tile, got, sizeof got)) { printf("%s gives another mask with its picture in memory\n", names[which]); return 1; }
+        }
+        id<MTLTexture> const asked = (__bridge id<MTLTexture>)(void *)(uintptr_t)tiles[which], used = wire_tile_for(asked, atomic_load(&er_interrupted), make_resident);
+        if (asked.storageMode != MTLStorageModeMemoryless || used.storageMode != MTLStorageModePrivate || used.sampleCount != asked.sampleCount) { printf("%s was not drawn into a picture in memory\n", names[which]); return 1; }
+        atomic_store(&er_interrupted, 0);
+        printf("%-4s gives the same mask with its picture in memory\n", names[which]);
+    }
+
     // What they take: 24, 88 and 279 wires of ten mesh groups each.
     static const uint32_t sizes[3][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
     static struct args many[279];

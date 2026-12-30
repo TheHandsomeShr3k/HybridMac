@@ -14,7 +14,7 @@
 // the coverage. A target with an alpha keeps the wire's depth there (the caller blends for the nearest), and the
 // resolve can list every pixel of a wire with it: AMD Redstone gets the whole wires that way (redstone.h).
 // WINMAC_WIRE_AA: the same with 4 or 8 samples for each pixel of a draw, into a picture that is in tile memory only. The render pass has WIRE_TILE and that
-// picture beside the coverage target, which gets the mean of them when it ends.
+// picture beside the coverage target, which gets the mean of them when it ends. An M1 or M2 is not asked to: see wire_tile_for.
 // Ahead of all that, K_WIRE_GUARD sees to it that these draws cannot hold the graphics chip (below).
 
 #define WIRE_OVERLAY (1ull << 34)
@@ -136,6 +136,33 @@ static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, i
     }
     if (!pipeline) snprintf(err, errlen, "wire overlay pipeline: %s", e.localizedDescription.UTF8String ?: "?");
     return pipeline;
+}
+
+// The picture a pass with WIRE_TILE draws into: the one the caller has made, in tile memory only (memoryless), as long as that goes. Such a pass has to be done in one go. Where the chip would have to interrupt it,
+// macOS gives the whole order up: "Too many unique viewports, scissor rectangles or depth-bias values to support memoryless render pass attachments", or "Too much geometry" (er_interrupted). In 2026-12-30-2 and
+// -3 an M1 Max and an M2 Max did so in every picture with power lines in it, until the game ended: 120 wires in 600 draws, each behind a viewport of its own. An M4 never did, with 1480 draws (logs of
+// players), and neither did the M2 of an iPad with 8192 of them outside of the game. There it took 65536 different scissor rectangles or depth-bias values, and with the picture in memory those went too
+// (measured). So what an M1 Max runs out of I do not know, but `interrupted` once is enough: from then on the picture is one in memory, with as many samples in the same places, so the same comes out. It takes
+// 17 MB at 1080p with four samples and 133 MB at 4K with eight. submit_lock held. `hold`: makes it resident. One of another size stays until the game ends, an order may still use it.
+static id<MTLTexture> wire_tile_for(id<MTLTexture> asked, int interrupted, void (*hold)(id<MTLAllocation>))
+{
+    static NSMutableArray<id<MTLTexture>> *made;
+    if (!interrupted || !asked || asked.storageMode != MTLStorageModeMemoryless) return asked;
+    for (id<MTLTexture> t in made) if (t.width == asked.width && t.height == asked.height && t.sampleCount == asked.sampleCount && t.pixelFormat == asked.pixelFormat) return t;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:asked.pixelFormat width:asked.width height:asked.height mipmapped:NO];
+    d.textureType = asked.textureType;
+    d.sampleCount = asked.sampleCount;
+    d.usage = asked.usage;
+    d.storageMode = MTLStorageModePrivate;
+    d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+    id<MTLTexture> const t = [asked.device newTextureWithDescriptor:d];
+    if (!t) return asked;
+    hold(t);
+    if (!made) made = [NSMutableArray new];
+    [made addObject:t];
+    fprintf(stderr, "winmac_metal: WINMAC_WIRE_AA: macOS gave up an order because the chip had to interrupt a pass that draws into tile memory only. The wires are drawn into a picture in memory from now on (%.0f MB)\n",
+            (double)t.allocatedSize / 1048576);
+    return t;
 }
 
 // K_WIRE_RESOLVE: darkens the output toward the wire colour by the coverage, blending in tone-mapped
