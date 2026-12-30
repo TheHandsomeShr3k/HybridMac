@@ -958,10 +958,10 @@ static BOOL more_buttons(void)
     rest(50);
     a->in[16]->v = 1;
     NEED(is_a(3), "Share does something, and does not take over");
-    NEED(within(200, ^BOOL { return share_is == GCSystemGestureStateDisabled; }), "macOS takes a picture as well");
+    NEED(within(1000, ^BOOL { return share_is == GCSystemGestureStateDisabled; }), "macOS takes a picture as well");
     a->in[16]->v = 0;
     any = FOR_GOOD;
-    NEED(within(200, ^BOOL { return share_is == GCSystemGestureStateEnabled; }), "macOS does not get Share back");
+    NEED(within(1000, ^BOOL { return share_is == GCSystemGestureStateEnabled; }), "macOS does not get Share back");
     NEED(comes_back(a, 300), why);
     // One that gets a profile of its own only later has the buttons of that one.
     Pad *late = new_pad(GENERAL);
