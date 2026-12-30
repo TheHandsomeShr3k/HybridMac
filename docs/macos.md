@@ -220,7 +220,13 @@ does something, macOS is asked not to take a picture with Share. The legend in t
 Steam turns a controller into a mouse and keys for the desktop while it runs beside a game that is not its own. The title would then get the left stick twice, as
 the stick and as arrow keys, which are the D-pad here. So an arrow key that goes down while the left stick points its way does not count until it is let go
 (`gameinput_echo.rs`, `WINMAC_PAD_ECHO`), and while `dualsense.m` reads the controller the bridge leaves out what a process named Steam makes, by the number of
-the process in the event. A player reported a left stick that works as the D-pad; that Steam does it there is my guess and was not tried with Steam.
+the process in the event.
+
+macOS itself can make a stick the D-pad: System Settings, Game Controllers, in a profile, for every game at once. A player's video shows that with two controllers, and
+with such a profile put in for a test a DualSense and a Switch Pro Controller did the same here. Nobody can walk then, so a stick stays a stick for the title
+(`ds_sticks_stay` in `tools/macos/dualsense.m`, `WINMAC_PAD_STICKS`) and on the page Controls, which says so. Everything else that is set there counts. Where the D-pad is
+still the D-pad as well, both arrive as one: the larger value counts. The D-pad gives all or nothing and a stick everything in between, so what the thumb begins with
+decides until it lets go. The way through Wine takes a stick as macOS gives it.
 
 The rest of this section is about the way through Wine and XInput, which the launcher calls "Controller (backup)".
 

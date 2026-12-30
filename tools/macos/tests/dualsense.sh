@@ -26,6 +26,7 @@ cat > "$tmp/cases.m" <<'OBJC'
 #import <GameController/GameController.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -105,6 +106,7 @@ struct Pad {
     Haptics *haptics;
     NSString *_Atomic category;
     Input *light;
+    NSDictionary *_Atomic lands;        // what macOS has put where (System Settings, Game Controllers); nil: nothing
 };
 
 @implementation Input
@@ -279,6 +281,8 @@ static Pad *pad_of(id o) { return *(Pad **)object_getIndexedIvars(o); }
 - (id)rightThumbstick { return pad_of(self)->rs; }
 - (id)leftTrigger { return pad_of(self)->lt; }
 - (id)rightTrigger { return pad_of(self)->rt; }
+- (BOOL)hasRemappedElements { return pad_of(self)->lands != nil; }
+- (id)mappedElementAliasForPhysicalInputName:(NSString *)name { return [pad_of(self)->lands objectForKey:name] ?: name; }
 @end
 
 static id make(Class of, Pad *p)
@@ -1657,6 +1661,93 @@ static BOOL end_with_hung_haptics(void)
     answer = ms() - from;
     return YES;
 }
+// What macOS says when a stick and the D-pad are on one element: the larger value (seen on 27.2.1).
+static void on_one(Input *e, float x, float y, int dpad)
+{
+    float v[4] = { y > 0 ? y : 0, y < 0 ? -y : 0, x < 0 ? -x : 0, x > 0 ? x : 0 };
+    Input *to[4] = { e->up, e->down, e->left, e->right };
+    for (int i = 0; i < 4; i++) to[i]->v = dpad >> i & 1 ? 1 : v[i];
+    e->x->v = to[3]->v - to[2]->v;
+    e->y->v = to[0]->v - to[1]->v;
+}
+enum { UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8 };
+// Whether the title gets this from now on: the left stick, the right one and the D-pad.
+static BOOL has(float lx, float ly, float rx, float ry, int dpad)
+{
+    return within(300, ^BOOL {
+        Args a = latest;
+        return fabsf(a.left_x - lx) < 0.001f && fabsf(a.left_y - ly) < 0.001f && fabsf(a.right_x - rx) < 0.001f &&
+               fabsf(a.right_y - ry) < 0.001f && (a.buttons >> 6 & 15) == (uint64_t)dpad;
+    });
+}
+static BOOL stick_on_dpad(void)
+{
+    Pad *p = playing();
+    p->lands = [@{ GCInputLeftThumbstick : GCInputDirectionPad } retain];
+    on_one(p->dpad, 0, 0, 0);
+    p->ls->x->v = 0.3f;         // where it was when somebody changed the setting: it says that for good
+    NEED(has(0, 0, 0, 0, 0), "the stick is not at rest");
+    on_one(p->dpad, 0.3f, -0.15f, 0);
+    NEED(has(0.3f, -0.15f, 0, 0, 0), "a stick that goes a little way is not the stick");
+    on_one(p->dpad, 1, 0, 0);
+    NEED(has(1, 0, 0, 0, 0), "a stick that has got to its end is the D-pad");
+    rest(100);
+    NEED(has(1, 0, 0, 0, 0), "a stick that is held at its end is the D-pad");
+    on_one(p->dpad, -1, 0, 0);
+    NEED(has(-1, 0, 0, 0, 0), "a stick from one end to the other is the D-pad");
+    on_one(p->dpad, 0.02f, 0.01f, 0);
+    NEED(has(0.02f, 0.01f, 0, 0, 0), "a stick that rests a little beside the middle does not say so");
+    on_one(p->dpad, 0.02f, 0.01f, RIGHT);
+    NEED(has(0, 0, 0, 0, RIGHT), "the D-pad is not the D-pad");
+    on_one(p->dpad, 0.02f, 0.01f, UP | RIGHT);
+    NEED(has(0, 0, 0, 0, UP | RIGHT), "two sides of the D-pad");
+    on_one(p->dpad, 0.02f, 0.01f, UP);
+    NEED(has(0, 0, 0, 0, UP), "from one side of the D-pad to the next");
+    on_one(p->dpad, 0.4f, 0, UP);
+    NEED(has(0.4f, 1, 0, 0, 0), "the thumb has gone on to the stick");
+    on_one(p->dpad, 0, 0, 0);
+    NEED(has(0, 0, 0, 0, 0), "let go");
+
+    // They have changed places: each is alone, and nothing has to be told apart.
+    p->lands = [@{ GCInputLeftThumbstick : GCInputDirectionPad, GCInputDirectionPad : GCInputLeftThumbstick } retain];
+    on_one(p->ls, 0, 0, 0);
+    on_one(p->dpad, 0, 1, 0);
+    NEED(has(0, 1, 0, 0, 0), "changed places: the stick, at its end at once");
+    on_one(p->ls, 0, 0, DOWN | LEFT);
+    NEED(has(0, 1, 0, 0, DOWN | LEFT), "changed places: both at once");
+    on_one(p->dpad, 0, 0, 0);
+    NEED(has(0, 0, 0, 0, DOWN | LEFT), "changed places: the D-pad alone");
+    on_one(p->ls, 0, 0, 0);
+
+    // The stick of the camera, and the left one as it is.
+    p->lands = [@{ GCInputRightThumbstick : GCInputDirectionPad } retain];
+    p->ls->x->v = -0.5f;
+    on_one(p->dpad, 0.6f, 0.2f, 0);
+    NEED(has(-0.5f, 0, 0.6f, 0.2f, 0), "the right stick");
+    on_one(p->dpad, 0, 0, 0);
+    NEED(has(-0.5f, 0, 0, 0, 0), "the right stick, let go");
+    on_one(p->dpad, 0, 0, LEFT);
+    NEED(has(-0.5f, 0, 0, 0, LEFT), "the D-pad beside the right stick");
+
+    // Other settings of macOS stay what they are, and so does the D-pad without any.
+    p->lands = [@{ GCInputLeftThumbstick : GCInputRightThumbstick, GCInputButtonA : GCInputButtonB } retain];
+    on_one(p->dpad, 0, 0, DOWN);
+    p->rs->y->v = 0.7f;
+    NEED(has(-0.5f, 0, 0, 0.7f, DOWN), "sticks that have changed places in macOS");
+    p->lands = nil;
+    NEED(has(-0.5f, 0, 0, 0.7f, DOWN), "no settings in macOS");
+    return YES;
+}
+static BOOL stick_on_dpad_wanted(void)
+{
+    setenv("WINMAC_PAD_STICKS", "0", 1);
+    Pad *p = playing();
+    p->lands = [@{ GCInputLeftThumbstick : GCInputDirectionPad } retain];
+    on_one(p->dpad, 0.3f, 0.4f, 0);
+    NEED(has(0, 0, 0, 0, UP | RIGHT), "it is not what macOS makes of it");
+    return YES;
+}
+
 static BOOL end(void)
 {
     playing();
@@ -1743,6 +1834,8 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; BOO
     CASE(rumble_goes_on, "and with the simple one a rumble goes on for as long as it is wanted")
     CASE(input_queue_asks_nothing, "no request on the queue of the input")
     CASE(random_order, "reconnects in random order (SEED, ROUNDS)")
+    CASE(stick_on_dpad, "macOS makes a stick the D-pad, and here it stays a stick")
+    CASE(stick_on_dpad_wanted, "the same, and somebody wants it so")
     CASE(end, "shutdown")
     CASE(end_with_hung_haptics, "shutdown while the haptics never answer")
 };

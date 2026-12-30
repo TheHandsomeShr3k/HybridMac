@@ -18,12 +18,15 @@ final class PadHub {
     private(set) var reading = PadReading()             // of the one that is shown
     private(set) var paddles: Set<Int> = []             // on its back, 1 to 4
     private(set) var newest: PadKind?                   // the one that was connected last
+    private(set) var turned: Turned?                    // macOS makes this stick of it the D-pad
     private(set) var feeling: Feel?                     // what is being tried right now
     enum Feel { case triggers, vibration }
+    enum Turned: String { case left, right }
 
     @ObservationIgnored private var devices: [ObjectIdentifier: GCController] = [:]
     @ObservationIgnored private var watch: [NSObjectProtocol] = []
     @ObservationIgnored private var shown: PadKind?
+    @ObservationIgnored private var thumb = Thumb()
     @ObservationIgnored private var ending: Task<Void, Never>?
     @ObservationIgnored private var end: (@MainActor () -> Void)?           // takes back what is being tried
     @ObservationIgnored private var engine: CHHapticEngine?
@@ -39,7 +42,7 @@ final class PadHub {
 
     init() { drawn = false }
     /// For pictures (pruefen/Picture.swift) and tests: nothing is connected, and nothing listens
-    init(drawn pads: [Pad], reading: PadReading = PadReading()) { (drawn, self.pads, self.reading, newest) = (true, pads, reading, pads.last?.kind) }
+    init(drawn pads: [Pad], reading: PadReading = PadReading(), turned: Turned? = nil) { (drawn, self.pads, self.reading, newest, self.turned) = (true, pads, reading, pads.last?.kind, turned) }
 
     func pad(_ kind: PadKind) -> Pad? { pads.last { $0.kind == kind } }
 
@@ -119,7 +122,7 @@ final class PadHub {
         shown = kind
         guard !drawn else { return }
         for device in devices.values { device.extendedGamepad?.valueChangedHandler = nil }
-        (reading, paddles) = (PadReading(), [])
+        (reading, paddles, turned, thumb) = (PadReading(), [], nil, Thumb())
         guard let kind, let pad = pad(kind), let device = devices[pad.id], let gamepad = device.extendedGamepad else { return }
         pads = pads.map { $0.id == pad.id ? Self.described(device) : $0 }         // how full its battery is now
         if !freed, feeling == nil, NSApplication.shared.isActive, let gamepad = gamepad as? GCDualSenseGamepad {       // should this app have crashed while they were being tried
@@ -127,9 +130,9 @@ final class PadHub {
             Self.free(gamepad)
         }
         gamepad.valueChangedHandler = { [weak self] gamepad, _ in
-            MainActor.assumeIsolated { self?.heard(Self.read(gamepad), paddles: Self.paddles(gamepad)) }
+            MainActor.assumeIsolated { if let self { self.heard(self.read(gamepad), paddles: Self.paddles(gamepad)) } }
         }
-        reading = Self.read(gamepad)
+        reading = read(gamepad)
     }
 
     func heard(_ now: PadReading, paddles: Set<Int> = []) {
@@ -145,7 +148,7 @@ final class PadHub {
         Set([GCInputXboxPaddleOne, GCInputXboxPaddleTwo, GCInputXboxPaddleThree, GCInputXboxPaddleFour].enumerated().filter { g.buttons[$0.element]?.isPressed == true }.map { $0.offset + 1 })
     }
 
-    private static func read(_ g: GCExtendedGamepad) -> PadReading {
+    private func read(_ g: GCExtendedGamepad) -> PadReading {
         var now = PadReading()
         let sony = (g as? GCDualSenseGamepad)?.touchpadButton ?? (g as? GCDualShockGamepad)?.touchpadButton
         let buttons: [(PadButton, GCControllerButtonInput?)] = [
@@ -158,6 +161,15 @@ final class PadHub {
         if now.r2 > 0.5 { now.pressed.insert(.r2) }
         now.left = CGPoint(x: Double(g.leftThumbstick.xAxis.value), y: Double(g.leftThumbstick.yAxis.value))
         now.right = CGPoint(x: Double(g.rightThumbstick.xAxis.value), y: Double(g.rightThumbstick.yAxis.value))
+
+        func lands(_ what: String, _ place: String) -> Bool { g.mappedElementAlias(forPhysicalInputName: what) == place }
+        func sides(_ pad: GCControllerDirectionPad) -> [Double] { [pad.up, pad.down, pad.left, pad.right].map { Double($0.value) } }
+        let new: Turned? = !g.hasRemappedElements ? nil : lands(GCInputLeftThumbstick, GCInputDirectionPad) ? .left : lands(GCInputRightThumbstick, GCInputDirectionPad) ? .right : nil
+        if new != turned { turned = new }
+        if let new {
+            let changed = lands(GCInputDirectionPad, new == .left ? GCInputLeftThumbstick : GCInputRightThumbstick)
+            now.putRight(new, of: sides(g.dpad), dpad: lands(GCInputDirectionPad, GCInputDirectionPad) ? nil : changed ? sides(new == .left ? g.leftThumbstick : g.rightThumbstick) : [], thumb: &thumb)
+        }
         return now
     }
 
@@ -216,5 +228,33 @@ final class PadHub {
             if lights[pad.id] == nil { lights[pad.id] = light.color }
             light.color = GCColor(red: Float(rgb.0), green: Float(rgb.1), blue: Float(rgb.2))
         } else if let before = lights.removeValue(forKey: pad.id) { light.color = before }
+    }
+}
+
+// MARK: A stick that macOS makes the D-pad
+
+/// System Settings, Game Controllers: a stick can act as the D-pad there, for every game at once. In the game it stays a stick, and so it does here. The same as in dualsense.m
+/// (ds_sticks_stay), and there is why.
+struct Thumb {
+    enum Place { case off, stick, dpad }
+    private(set) var place = Place.off
+
+    /// Up, down, left and right of what both of them move. The D-pad gives all or nothing there and a stick everything in between. What the thumb has begun with counts until it lets go.
+    mutating func goes(_ sides: [Double]) {
+        let far = sides.filter { $0 >= 0.1 }
+        if far.isEmpty { place = .off } else if far.contains(where: { $0 < 1 }) { place = .stick } else if place == .off { place = .dpad }
+    }
+}
+
+extension PadReading {
+    /// `sides`: what is on the D-pad. `dpad`: where the D-pad itself is now, nil: still there as well, empty: nowhere here
+    mutating func putRight(_ stick: PadHub.Turned, of sides: [Double], dpad: [Double]?, thumb: inout Thumb) {
+        if dpad == nil { thumb.goes(sides) }
+        let isDpad = dpad == nil && thumb.place == .dpad, own = isDpad ? sides : dpad ?? [], moved = isDpad ? [0, 0, 0, 0] : sides
+        let all: [PadButton] = [.up, .down, .left, .right]
+        pressed.subtract(all)
+        pressed.formUnion(zip(all, own).filter { $0.1 > 0.5 }.map(\.0))
+        let at = CGPoint(x: moved[3] - moved[2], y: moved[0] - moved[1])
+        if stick == .left { left = at } else { right = at }
     }
 }

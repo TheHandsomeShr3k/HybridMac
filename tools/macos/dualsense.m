@@ -43,6 +43,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -107,6 +108,7 @@ enum {
     DS_BTN_RIGHT_SHOULDER = 1u << 11,
     DS_BTN_LEFT_STICK     = 1u << 12,
     DS_BTN_RIGHT_STICK    = 1u << 13,
+    DS_BTN_DPAD           = DS_BTN_UP | DS_BTN_DOWN | DS_BTN_LEFT | DS_BTN_RIGHT,
 };
 
 // More of a controller's buttons (crates/winmac-hle/src/modules/gameinput_padmap.rs, Extra). View is one of the first two,
@@ -190,6 +192,8 @@ typedef struct {
     GCExtendedGamepad       *asked;             // the profile that was asked for Share and the paddles
     GCControllerButtonInput *extras[DS_EXTRAS]; // nil: it has none
     int                      more;              // ds_more, as Share has heard of it
+    int                      thumb;             // DS_THUMB_*, for a stick that macOS has put on the D-pad
+    BOOL                     turned;            // the log has said that it has
 }
 @end
 
@@ -766,6 +770,69 @@ static GCControllerButtonInput *ds_touchpad(GCExtendedGamepad *gp)
     return nil;
 }
 
+// System Settings, Game Controllers: a stick can act as the D-pad there, for every game at once. Nobody can walk here then,
+// and nothing says why. So a stick stays a stick (WINMAC_PAD_STICKS=0: it is what macOS makes of it). Mostly the D-pad is
+// still the D-pad as well, and of the two the larger value comes. It gives all or nothing and a stick everything in
+// between, and the same thumb has both: what it has begun with counts until it lets go. The view that GameController has
+// of a controller without those settings (unmappedInput) shows the same as the usual one (macOS 27.2.1).
+enum { DS_THUMB_OFF, DS_THUMB_STICK, DS_THUMB_DPAD };
+static int ds_thumb(int before, const float v[4])
+{
+    BOOL off = YES, whole = YES;
+    for (int i = 0; i < 4; i++) {
+        if (v[i] < 0.1f) continue;          // a stick at rest trembles
+        off = NO;
+        if (v[i] < 1.0f) whole = NO;
+    }
+    if (off) return DS_THUMB_OFF;
+    if (!whole) return DS_THUMB_STICK;
+    return before == DS_THUMB_OFF ? DS_THUMB_DPAD : before;    // from rest to the end in one go
+}
+
+static void ds_directions(GCControllerDirectionPad *d, float v[4])
+{
+    v[0] = d.up.value; v[1] = d.down.value; v[2] = d.left.value; v[3] = d.right.value;
+}
+
+static void ds_sticks_stay(WinMacDSPad *p, GCExtendedGamepad *gp, wm_ds_reading *r)
+{
+    static int as_macos = -1;
+    if (as_macos < 0) {
+        const char *said = getenv("WINMAC_PAD_STICKS");
+        as_macos = said && !strcmp(said, "0");
+    }
+    BOOL (^lands)(NSString *, NSString *) = ^BOOL(NSString *what, NSString *where) {
+        return [[gp mappedElementAliasForPhysicalInputName:what] isEqualToString:where];
+    };
+    const BOOL left = lands(GCInputLeftThumbstick, GCInputDirectionPad);
+    if (as_macos || (!left && !lands(GCInputRightThumbstick, GCInputDirectionPad))) {
+        p->turned = NO;
+        return;
+    }
+    float stick[4], dpad[4] = {0};
+    ds_directions(gp.dpad, stick);
+    if (lands(GCInputDirectionPad, GCInputDirectionPad)) {
+        p->thumb = ds_thumb(p->thumb, stick);
+        if (p->thumb == DS_THUMB_DPAD) {
+            memcpy(dpad, stick, sizeof dpad);
+            memset(stick, 0, sizeof stick);
+        }
+    } else if (lands(GCInputDirectionPad, left ? GCInputLeftThumbstick : GCInputRightThumbstick)) {
+        ds_directions(left ? gp.leftThumbstick : gp.rightThumbstick, dpad);     // the two have changed places
+    }
+    r->buttons &= ~(uint64_t)DS_BTN_DPAD;
+    for (int i = 0; i < 4; i++) {
+        if (dpad[i] > 0.5f) r->buttons |= (uint64_t)DS_BTN_UP << i;
+    }
+    *(left ? &r->lx : &r->rx) = ds_clamp_axis(stick[3] - stick[2]);
+    *(left ? &r->ly : &r->ry) = ds_clamp_axis(stick[0] - stick[1]);
+    if (!p->turned) {
+        p->turned = YES;
+        fprintf(stderr, "winmac_metal: native controller: macOS makes its %s stick the D-pad (System Settings, Game "
+                "Controllers); it stays a stick here\n", left ? "left" : "right");
+    }
+}
+
 // A, B, X and Y go by their place (GCExtendedGamepad.h): on a DualShock 4 they are cross, circle, square and triangle,
 // Menu and View are Options and Share. What a controller lacks is nil and never pressed.
 static wm_ds_reading ds_read(WinMacDSPad *p, GCExtendedGamepad *gp)
@@ -797,7 +864,7 @@ static wm_ds_reading ds_read(WinMacDSPad *p, GCExtendedGamepad *gp)
     if (gp.rightShoulder.pressed)                               btns |= DS_BTN_RIGHT_SHOULDER;
     if (gp.leftThumbstickButton.pressed)                        btns |= DS_BTN_LEFT_STICK;
     if (gp.rightThumbstickButton.pressed)                       btns |= DS_BTN_RIGHT_STICK;
-    return (wm_ds_reading){
+    wm_ds_reading r = {
         .buttons = btns,
         .lt = ds_clamp01(gp.leftTrigger.value),
         .rt = ds_clamp01(gp.rightTrigger.value),
@@ -806,6 +873,8 @@ static wm_ds_reading ds_read(WinMacDSPad *p, GCExtendedGamepad *gp)
         .rx = ds_clamp_axis(gp.rightThumbstick.xAxis.value),
         .ry = ds_clamp_axis(gp.rightThumbstick.yAxis.value),
     };
+    if (gp.hasRemappedElements) ds_sticks_stay(p, gp, &r);
+    return r;
 }
 
 static BOOL ds_moved(const wm_ds_reading *a, const wm_ds_reading *b)

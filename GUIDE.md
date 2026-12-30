@@ -253,6 +253,8 @@ choose the one that you have in the game (Pause, Settings, Control Scheme).
 - **Another button.** Click a line or a button of the drawing and choose what it should do, everywhere, only on foot or only in vehicles. Or press the button on your controller
   that does it now. The two swap, so nothing gets lost. What you changed has a pink border, and its arrow takes it back. **Undo all** takes back everything for this kind of
   controller. If no button does something any more, a red line says what is missing.
+- **A stick that is the D-pad.** macOS has settings of its own for controllers (System Settings, **Game Controllers**), and there a stick can become the D-pad, for every game at
+  once. In this game nobody could walk then, so a stick stays a stick, and the line at the bottom says so. To change it for other games as well, choose the profile **Default** there.
 
 **Settings** has all the rest, and what you play with:
 

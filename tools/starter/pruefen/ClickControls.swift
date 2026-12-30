@@ -234,6 +234,27 @@ extension Click {
         held.rested(at: at(0.1, 0), before: at(0.1, 0.02))
         check("then it rests", !held.isResting && zip(held.rest, [0.15, 0, 0.1, -0.02]).allSatisfy { abs($0 - $1) < 0.001 })
 
+        // A stick that macOS makes the D-pad stays a stick, as in dualsense.m
+        var thumb = Thumb()
+        func put(_ sides: [Double], dpad: [Double]? = nil, _ stick: PadHub.Turned = .left) -> PadReading {
+            var now = PadReading(pressed: [.south, .up], left: CGPoint(x: 0.3, y: 0), right: CGPoint(x: 0, y: -0.2))
+            now.putRight(stick, of: sides, dpad: dpad, thumb: &thumb)
+            return now
+        }
+        let steps: [(String, [Double], Set<PadButton>, CGPoint)] = [
+            ("at rest", [0, 0, 0, 0], [], .zero), ("a little way", [0, 0.15, 0, 0.5], [], CGPoint(x: 0.5, y: -0.15)), ("at its end", [0, 0, 0, 1], [], CGPoint(x: 1, y: 0)),
+            ("from one end to the other", [0, 0, 1, 0], [], CGPoint(x: -1, y: 0)), ("let go, a little beside the middle", [0.01, 0, 0, 0.02], [], CGPoint(x: 0.02, y: 0.01)),
+            ("the D-pad", [0.01, 0, 0, 1], [.right], .zero), ("two sides of it", [1, 0, 0, 1], [.up, .right], .zero), ("the next side", [1, 0, 0, 0.02], [.up], .zero),
+            ("on to the stick", [1, 0, 0, 0.4], [], CGPoint(x: 0.4, y: 1)), ("let go", [0, 0, 0, 0], [], .zero)]
+        for step in steps {
+            let now = put(step.1)
+            check("a stick on the D-pad, \(step.0) \(now.pressed) \(now.left)", now.pressed == step.2.union([.south]) && now.left == step.3 && now.right == CGPoint(x: 0, y: -0.2))
+        }
+        let both = put([1, 0, 0, 0], dpad: [0, 1, 1, 0]), camera = put([0.2, 0, 0, 0.6], .right), none = put([0, 0, 0, 1], dpad: [])
+        check("the two have changed places: both at once", both.pressed == [.south, .down, .left] && both.left == CGPoint(x: 0, y: 1))
+        check("the right stick", camera.pressed == [.south] && camera.right == CGPoint(x: 0.6, y: 0.2) && camera.left == CGPoint(x: 0.3, y: 0))
+        check("and the D-pad somewhere else", none.pressed == [.south] && none.left == CGPoint(x: 1, y: 0))
+
         // What is tried on a controller ends by itself, and before that with everything that comes between
         func pad(_ kind: PadKind, _ type: AnyClass) -> PadHub.Pad { .init(id: ObjectIdentifier(type), kind: kind) }
         let first = pad(.dualsense, NSString.self)

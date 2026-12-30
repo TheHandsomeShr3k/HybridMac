@@ -48,7 +48,7 @@ extension PadHub {
         now.pressed = Set(words.compactMap(PadButton.init))
         if now.pressed.contains(.r2) { now.r2 = 0.7 }
         if words.contains("stick") { now.left = CGPoint(x: 0, y: 0.8) }
-        return PadHub(drawn: [Pad(id: ObjectIdentifier(PadHub.self), kind: kind, battery: 80)], reading: now)
+        return PadHub(drawn: [Pad(id: ObjectIdentifier(PadHub.self), kind: kind, battery: 80)], reading: now, turned: words.contains("turned") ? .left : nil)
     }
 }
 

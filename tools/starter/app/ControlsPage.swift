@@ -74,7 +74,11 @@ struct ControlsCard: View {
                 let missing = controls.missing(kind)
                 if !status.blocked.isEmpty { Caption(status.blocked) } else if !missing.isEmpty {
                     Label("No button does this now: " + missing.joined(separator: ", "), systemImage: "exclamationmark.triangle.fill").lettering(.small).foregroundStyle(.danger)
-                } else if !told { Caption([connection + ".", status.note].filter { !$0.isEmpty }.joined(separator: " ")) }
+                } else if !told {
+                    if let stick = controls.hub.turned { Caption("macOS makes its \(stick.rawValue) stick the D-pad: System Settings, Game Controllers. In the game it stays a stick.") } else {
+                        Caption([connection + ".", status.note].filter { !$0.isEmpty }.joined(separator: " "))
+                    }
+                }
             }
         }
     }
