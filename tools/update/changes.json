@@ -1,4 +1,10 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-30-4", "before": "dcbded1b342294bef6abfe160c43d7ebc38655fd",
+  "changes": [
+   {"text": "M1 and M2: the game no longer stops when power lines are in view.", "chips": ["M1", "M2"]},
+   {"text": "M1 and M2: if you turned on trial wires-9x1, turn it off again now.", "chips": ["M1", "M2"]},
+   {"text": "Should another chip ever fail at power lines, the game goes on.", "chips": "all"}],
+  "recommended": {"chips": ["M1", "M2"], "why": "With the last two updates the game could end after seconds in the world."}},
  {"id": "2026-12-30-3", "before": "ed64c63f3bd82ba084c3f2a00d27ecca56655feb",
   "changes": [
    {"text": "AMD Redstone at 3x and 4x: no second car or torn edges at speed.", "chips": "all"},
