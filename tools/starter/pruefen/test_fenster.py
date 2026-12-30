@@ -124,13 +124,13 @@ elif was[0] == 'back':
 
 def andere_macs():
     """Was das Fenster auf den Macs aus test_optionen.py bekommt, mit beiden Konsolen und jeder Ausgabe, mit und ohne privaten Ordner. Was dieselben Optionen
-    zeigt, nur einmal. Dazu ein M1 und ein M4 Max mit AMDs Zwischenbildern: Dort steht der Hinweis dabei, dass es laenger dauert"""
+    zeigt, nur einmal. Dazu ein M1 und ein M4 Max mit AMDs Zwischenbildern: Dort steht der Hinweis dabei, dass es laenger dauert, und beim zweiten, dass es drei je echtem sind"""
     alle = (fenster.aufbauen(mac(name, privat=privat), dict(STANDARD, console=konsole, output=ausgabe))
             for name, privat, konsole, ausgabe in itertools.product(MACS, (True, False), 'xs', AUSGABE))
     alle = itertools.chain(alle, [fenster.aufbauen(mac('M5 Max 64'), dict(STANDARD, draw_distance=1.0))])        # dann steht auf der Karte World ein anderer Satz
     with tempfile.TemporaryDirectory() as d:
         ort = redstone_ordner(Path(d).resolve())
-        mit = [fenster.aufbauen(mac(name, ordner=ort), dict(STANDARD, console=konsole, frame_generation='redstone', raytracing='off' if konsole == 's' else 'on'))
+        mit = [fenster.aufbauen(mac(name, ordner=ort), dict(STANDARD, console=konsole, frame_generation='redstone', raytracing='off' if konsole == 's' else 'on', frame_multiplier='2' if konsole == 's' else '3'))
                for name, konsole in (('M1 16', 's'), ('M4 Max 48', 'x'))]
         return list({json.dumps(z['options']): json.dumps(z) for z in (*alle, *mit)}.values())
 
@@ -209,12 +209,13 @@ class Quellen(unittest.TestCase):
         """Mit FSR 4 tut die Option nichts. Der Kern nennt sie trotzdem, denn mit F10 zaehlt sie, und ohne diese Bedingung stuende sie grau in einem kleinen Fenster"""
         self.assertEqual((HIER.parent/'app/Cards.swift').read_text(encoding='utf-8').count('$0.id != "metalfx_direct" || $0.applies'), 1)
 
-    def test_die_neural_engine_steht_bei_den_zwischenbildern(self):
-        """Im Menue der Karte "Frame generation", nur mit AMD Redstone, und nicht noch einmal bei den Groessen: Dort steht jede Option, die `own` nicht nennt. Was es ist, sagt das Fragezeichen der Karte"""
+    def test_was_zu_redstone_gehoert_steht_bei_den_zwischenbildern(self):
+        """3× und 4× und die Neural Engine: im Menue der Karte "Frame generation", nur mit AMD Redstone, und nicht noch einmal bei den Groessen: Dort steht jede Option, die `own` nicht nennt. Was es ist, sagt das Fragezeichen der Karte"""
         seiten, karten = ((HIER.parent/'app'/n).read_text(encoding='utf-8') for n in ('Pages.swift', 'Cards.swift'))
-        self.assertIn('"redstone_neural"', seiten[seiten.index('own = ['):seiten.index('var body', seiten.index('own = ['))])
-        self.assertEqual((seiten.count('below: status.option("redstone_neural")'), karten.count('below: below.flatMap { $0.applies ? $0 : nil })'), karten.count('inMenu: below.flatMap { $0.applies ? $0 : nil })'),
-                          karten.count('Explained(options: [small] + [inMenu].compactMap(\\.self))')), (1, 1, 1, 1))
+        for name in ('"redstone_neural"', '"frame_multiplier"'):
+            self.assertIn(name, seiten[seiten.index('own = ['):seiten.index('var body', seiten.index('own = ['))])
+        self.assertEqual((seiten.count('below: ["frame_multiplier", "redstone_neural"].compactMap(status.option)'), karten.count('below: below.filter(\\.applies))'), karten.count('inMenu: below.filter(\\.applies))'),
+                          karten.count('Explained(options: [small] + inMenu)')), (1, 1, 1, 1))
 
 
 @functools.lru_cache(None)
@@ -241,7 +242,7 @@ class Klicks(unittest.TestCase):
             if 'shapes' in welche:          # heute kennt noch kein Programm ein anderes Bildformat
                 with (w/'mac/hybrid/probe.exe').open('a') as f:
                     f.write(' WINMAC_PICTURE_ASPECT picture shape 16x10 picture shape 21x9')
-            bruecke_bauen(so, namen=(*NAMEN, 'WINMAC_REDSTONE_NEURAL', *(('WINMAC_PICTURE_ASPECT', 'picture shape: picture') if 'shapes' in welche else ())))
+            bruecke_bauen(so, namen=(*NAMEN, 'WINMAC_REDSTONE_NEURAL', 'WINMAC_FG_PICTURES', *(('WINMAC_PICTURE_ASPECT', 'picture shape: picture') if 'shapes' in welche else ())))
             if {'keys', 'controls'} & {*welche}:            # und noch keines eigene Tasten
                 with (w/'mac/hybrid/probe.exe').open('a') as f:
                     f.write(' %s WINMAC_PAD_SETTINGS WINMAC_NATIVE_PADS WINMAC_MOUSE_SENS WINMAC_MOUSE_UPDOWN WINMAC_MOUSE_AIM' % SCHALTER)

@@ -29,6 +29,8 @@ def option(x, wahl, lage, wunsch=None):
     satz, text = o.stand(x.id, wert, wahl, lage)[1], o.text(x, wahl)
     if x.id == 'frame_generation' and lage.redstone_empfohlen(wahl):
         text += ' Recommended for your %s: %s.' % (popups.heisst(lage), o.zeigen(x.id, 'redstone'))
+    if (x.id, wert) == ('frame_generation', 'redstone') and lage.fuer_redstone and lage.bietet('frame_multiplier', wahl) and o.vielfaches(wahl) == 2:
+        text += ' The menu also has 3× and 4×.'          # sonst sucht sie dort niemand. Vor dem M5 raet der Text von mehr ab, und fuer beides ist in einem kleinen Fenster kein Platz
     statt = {wert: umstieg.LOG_AN if x.id == 'log' else s for s in [umstieg.satz(lage, wahl, x.id)] if s}      # beim Log steht der Schalter schon daneben
     if x.id == 'controller' and wahl['version'] != 'original' and umstieg.aelter(lage):
         statt = dict(dualsense=umstieg.NUR_DUALSENSE)

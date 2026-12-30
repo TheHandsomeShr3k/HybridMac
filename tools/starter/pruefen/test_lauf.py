@@ -632,6 +632,23 @@ class Lauf(Basis):
             self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), umgebung.versuch_gewaehlt(self.lage.orte)), (satz, 'wait'))
             umgebung.versuch_datei(self.lage.orte).unlink()
 
+    def test_drei_und_vier_bilder_nach_einem_haenger(self):
+        """3× und 4× gehen dann auf 2× zurueck, auch wenn ein Versuch sie einschaltete: Sonst stuenden sie beim naechsten Start wieder da. Ging der ganze Mac aus, tut es der naechste Start"""
+        datei, beide = self.w/'zustand/auswahl.json', '"Redstone on the Neural Engine (experimental)" and "Frame multiplier 3×" were on. They are off again now.'
+        datei.parent.mkdir(exist_ok=True)
+        for i, (e, satz, danach) in enumerate((({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}, '"Frame multiplier 4×" was on. It is off again now.', ('on', '2')),
+                                               ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3', 'WINMAC_REDSTONE_NEURAL': '1'}, beide, ('off', '2')), ({'WINMAC_FG_LATE': '1'}, '', ('on', '4')))):
+            run = self.w/('vielfach-%d' % i)
+            run.mkdir()
+            (run/'env.json').write_text(json.dumps(e))
+            datei.write_text(json.dumps(dict(redstone_neural='on', frame_multiplier='4')))
+            umgebung.versuch_merken('three', self.lage.orte)
+            self.assertEqual([wache.zurueck(self.lage.orte, run).strip() for _ in 'ab'], [satz, ''])
+            gemerkt = json.loads(datei.read_text())
+            self.assertEqual(((gemerkt['redstone_neural'], gemerkt['frame_multiplier']), umgebung.versuch_gewaehlt(self.lage.orte)), (danach, 'three'*(not satz)))
+            self.assertEqual(o.ohne_experimente(wache.experimente(run)), {n: w for n, w, alt in zip(('redstone_neural', 'frame_multiplier'), danach, ('on', '4')) if w != alt})
+        umgebung.versuch_datei(self.lage.orte).unlink()
+
     def test_die_neural_engine_vor_dem_start(self):
         """Setup kommt nur, wenn hier noch nichts geprobt ist. Danach beginnt das Spiel auf jeden Fall, und ohne eine gute Probe hier ohne den Schalter. Wer ihn nicht hat, merkt von alldem nichts"""
         wahl = dict(lauf.o.STANDARD, output='4k', inner='960x544', frame_generation='redstone')         # die Zwischenbilder entstehen dann bei 1440p
@@ -863,6 +880,22 @@ class Weiter(Basis):
                                ('4fb41636:cut', ['On trial   as-before, but the shaders are not m']), ('4fb41636:cut', [])])
         wie_immer = ('1', '1', *['on']*4)
         self.assertEqual(wahl, [wie_immer, wie_immer, ('0', '0', 'off', 'off', 'on', 'on'), wie_immer])
+
+    def test_drei_und_vier_bilder_im_spiel(self):
+        """Was gewaehlt ist, kommt beim Spiel an und steht im Protokoll und in der Meldung bei AMD Redstone. Mit einem Versuch gilt und steht dort seines, und gespeichert bleibt die eigene Wahl"""
+        bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', namen=(*NAMEN, 'WINMAC_M4_WEITER', 'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'))
+        redstone_legen(self.w/'zustand')
+        ist = []
+        for versuch, mal in (('off', '3'), ('off', '2'), ('late', '4'), ('four', '3')):
+            self.assertEqual(self.rufen('trial', versuch)[0], 0)
+            code, zeilen, run = self.starten('--frame-generation', 'redstone', '--frame-multiplier', mal, art='weiter')
+            self.assertEqual(code, 0, zeilen)
+            e, gemerkt = (json.loads(p.read_text()) for p in (run/'env.json', self.w/'zustand/auswahl.json'))
+            z = json.loads(self.rufen('logs', 'pack', '--json')[1])
+            meldung = json.loads(self.rufen('logs', 'share', z['path'], '--json')[1])['text']
+            ist.append((e.get('WINMAC_FG_LATE'), e.get('WINMAC_FG_PICTURES'), gemerkt['frame_multiplier'], re.search('(?m)^  Frame generation +(.+)$', z['summary'])[1],
+                        re.search('Frame generation ([^,\n]+)', meldung)[1], 'multiplier' in meldung or '  Frame multiplier' in z['summary']))
+        self.assertEqual(ist, [('1', '3', '3', *['AMD Redstone 3×']*2, False), (None, None, '2', *['AMD Redstone']*2, False), ('1', None, '4', *['AMD Redstone']*2, False), ('1', '4', '3', *['AMD Redstone 4×']*2, False)])
 
     def test_versuch_endet_mit_dem_update(self):
         """Der erste Start nach einem Update sagt einmal, dass er zu Ende ist, und spielt ohne ihn"""

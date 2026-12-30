@@ -370,6 +370,8 @@ def abschluss(run, wahl, end):
             wache.sagen('AMD Redstone could not make the pictures in between, so MetalFX made them. The log says: '+p['statt_redstone'], 'note')
         if p.get('kein_neural'):
             wache.sagen('The graphics chip computed AMD Redstone, not the Neural Engine. The log says: '+p['kein_neural'], 'note')
+        if p.get('nur_eines'):
+            wache.sagen('AMD Redstone made one picture for each real one, not more. The log says: '+p['nur_eines'], 'note')
         if p.get('kein_hdr'):
             wache.sagen('There was no HDR picture: %s.' % p['kein_hdr'], 'note')
         if p.get('zu_klein'):
@@ -511,7 +513,7 @@ def aufraeumen(orte, drin=False):
 def nachholen(orte):
     """Was frühere Läufe liegen ließen, weil der Mac ausging oder der Starter beendet wurde: Spielstand retten, dann aufräumen.
     Läufe mit Fehler ohne Log bleiben, aber nur die drei neuesten. Rückgabe: Womit ging der Mac aus, von dem, was erst wenige Macs kennen (wache.experimente)? Dann kam
-    die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier: {Option: 'off'}. Und was frühere Fassungen auf M3 und M4 umstellten, kommt weg, auch ein selbst gewählter Wert, und ebenso ein "trial" für ein früheres Update."""
+    die Wache nicht mehr dazu, es auszuschalten, und es geschieht hier: {Option: 'off'}, bei 3× und 4× '2'. Und was frühere Fassungen auf M3 und M4 umstellten, kommt weg, auch ein selbst gewählter Wert, und ebenso ein "trial" für ein früheres Update."""
     ausgeschaltet = {}
     frueher = [p for p in umgebung.alias_von_frueher(orte) if p.exists()]
     selbst = umgebung.alias_datei(orte) in frueher
@@ -548,7 +550,7 @@ def nachholen(orte):
                     wache.sagen('Your last session was cut off. Checking what can be saved …', 'step')
                 satz = wache.zurueck(orte, run)
                 if satz:
-                    ausgeschaltet.update(dict.fromkeys(wache.experimente(run), 'off'))
+                    ausgeschaltet.update(o.ohne_experimente(wache.experimente(run)))
                     wache.sagen(satz.strip(), 'note')
             if i:       # nur der neueste Lauf kann noch den neuesten Spielstand haben
                 hang_dateien(run)
@@ -608,6 +610,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False):
         vorbedingungen(lage, wahl, bench)
         run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
         e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})
+        wahl = dict(wahl, frame_multiplier=umgebung.mehrfach(e)) if eigene else wahl        # ein Versuch geht der Wahl vor, und auch das steht dann im Protokoll
         if bench and benchmark.feste_uhr(lage):
             e[benchmark.UHR] = str(benchmark.gespeichert()+3600)        # im Spiel ist es immer eine Stunde nach dem Speichern
         uebersicht(lage, wahl, angaben, saetze, bench)

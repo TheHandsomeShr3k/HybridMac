@@ -105,7 +105,15 @@ def zwischenbilder(wahl, lage):
         e.update(WINMAC_REDSTONE_FG=str(int(art == 'redstone')), WINMAC_REDSTONE_ROOT=str(lage.redstone))
         if (art, wahl['redstone_neural']) == ('redstone', 'on') and lage.bietet('redstone_neural', wahl):        # sonst steht der Schalter nirgends: Dann geht in der Bruecke alles seinen gewohnten Weg
             e['WINMAC_REDSTONE_NEURAL'] = '1'
+        # 3× und 4×. Ein Versuch, der dieselben Schalter stellt (late, three, four), geht vor: Er soll zeigen, was er verspricht
+        if o.vielfaches(wahl) > 2 and lage.bietet('frame_multiplier', wahl) and 'WINMAC_FG_LATE' not in versuch_schalter(versuch_gewaehlt(lage.orte), lage):
+            e.update(WINMAC_FG_LATE='1', WINMAC_FG_PICTURES=wahl['frame_multiplier'])
     return e
+
+
+def mehrfach(schalter):
+    """Welches Vielfache AMD Redstone in einer Sitzung hatte, aus ihren Schaltern: Ein Versuch kann es anders gestellt haben als die Wahl. '2' = wie immer"""
+    return schalter.get('WINMAC_FG_PICTURES', '2') if schalter.get('WINMAC_FG_PICTURES') in ('3', '4') and schalter.get('WINMAC_FG_LATE') else '2'
 
 
 def gerechnet(e, konsole):

@@ -280,7 +280,7 @@ def text(s, b, szene, notiz=''):
         rt += ' (not confirmed by the log)'
     if s['guard'].get('without_rays'):
         rt += ', until the graphics chip stopped for a moment: from then on it was off'
-    art = o.zeigen('frame_generation', w['frame_generation']) if w.get('frame_generation', 'off') != 'off' else 'switched on in the game'
+    art = o.zeigen('frame_generation', w['frame_generation'], w) if w.get('frame_generation', 'off') != 'off' else 'switched on in the game'
     z = ['HybridMac session log: rendered-only native FPS. Frame generation was ON (%s), its frames are not counted here' % art if dazu else
          'HybridMac benchmark log: real frames only, frame generation off',
          'timestamp=%sZ commit=%s source=%s' % (s['started_utc'][:19], s['version']['commit'] or 'unknown', QUELLE),
@@ -519,7 +519,7 @@ def eckdaten(s):
     """Was man als Erstes wissen will, eine Angabe je Zeile, das Wichtigste vorn: Wird der Link zu lang, faellt es von hinten weg."""
     from .protokoll import dauer_s
     m, w, p, st_, k, g = s['mac'], s['settings'], s['performance'], s['stutters'], s['memory'], s['guard']
-    anders = ['%s %s' % (o.NACH_ID[n].titel, o.zeigen(n, x, w)) for n, x in w.items() if n in o.NACH_ID and n != 'log' and x != o.STANDARD.get(n)]
+    anders = ['%s %s' % (o.NACH_ID[n].titel, o.zeigen(n, x, w)) for n, x in w.items() if n in o.NACH_ID and n not in ('log', 'frame_multiplier') and x != o.STANDARD.get(n)]          # das Vielfache steht bei AMD Redstone
     n, dauer = g.get('dropouts_survived') or 0, dauer_s(s)
     z = ['Mac        %s, %s GPU cores, %s GB, macOS %s%s (%s)' % (m['chip'], m['gpu_cores'], m['memory_GB'], m['macos'], ' '+m['build'] if m.get('build') else '', m['model'] or 'model unknown'),
          *fassungs_zeilen(s),

@@ -132,9 +132,9 @@ def werte(x):
 def kombinationen():
     """Alle Kombinationen der festen Werte. Die Regler wandern dabei ueber ihre Enden und die gefahrenen Werte. Zwischenbilder haengen nur am Bildweg:
     Mit ihnen genuegt je ein Controller, ein Bildschirm, eine Anzeige und eine Aufzeichnung. Ebenso bei den Groessen und
-    Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. Das Bildformat, "M3/M4 Experimental Shader Speedup", "Experimental faster MetalFX", Redstone auf der Neural Engine, HDR, die Grenze mit Zwischenbildern, die Tastenleiste, die Knopfsymbole, Anti-lag, die Ichperspektive, die Maus, der Filter der Texturen und was die Ferne weich macht
+    Bildraten, die spaeter dazukamen: Alles mit allem waeren elfmal so viele. Das Bildformat, "M3/M4 Experimental Shader Speedup", "Experimental faster MetalFX", Redstone auf der Neural Engine, 3× und 4× davon, HDR, die Grenze mit Zwischenbildern, die Tastenleiste, die Knopfsymbole, Anti-lag, die Ichperspektive, die Maus, der Filter der Texturen und was die Ferne weich macht
     aendern ueberall dieselben Schalter und haben ihre eigene Pruefung."""
-    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id not in ('aspect', 'm5_shaders', 'metalfx_direct', 'redstone_neural', 'hdr', 'frame_rate_shown', 'anti_lag', 'input_guide', 'button_symbols', 'first_person', 'mouse', 'texture_filter', *o.WEICH)]
+    haupt = [x for x in o.OPTIONEN if x.id not in REGLER and x.id not in ('aspect', 'm5_shaders', 'metalfx_direct', 'redstone_neural', 'frame_multiplier', 'hdr', 'frame_rate_shown', 'anti_lag', 'input_guide', 'button_symbols', 'first_person', 'mouse', 'texture_filter', *o.WEICH)]
     egal = ('controller', 'display', 'prewarmed', 'hud', 'log', 'log_level')
     erste = dict(output=('1080p', '1440p'), inner=('1280x720', '1472x828', 'game'), frame_rate=('30',))
     for spaeter, nur in ((False, erste), (True, {n: (o.STANDARD[n],) for n in egal})):
@@ -1171,7 +1171,9 @@ class Regeln(unittest.TestCase):
         for name, (chip, familie, _, gb) in MACS.items():
             lage, wahl = self.redstone_mac(name), dict(console='x' if gb >= RAM_X else 's', raytracing='off')
             soll = immer+' Recommended for your %s: AMD Redstone.' % chip.replace('Apple ', '') if (familie or 0) >= M5 else immer
-            self.assertEqual({text(lage, frame_generation=art, **wahl) for art in ('off', 'on', 'redstone')}, {soll}, name)
+            self.assertEqual({text(lage, frame_generation=art, **wahl) for art in ('off', 'on')}, {soll}, name)
+            # Ist es gewaehlt, steht noch da, wo es 3× und 4× gibt. Danach nicht mehr, und davor auch nicht
+            self.assertEqual(text(lage, frame_generation='redstone', **wahl), soll+' The menu also has 3× and 4×.'*(soll != immer), name)
             self.assertEqual(text(self.redstone_mac(name, False), **wahl), immer, name)
         voll = self.redstone_mac()
         for anders in (dict(fsr4='off'), dict(output='1440p', inner='1472x828'), dict(output='4k', inner='1472x828'), dict(inner='1920x1080')):
@@ -1185,7 +1187,7 @@ class Regeln(unittest.TestCase):
         self.assertEqual(self.gelesen(voll, alt), eigenes)
         with self.assertRaises(ValueError):
             o.fertig(dict(frame_generation_cleanup='on'))
-        self.assertEqual((o.zeilen(alt)[-1], len(o.zeilen(dict(alt, kommt_erst_noch='on')))), (('FG motion clean-up', 'Off'), len(alt)-1-len(o.MAUS)))       # 16:9 steht nicht da, und kein Regler der Maus, den niemand bewegt hat
+        self.assertEqual((o.zeilen(alt)[-1], len(o.zeilen(dict(alt, kommt_erst_noch='on')))), (('FG motion clean-up', 'Off'), len(alt)-2-len(o.MAUS)))       # 16:9 und das Vielfache der Zwischenbilder stehen nicht da, und kein Regler der Maus, den niemand bewegt hat
         self.assertEqual([o.zeigen('version', x) for x in ('classic', 'x')], ['Classic', 'x'])
 
     def test_redstone_werte_und_schalter(self):
@@ -1265,6 +1267,77 @@ class Regeln(unittest.TestCase):
                 self.assertEqual([o.sperre('redstone_neural', x, an, y) for x in ('on', 'off') for y in (lage, neu)], ['']*4)
                 self.assertEqual(o.angepasst(an, lage), (an, []))
         self.assertEqual(Fassung({}).ohne_neural(), '')
+
+    def test_drei_und_vier_bilder_je_echtem(self):
+        """"Frame multiplier": von sich aus 2×, und dann ist die Umgebung Zeichen fuer Zeichen die ohne diese Option. 3× und 4× stellen genau zwei Schalter, und nur mit AMD Redstone. Sonst ist nichts davon
+        zu sehen. Kein Profil und kein Benchmark stellt es um"""
+        x, zwei = o.NACH_ID['frame_multiplier'], {'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'}
+        self.assertEqual((o.STANDARD['frame_multiplier'], benchmark.FEST['frame_multiplier'], [(w.id, w.name) for w in x.werte]), ('2', '2', [('2', '2×'), ('3', '3×'), ('4', '4×')]))
+        self.assertFalse([k for k, p in profile.PROFILE.items() if 'frame_multiplier' in p['settings']])
+        self.assertEqual([o.wert_lesen('frame_multiplier', w) for w in ('3', '3x', '4×')], ['3', '3', '4'])
+        for name, art, mal in itertools.product(('M1 16', 'M4 Max 48', 'M5 Pro 24', 'M6 Max 64'), ('off', 'on', 'redstone'), '234'):
+            lage = self.redstone_mac(name)
+            wahl = dict(o.STANDARD, console='s', raytracing='off', frame_generation=art, frame_multiplier=mal)
+            self.assertEqual(o.angepasst(wahl, lage), (wahl, []), (name, art, mal))
+            ohne, mit = (u.bauen(w, lage)[0] for w in ({n: w for n, w in wahl.items() if n != 'frame_multiplier'}, wahl))
+            self.assertFalse(zwei & {*ohne})
+            self.assertEqual(mit, dict(ohne, **(dict(WINMAC_FG_LATE='1', WINMAC_FG_PICTURES=mal) if (art, mal > '2') == ('redstone', True) else {})), (name, art, mal))
+            self.assertEqual([(z['value'], z['applies']) for z in fenster.aufbauen(lage, wahl)['options'] if z['id'] == 'frame_multiplier'], [(mal, art == 'redstone')])
+        self.assertEqual(self.gelesen(lage, dict(frame_generation='redstone', console='s')), dict(o.STANDARD, frame_generation='redstone', console='s'))          # gespeichert, bevor es die Option gab
+
+    def test_so_steht_das_vielfache_da(self):
+        """Im Fenster, im Terminal und im Protokoll steht es bei AMD Redstone. Dort sagen auch die Saetze, dass es mehr als eines ist, und wie viele der Bilder dann echt sind"""
+        lage = self.redstone_mac()
+        amd = {mal: dict(o.STANDARD, frame_generation='redstone', frame_multiplier=mal) for mal in '234'}
+        self.assertEqual([o.zeigen('frame_generation', 'redstone', w) for w in (*amd.values(), dict(amd['4'], frame_generation='on'), None)],
+                         ['AMD Redstone', 'AMD Redstone 3×', 'AMD Redstone 4×', 'AMD Redstone', 'AMD Redstone'])
+        self.assertEqual([[z for z in o.zeilen(w) if 'AMD' in z[1] or 'multiplier' in z[0]] for w in amd.values()], [[('Frame generation', 'AMD Redstone'+m)] for m in ('', ' 3×', ' 4×')])
+        self.assertEqual([o.experimente(dict(w, redstone_neural='off')) for w in (*amd.values(), dict(amd['4'], frame_generation='on'), {})], ['', ', Frame multiplier 3×', ', Frame multiplier 4×', '', ''])
+        fg, grenze = o.NACH_ID['frame_generation'], o.NACH_ID['frame_rate_shown']
+        self.assertEqual([o.text(fg, w).partition(' between')[0] for w in amd.values()], ['Adds a picture', 'Adds up to two pictures', 'Adds up to three pictures'])
+        self.assertEqual([re.search('together. (.+?[.]) The', o.text(grenze, w))[1] for w in (*amd.values(), dict(amd['4'], frame_generation='on'))],
+                         ['Half of them are real.', 'At most half of them are real, and often only a third.', 'At most half of them are real, and often only a quarter.', 'Half of them are real.'])
+        self.assertEqual([o.sperre('frame_rate_shown', '120', w) for w in amd.values()], ['A frame rate of 30 gives 60 at most.', 'A frame rate of 30 gives 90 at most.', ''])
+        self.assertTrue(o.stand('frame_rate_shown', '80', amd['3'], lage)[1].startswith('Up to 40 of them are real.'))
+        self.assertEqual([o.stand('frame_multiplier', mal, w, lage)[0] for mal, w in amd.items()], [o.TESTED, o.UNTESTED, o.UNTESTED])
+        self.assertEqual([o.stand('frame_generation', 'redstone', w, lage) for w in amd.values()], [(o.TESTED, ''), *((o.UNTESTED, '%s× ran for a few minutes only so far.' % m) for m in '34')])
+        for name in ('M1 16', 'M4 Max 48'):        # hier steht schon der Rat, dass es ohne schneller ist, und fuer mehr ist in einem kleinen Fenster kein Platz
+            vor_m5 = self.redstone_mac(name)
+            texte = [z['text']+z['remark'] for w in amd.values() for z in fenster.aufbauen(vor_m5, dict(w, console='s'))['options'] if z['id'] == 'frame_generation']
+            self.assertEqual(['The menu also' in t or 'ran for a few minutes' in t for t in texte], [False]*3)
+        self.assertIn('3× and 4× ran for a few minutes only so far.', o.NACH_ID['frame_multiplier'].text)
+        zeigt = {mal: next(z for z in fenster.aufbauen(lage, w)['options'] if z['id'] == 'frame_generation') for mal, w in amd.items()}
+        self.assertEqual([('The menu also has 3× and 4×.' in z['text'], z['shown'], z['values'][2]['name']) for z in zeigt.values()],
+                         [(True, 'AMD Redstone', 'AMD Redstone'), (False, 'AMD Redstone 3×', 'AMD Redstone'), (False, 'AMD Redstone 4×', 'AMD Redstone')])       # neben dem Titel ist kein Platz fuer mehr
+
+    def test_ein_versuch_geht_dem_vielfachen_vor(self):
+        """late, three und four stellen dieselben Schalter. Dann gilt, was der Versuch verspricht, und die Sitzung sagt auch das: mit "late" eines je echtem, gleich was gewaehlt ist"""
+        lage = self.redstone_mac('M4 Max 48')
+        for versuch, option in itertools.product(('late', 'three', 'four', 'wait'), '234'):
+            u.versuch_merken(versuch, lage.orte)
+            e, a = u.bauen(dict(o.STANDARD, console='s', frame_generation='redstone', frame_multiplier=option), lage)
+            bilder = dict(late=None, three='3', four='4').get(versuch, option if option > '2' else None)
+            self.assertEqual((e.get('WINMAC_FG_PICTURES'), e.get('WINMAC_FG_LATE'), u.mehrfach(e)), (bilder, '1' if versuch == 'late' or bilder else None, bilder or '2'), (versuch, option))
+            if versuch != 'wait':
+                self.assertEqual(a['versuch'], versuch)
+
+    def test_eine_bruecke_ohne_vielfaches(self):
+        """Nach "Go back to previous version": Es bleibt bei 2×, die Option ist nicht mehr zu sehen, ein Satz sagt warum, und was gewaehlt war, bleibt gespeichert. Wer es dort verlangt, bekommt den Grund"""
+        with tempfile.TemporaryDirectory() as d:
+            so = Path(d)/'aarch64-unix/winmac_metal.so'
+            so.parent.mkdir()
+            for text, soll in ((b'WINMAC_FG_LATE', AELTER), (b'WINMAC_FG_PICTURES', '')):
+                so.write_bytes(text)
+                self.assertEqual(Fassung(dict(bruecke=d)).ohne_vielfaches(), soll)
+                lage, wahl = self.redstone_mac(), dict(o.STANDARD, frame_generation='redstone', frame_multiplier='3')
+                lage.merker['ohne_vielfaches'] = soll
+                self.assertEqual((lage.bietet('frame_multiplier', wahl), u.bauen(wahl, lage)[0].get('WINMAC_FG_PICTURES')), (not soll, None if soll else '3'))
+                lage.orte.da = True
+                with mock.patch.object(Lage, '_von_den_teilen', lambda self, n, w, wahl, echt=Lage._von_den_teilen: echt(self, n, w, wahl) if n == 'frame_multiplier' else ''):
+                    self.assertEqual(o.angepasst(wahl, lage), (dict(wahl, frame_multiplier='2'), ['Frame multiplier: 2×. '+soll]) if soll else (wahl, []))
+                    self.assertEqual(o.sperre('frame_multiplier', '3', wahl, lage), soll)
+                    self.assertEqual(o.angepasst(dict(wahl, frame_generation='on'), lage)[1], [])          # ohne AMD Redstone sagt niemand etwas davon
+        self.assertEqual(Fassung({}).ohne_vielfaches(), '')
 
     def test_ob_die_netze_hier_geprobt_sind(self):
         """Der Ordner fuer die Neural Engine zaehlt nur mit einer Probe auf genau diesem Chip und diesem macOS, und nur, wenn Setups Schreiber ihn noch erkennt. Alles andere heisst "offen": Dann macht
@@ -1703,12 +1776,12 @@ class Regeln(unittest.TestCase):
 
     def test_standard_ist_durchgehend_geprueft(self):
         """"Standard" darf nirgends "untested" tragen, nur HDR und der Filter der Texturen: Beide sind ab Werk an und sagen es ehrlich. Ebenso jede Abweichung. Die Neural Engine tut nur mit AMD
-        Redstone etwas, und erst dort sagt sie es."""
+        Redstone etwas, und erst dort sagt sie es, und ebenso 3× und 4×."""
         self.assertEqual([x.id for x in o.OPTIONEN if
                           o.stand(x.id, o.STANDARD[x.id], o.STANDARD)[0] != o.TESTED], ['texture_filter', 'hdr'])
         for x in o.OPTIONEN:
             for w in werte(x):
-                wahl = o.angepasst(dict(o.STANDARD, **{x.id: w}))[0]
+                wahl = o.angepasst(dict(o.STANDARD, **{x.id: w}, **dict(frame_generation='redstone') if x.id == 'frame_multiplier' else {}))[0]
                 if wahl[x.id] == w and w != o.STANDARD[x.id] and (x.id, w) not in (('console', 's'), ('anti_lag', 'off'), ('texture_filter', 'game'), ('frame_generation', 'on'), ('frame_generation', 'redstone'), ('redstone_neural', 'off'), ('hud', 'off'), ('hdr', 'off'), ('log_level', 'high'), ('button_symbols', 'xbox'), *(('button_symbols', w) for w in o.GEZEICHNET)):
                     stand, satz = o.stand(x.id, w, wahl)
                     self.assertNotEqual(stand, o.TESTED, (x.id, w))

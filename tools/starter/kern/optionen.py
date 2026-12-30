@@ -227,6 +227,13 @@ OPTIONEN = (
            '1080p and not 2.6 (measured). On an M3 or M4 it should save more, but I have not measured that. Where there is no time for it, the graphics chip makes the picture as before: '
            'at 1440p above about 30 real frames a second, at 4K above about 15. The first start with it takes up to a minute longer, and so does the first one after an update of macOS.',
            (Beleg('WINMAC_REDSTONE_NEURAL', 'tools/metal/bridge/redstone.h', 'getenv("WINMAC_REDSTONE_NEURAL")'),)),
+    # Ebenso. Es braucht beide Schalter: Mehr als zwei Bilder auf einmal passen nur ins Fenster, wenn die Bruecke erst fragt, sobald es eines zu zeigen gibt (docs/tuning.md, WINMAC_FG_PICTURES)
+    Option('frame_multiplier', 'Frame multiplier', 'picture', (Wert('2', '2×'), Wert('3', '3×'), Wert('4', '4×')),
+           'Only with AMD Redstone. 2× shows one made picture for each real one, 3× up to two and 4× up to three, as many as your screen has room for: at 120 Hz that is 120 a second from 40 real '
+           'ones with 3×, and from 30 with 4×. With 60 Hz it changes little. The game itself gets no faster. Each made picture more takes the graphics chip 0.6 to 1.7 ms (measured on an '
+           'M5 Pro), and a real one shows a few ms later (calculated). 3× and 4× ran for a few minutes only so far.',
+           (Beleg('WINMAC_FG_PICTURES', BRUECKE, 'getenv("WINMAC_FG_PICTURES")'),
+            Beleg('WINMAC_FG_LATE', BRUECKE, 'getenv("WINMAC_FG_LATE")'))),
     Option('frame_rate_shown', 'Limit with frame generation', 'picture',
            (Wert('max', 'None'), *(Wert(n, n) for n in ('30', '40', '50', '60', '70', '80', '100', '120'))),
            'The most frames per second with frame generation, real and generated ones together. Half of them are real. The frame rate still counts.',
@@ -293,7 +300,7 @@ NACH_ID = {o.id: o for o in OPTIONEN}
 # Nur das hier macht ein Profil aus. Fassung, Controller, Anzeige, Zwischenbilder und Aufzeichnung sind Sache des Menschen und des Macs:
 # Wer einen anderen Controller nimmt, faehrt immer noch "Standard".
 IM_PROFIL = ('console', 'output', 'inner', 'fsr4', 'sharpness', 'frame_rate', 'raytracing', 'draw_distance', 'pedestrians', 'traffic')
-STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off', '4K': '4k', **{f.name: k for k, f in FORMATE.items()}}      # so ruft die Shader-Werkstatt den Starter noch auf, und so schreibt man 4K und 16:10
+STILLE_ZWEITNAMEN = {'an': 'on', 'aus': 'off', '4K': '4k', **{f.name: k for k, f in FORMATE.items()}, **{n+x: n for n in '234' for x in 'x×'}}      # so ruft die Shader-Werkstatt den Starter noch auf, und so schreibt man 4K, 16:10 und 3×
 # Was es nicht mehr gibt und alte Logs noch nennen: eine zweite Fassung, alles unter Rosetta (bis zum 25.12.2026), und einen Schalter der Zwischenbilder, der jetzt immer an ist
 FRUEHER = {('version', 'classic'): 'Classic'}
 FRUEHERE_OPTIONEN = {'frame_generation_cleanup': Option('frame_generation_cleanup', 'FG motion clean-up', 'picture', AN_AUS, '', ())}
@@ -301,7 +308,7 @@ FRUEHERE_OPTIONEN = {'frame_generation_cleanup': Option('frame_generation_cleanu
 # So lief der Hybrid am 24.12.2026 ab 11:27, auch die Aufzeichnung lief dort mit. Bis zum 26.12.2026 war sie hier trotzdem aus. Jetzt ist sie an: Geht etwas
 # schief, gibt es das Log schon, und niemand muss den Fehler noch einmal herbeispielen. Wer eine Fassung von vorher hat, kommt einmal darauf (umstieg.py)
 STANDARD = dict(version='hybrid', console='x', controller='dualsense', mouse='on', mouse_speed=1.0, mouse_updown=1.0, mouse_aim=1.0, input_guide='off', button_symbols='auto', first_person='off', display='gamemode', aspect=NORMAL, output='1080p', inner='1280x720',
-                fsr4='on', metalfx_direct='off', sharpness='game', texture_filter='auto', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100, frame_rate='30', frame_generation='off', redstone_neural='on', frame_rate_shown='max', anti_lag='on', hdr='on', raytracing='on', draw_distance=0.7, pedestrians=0.5,
+                fsr4='on', metalfx_direct='off', sharpness='game', texture_filter='auto', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100, frame_rate='30', frame_generation='off', redstone_neural='on', frame_multiplier='2', frame_rate_shown='max', anti_lag='on', hdr='on', raytracing='on', draw_distance=0.7, pedestrians=0.5,
                 traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='on', log_level='medium')
 
 
@@ -353,7 +360,7 @@ def gilt(id, wahl):
     """Wirkt diese Option bei dieser Wahl ueberhaupt? Das Original stellt fast alles selbst ein."""
     return ((wahl['version'] != 'original' or id in ('version', 'console', 'log', 'log_level')) and (id != 'log_level' or wahl['log'] == 'on') and
             (id != 'frame_rate_shown' or wahl['frame_generation'] != 'off') and (id != 'mouse' or wahl['controller'] != 'keyboard') and
-            (id != 'metalfx_direct' or wahl['fsr4'] == 'off') and (id != 'redstone_neural' or wahl['frame_generation'] == 'redstone') and (
+            (id != 'metalfx_direct' or wahl['fsr4'] == 'off') and (id not in ('redstone_neural', 'frame_multiplier') or wahl['frame_generation'] == 'redstone') and (
             id not in MAUS or wahl['controller'] == 'keyboard' or wahl['mouse'] == 'on'))
 
 
@@ -366,7 +373,7 @@ def marke(name, wert, wahl, lage=None):
 
 
 NUR_AUF, AB_M3 = {'m5_shaders': (1009,), 'metalfx_direct': (1007, 1008)}, 1009
-EXPERIMENTE = (*NUR_AUF, 'redstone_neural')         # was erst wenige Macs kennen: Nach einem Haenger bald nach dem Start geht es von selbst aus (wache.py, zurueck)
+EXPERIMENTE = (*NUR_AUF, 'redstone_neural', 'frame_multiplier')         # was erst wenige Macs kennen: Nach einem Haenger bald nach dem Start geht es von selbst aus (wache.py, zurueck)
 
 
 def gibt_es(id, familie):
@@ -379,7 +386,17 @@ def gibt_es(id, familie):
 def experimente(wahl):
     """Die davon, die an sind und etwas tun, fuer Protokoll und Bericht. Ein Log von frueher kennt nicht jede"""
     return ''.join(', %s on' % NACH_ID[n].titel for n in EXPERIMENTE if wahl.get(n) == 'on' and (n != 'metalfx_direct' or wahl.get('fsr4') == 'off') and
-                   (n != 'redstone_neural' or wahl.get('frame_generation') == 'redstone'))
+                   (n != 'redstone_neural' or wahl.get('frame_generation') == 'redstone'))+(', %s %d×' % (NACH_ID['frame_multiplier'].titel, vielfaches(wahl)))*(vielfaches(wahl) > 2)
+
+
+def ohne_experimente(namen):
+    """Diese davon wieder aus. Beim Vielfachen heisst das 2×"""
+    return {n: '2' if n == 'frame_multiplier' else 'off' for n in namen}
+
+
+def vielfaches(wahl):
+    """So viele Bilder je echtem zeigen die Zwischenbilder hoechstens, dieses mitgezaehlt. Mehr als 2 macht nur AMD Redstone. Ein Log von frueher kennt die Option nicht"""
+    return int(wahl.get('frame_multiplier', '2')) if wahl.get('frame_generation') == 'redstone' else 2
 
 
 def format_von(wahl):
@@ -418,8 +435,16 @@ def im_format(satz, wahl):
     return re.sub(r'\d+ × \d+|\b\d+[pK]\b', lambda m: neu.get(m[0], m[0]), satz)
 
 
+# Was bei 3× und 4× anders ist: (Satz, so heisst er dann, was darin steht)
+MEHR = {'frame_generation': ('Adds a picture between every two real ones.', 'Adds up to %s pictures between real ones.', ('two', 'three')),        # nicht laenger als sonst: Auf der Seite ist keine Zeile mehr frei
+        'frame_rate_shown': ('Half of them are real.', 'At most half of them are real, and often only %s.', ('a third', 'a quarter'))}
+
+
 def text(x, wahl):
-    """Was diese Option tut, mit den Groessen des gewaehlten Formats"""
+    """Was diese Option tut, mit den Groessen des gewaehlten Formats und den Zahlen des gewaehlten Vielfachen"""
+    if x.id in MEHR and vielfaches(wahl) > 2:
+        alt, neu, worte = MEHR[x.id]
+        return x.text.replace(alt, neu % worte[vielfaches(wahl)-3])
     return innen_text(format_von(wahl)) if x.id == 'inner' else im_format(x.text, wahl)
 
 
@@ -437,7 +462,10 @@ def werttext(name, w, wahl):
 
 
 def zeigen(name, wert, wahl=None):
-    """Wert so, wie ihn die Oberflaeche und das Terminal schreiben. Bei einer Groesse gehoert `wahl` dazu: Sie heisst in jedem Format anders."""
+    """Wert so, wie ihn die Oberflaeche und das Terminal schreiben. Bei einer Groesse gehoert `wahl` dazu: Sie heisst in jedem Format anders. Und bei AMD Redstone steht mit `wahl`
+    auch da, wie viele Bilder es je echtem sind, wenn es mehr als 2 sind."""
+    if wahl and (name, wert) == ('frame_generation', 'redstone') and vielfaches(wahl) > 2:
+        return '%s %d×' % (zeigen(name, wert), vielfaches(wahl))
     if wahl and not normal(wahl) and wert != 'game':
         if name == 'output':
             return format_von(wahl).ausgabe[wert][0]
@@ -454,14 +482,14 @@ def zeigen(name, wert, wahl=None):
 
 def zeilen(wahl):
     """[(Titel, Wert)] fuer das Protokoll. Eines von frueher nennt auch, was es nicht mehr gibt. Das Format steht nur da, wenn es ein anderes ist als sonst, und
-    ein Regler der Maus, wenn jemand ihn bewegt hat."""
+    ein Regler der Maus, wenn jemand ihn bewegt hat. Das Vielfache steht schon bei AMD Redstone (zeigen)."""
     return [('Mouse, '*(n in ('mouse_updown', 'mouse_aim'))+(x.titel.lower() if n in ('mouse_updown', 'mouse_aim') else x.titel), zeigen(n, w, wahl)) for n, w in wahl.items()
-            for x in [NACH_ID.get(n) or FRUEHERE_OPTIONEN.get(n)] if x and (n, w) != ('aspect', NORMAL) and not (n in MAUS and w == 1)]
+            for x in [NACH_ID.get(n) or FRUEHERE_OPTIONEN.get(n)] if x and (n, w) != ('aspect', NORMAL) and n != 'frame_multiplier' and not (n in MAUS and w == 1)]
 
 
 def wertname(name, w, wahl):
-    """So heisst ein Wert in der Auswahl. Dort steht auch, welche innere Groesse genau die der Ausgabe ist."""
-    return zeigen(name, w.id, wahl)+(', native' if name == 'inner' and format_von(wahl).innen.get(w.id) == ausgabe(wahl) else '')
+    """So heisst ein Wert in der Auswahl. Dort steht auch, welche innere Groesse genau die der Ausgabe ist. AMD Redstone heisst dort immer gleich: Neben "Frame generation" ist fuer mehr kein Platz."""
+    return zeigen(name, w.id, wahl if name != 'frame_generation' else None)+(', native' if name == 'inner' and format_von(wahl).innen.get(w.id) == ausgabe(wahl) else '')
 
 
 def innen_stufe(wahl):
@@ -511,7 +539,7 @@ def holt_mehr(wahl):
 
 def echte_bilder(wahl):
     """Wie viele Bilder je Sekunde das Spiel selbst hoechstens zeichnet, None = keine Grenze. Mit Zwischenbildern zaehlt auch die Grenze fuer beide zusammen: Die
-    Haelfte davon ist echt. Ein Log von frueher kennt nicht jede Einstellung."""
+    Haelfte davon ist echt, mit 3× und 4× hoechstens die Haelfte. Ein Log von frueher kennt nicht jede Einstellung."""
     takt, beide = str(wahl.get('frame_rate', '30')), str(wahl.get('frame_rate_shown', 'max'))
     grenzen = [int(takt)] if takt.isdigit() else []
     if beide.isdigit() and wahl.get('frame_generation', 'off') != 'off':
@@ -542,7 +570,7 @@ def sperre(name, wert, wahl, lage=None):
         if not s and wahl['output'] != '1080p' and wahl['inner'] == 'game':
             return 'Not with the size the game chooses. ' + EIGENER_SKALIERER
     if name == 'frame_rate_shown' and wert != 'max' and wahl['frame_generation'] != 'off' and wahl['frame_rate'] != 'max' and not hier:
-        meist = 2*int(wahl['frame_rate'])          # zu jedem echten Bild eines dazu
+        meist = vielfaches(wahl)*int(wahl['frame_rate'])          # zu jedem echten Bild eines dazu, oder zwei oder drei
         return 'A frame rate of %s gives %d at most.' % (wahl['frame_rate'], meist) if int(wert) > meist else ''
     return hier
 
@@ -577,7 +605,7 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann das Bildformat, die Ausgabe und die innere Groesse
-REIHE = ('version', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'button_symbols',
+REIHE = ('version', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_multiplier', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'button_symbols',
          'first_person', 'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
@@ -688,6 +716,8 @@ def stand(name, wert, wahl, lage=None):
                           'Nobody has played with it on an M1 or M2 yet. Please send me the log after a longer session, whether it helped or not.')
     if (name, wert) == ('redstone_neural', 'on') and wahl['frame_generation'] == 'redstone':        # ohne AMD Redstone tut es nichts
         return UNTESTED, 'It ran for a few minutes only so far, on one M5 Pro. Please send me the log after a longer session, whether it helped or not.'
+    if name == 'frame_multiplier' and wert != '2' and wahl['frame_generation'] == 'redstone':
+        return UNTESTED, 'It ran for a few minutes only so far, on one M5 Pro. Please send me the log after a longer session, and say how smooth it looks.'
     if name == 'sharpness' and wert != 'game' and ohne:
         return UNTESTED, "It does nothing here: it sharpens after FSR 4 and MetalFX, and the game uses its own upscaler."
     if name == 'sharpness' and wert != 'game':
@@ -703,15 +733,17 @@ def stand(name, wert, wahl, lage=None):
         neu = '' if redstone_gefahren(wahl) or laenger and not normal(wahl) else NIE_SO_GESPIELT        # in einem anderen Format steht "untested" schon an jeder Zeile, und dieser Satz ist lang genug
         if neu and not laenger and wahl['output'] != '1080p' and normal(wahl):        # gemessen sind nur die Ausgaben von 16:9
             neu += ' On an M5 Pro each made picture takes the graphics chip %s ms here, and %s ms at 1080p.' % (REDSTONE_ZEIT[skaliert_auf(wahl)], REDSTONE_ZEIT['1080p'])
-        if laenger or neu:
-            return UNTESTED, ' '.join(x for x in (laenger, neu) if x)
+        mal = vielfaches(dict(wahl, frame_generation=wert))
+        mehr = '%d× ran for a few minutes only so far.' % mal if mal > 2 and not laenger else ''        # vor dem M5 ist kein Platz dafuer. Der Text der Option sagt es auch
+        if laenger or neu or mehr:
+            return UNTESTED, ' '.join(x for x in (laenger, neu, mehr) if x)
     if name == 'frame_generation' and wert != 'off':
         rat = lage.metalfx_kostet(wahl['output'], normal(wahl)) if lage is not None else ''
         neu = NIE_SO_GESPIELT if neue_groesse(wahl) else 'It was only driven with a frame rate of 30.' if wahl['frame_rate'] != '30' else ''
         return UNTESTED if neu else TESTED, ' '.join(x for x in (rat, neu) if x)
     if name == 'frame_rate_shown' and wert != 'max':
-        return UNTESTED, '%d of them are real%s.%s One short run with 40 so far.' % (
-            int(wert)//2, ', so the controls react more slowly'*(int(wert) <= 40), ' Above 60 only on a screen with more than 60 Hz.'*(int(wert) > 60))
+        return UNTESTED, '%s%d of them are real%s.%s One short run with 40 so far.' % (
+            'Up to '*(vielfaches(wahl) > 2), int(wert)//2, ', so the controls react more slowly'*(int(wert) <= 40), ' Above 60 only on a screen with more than 60 Hz.'*(int(wert) > 60))
     if (name, wert) == ('hdr', 'on') and wahl['frame_generation'] == 'on':
         return UNTESTED, 'Together with Apple MetalFX frame generation it was only checked in saved pictures so far.'
     if (name, wert) == ('hdr', 'on'):

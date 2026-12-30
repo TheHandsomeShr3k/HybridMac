@@ -23,7 +23,7 @@ PROFIL = {'x': 'standard', 's': 'compact'}      # beide: 1280 x 720 auf 1080p, S
 # sonst auf jedem Chip ein anderer ist, und das Bildformat: In einem anderen hat das Bild mehr Pixel
 # First person zeigt ein anderes Bild, und der Streifen mit den Tasten wird mitgezeichnet: Mit beidem waere es ein anderer Benchmark
 FEST = dict(aspect=o.NORMAL, prewarmed='on', display='gamemode', hud='apple', log='on', log_level='medium', frame_generation='off', frame_rate_shown='max', anti_lag='off', hdr='off', texture_filter='game', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100,
-            frame_rate='30', first_person='off', input_guide='off', metalfx_direct='off', redstone_neural='off')
+            frame_rate='30', first_person='off', input_guide='off', metalfx_direct='off', redstone_neural='off', frame_multiplier='2')
 FREI = 'version', 'controller'                  # das waehlt jeder selbst, und es steht im Ergebnis
 # Das alles bleibt, wie es jemand eingestellt hat. Maus und Zeichen kosten nichts, und "M3/M4 Experimental Shader Speedup" steht im Ergebnis (anders)
 EIGEN = (*FREI, 'mouse', *o.MAUS, 'button_symbols', 'm5_shaders')

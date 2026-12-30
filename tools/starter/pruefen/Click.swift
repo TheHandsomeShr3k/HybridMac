@@ -118,10 +118,13 @@ struct Click {
             let texts = pages.flatMap(\.texts), values = status.options.filter(\.applies).flatMap(\.values)
             // Whatever is grey says why: with its name in front, or alone where one reason is meant for all
             let silent = values.filter { value in !value.blocked.isEmpty && !texts.contains { $0 == value.blocked || $0.contains(value.name) && $0.hasSuffix(": \(value.blocked)") } }
-            // macOS ticks the chosen line itself. A picture in a line is a second tick: once the style for the tick boxes of the window put one there. The switch for the Neural Engine, below a line of
-            // its own, has its own tick
-            let engine = status.option("redstone_neural")?.title
-            let twice = pages.flatMap(\.menus).filter { lines in lines.contains { $0.image != nil } || lines.count { $0.state == .on && $0.title != engine } > 1 }
+            // macOS ticks the chosen line itself. A picture in a line is a second tick: once the style for the tick boxes of the window put one there. How many pictures AMD Redstone makes and the switch
+            // for the Neural Engine, each below a line of its own, have their own tick
+            let own = ["frame_multiplier", "redstone_neural"].compactMap(status.option).flatMap { $0.isSwitch ? [$0.title] : $0.values.map(\.name) }
+            let twice = pages.flatMap(\.menus).filter { lines in
+                let apart = lines.contains { $0.title == "AMD Redstone" } ? own : []
+                return lines.contains { $0.image != nil } || lines.count { $0.state == .on && !apart.contains($0.title) } > 1
+            }
             let unseen = status.options.compactMap(\.get).filter { !texts.contains($0) }
             return silent.map { "\($0.name) is grey without a reason" } + unseen.map { "the button \($0) is not on the page" } + twice.map { "a second tick in the menu \($0.map(\.title))" }
         }
@@ -777,8 +780,21 @@ extension Click {
                 && !page.texts.contains { $0.contains("only driven with Series") } && status.option("frame_generation")!.values.allSatisfy(\.blocked.isEmpty))
             let engine = page.menus.joined().filter { $0.title == "Redstone on the Neural Engine (experimental)" }
             check("\(title): the menu has the switch for the Neural Engine only with AMD Redstone, and it is on by itself", engine.map(\.state) == (name == "redstone" ? [.on] : []))
+            let menu = page.menus.first { $0.contains { $0.title == title } } ?? [], many = menu.filter { ["2×", "3×", "4×"].contains($0.title) }
+            check("\(title): the same menu has 2×, 3× and 4× only with AMD Redstone, and begins with 2×", many.map(\.title) == (name == "redstone" ? ["2×", "3×", "4×"] : []) && many.filter { $0.state == .on }.map(\.title) == (name == "redstone" ? ["2×"] : [])
+                && page.texts.contains { $0.contains("The menu also has 3× and 4×.") } == (name == "redstone"))
             states.append(("\(title) with\(choice.isEmpty ? " Series X" : " Series S")", status.but(start: .init(ok: true, reason: ""), blocked: "")))
         }
+        // One click on 3×, and the card says so. A 4× has the texture filter as well
+        let more = Starter(core: full), end = Date.now + 25
+        await more.load()
+        more.set("frame_generation", to: .name("redstone"))
+        Lines(PicturePage(), more).press("3×")
+        while more.status?.choice["frame_multiplier"] != .name("3"), .now < end { try? await Task.sleep(for: .milliseconds(20)) }
+        let three = Lines(PicturePage(), more)
+        check("3× is one click away, and then the card says what it does", three.texts.contains { $0.hasPrefix("Adds up to two pictures between real ones.") && $0.hasSuffix("3× ran for a few minutes only so far.") }
+            && three.menus.contains { $0.filter { $0.state == .on }.map(\.title) == ["AMD Redstone", "3×", "Redstone on the Neural Engine (experimental)"] })
+        states.append(("AMD Redstone 3×", more.status!.but(start: .init(ok: true, reason: ""), blocked: "")))
         // On a chip before the M5 the card says more, and no value is grey for it
         let hints = [" Made for the M5. ", " AMD Redstone takes "]
         let slower = others.filter { $0.choice["frame_generation"] == .name("redstone") }
@@ -874,7 +890,7 @@ extension Click {
         }
         let missing = least.values.flatMap { size in [4, 6].flatMap { hidden(.picture, states[$0].1, due, size) } + hidden(.game, states[1].1, due, size) + hidden(.performance, states[2].1, due, size) }
         check("and into \(least.count) more, each just high enough for its kind \(missing.prefix(6).joined(separator: ", "))", missing.isEmpty)
-        let longer = (slower + [fresh]).map { $0.but(start: .init(ok: true, reason: ""), blocked: "") }.flatMap { status in (sizes + least.values).flatMap { hidden(.picture, status, due, $0) } }
+        let longer = (slower + [fresh, more.status!]).map { $0.but(start: .init(ok: true, reason: ""), blocked: "") }.flatMap { status in (sizes + least.values).flatMap { hidden(.picture, status, due, $0) }.map { "\(status.mac.line), \(status.option("frame_generation")!.shown): \($0)" } }
         check("so does the page Picture with the longer text about AMD Redstone \(longer.prefix(6).joined(separator: ", "))", longer.isEmpty)
 
         // The two pages without tabs, also in wide windows that are not high

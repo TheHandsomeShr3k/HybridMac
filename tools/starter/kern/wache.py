@@ -124,20 +124,21 @@ def merken(orte, lauf, grund, allen=True):
 
 def experimente(run):
     """Welche der Optionen, die erst wenige Macs kennen (optionen.EXPERIMENTE), in diesem Lauf an waren und etwas taten, nach dem, was das Spiel bekam: {Option: Titel}.
-    Die 0 nennt umgebung.py nur mit der ersten. Die 1 der zweiten hat jeder ab dem M3 von selbst, und mit FSR 4 rechnet MetalFX nicht. Die dritte steht nur da, wenn sie an ist und AMD Redstone gewaehlt."""
+    Die 0 nennt umgebung.py nur mit der ersten. Die 1 der zweiten hat jeder ab dem M3 von selbst, und mit FSR 4 rechnet MetalFX nicht. Die dritte steht nur da, wenn sie an ist und AMD Redstone gewaehlt,
+    und ebenso 3× und 4×."""
     try:
         e = json.loads((run/'env.json').read_text(encoding='utf-8'))
         an = dict(m5_shaders=e.get('WINMAC_METAL_BOUNDS') == '0',
                   metalfx_direct=e.get('WINMAC_METALFX_DIRECT') == '1' and e.get('WINMAC_FSR4') == '0' and int(e.get('WINMAC_METAL_GPU_FAMILY') or 0) in o.NUR_AUF['metalfx_direct'],
-                  redstone_neural=e.get('WINMAC_REDSTONE_NEURAL') == '1')
+                  redstone_neural=e.get('WINMAC_REDSTONE_NEURAL') == '1', frame_multiplier=e.get('WINMAC_FG_PICTURES') in ('3', '4'))
+        return {n: o.NACH_ID[n].titel+' {}×'.format(e.get('WINMAC_FG_PICTURES'))*(n == 'frame_multiplier') for n in o.EXPERIMENTE if an[n]}
     except (OSError, ValueError, AttributeError):
         return {}
-    return {n: o.NACH_ID[n].titel for n in o.EXPERIMENTE if an[n]}
 
 
 def zurueck(orte, run):
-    """Lief das Spiel hier mit "M3/M4 Experimental Shader Speedup", "Experimental faster MetalFX" oder AMDs Netzen auf der Neural Engine? Dann wird es ausgeschaltet, und zurück kommt der Satz dazu, zum
-    Anhängen. '' = nein. Einmal je Lauf: Wer es danach wieder einschaltet, will es so. Gefragt wird nur nach einem Hänger bald nach dem Start (FRUEH), nach einem, der einen
+    """Lief das Spiel hier mit "M3/M4 Experimental Shader Speedup", "Experimental faster MetalFX", AMDs Netzen auf der Neural Engine oder 3× und 4× davon? Dann wird es ausgeschaltet (3× und 4× auf 2×), und
+    zurück kommt der Satz dazu, zum Anhängen. '' = nein. Einmal je Lauf: Wer es danach wieder einschaltet, will es so. Gefragt wird nur nach einem Hänger bald nach dem Start (FRUEH), nach einem, der einen
     Neustart des Macs braucht, und wenn der ganze Mac ausging. Ein Aussetzer, den das Spiel übersteht, und ein Hänger nach längerem Spiel ändern nichts: Auf einem M4 Max
     gab es beides genauso oft ohne die erste, und die zweite schaltet die Brücke schon nach dem ersten Aussetzer damit selbst ab."""
     erledigt, an = run/'m5_aus', experimente(run)
@@ -146,9 +147,9 @@ def zurueck(orte, run):
     datei, satz, eine = orte.ordner/'auswahl.json', ' %s ' % ' and '.join('"%s"' % t for t in an.values()), len(an) == 1
     satz += 'was on. ' if eine else 'were on. '
     try:
-        ablegen(datei, dict(json.loads(datei.read_text(encoding='utf-8')), **dict.fromkeys(an, 'off')))
+        ablegen(datei, dict(json.loads(datei.read_text(encoding='utf-8')), **o.ohne_experimente(an)))
         versuch = orte.ordner/'trial'       # "trial neural" (umgebung.py) macht dasselbe und stuende sonst beim naechsten Start wieder an, und mit "late", "three" und "four" hat sie mehr zu tun
-        if 'redstone_neural' in an and versuch.is_file() and versuch.read_text(encoding='utf-8').split()[:1] in (['neural'], ['late'], ['three'], ['four']):
+        if {'redstone_neural', 'frame_multiplier'} & {*an} and versuch.is_file() and versuch.read_text(encoding='utf-8').split()[:1] in (['neural'], ['late'], ['three'], ['four']):
             versuch.unlink()
         erledigt.touch()
     except (OSError, ValueError, TypeError):

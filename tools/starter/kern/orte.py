@@ -240,6 +240,10 @@ class Fassung:
         niemandem, dafuer baut Setup keine (tools/macos/redstone/engine.sh)."""
         return '' if self.bruecke is None or kennt(self.so, 'WINMAC_REDSTONE_NEURAL') and (self.so.parent/'redstone-engine.dylib').is_file() else AELTER
 
+    def ohne_vielfaches(self):
+        """3× und 4× von AMD Redstone: Eine Bruecke von frueher machte weiter ein Bild je echtem, ohne ein Wort"""
+        return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FG_PICTURES') else AELTER
+
     def ohne_hdr(self):
         """Dazu gehoeren unser Programm und die Bruecke. Kennt es eines der beiden nicht, bliebe das Bild ohne ein Wort, wie es war."""
         alt = self.exe and not kennt(self.exe, 'WINMAC_HDR') or self.bruecke and not kennt(self.so, 'WINMAC_HDR_SCREEN')
