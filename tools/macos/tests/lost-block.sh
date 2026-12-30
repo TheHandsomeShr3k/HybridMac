@@ -39,7 +39,7 @@ static id m4_queue;
 #define zt_schlange(queue) ""
 #define pt_langsam_ms(place) 1e9
 OBJC
-    for name in hf_sag m4_flush_residency hd_commit hd_end aw_ende zt_ende tm_zeit al_part_over unresident mk_lost say_memory erh_failed gc_say gl_say tl_dump m4_dump_slow_cb_blackbox m4_norm_cb_note m4_went_well fm_say \
+    for name in hf_sag m4_flush_residency hd_commit hd_end aw_ende zt_ende tm_zeit al_part_over unresident mk_lost say_memory erh_failed gc_say sb_say gl_say tl_dump m4_dump_slow_cb_blackbox m4_norm_cb_note m4_went_well fm_say \
         m4_prof_finish m4_drain_deferred_unresident_rt mfx_direct_failed mfx_direct_stood; do echo "#define $name NOTHING"; done
     for name in aw_auftrag zt_neu al_part erh_played erh_on tl_on m4_cb_split_diag_on; do echo "#define $name NONE"; done
     cat "$root/tools/metal/bridge/error-reason.h"

@@ -154,6 +154,7 @@ static _Atomic u64 m4_cb_split_sync_n, m4_cb_split_cut_n, m4_cb_split_cut_ev_n, 
 static struct { int waits; } pl_none;
 #define op_close(place) do { op_orders[place][OP_COMPUTE] = op_open; op_open.n = 0; } while (0)
 #define fm_close(place) (void)(place)
+#define sb_close(place) (void)(place)
 #define GL_CLOSE(place) (void)(place)
 #define m4_cb_split_diag_on() 0
 #define m4_k_drain_event_on() 0

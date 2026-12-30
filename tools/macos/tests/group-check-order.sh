@@ -257,6 +257,7 @@ struct m4_prof_hcache_entry { int none; };
 #define m4_bb_counts(b, kind) 0
 static struct { int waits; } pl_none;
 #define pl_begin(kind, so_far) (&pl_none)
+#define sb_close(place) ((void)(place))
 #define op_close(place) ((void)(place))
 #define fm_close(place) ((void)(place))
 #define GL_CLOSE(place) ((void)(place))

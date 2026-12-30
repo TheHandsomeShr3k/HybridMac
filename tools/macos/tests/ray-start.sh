@@ -654,6 +654,7 @@ struct bb { u64 pres_val, pres_done_val, q4_pres_waited, words; int is_split, n_
 static struct bb m4_cb_bb[64];
 static MTLStages m4_queue_dirty;
 #define gc_close(place) (void)(place)
+#define sb_close(place) (void)(place)
 #define op_close(place) (void)(place)
 #define fm_close(place) (void)(place)
 enum { OP_COMPUTE, PL_ALL = 1, PL_VERTICES = 4, PL_BLOCK = 8, PL_PARTED = 16, PL_SECOND = 32 };       // what the log says about a pass (order-programs.h) is not looked at here

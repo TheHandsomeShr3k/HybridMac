@@ -91,6 +91,7 @@ OBJC
 static NSMutableArray *parts;                           // what the command buffers that were handed over hold
 #define NOTHING(...) ((void)0)
 #define gc_close NOTHING
+#define sb_close NOTHING
 #define op_close NOTHING
 #define fm_close NOTHING
 #define GL_CLOSE NOTHING
