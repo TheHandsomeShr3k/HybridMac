@@ -573,7 +573,11 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
         if (more) { make_resident(mk.cells[0]); make_resident(mk.cells[1]); }
         memset(mk.told.contents, 0, 16);
     }
-    const int known = !fresh && mk.frame && frame == mk.frame + 1 && mk.ask.size[0] == plane.width && mk.ask.size[1] == plane.height && mk.ask.inside == (under != nil);
+    const int alike = mk.frame && mk.ask.size[0] == plane.width && mk.ask.size[1] == plane.height && mk.ask.inside == (under != nil);
+    // Another made picture between the same two: its marks are the ones that were found for the first of them, only drawn by another part of their way. Looked for again, they would have this very picture
+    // for the one before, and none would go. The order that found them has to be ahead of this one on its queue.
+    if (alike && frame == mk.frame) return 1;
+    const int known = alike && !fresh && frame == mk.frame + 1;
     mk.turn ^= 1;
     mk.flight = (mk.flight + 1) % MK_FLIGHT;
     mk.ask = (struct mk_ask){ .size = { plane.width, plane.height }, .motion = { mx * plane.width / view_w, my * plane.height / view_h }, .view = { view_w, view_h },

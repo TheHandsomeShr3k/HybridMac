@@ -527,6 +527,10 @@ int main(int argc, char **argv)
             assert(bound[2] == mk.goes[mk.flight] && bound[4] == mk.going[mk.flight] && (!i || bound[6] == marks[i - 1]));
         }
         assert(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2] && drawn[3] == drawn[0]);
+        // A second made picture between the same two has the marks of the first: nothing is looked for again, and the next real one still knows this one.
+        const NSUInteger steps = grids.count;
+        const int place = mk.flight, turn = mk.turn;
+        assert(marks_find((id)all, sized(w, h), nil, motion, 2, -3, n[2], n[3], 103, 0) && grids.count == steps && mk.flight == place && mk.turn == turn);
         // Displays in the picture itself: only with the search, and what was known of a plane of their own says nothing of these.
         id const world = sized(w, h);
         assert(marks_find((id)all, sized(w, h), world, motion, 2, -3, n[2], n[3], 104, 0) == more);
