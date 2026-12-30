@@ -871,6 +871,51 @@ static void take_turns(void)
         assert(!hg_cost.n && !hg_cost.sum && !hg_cost.pictures && hg_turns_on() == on);
     }
 }
+// Something of the processor's between a wait and what comes behind it (hg_call): when, on which thread, and what the queue had got by then.
+static struct { int n, there, got; pthread_t on; } called[8];
+static void notes(void *with, int there)
+{
+    typeof(*called) *const c = with;
+    c->n++; c->there = there; c->got = atomic_load(&((Queue *)m4_queue)->in); c->on = pthread_self();
+}
+static void between(int on)
+{
+    memset(called, 0, sizeof called);
+    begin();
+    Queue *const q = m4_queue;
+    Event *const e = [Event new];
+    // Its wait is over already and nothing is in the row: at once, on this thread.
+    hand(0, 0); tell(0, e, 1);
+    e.signaledValue = 1;
+    wait_for(0, e, 1);
+    hg_call(m4_queue, (id)e, 1, notes, &called[0]);
+    assert(called[0].n == 1 && called[0].there && called[0].on == pthread_self() && called[0].got == atomic_load(&q->in));
+    // Behind waits that are not over: each at its place, when the queue has got all in front of it and nothing of what is behind it.
+    wait_for(0, e, 5); hg_call(m4_queue, (id)e, 5, notes, &called[1]); hand(0, 0);
+    wait_for(0, e, 7); hg_call(m4_queue, (id)e, 7, notes, &called[2]); hg_call(m4_queue, (id)e, 7, notes, &called[3]); hand(0, 0);
+    const int early = atomic_load(&q->in);
+    usleep(20000);
+    if (on) {
+        assert(early == 3 && !called[1].n && !called[2].n && atomic_load(&q->in) == 3);
+        e.signaledValue = 5; usleep(20000);
+        assert(called[1].n == 1 && called[1].there && called[1].got == 4 && called[1].on != pthread_self() && !called[2].n && atomic_load(&q->in) == 5);
+        e.signaledValue = 7;
+        assert(hg_through(1000000000ull));
+        assert(called[2].n == 1 && called[3].n == 1 && called[2].there && called[3].there && called[2].got == 6 && called[3].got == 6 && atomic_load(&q->in) == 7);
+    } else {                                         // nothing is held back: it comes at once, and is told that the value is not there
+        for (int i = 1; i < 4; i++) assert(called[i].n == 1 && !called[i].there);
+        e.signaledValue = 7;
+    }
+    assert(!end(5) == on && !atomic_load(&hg_late));       // without the gate the queue got its waits before their time
+    if (!on) return;
+    // The value does not come. After the limit the wait goes to the GPU, and what is behind it goes on: it is told so.
+    begin();
+    Event *const never = [Event new];
+    wait_for(0, never, 3); hg_call(m4_queue, (id)never, 3, notes, &called[4]); hand(0, 0);
+    assert(hg_through(2 * HG_LONG) && called[4].n == 1 && !called[4].there && atomic_load(&hg_late) == 1);
+    never.signaledValue = 3;
+    end(5);
+}
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -916,6 +961,7 @@ int main(int argc, char **argv)
         }
         memory = nil;
         assert(end(5) == 2 - hg_mode());
+        between(on);
         if (!on) { printf("ok: WINMAC_M4_HANDOFF_GATE=%d, the queues of Metal 4 get all of it at once\n", hg_mode()); return 0; }
 
         // macOS runs nothing more of the main queue: nothing is kept for it.

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Garbage where memory tells a program how many groups to run does not reach the GPU as it stands there (tools/metal/bridge/group-check.h), on both ways to the GPU: the bridge's own text with made-up
 # submissions, and a made-up GPU that runs what it gets in its order, reads the numbers when a call begins, and says how much each program ran. No GPU is asked for anything.
+# Also where the bridge waits instead of the processor (WINMAC_M4_K_DRAIN_EVENT=1, "ahead" of WINMAC_M4_TRIAL): the same garbage runs nothing, and all else runs as it does behind a wait of the processor.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 bridge="$root/tools/macos/metal-bridge.sh"
@@ -67,20 +68,32 @@ OBJC
     sed -n '/^enum {$/,/^};$/{/K_DISPATCH = 1,/,/^};$/p;}' "$bridge" | sed '1s/^/enum { /'
     sed -n '/^enum { WIRE_COUNT, /p' "$root/tools/metal/bridge/wire-overlay.h"
     sed -n '/^struct clamp_job {/,/^};/p' "$bridge"
+    cat <<'OBJC'
+static int held_is;                                                  // who waits: 0 the processor; the bridge, 1 with "ahead" of the trial, 2 with WINMAC_M4_K_DRAIN_EVENT=1
+static int gate_is = 2;                                              // WINMAC_M4_HANDOFF_GATE
+enum { TR_AHEAD = 131072 };
+#define rs_bits (held_is == 1 ? (unsigned)TR_AHEAD : 0u)
+static int hg_mode(void) { return gate_is; }
+static int m4_k_drain_event_on(void) { return held_is == 2; }
+static id m4_queue, m4_cut_event;
+static int m4_cut_there(void) { return m4_cut_event != nil; }
+static void hg_call(id queue, id event, u64 value, void (*call)(void *with, int there), void *with);
+OBJC
     cat "$root/tools/metal/bridge/group-counts.h" "$root/tools/metal/bridge/group-check.h" "$root/tools/metal/bridge/indirect-row.h"
     cat <<'OBJC'
 #define GL_PROGRAM(p) .vertices = (uint32_t)(u64)(p), ._pad = (uint32_t)((u64)(p) >> 32)
 struct ambient_words { uint32_t word[8]; };
 struct gl_head { uint32_t rest[24]; };
 // ---- the made-up GPU ----
-enum { WRITES, LOOKS, TOLD, GIVEN, PARTS };
-struct work { int what, record; u64 at, program; uint32_t g[3]; struct clamp_job job; };
+enum { WRITES, LOOKS, TOLD, GIVEN, PARTS, CALLS };
+struct work { int what, record; u64 at, program; uint32_t g[3]; struct clamp_job job; void (*call)(void *with, int there); void *with; };
 static struct work *work;
 static int works, over, room;
 static int lost;                                                    // the order fails: nothing that it would have written gets there
 static double ran[64];                                              // groups, by program
 static int endless, looked, parted, told_n, given_n;
 static Buffer *scratch_is;
+static int there_is = 1, calls;                                      // whether the GPU is through when a wait of the bridge is over: 0: it ran into its limit; how many steps of the bridge's own there were
 static struct work *put(int what)
 {
     if (works == room) work = realloc(work, (size_t)(room = room ? 2 * room : 4096) * sizeof *work);
@@ -103,6 +116,7 @@ static void gpu_runs(void)                                          // all it ha
             looked++;
         }
         if (o->what == PARTS) parted++;
+        if (o->what == CALLS) o->call(o->with, 1);                  // all before it is over, and nothing behind it has begun
         if (o->what != TOLD && o->what != GIVEN) continue;
         memcpy(g, o->what == TOLD ? gpu_sees(o->at) : o->g, 12);
         const double groups = (double)g[0] * g[1] * g[2];
@@ -110,6 +124,17 @@ static void gpu_runs(void)                                          // all it ha
         endless += groups > 1 << 20;
         *(o->what == TOLD ? &told_n : &given_n) += 1;
     }
+}
+// A step between a wait of the bridge and what comes behind it. If the wait runs into its limit, it is done although the GPU has not run what comes before.
+static u64 cut_told, cut_waited;
+static void hg_call(id queue, id event, u64 value, void (*call)(void *with, int there), void *with)
+{
+    (void)queue;
+    assert(event && value == cut_told && value == cut_waited && held_is);                                      // behind the wait for this value
+    calls++;
+    if (!there_is) { call(with, 0); return; }
+    struct work *const o = put(CALLS);
+    o->call = call; o->with = with;
 }
 static u64 program_is;
 @interface Encoder : NSObject @property (readonly) MTLDispatchType dispatchType; @end
@@ -141,15 +166,16 @@ static void looks(u64 jobs_off, u64 n) { for (u64 i = 0; i < n; i++) put(LOOKS)-
 static int through_is = 1;                                          // how the processor's wait ends
 static int hg_drained(id event, u64 value, u64 limit) { (void)event; (void)value; (void)limit; if (through_is) gpu_runs(); return through_is; }
 #define hg_waited(event, value, limit) assert(0)
-#define hg_tell(queue, event, value) (void)(value)
-#define hg_wait(queue, event, value) (void)(value)
-#define nq_haupt_wartet() do { } while (0)
+#define hg_tell(queue, event, value) do { if ((event) == m4_cut_event) cut_told = (value); } while (0)
+#define hg_wait(queue, event, value) do { if ((event) == m4_cut_event) { cut_waited = (value); assert(cut_told == cut_waited); } } while (0)
+static int rays_too;                                                 // waits that take in the second queue
+#define nq_haupt_wartet() (void)(rays_too++)
 #define dc_waited(ns) (void)(ns)
 static uint32_t m4_cb_bb_ring;
 struct bb { u64 pres_val, pres_done_val, q4_pres_waited, words; int is_split, n_comp_enc, n_ind_split; };
 static struct bb m4_cb_bb[64];
 static u64 m4_pres_val, m4_pres_done_val, m4_q4_pres_waited, m4_drain_val, m4_cut_val, m4_pres_inflight_ov, m4_pres_inflight_ov_parent;
-static Event *m4_drain_event, *m4_cut_event, *m4_pres_done_event;
+static Event *m4_drain_event, *m4_pres_done_event;
 static id device;
 static _Atomic u64 m4_cb_split_sync_n, m4_cb_split_cut_n, m4_cb_split_cut_ev_n, ind_clamp_batches, enc_compute;
 static struct { int waits; } pl_none;
@@ -158,7 +184,6 @@ static struct { int waits; } pl_none;
 #define sb_close(place) (void)(place)
 #define GL_CLOSE(place) (void)(place)
 #define m4_cb_split_diag_on() 0
-#define m4_k_drain_event_on() 0
 #define m4_prof_acquire() -1
 #define M4_PROF_OFF -1
 #define m4_commit_cb(...) do { } while (0)
@@ -186,7 +211,9 @@ static const uint32_t *hd_cut;                                      // what the 
 static u64 w[1 << 17], words;
 static struct { int place; uint32_t g[3]; } writes[64];             // what a program writes that is not told anything
 static int drains, scratch_most;
+static u64 m4_cur_tlab_gpu;
 OBJC
+    sed -n '/^static inline MTLGPUAddress m4_tlab_push(/,/^}/p' "$bridge" | sed 's/__unsafe_unretained id<MTLBuffer>/Buffer */'
     # The walk through the stream ahead of the first command, and the two commands, once for each way
     echo 'static void submit_new(int direct_ind_c)'
     echo '{'
@@ -195,8 +222,9 @@ OBJC
     cat <<'OBJC'
     scratch_is = [Buffer new]; scratch_is->size = scratch_bytes; scratch_is->bytes = calloc(1, scratch_bytes);
     Buffer *const scratch = scratch_is; const u64 scratch_gpu = scratch.gpuAddress;
-    u64 *const clamped_at = calloc(indirect + 1, sizeof *clamped_at), scratch_used = clamp_head, indirect_seen = 0, ind_row_end = 0, tlab_used = 0, tlab_cap = 0;
-    Encoder *ce4 = nil; Order *m4_cb = [Order new]; id m4_al = nil, tlab = nil, rt_scratch = nil, cb_retain = nil, m4_ind_fence = nil, m4_arg_c = nil; uint8_t *tlab_ptr = NULL; struct bb bb = { 0 };
+    u64 *const clamped_at = calloc(indirect + 1, sizeof *clamped_at), scratch_used = clamp_head, indirect_seen = 0, ind_row_end = 0, tlab_used = 0, tlab_cap = tlab_bytes;
+    Buffer *const tlab = [Buffer new]; tlab->size = tlab_cap; tlab->bytes = calloc(1, tlab_cap + 1); uint8_t *tlab_ptr = tlab->bytes;
+    Encoder *ce4 = nil; Order *m4_cb = [Order new]; id m4_al = nil, rt_scratch = nil, cb_retain = nil, m4_ind_fence = nil, m4_arg_c = nil; struct bb bb = { 0 };
     int ok = 1, m4_r_comp_synced = 0, prof_slot = -1, prof_mode = 0, cb_had_fsr4 = 0, clamp_hoist = 0, use_qbar = 0; MTLStages m4_c_dirty = 0, m4_c_used = 0; uint32_t prof_c_ops = 0, prof_c_other = 0;
     int m4_as_seen_n, m4_as_read_n, m4_rt_sz_n, m4_as_blas_dirty, m4_as_tlas_dirty, m4_as_tlas_src_n, m4_bw_n, m4_br_n, m4_rtp_wn, m4_rtp_rn, m4_uav_wn, cur_uav_clr_mode, m4_c_wave_kind; u64 m4_bw_bloom, m4_br_bloom;
     for (u64 at = 0; at < words;) {
@@ -274,8 +302,8 @@ static void add(u64 kind, u64 len) { assert(words + len < sizeof w / sizeof *w);
 static void anew(void)                                              // an empty submission, and the GPU has nothing left
 {
     clock_is += GK_AGAIN + 1;                                       // long enough after the last one
-    words = 0; works = over = 0; endless = looked = parted = told_n = given_n = hd_n = 0; said[0] = 0; through_is = 1; lost = 0; resident = 1;
-    memset(ran, 0, sizeof ran);
+    words = 0; works = over = 0; endless = looked = parted = told_n = given_n = hd_n = calls = rays_too = 0; said[0] = 0; through_is = there_is = 1; lost = 0; resident = 1;
+    memset(ran, 0, sizeof ran); op_open.n = 0;
 }
 static void number(int place, uint32_t x, uint32_t y, uint32_t z) { numbers[3 * place] = x; numbers[3 * place + 1] = y; numbers[3 * place + 2] = z; }
 static void writer(int program, int place, uint32_t x, uint32_t y, uint32_t z)        // a program that writes this number there
@@ -292,7 +320,7 @@ static void told_in(int program, int buffer, u64 offset)
 }
 static void told(int program, int place) { told_in(program, 1, 12 * (u64)place); }
 static void barrier(void) { add(K_BARRIER, 2); }
-static void waits(int wait) { add(K_DRAIN, 2); w[words - 1] = (u64)wait; drains += wait; }
+static void waits(int wait) { add(K_DRAIN, 2); w[words - 1] = (u64)(wait && held_is != 2); drains += wait; }
 static int older;
 static void submit(int direct) { if (older) submit_old(direct); else submit_new(direct); }
 static void go(void) { submit(1); gpu_runs(); }
@@ -309,6 +337,7 @@ int main(void)
     const int on = set ? atoi(set) : 2;
     freopen("/dev/null", "w", stderr);
     m4_drain_event = [Event new];
+    m4_cut_event = [Event new];
     (void)ir_waits;
     for (int i = 1; i < 4; i++) { buffers[i] = [Buffer new]; buffers[i]->size = 12 * NUMBERS; buffers[i]->bytes = mmap(NULL, 12 * NUMBERS, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); }
     numbers = (uint32_t *)buffers[1]->bytes;
@@ -466,9 +495,10 @@ int main(void)
             IS(told_of, GK_LINES);
         }
         // 5. Whatever a submission is like: what can be meant runs as often as without any of this, garbage never runs, but for the one case above.
-        double all = 0; int bad = 0, made = 0, from_before = 0;
+        double all = 0; int bad = 0, made = 0, from_before = 0, called = 0;
         gk.lines = GK_LINES;
-        for (int round = 0; round < 40000; round++) {
+        for (int round = 0; round < (older ? 40000 : 120000); round++) {
+            held_is = round / 40000;                                                                           // the wait is one of the processor's, or one of the bridge's
             uint32_t want[64] = { 0 }; int stands[32], was[32], gap = 0;                                       // 0: garbage, else x of (x, 1, 1)
             anew();
             for (int i = 0; i < 32; i++) { was[i] = stands[i] = any(4) ? 1 + (int)any(50) : 0; if (stands[i]) number(i, (uint32_t)stands[i], 1, 1); else number(i, G); }
@@ -487,12 +517,77 @@ int main(void)
             }
             go();
             if (on == 2) { IS(endless, gap); for (int p = 32; p < 64 && !gap; p++) { IS(ran[p], want[p]); all += want[p]; } }
+            called += calls;
         }
-        assert(bad > 1000 && made > 100 && from_before > 100);
-        if (on == 2 && older) printf("ok: in 80000 made-up submissions no garbage ran but where a program made it within the submission and nobody waited\n");
+        held_is = 0;
+        assert(bad > 1000 && made > 100 && from_before > 100 && (called > 10000) == (on && !older));
+        if (on == 2 && older) printf("ok: in 160000 made-up submissions no garbage ran but where a program made it within the submission and nobody waited\n");
         (void)all;
     }
-    if (on != 2) { printf("ok, WINMAC_M4_GROUP_CHECK=%d: %s\n", on, on ? "only behind the wait" : "garbage reaches the GPU, as before"); return 0; }
+    // 6. Behind a wait of the bridge. The call is made before anybody knows the number. It takes it from a place of the bridge's own, which has it before the order goes to the GPU.
+    older = 0;
+    for (held_is = 1; held_is < 3; held_is++) {
+        gk.lines = 0;
+        anew(); number(7, 5, 1, 1); writer(1, 7, 12, 3, 2); waits(1); told(2, 7); submit(1);
+        IS(ran[2], 0); gpu_runs();                                                                             // nothing is waited for while the submission is made
+        IS(ran[2], 72); IS(endless + looked + parted + given_n, 0); IS(told_n, 1); IS(calls, on ? 1 : 0); IS(rays_too, 1); IS(said[0], 0);
+        if (on) { IS(hd_cut && !memcmp(hd_cut, (uint32_t[]){ 12, 3, 2 }, 12), 1); IS(gc_orders[0].place[0].here == (const uint8_t *)hd_cut, 1); IS(hd_cut != numbers + 21, 1); }
+        // Garbage leaves the zeros there. The log says it with the next submission, and all that it says is from when the wait was over.
+        anew(); number(7, 5, 1, 1); writer(1, 7, G); waits(1); told(2, 7); submit(1); IS(said[0], 0); gpu_runs();
+        IS(endless, on ? 0 : 1);
+        number(7, 9, 9, 9); number(8, 1, 2, 3); resident = 0; const uint32_t *const own = hd_cut;
+        words = 0; submit(1);                                                                                  // an empty one
+        if (on) {
+            IS(ran[2], 0); IS(own[0] + own[1] + own[2], 0);
+            SAYS("GARBAGE: 2415919105 x 2415919106 x 2415919107 groups for program a000000000000002, which runs nothing now. The GPU was through with all before it"); SAYS("something else stood there, so it was written since");
+            SAYS("in NO list of what the GPU keeps in memory"); SAYS(" [ 90000001 90000002 90000003 ]"); SAYS("what the order ahead of it calculated last: a000000000000001\n"); SAYS_NOT("stands there: somebody is writing");
+            said[0] = 0; submit(1); IS(said[0], 0);                                                            // once
+        }
+        // Many views in one submission, each with a wait and a place of its own, and the eighth has garbage.
+        anew(); for (int i = 0; i < 8; i++) number(i, G);
+        for (int i = 0; i < 9; i++) { if (i != 7) writer(10 + i, i, 3 + (uint32_t)i, 1, 1); barrier(); waits(1); told(30 + i, i); }
+        go();
+        IS(endless, on ? 0 : 1); if (on) { for (int i = 0; i < 9; i++) IS(ran[30 + i], i == 7 ? 0 : 3 + i); IS(calls, 9); IS(told_n, 9); IS(looked + parted, 0); }
+        // A row behind the wait: only the first call is meant. The others are read ahead, as ever.
+        anew(); number(7, 5, 1, 1); number(8, 6, 1, 1); waits(1); told(2, 7); told(3, 8); go(); IS(ran[2], 5); IS(ran[3], 6); IS(calls, on ? 1 : 0);
+        // The wait ran into its limit. The number counts as it stands there then, if it can be meant.
+        const u64 early = gk.early;
+        anew(); number(7, 4, 1, 1); writer(1, 7, 9, 1, 1); waits(1); told(2, 7); there_is = 0; go(); IS(ran[2], on ? 4 : 9);
+        anew(); number(7, G); writer(1, 7, 9, 1, 1); waits(1); told(2, 7); there_is = 0; go(); words = 0; submit(1);
+        IS(ran[2], on ? 0 : 9); IS(endless, 0); IS(gk.early - early, on ? 2 : 0); if (on) SAYS("The GPU was NOT through with all before it, for the wait ran into its limit");
+        // How many are still the ones from before is known here, too.
+        gk.same = 0;
+        anew(); number(7, 5, 1, 1); writer(1, 7, 6, 1, 1); waits(1); told(2, 7); go(); words = 0; submit(1); IS(gk.same, 0);
+        anew(); number(7, 5, 1, 1); waits(1); told(2, 7); go(); words = 0; submit(1); IS(gk.same, on ? 1 : 0);
+        // The widest call of the title is no garbage, and one that is wider is.
+        widest = 1 << 20;
+        anew(); writer(1, 7, 1 << 20, 1, 1); writer(4, 8, (1 << 20) + 1, 1, 1); waits(1); told(2, 7); waits(1); told(3, 8); go(); IS(ran[2], 1 << 20); IS(ran[3], on ? 0 : (1 << 20) + 1);
+        widest = 65535;
+        // Memory that is gone for the processor, or that it never sees: as behind a wait of its own.
+        anew(); gone_is[0] = gone_is[1] = gone_is[2] = 0xffffffff; waits(1); told_in(2, 2, 24); go(); IS(endless, on ? 0 : 1); if (on) { IS(looked, 1); IS(parted, 1); } IS(calls, 0);
+        anew(); gone_is[0] = 8; gone_is[1] = gone_is[2] = 1; waits(1); told_in(2, 2, 24); go(); IS(ran[2], 8); IS(calls, 0);
+        // It is gone only when the wait is over: nobody knows the number then, and the zeros stay.
+        if (on) {
+            const u64 unread = gk.unread;
+            anew(); number(7, 5, 1, 1); waits(1); told(2, 7); submit(1);
+            for (int i = 0; i < works; i++) if (work[i].what == CALLS) ((struct gk_find *)work[i].with)->here = buffers[2]->bytes;
+            gpu_runs(); words = 0; submit(1); IS(ran[2] + endless, 0); IS(gk.unread - unread, 1); IS(said[0], 0);
+            // More of them than there is room for before any wait is over: the GPU looks at the rest itself. None is lost, and none is told a number twice.
+            anew(); for (int i = 0; i < GK_HOLDS + 6; i++) { number(i, 1, 1, 1); waits(1); told(2, i); } go();
+            IS(ran[2], GK_HOLDS + 6); IS(calls, GK_HOLDS); IS(looked, 6);
+            anew(); for (int i = 0; i < GK_HOLDS; i++) { number(i, 1, 1, 1); waits(1); told(2, i); } go(); IS(ran[2], GK_HOLDS); IS(calls, GK_HOLDS); IS(looked, 0);
+        }
+        // Without WINMAC_M4_HANDOFF_GATE=2 nothing is held back in the bridge: the processor waits as ever, and ":cut" stays what it was.
+        gate_is = 1;
+        anew(); number(7, G); writer(1, 7, 12, 3, 2); waits(1); told(2, 7); go(); IS(ran[2], 72); IS(calls + endless, 0); IS(given_n, on && held_is == 1 ? 1 : 0);
+        gate_is = 2;
+        // The same if there is no event to be had. The processor waits, or, with ":cut", nobody does.
+        id const event = m4_cut_event; m4_cut_event = nil;
+        anew(); number(7, 5, 1, 1); writer(1, 7, 12, 3, 2); waits(1); told(2, 7); go(); IS(ran[2], 72); IS(calls + endless, 0);
+        m4_cut_event = event;
+    }
+    held_is = 0;
+    if (on != 2) { printf("ok, WINMAC_M4_GROUP_CHECK=%d: %s\n", on, on ? "only behind a wait" : "garbage reaches the GPU, as before"); return 0; }
     // The line a minute.
     older = 0; anew(); clock_is += 61000000000ull; submit(1); assert(!gk.n_ahead && !gk.bad_waited);
     // What it costs the processor: 800 such calls in 8 submissions, as in a picture of the title. The rest of the walk through the stream is not in it.

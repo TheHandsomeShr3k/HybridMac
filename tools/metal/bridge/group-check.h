@@ -2,10 +2,13 @@
 //
 // WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=1 and 2 let the GPU take such a number straight from the title's memory. On an M4 one of them was more than 4 billion in each direction: the order never ended,
 // macOS did not stop it, for the GPU did get on with it, and the game was over. Values 0 and 3 look at every number on the GPU first, but they part some 120 passes a frame for that, and that is a
-// suspect of its own on an M3 and M4 (docs/tuning.md). So the processor looks, which costs the GPU nothing, and there are two places where it can:
+// suspect of its own on an M3 and M4 (docs/tuning.md). So the processor looks, which costs the GPU nothing, and there are three places where it can:
 //
 //   behind its own wait   (WINMAC_DRAIN_BEFORE without ":cut"). The GPU is through with everything before the program, so what stands there is what the program would be told. The program then gets the
 //                         numbers that were looked at and does not go to memory for them again: whoever writes there in the meantime changes nothing any more. Garbage runs nothing.
+//   behind a wait of the  (WINMAC_M4_K_DRAIN_EVENT=1 with ":cut", or "ahead" of WINMAC_M4_TRIAL, both with WINMAC_M4_HANDOFF_GATE=2). The GPU is through there as well, but the title's thread goes on with
+//   bridge                the frame meanwhile and makes the call before anybody can know the number. So the call takes it from a place of the bridge's own, with zeros in it. When the wait is over, who holds
+//                         the orders back (hg_call in handoff-gate.h) looks at the title's number and writes it there, and only then hands over the order with the call. Garbage leaves the zeros.
 //   before a submission   All other places are read in one go before the first command is made. What stands there is from earlier, and a program of this submission may still write the real number. So
 //                         garbage does not mean that the real one is garbage, but if nobody writes it, or the GPU fetches it too early, that is what would run. Only such a call takes the way of value 0:
 //                         behind a barrier a small program of this library copies the number, cut to what is allowed (CLAMP_SOURCE, 2^20 groups at most), and the pass is parted behind it.
@@ -17,23 +20,42 @@
 //                         GK_PARTS calls a picture at most take that way; the most ever counted of that program were eleven. For parting some 120 passes a picture is the suspect above, and this must
 //                         never come near it. If there were more, the rest would go as it did before anybody looked, and the log says how many.
 //
+// If a wait of the bridge ran into its limit, the call is made already. Then the number counts as it stands there, if it can be meant.
+//
 // So only garbage behind a wait is a find. The log has lines with [winmac-garbage] for that alone. Garbage ahead of a submission is said once for each program.
 //
 // If the wait ran into its limit, or a place cannot be read, nobody on the processor knows the number: that call takes the way of value 0 as well.
 // What is not covered: a number that is fine before the submission and that a program in it makes garbage, where the processor does not wait.
 //
-// WINMAC_M4_GROUP_CHECK=0 (unset: 2, for both ways to the GPU): nobody looks, as it was. 1: only behind the wait.
+// WINMAC_M4_GROUP_CHECK=0 (unset: 2, for both ways to the GPU): nobody looks, as it was. 1: only behind a wait.
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/uio.h>
-enum { GK_MOST = 1024, GK_CALLS = 1 << 16, GK_LAST = 16, GK_LINES = 24, GK_NAMED = 8, GK_PARTS = 16 };        // GK_MOST: no more than writev() takes at once
+enum { GK_MOST = 1024, GK_CALLS = 1 << 16, GK_LAST = 16, GK_LINES = 24, GK_NAMED = 8, GK_PARTS = 16, GK_ROUND = 7, GK_HOLDS = 64 };        // GK_MOST: no more than writev() takes at once
 #define GK_AGAIN 50000000ull                                                         // ns after which GK_PARTS begins anew without another picture, as while the title loads
 _Static_assert(12 * GK_MOST <= 16384, "a pipe holds all that is read at once");
-enum { GK_AS_IT_IS, GK_KNOWN, GK_NOTHING, GK_LOOK };                                 // what becomes of a call: the GPU reads the number; it is this one; nothing runs; the GPU has to look at it first
-struct gk_place { const uint8_t *here; u64 program, call; uint32_t widest; int waits; };                   // waits: the processor will wait right ahead of it
+enum { GK_AS_IT_IS, GK_KNOWN, GK_NOTHING, GK_LOOK, GK_HELD };                        // what becomes of a call: the GPU reads the number; it is this one; nothing runs; the GPU has to look at it first;
+                                                                                     // it stands in a place of the bridge's own by the time the order goes to the GPU (gk_hold)
+struct gk_place { const uint8_t *here; u64 program, call; uint32_t widest; int waits; };                   // waits: the processor or the bridge will wait right ahead of it
+// A number behind a wait. was: what stood there when the submission began (seen: somebody looked; was_read: it could be read). g: what stands there behind the wait. again: a moment later, and round: what lies
+// around it, both only of garbage, with a bit in round_read for each three words that can be read.
+struct gk_find {
+    const uint8_t *here;
+    u64 buffer, offset, program, call, picture;
+    uint32_t widest, was[3], g[3], again[3], round[GK_ROUND][3];
+    int order, seen, was_read, read, garbage, again_read, there;                     // order: what it waited for (its place in m4_cb_bb), -1: not known. there: whether the GPU was through
+    unsigned round_read;
+    uint32_t *own;                                                                   // where the call takes it from, behind a wait of the bridge. The memory goes with the order, which is not over before
+    _Atomic int done;
+};
+static struct gk_find gk_holds[GK_HOLDS];                                            // behind a wait of the bridge, in their order. Its row does them one by one
 static struct {                                                                      // all of it with submit_lock held
     u64 waited;                                                                      // the place in the stream right behind a wait of the processor that has ended, ~0: none
     int through, order;                                                              // whether the GPU was through then; which order it waited for (its place in m4_cb_bb), -1: not known
+    id<MTLSharedEvent> __unsafe_unretained event;                                    // the wait there is one of the bridge, for this ...
+    u64 value;                                                                       // ... to come so far. nil: one of the processor
+    const uint8_t *own;                                                              // where the last call behind such a wait takes its number from
+    u64 holds, held;                                                                 // how many there were of gk_holds, and how many of them are in the books
     u64 will_wait;                                                                   // the same while the stream is looked through beforehand
     uint32_t n;
     struct gk_place place[GK_MOST];
@@ -47,6 +69,7 @@ static struct {                                                                 
     u64 parts_of, parts_at;                                                          // the picture that `parts` is of, and when it began
     int parts, parts_most;                                                           // how many of its calls the GPU looks at because of what stood there ahead of a submission; the most of this minute
     u64 since, bild, n_waited, n_ahead, ns, bad_waited, bad_ahead, late, unread, over, same;       // of this minute. same: behind a wait, but still what stood there when the submission began
+    u64 n_held, early;                                                               // of n_waited: behind a wait of the bridge, and before the GPU was through
     int lines;                                                                       // finds behind a wait that the log has told, GK_LINES at most, with up to nine lines each
     u64 named[GK_NAMED];                                                             // the programs of which it has told what stood there ahead of a submission
     int nameds;
@@ -58,11 +81,14 @@ static int gk_on(void)
     if (on < 0) {
         const char *e = getenv("WINMAC_M4_GROUP_CHECK");
         on = e && (e[0] == '0' || e[0] == '1') ? e[0] - '0' : 2;
-        if (on != 2) fprintf(stderr, "winmac_metal: WINMAC_M4_GROUP_CHECK=%d: %s\n", on, on == 1 ? "how many groups memory tells a program to run is only looked at where the processor waits for the GPU anyway"
+        if (on != 2) fprintf(stderr, "winmac_metal: WINMAC_M4_GROUP_CHECK=%d: %s\n", on, on == 1 ? "how many groups memory tells a program to run is only looked at where the processor or the bridge waits for the GPU anyway"
                                      : "nobody looks at how many groups memory tells a program to run");
     }
     return on;
 }
+// Whether what comes behind the place where an order is parted is held back in the bridge until the GPU is through, and the processor goes on with the frame. waits: whether the stream asks the processor
+// to wait there. bits: of the way of the trial (ray-start.h).
+static int gk_ahead(u64 waits, unsigned bits) { return hg_mode() == 2 && (waits ? (bits & TR_AHEAD) != 0 : m4_k_drain_event_on()) && m4_cut_there(); }
 // `n` places from number `at` on, all at once: the kernel copies them into a pipe, and from there they come back. A place that is gone makes that fail, where reading it here would end the game.
 // 1: gk.is has them.
 static int gk_at_once(uint32_t at, uint32_t n)
@@ -157,25 +183,30 @@ static inline void gk_see(u64 at, const u64 *o, u64 call)
     if (gk.n == GK_MOST) gk_read();
     gk.place[gk.n++] = (struct gk_place){ here + o[2], o[8], call, (uint32_t)o[7], waits };
 }
+static void gk_books(void);
 // ... and its end. One line a minute.
 static void gk_look(void)
 {
     if (!gk_on()) return;
     if (gk.n) gk_read();
+    gk_books();
     const u64 now = now_ns();
     if (!gk.since) { gk.since = now; gk.bild = gk_picture(); }
     if (now - gk.since < 60000000000ull) return;
     const u64 pictures = gk_picture() - gk.bild;
+    char held[200] = "";
+    if (gk.n_held) snprintf(held, sizeof held, ". %llu of those behind a wait were read by who holds the orders back, while the frame went on, %llu of them before the GPU was through",
+                            (unsigned long long)gk.n_held, (unsigned long long)gk.early);
     if (gk.n_ahead + gk.n_waited)
         fprintf(stderr, "winmac_metal: WINMAC_M4_GROUP_CHECK (%.0f s): the processor looked at %.0f numbers of groups a picture ahead of the GPU, in %.3f ms a picture, and at %llu behind a wait, %llu of them "
                 "as they were when the submission began. Behind a wait %llu were garbage, which ran nothing. Ahead of the GPU %.1f a picture were, which can be old data, and %llu in all could not be read: there the GPU looked first, %d times a picture at most, "
-                "and behind the %llu waits that ran into their limit. %llu more went as they stood there, for %d a picture are the limit\n",
+                "and behind the %llu waits that ran into their limit. %llu more went as they stood there, for %d a picture are the limit%s\n",
                 (now - gk.since) / 1e9, pictures ? (double)gk.n_ahead / (double)pictures : 0.0, pictures ? gk.ns / 1e6 / (double)pictures : 0.0, (unsigned long long)gk.n_waited,
                 (unsigned long long)gk.same, (unsigned long long)gk.bad_waited, pictures ? (double)gk.bad_ahead / (double)pictures : 0.0, (unsigned long long)gk.unread, gk.parts_most, (unsigned long long)gk.late,
-                (unsigned long long)gk.over, GK_PARTS);
+                (unsigned long long)gk.over, GK_PARTS, held);
     gk.since = now;
     gk.bild = gk_picture();
-    gk.n_waited = gk.n_ahead = gk.ns = gk.bad_waited = gk.bad_ahead = gk.late = gk.unread = gk.over = gk.same = 0;
+    gk.n_waited = gk.n_ahead = gk.ns = gk.bad_waited = gk.bad_ahead = gk.late = gk.unread = gk.over = gk.same = gk.n_held = gk.early = 0;
     gk.parts_most = 0;
 }
 // The processor has waited for the GPU, and `next` is the place in the stream right behind that. through: 0 if the limit came first. order: what it waited for.
@@ -184,35 +215,45 @@ static void gk_waited(u64 next, int through, int order)
     gk.waited = next;
     gk.through = through;
     gk.order = order;
+    gk.event = nil;
 }
-// Garbage behind a wait: all that may tell where it came from. `buffer`: the handle of what it lies in.
-static void gk_say(const uint8_t *here, u64 buffer, u64 offset, u64 program, u64 call, const uint32_t g[3])
+// The same, but the bridge will wait there, until `event` is at `value`, and all that is made from here on goes to the GPU behind that.
+static void gk_will_be(u64 next, id<MTLSharedEvent> event, u64 value, int order)
+{
+    gk_waited(next, 0, order);
+    gk.event = event;
+    gk.value = value;
+}
+// Garbage behind a wait: all that may tell where it came from.
+static void gk_say(const struct gk_find *f)
 {
     if (gk.lines++ >= GK_LINES) return;
     char name[24], s[2000];                                                          // the last line is the longest: GK_LAST times 105
     uint32_t w[3];
+    const uint32_t *const g = f->g;
     int k = 0;
     u64 length = 0;
-    const u64 there = m4_bmeta_lookup(buffer, &length);
-    gc_name(name, program);
-    hf_sag("[winmac-garbage] picture %llu: GARBAGE: %u x %u x %u groups for program %s, which runs nothing now. The GPU was through with all before it\n", (unsigned long long)gk_picture(), g[0], g[1], g[2], name);
-    const int kept = gk_resident(buffer);
-    hf_sag("[winmac-garbage]   it stands at 0x%llx for the processor and at 0x%llx for the GPU, %llu bytes into a buffer of %llu, %s\n", (unsigned long long)(uintptr_t)here, (unsigned long long)(there + offset),
-           (unsigned long long)offset, (unsigned long long)length, kept > 0 ? "which the GPU is told to keep in memory" : !kept ? "which is in NO list of what the GPU keeps in memory: writes there are lost"
-           : "and nobody can say now whether the GPU keeps that in memory");
-    for (uint32_t i = 0; i < gk.befores; i++) if (gk.before[i].call == call)
-        hf_sag("[winmac-garbage]   when the submission began, %s\n", !gk.before[i].read ? "it could not be read" : memcmp(gk.before[i].g, g, 12) ? "something else stood there, so it was written since"
+    const u64 there = m4_bmeta_lookup(f->buffer, &length);
+    gc_name(name, f->program);
+    hf_sag("[winmac-garbage] picture %llu: GARBAGE: %u x %u x %u groups for program %s, which runs nothing now. The GPU was %s\n", (unsigned long long)f->picture, g[0], g[1], g[2], name,
+           f->there ? "through with all before it" : "NOT through with all before it, for the wait ran into its limit");
+    const int kept = gk_resident(f->buffer);
+    hf_sag("[winmac-garbage]   it stands at 0x%llx for the processor and at 0x%llx for the GPU, %llu bytes into a buffer of %llu, %s\n", (unsigned long long)(uintptr_t)f->here,
+           (unsigned long long)(there + f->offset), (unsigned long long)f->offset, (unsigned long long)length, kept > 0 ? "which the GPU is told to keep in memory" : !kept ?
+           "which is in NO list of what the GPU keeps in memory: writes there are lost" : "and nobody can say now whether the GPU keeps that in memory");
+    if (f->seen)
+        hf_sag("[winmac-garbage]   when the submission began, %s\n", !f->was_read ? "it could not be read" : memcmp(f->was, g, 12) ? "something else stood there, so it was written since"
                : "the same stood there, so nobody has written the number");
-    if (gc_read(here, w) && memcmp(w, g, 12)) hf_sag("[winmac-garbage]   now %u x %u x %u stands there: somebody is writing right now\n", w[0], w[1], w[2]);
-    for (int at = -36; at < 48; at += 12) {                                          // what lies around it. Three words at a time, for the memory may end there
-        if (!at) k += snprintf(s + k, sizeof s - (size_t)k, " [");
-        if (gc_read(here + at, w)) k += snprintf(s + k, sizeof s - (size_t)k, " %08x %08x %08x", w[0], w[1], w[2]);
+    if (f->again_read && memcmp(f->again, g, 12)) hf_sag("[winmac-garbage]   now %u x %u x %u stands there: somebody is writing right now\n", f->again[0], f->again[1], f->again[2]);
+    for (int i = 0; i < GK_ROUND; i++) {                                             // three words at a time, for the memory may end there
+        if (i == 3) k += snprintf(s + k, sizeof s - (size_t)k, " [");
+        if (f->round_read >> i & 1) k += snprintf(s + k, sizeof s - (size_t)k, " %08x %08x %08x", f->round[i][0], f->round[i][1], f->round[i][2]);
         else k += snprintf(s + k, sizeof s - (size_t)k, " -");
-        if (!at) k += snprintf(s + k, sizeof s - (size_t)k, " ]");
+        if (i == 3) k += snprintf(s + k, sizeof s - (size_t)k, " ]");
     }
     hf_sag("[winmac-garbage]   around it:%s\n", s);
-    if (gk.order >= 0 && gk.order < OP_ORDERS) {
-        const struct op_list *const l = &op_orders[gk.order][OP_COMPUTE];
+    if (f->order >= 0 && f->order < OP_ORDERS) {
+        const struct op_list *const l = &op_orders[f->order][OP_COMPUTE];
         const uint32_t n = l->n < OP_MOST ? l->n : OP_MOST;
         k = 0;
         for (uint32_t i = n > 12 ? n - 12 : 0; i < n; i++) { gc_name(name, l->program[i]); k += snprintf(s + k, sizeof s - (size_t)k, " %s", name); }
@@ -226,24 +267,75 @@ static void gk_say(const uint8_t *here, u64 buffer, u64 offset, u64 program, u64
     }
     if (k) hf_sag("[winmac-garbage]   the numbers before it (picture:place:groups, and behind > what stands there now, if that is something else: a number that can be meant may be the one that is missing here):%s\n", s);
 }
+// Looks at the number of `f`. Takes no lock: the thread of a row comes here as well. there: whether the GPU was through with all before it.
+static void gk_fetch(struct gk_find *f, int there)
+{
+    f->there = there;
+    f->read = gc_read(f->here, f->g);
+    f->garbage = f->read && gc_garbage(f->g, f->widest);
+    if (!f->garbage) return;
+    f->again_read = gc_read(f->here, f->again);
+    for (int i = 0; i < GK_ROUND; i++) f->round_read |= (unsigned)gc_read(f->here + 12 * (i - 3), f->round[i]) << i;
+}
+// Behind a wait of the bridge (hg_call). Nobody has handed over the order with the call yet, and what is written here comes to the GPU with it.
+static void gk_tell(void *with, int there)
+{
+    struct gk_find *const f = with;
+    gk_fetch(f, there);
+    if (f->read && !f->garbage) memcpy(f->own, f->g, 12);
+    atomic_store_explicit(&f->done, 1, memory_order_release);
+}
+// What was found goes into the books. submit_lock held.
+static void gk_book(const struct gk_find *f)
+{
+    gk.same += f->was_read && !memcmp(f->was, f->g, 12);                             // if nearly all were, the processor would not see what the GPU has written
+    if (f->garbage) { gk.bad_waited++; gk_say(f); }
+    gk.last[gk.lasts % GK_LAST].here = f->here;
+    gk.last[gk.lasts % GK_LAST].program = f->program;
+    gk.last[gk.lasts % GK_LAST].picture = f->picture;
+    memcpy(gk.last[gk.lasts++ % GK_LAST].g, f->g, 12);
+}
+static void gk_books(void)
+{
+    for (; gk.held < gk.holds; gk.held++) {
+        struct gk_find *const f = &gk_holds[gk.held % GK_HOLDS];
+        if (!atomic_load_explicit(&f->done, memory_order_acquire)) return;
+        gk.early += !f->there;
+        if (f->read) gk_book(f); else gk.unread++;
+    }
+}
 // What becomes of the K_INDIRECT at `at`, whose number the GPU would read itself. GK_KNOWN: `g` is what it is to run.
 static int gk_told(u64 at, const u64 *o, u64 call, uint32_t g[3])
 {
     if (at != gk.waited || !gk_on()) return GK_AS_IT_IS;
     gk.n_waited++;
     m4_bmeta_lookup(o[1], NULL);
-    const uint8_t *const cpu = m4_bmeta_cpu(o[1]), *const here = cpu ? cpu + o[2] : NULL;
+    const uint8_t *const cpu = m4_bmeta_cpu(o[1]);
+    struct gk_find f = { .here = cpu ? cpu + o[2] : NULL, .buffer = o[1], .offset = o[2], .program = o[8], .call = call, .picture = gk_picture(), .widest = (uint32_t)o[7], .order = gk.order };
+    for (uint32_t i = 0; i < gk.befores; i++) if (gk.before[i].call == call) { f.seen = 1; f.was_read = gk.before[i].read; memcpy(f.was, gk.before[i].g, 12); }
+    if (gk.event) {
+        gk_books();
+        if (gk.holds - gk.held < GK_HOLDS && gc_read(f.here, g)) { gk_holds[gk.holds % GK_HOLDS] = f; return GK_HELD; }        // gk_hold() is next
+        gk.unread++;
+        gk_let_look(call);
+        return GK_LOOK;
+    }
     if (!gk.through) { gk.late++; gk_let_look(call); return GK_LOOK; }
-    if (!gc_read(here, g)) { gk.unread++; gk_let_look(call); return GK_LOOK; }
-    for (uint32_t i = 0; i < gk.befores; i++) gk.same += gk.before[i].call == call && gk.before[i].read && !memcmp(gk.before[i].g, g, 12);        // if nearly all were, the processor would not see what the GPU has written
-    const int garbage = gc_garbage(g, (uint32_t)o[7]);
-    if (garbage) { gk.bad_waited++; gk_say(here, o[1], o[2], o[8], call, g); }
-    gk.last[gk.lasts % GK_LAST].here = here;
-    gk.last[gk.lasts % GK_LAST].program = o[8];
-    gk.last[gk.lasts % GK_LAST].picture = gk_picture();
-    memcpy(gk.last[gk.lasts++ % GK_LAST].g, g, 12);
-    return garbage ? GK_NOTHING : GK_KNOWN;
+    gk_fetch(&f, 1);
+    if (!f.read) { gk.unread++; gk_let_look(call); return GK_LOOK; }
+    memcpy(g, f.g, 12);
+    gk_book(&f);
+    return f.garbage ? GK_NOTHING : GK_KNOWN;
+}
+// After GK_HELD: the call will take its number from `own`, twelve bytes of zeros that the GPU reads with the order that is being made.
+static void gk_hold(uint8_t *own) API_AVAILABLE(macos(26.0))
+{
+    struct gk_find *const f = &gk_holds[gk.holds++ % GK_HOLDS];
+    f->own = (uint32_t *)(void *)own;
+    gk.own = own;
+    gk.n_held++;
+    hg_call(m4_queue, gk.event, gk.value, gk_tell, f);
 }
 // The numbers that such a call was given, for what is said about a lost order (group-counts.h, hang-dump.h): by then something else may stand in the title's memory, and garbage there would look like a
-// proof. They stay for GK_LAST more waits, and the order is over by the next one. NULL: the GPU takes the title's.
-static const uint8_t *gk_given(int told) { return told == GK_KNOWN ? (const uint8_t *)gk.last[(gk.lasts - 1) % GK_LAST].g : NULL; }
+// proof. They stay for GK_LAST more waits, and the order is over by the next one, or as long as the order is there. NULL: the GPU takes the title's.
+static const uint8_t *gk_given(int told) { return told == GK_KNOWN ? (const uint8_t *)gk.last[(gk.lasts - 1) % GK_LAST].g : told == GK_HELD ? gk.own : NULL; }

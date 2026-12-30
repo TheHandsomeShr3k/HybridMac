@@ -508,9 +508,10 @@ VERSUCHE = {
                 'nothing, it saves about 1 ms a frame'),
     'wait': ({'WINMAC_DRAIN_BEFORE': WARTEN}, 'several times a frame the processor waits until the graphics chip has done everything it was given so far', 'about 1 ms a frame'),
     'no-wait': ({'WINMAC_DRAIN_BEFORE': ABGEBEN}, 'the processor does not wait for the graphics chip several times a frame', 'nothing, it saves about 1 ms a frame'),
-    # Mit WINMAC_M4_HANDOFF_GATE=2 haelt die Bruecke zurueck, was danach kommt, statt dass die Karte wartet. Die Kosten sind gerechnet: 0,16 ms je Uebergabe mehr
+    # Mit WINMAC_M4_HANDOFF_GATE=2 haelt die Bruecke zurueck, was danach kommt, statt dass die Karte oder der Prozessor wartet. Zwei Fahrten im Stehen, M5 Pro mit den Einstellungen eines M4
     'wait-gpu': ({'WINMAC_DRAIN_BEFORE': ABGEBEN, 'WINMAC_M4_K_DRAIN_EVENT': '1'},
-                 'several times a frame the graphics chip gets nothing new in its main queue until it has done what it had there, and the processor goes on', 'about 0.2 ms each time'),
+                 'several times a frame the graphics chip gets nothing new in its main queue until it has done what it had there, and the processor goes on',
+                 '0.2 to 0.8 ms a frame less than the wait an M3 or M4 has now (measured with the settings of an M4)'),
     'one-queue': ({'WINMAC_M4_RT_QUEUE2': '0'}, 'the ray tracing structures are built in the same queue as the rest of the frame, not in a second one', 'about 0.9 ms a frame'),
     'full-waits': ({'WINMAC_METAL4_TBDR_OVERLAP': '0'}, 'all of a pass waits for the ones ahead of it, not only its pixels', None),
     'part-waits': ({'WINMAC_METAL4_TBDR_OVERLAP': '1'}, 'many passes wait for the one ahead of them only with their pixels, as up to version 2026-12-28',

@@ -518,13 +518,16 @@ second or third direction. The most that was ever seen without garbage is 67,440
 
 | Value | What is looked at |
 |---|---|
-| `2` | Both of the places below. Every Mac has this by itself |
-| `1` | Only the first |
+| `2` | All of the places below. Every Mac has this by itself |
+| `1` | Only behind a wait, so not the last |
 | `0` | Nothing, as up to version 2026-12-29 |
 
 - **Where the processor waits for the chip anyway** (`WINMAC_DRAIN_BEFORE` without `:cut`, so on an M3 or M4, a few times a frame). There the chip is through with everything before the program, so the number
   that stands there is the one. The program gets exactly the number that was looked at, so nobody can change it in between. Garbage runs nothing: something may be missing for one frame. If the wait runs into its
   limit of 5 s, a small program of the bridge looks at the number on the chip, once it is there.
+- **Where the bridge waits for the chip instead** (`WINMAC_M4_K_DRAIN_EVENT=1` with `:cut`, which is `trial wait-gpu`, or `ahead` in `WINMAC_M4_TRIAL`). The processor makes the call before anybody can know the number,
+  so the call takes it from twelve bytes of the bridge's own, which are zero. When the chip is through, the thread that holds the work back looks at the game's number and writes it there, and only then hands over the
+  work with the call. Garbage leaves the zeros, so it runs nothing here either.
 - **All others, before each piece of work is made**, on every Mac. What stands there then is from earlier, and the chip may still write the real number. So if it is garbage, only that one call is looked at on the
   chip first, as `0` above does it: what is too much in one direction is cut to 65,535, and more than 1,048,576 together runs nothing. Garbage at this time is nothing special: where the game takes other memory
   for a number with every frame, something else has left old data there. On an M1, M2, M5 or M6, which do not wait, that is to be expected for the program above, two or three times a frame.
@@ -678,7 +681,8 @@ with `programs that trace rays start as with`, so the logs of the next version s
 lines with `[winmac-trial]`. A way is one of these words, or several with `+` between them: `asis` (whatever the other switches say), `start0` to `start8` (the table above), `option` (every barrier has the option, as with `WINMAC_M4_VIS_ALIAS=1`), `nooption` (no barrier has the
 option, so things may flicker or lack their shadow), `onequeue` and `oneencoder` (structures for ray tracing are built on the main queue), `cut` (there too, but as a piece of work of its own: it begins when all before it is done, and
 all behind it waits for its end), `nochain` (in more and smaller blocks), `strict` (every program behind a build waits for it), `rebuild` (anew instead of refitted), `nobatch` (every copy for them is a
-program of its own), `nolazy` (a barrier goes to the chip where the game has it, not only when something comes behind it), `turns` and `noturns` (`WINMAC_M4_TURNS=1` and `0`; `asis` keeps the value it has) and `calm`, which is
+program of its own), `nolazy` (a barrier goes to the chip where the game has it, not only when something comes behind it), `turns` and `noturns` (`WINMAC_M4_TURNS=1` and `0`; `asis` keeps the value it has), `ahead` (where the processor waits for the chip, `WINMAC_DRAIN_BEFORE` below, the bridge does it instead and the
+processor goes on with the frame) and `calm`, which is
 `onequeue+cut+strict+nochain+nobatch+nolazy+rebuild`. For example `10:asis,start1,start2,start3,nooption`. Every round has them in another order. The first way
 stays in to the end, another one is out after three losses (`WINMAC_M4_TRIAL_OUT=<number>`, `0`: never).
 
@@ -703,6 +707,9 @@ from an M3 or M4 have after an error, that is once or twice in each submission o
 |---|---|---|
 | with `:cut` at the end | It goes on with the frame at once | M1, M2, M5 and newer chips |
 | without `:cut` | It waits until the chip has done all of that | M3 and M4 |
+
+There is a third way: with `:cut` and `WINMAC_M4_K_DRAIN_EVENT=1` the processor goes on with the frame, and the bridge holds back all it makes until the chip is through (`tools/metal/bridge/handoff-gate.h`). The chip gets
+the same work in the same order behind the same waits, only the next piece is ready by then. No Mac has it by itself yet: `./Start.command trial wait-gpu` turns it on.
 
 The wait takes nothing away and changes no shader. On an M5 Pro it costs 0.97 ± 0.12 ms from one frame to the next, about 3 %, and a drive of ten minutes with it, ray
 tracing and generated frames (calculated, not shown) went without a standstill. We have no M3 or M4 to measure it on.
@@ -770,7 +777,7 @@ see whether it matters.
 | `overlap` | `WINMAC_M4_TURNS=0` | The chip gets the work with ray tracing before it is done with what comes before it, as up to version 2026-12-28-4 | For an M3 or M4: what does it cost there to wait, and are there more dropouts without it? The others do that anyway | Nothing, it saves 0.8 to 1.3 ms a frame (row `WINMAC_M4_TURNS` in section 6) |
 | `no-wait` | `WINMAC_DRAIN_BEFORE` with `:cut` | The processor no longer waits at the place above | If the dropouts are gone since your Mac waits there, this shows whether the wait has done it: then they come back | Nothing, it saves what `wait` costs |
 | `wait` | `WINMAC_DRAIN_BEFORE` without `:cut` | The processor waits at the place above | An M3 or M4 does that anyway. For another Mac that drops out | 0.97 ± 0.12 ms from one frame to the next, about 3 % |
-| `wait-gpu` | `WINMAC_DRAIN_BEFORE` with `:cut`, `WINMAC_M4_K_DRAIN_EVENT=1` | The same wait, but only for the chip: its main queue gets nothing new before it is through with what it had there. The processor goes on with the frame | If `wait` helps, this may do as well, for less. In the original project, where the chip itself did the waiting, it was not enough: an M4 Max still dropped out | About 0.16 ms each time, so it depends on how often a frame has it (worked out from the logs of M3 and M4) |
+| `wait-gpu` | `WINMAC_DRAIN_BEFORE` with `:cut`, `WINMAC_M4_K_DRAIN_EVENT=1` | The same wait, but only for the chip: its main queue gets nothing new before it is through with what it had there. The processor goes on with the frame, and the bridge looks at the number behind the wait before the chip gets it (`WINMAC_M4_GROUP_CHECK`) | If your M3 or M4 is a fast one, with many graphics cores: the chip waits for the processor less often then. In the original project, where the chip itself did the waiting, dropouts did not end: an M4 Max still had them. Here nothing is handed to it before its time | 0.2 to 0.8 ms a frame less than the wait M3 and M4 have now (two drives on an M5 Pro with the settings of an M4: 34.6 instead of 34.4 FPS and 34.7 instead of 33.8) |
 | `one-queue` | `WINMAC_M4_RT_QUEUE2=0` | The ray tracing structures are built in the same queue of the chip as the rest of the frame. Otherwise a second queue builds them | If your Mac still drops out with the wait. Another project had hangs on an M3 Ultra with two busy queues, and none with one. We do not expect much from it: in the dropouts we have looked at, only work of the main queue was lost | 0.85 ± 0.09 ms of the chip a frame |
 | `full-waits` | `WINMAC_METAL4_TBDR_OVERLAP=0` | All of a pass waits for the ones ahead of it, not only its pixels (last heading) | M1 to M4 do that anyway. For an M5 or M6 that drops out | Not measured |
 | `part-waits` | `WINMAC_METAL4_TBDR_OVERLAP=1` | Many passes wait for the one ahead of them only with their pixels, as M1 to M4 did up to version 2026-12-28 | For an M1 to M4: what does the longer wait cost there, and are there more dropouts without it? | Nothing, an M5 does that anyway |

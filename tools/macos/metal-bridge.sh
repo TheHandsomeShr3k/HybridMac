@@ -2426,6 +2426,13 @@ static int m4_k_drain_event_on(void) {
     return on;
 }
 
+// Whether there is the event for that. The first who needs it makes it. submit_lock held
+static int m4_cut_there(void)
+{
+    if (!m4_cut_event) m4_cut_event = [device newSharedEvent];
+    return m4_cut_event != nil;
+}
+
 static int m4_cb_split_diag_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -16741,8 +16748,9 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 tlab_bytes += 192 + 48 + 32 + 32;                        // the last three for cloud-motion.h, mfx-motion.h and mfx-drops.h
             } else if (k == K_AMBIENT && l == 10) {
                 tlab_bytes += (sizeof(struct ambient_words) + 15ull) & ~15ull;
-            } else if (k == K_DRAIN && l == 2 && w[i + 1]) {
+            } else if (k == K_DRAIN && l == 2 && (w[i + 1] || gk_ahead(0, rs_bits))) {
                 gk.will_wait = i + l;
+                tlab_bytes += 16;                                       // the number behind a wait of the bridge (gk_hold)
             }
             i += l;
         }
@@ -16990,6 +16998,14 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     uint32_t groups[3];
                     const int told = direct ? gk_told(at, o, k, groups) : GK_AS_IT_IS;      // group-check.h
                     if (told == GK_LOOK) direct = 0;
+                    MTLGPUAddress held = 0;                                 // where the call takes the number from that is not known yet
+                    if (told == GK_HELD) {
+                        static const uint32_t nothing[3];
+                        const u64 from = tlab_used;
+                        held = m4_tlab_push(tlab, tlab_ptr, &tlab_used, tlab_cap, nothing, sizeof nothing);
+                        if (!held) { ok = 0; break; }
+                        gk_hold(tlab_ptr + from);
+                    }
                     if (direct) {
                         off = 0;
                     } else if (clamped_at && clamped_at[k]) {
@@ -17150,8 +17166,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     if (direct) {
                         MTLGPUAddress ia = m4_bmeta_lookup(o[1], NULL) + o[2];
                         const uint8_t *const here = m4_bmeta_cpu(o[1]);
-                        if (told != GK_NOTHING) gc_note(told == GK_KNOWN ? gk_given(told) : here ? here + o[2] : NULL, ia, o[8], o[7]);
-                        if (told == GK_AS_IT_IS) [ce4 dispatchThreadgroupsWithIndirectBuffer:ia threadsPerThreadgroup:MTLSizeMake(o[13], o[14], ind_tz)];
+                        if (told != GK_NOTHING) gc_note(told != GK_AS_IT_IS ? gk_given(told) : here ? here + o[2] : NULL, ia, o[8], o[7]);
+                        if (told == GK_AS_IT_IS || told == GK_HELD) [ce4 dispatchThreadgroupsWithIndirectBuffer:held ? held : ia threadsPerThreadgroup:MTLSizeMake(o[13], o[14], ind_tz)];
                         else if (told == GK_KNOWN && groups[0] && groups[1] && groups[2])
                             [ce4 dispatchThreadgroups:MTLSizeMake(groups[0], groups[1], groups[2]) threadsPerThreadgroup:MTLSizeMake(o[13], o[14], ind_tz)];
                     } else {
@@ -19966,7 +19982,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 prof_slot = prof_mode ? m4_prof_acquire() : M4_PROF_OFF;
                 cb_had_fsr4 = 0;
                 cb_retain = nil;
-                if (o[0]) {
+                const int ahead = gk_ahead(o[0], rs_bits);
+                if (o[0] && !ahead) {
                     // Synchronous K_DRAIN(1): wait via dedicated m4_drain_event
                     // (do NOT touch m4_handoff_event or corrupt m4_m3_waited!).
                     nq_haupt_wartet();
@@ -19987,16 +20004,15 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     }
                     m4_pres_inflight_ov = 0;
                     m4_pres_inflight_ov_parent = 0;
-                } else if (m4_k_drain_event_on()) {
+                } else if (ahead || (m4_k_drain_event_on() && m4_cut_there())) {
                     // PR #388: at K_DRAIN(0) the main queue signals an event of its own and waits for it. The title's thread does not wait. With WINMAC_M4_HANDOFF_GATE=2 what follows
-                    // is held back in the bridge until then (handoff-gate.h), otherwise the wait lasts on the GPU.
-                    if (!m4_cut_event) m4_cut_event = [device newSharedEvent];
-                    if (m4_cut_event) {
-                        u64 cv = ++m4_cut_val;
-                        hg_tell(m4_queue, m4_cut_event, cv);
-                        hg_wait(m4_queue, m4_cut_event, cv);
-                        atomic_fetch_add(&m4_cb_split_cut_ev_n, 1);
-                    }
+                    // is held back in the bridge until then (handoff-gate.h), otherwise the wait lasts on the GPU. "ahead" of WINMAC_M4_TRIAL does the same where the thread would wait.
+                    if (ahead) nq_haupt_wartet();                       // as above: through is the GPU only with the second queue
+                    const u64 cv = ++m4_cut_val;
+                    hg_tell(m4_queue, m4_cut_event, cv);
+                    hg_wait(m4_queue, m4_cut_event, cv);
+                    if (ahead) gk_will_be(at + len, m4_cut_event, cv, drain_bb_slot);         // the number behind it is read when the wait is over (group-check.h)
+                    atomic_fetch_add(&m4_cb_split_cut_ev_n, 1);
                 }
                 m4_acquire_pair(&m4_al, &m4_cb);
                 [m4_cb beginCommandBufferWithAllocator:m4_al];

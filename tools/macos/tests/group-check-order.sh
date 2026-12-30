@@ -6,6 +6,7 @@
 #   and every program has its own pipeline, tables and constants, also behind a pass that was parted for this.
 # And with WINMAC_M4_RAY_START=6 and 7 (ray-start.h) nothing waits for less than with 5, the way of version 2026-12-28-6: every command still comes behind all that it came behind, and sees what it saw.
 # With 6 and 8 that is so for all that the title asks for.
+# And where the bridge waits instead of the processor ("ahead" of WINMAC_M4_TRIAL) the encoders are told the same, and every command comes behind all that it came behind.
 # No GPU is asked for anything.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -72,8 +73,8 @@ static struct { u64 encoders, waits, updates, barriers, orders; } count;
 enum { KINDS = 3 };                                                  // programs, copies, structures
 static u64 all_done, all_before[KINDS], cpu_before;                  // of the submission: what an encoder was told so far; the same with all that comes before it, by kind; what the processor has waited for
 static int cmd;                                                      // the command that is being made, -1: none of the title's
-enum { WRITES, LOOKS, TOLD, GIVEN };
-struct work { int what, cmd, encoder; u64 at, bit, before, seen, table[4]; uint32_t g[3]; };
+enum { WRITES, LOOKS, TOLD, GIVEN, CALLS };
+struct work { void (*call)(void *with, int there); void *with; int what, cmd, encoder; u64 at, bit, before, seen, table[4]; uint32_t g[3]; };
 static struct work work[4096];
 static int works, over, encoders, looks_n;
 enum { MOST = 48 };                                                  // commands of a submission. The bits behind that are of whoever looks at numbers
@@ -204,12 +205,19 @@ OBJC
     sed -n '/^enum { WIRE_COUNT, /p' "$root/tools/metal/bridge/wire-overlay.h"
     sed -n '/^struct clamp_job {/,/^};/p' "$bridge"
     cat "$root/tools/metal/bridge/group-counts.h"
-    echo 'static int gk_on(void);'
+    cat <<'OBJC'
+static struct { int check, alias, needs, queue, fence, narrow, lazy, serial, direct, rays, early, fast, hoist, through, held; } set;       // the settings, another set of them for each submission
+enum { TR_AHEAD = 131072 };
+#define m4_k_drain_event_on() 0
+static int hg_mode(void) { return 2; }
+static id m4_cut_event, m4_queue;
+static int m4_cut_there(void) { return m4_cut_event != nil; }
+static void hg_call(id queue, id event, u64 value, void (*call)(void *with, int there), void *with);
+static int gk_on(void);
+OBJC
     sed 's/^static int gk_on(void)$/static int gk_on_by_itself(void)/' "$root/tools/metal/bridge/group-check.h"
     cat "$root/tools/metal/bridge/indirect-row.h"
     cat <<'OBJC'
-// ---- the settings, another set of them for each submission ----
-static struct { int check, alias, needs, queue, fence, narrow, lazy, serial, direct, rays, early, fast, hoist, through; } set;
 static int gk_on(void) { return set.check; }
 static MTLStages m4_compute_stages(MTLStages some) { return set.narrow ? some : MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure; }
 static MTLStages m4_render_stages(MTLStages some) { return some; }
@@ -270,11 +278,12 @@ static u64 pl_ever, rs_good;                                         // passes s
 #define hd_direct(at, o, bb, slot) ((void)(at))
 static int hd_is;
 #define m4_cb_split_diag_on() 0
-#define m4_k_drain_event_on() 0
 #define m4_commit_cb(...) do { } while (0)
 #define m4_acquire_pair(al, cb) do { *(al) = nil; *(cb) = [Order new]; } while (0)
 #define hg_tell(queue, event, value) ((void)(value))
-#define hg_wait(queue, event, value) ((void)(value))
+#define hg_wait(queue, event, value) do { (void)(value); if ((event) == m4_cut_event) bridge_waits(); } while (0)
+#define nq_haupt_wartet() ((void)0)
+static void bridge_waits(void);
 #define hg_waited(event, value, limit) assert(0)
 // Programs from number 40 on trace rays (ray-start.h)
 static int nb_ohne_strahlen(u64 pipe) { return ((Pipe *)OBJ(pipe))->number < 40; }
@@ -295,11 +304,9 @@ struct bb { u64 pres_val, pres_done_val, q4_pres_waited, words; int is_split; un
 static struct bb m4_cb_bb[64];
 static u64 m4_pres_val, m4_pres_done_val, m4_q4_pres_waited, m4_drain_val, m4_cut_val, m4_pres_inflight_ov, m4_pres_inflight_ov_parent;
 static Event *m4_drain_event, *m4_pres_done_event;
-static id m4_cut_event;
 static int nq_offen;
 static Fence *m4_fence, *m4_fence_as, *m4_fence_comp, *m4_fence_r[2], *m4_ind_fence, *nq_fence, *fence;
 static id device;
-static Order *m4_queue;
 static u64 w[1 << 14], words;
 static int cmd_at[1 << 14];                                          // the command that begins at this word
 static int cmds;
@@ -330,9 +337,18 @@ static void gpu_runs(void)                                           // all it h
                 looked += !job[i].counted;
             }
         }
+        if (o->what == CALLS) o->call(o->with, 1);
         if (o->what == TOLD) memcpy(o->g, (const void *)(o->at - AWAY), 12);
         if (o->what == TOLD || o->what == GIVEN) ran[o->cmd] += (double)o->g[0] * o->g[1] * o->g[2];
     }
+}
+// The queue gets nothing of what is made from here on before all of it is over. The processor does not wait, so nothing has run by now.
+static void bridge_waits(void) { for (int k = 0; k < KINDS; k++) cpu_before |= all_before[k]; note("the processor has waited\n"); }
+static void hg_call(id queue, id event, u64 value, void (*call)(void *with, int there), void *with)
+{
+    (void)queue; (void)value;
+    assert(event == m4_cut_event && set.held);
+    work[works++] = (struct work){ .what = CALLS, .cmd = cmd, .call = call, .with = with };
 }
 static void processor_waited(void) { gpu_runs(); for (int k = 0; k < KINDS; k++) cpu_before |= all_before[k]; note("the processor has waited\n"); }
 static int hg_drained(id event, u64 value, u64 limit) { (void)event; (void)value; (void)limit; if (set.through) processor_waited(); return set.through; }
@@ -341,6 +357,7 @@ static void submit_new(void)
 {
     struct { u64 words; } args = { words }, *const a = &args;
     rs_good = pl_ever + 9;                                           // nobody knows what ran ahead of the order
+    const unsigned rs_bits = set.held ? TR_AHEAD : 0;
     const int ind_limit = 0, direct_ind_c = set.direct, m4_alias = set.alias, use_qbar = set.queue, tbdr_ov = set.narrow && !use_qbar, lazy_bar = set.lazy, serial_compute = set.serial, early_comp_opt = set.early,
         fast_submit = set.fast, root_tlab_dedup = 0, clamp_hoist = set.hoist, rs_way = set.rays, rs_on = 1, rs_marks = 1, stats_on = 1, prof_mode = 0, tbdr_r2r = 0, merge_pass = 0, nb_aktiv = 0, nq_hier = 0;
     const u64 clamp_head = 16;
@@ -561,10 +578,51 @@ static u64 needed(int c)
     }
     return all;
 }
-static const struct work *of(const struct result *r, int c) { for (int i = 0; i < r->works; i++) if (r->work[i].cmd == c && r->work[i].what != LOOKS) return &r->work[i]; return NULL; }
+static const struct work *of(const struct result *r, int c) { for (int i = 0; i < r->works; i++) if (r->work[i].cmd == c && r->work[i].what != LOOKS && r->work[i].what != CALLS) return &r->work[i]; return NULL; }
 static struct result a, b;
 static int round_is, older_is;
 #define HOLDS(what) do { if (!(what)) { printf("line %d: %s does not hold: %s, submission %d, command %d\n", __LINE__, #what, older_is ? "Metal 3" : "Metal 4", round_is, c); if (getenv("BOOK")) printf("without:\n%swith:\n%s", a.book, b.book); return 1; } } while (0)
+
+// Every submission twice: the processor waits where the stream says so, and the bridge waits there. What the encoders are told is the same but for the number behind such a wait: the call goes to a place of the
+// bridge's for it, which has it by then. Everything comes behind all that it came behind, and as much runs.
+static int held(void)
+{
+    int waits = 0, nothing = 0, calls = 0;
+    for (round_is = 0; round_is < 30000; round_is++) {
+        int c = -1;
+        set = (typeof(set)){ .alias = (int)any(4), .queue = !any(6), .fence = !!any(6), .narrow = (int)any(2), .lazy = (int)any(2), .serial = (int)any(4), .direct = 1 + !any(4), .rays = any(2) ? (int)any(9) : 0, .early = (int)any(2), .fast = (int)any(2),
+                             .hoist = (int)any(2), .through = 1 };
+        set.needs = set.alias != 3 || any(2);
+        garbage_too = zero_too = round_is % 3 != 0;
+        counted_too = !any(5);
+        uint32_t before[NUMBERS][3];
+        for (int i = 0; i < NUMBERS; i++) number(before[i]);
+        before[NUMBERS - 1][0] = any(4) ? 1 : 0;
+        make();
+        const int check = (int)any(3);
+        set.held = 0; run(&a, 0, check, before);
+        set.held = 1; run(&b, 0, check, before);
+        // The two that differ: a program behind the wait of the processor may be given its number, or run nothing at all, and has then no command of its own.
+        HOLDS(a.count.encoders == b.count.encoders && a.count.waits == b.count.waits && a.count.updates == b.count.updates && a.count.barriers == b.count.barriers);
+        for (c = 0; c < cmds; c++) {
+            const struct work *const was = of(&a, c), *const is = of(&b, c);
+            HOLDS(is || !was);
+            HOLDS(a.ran[c] == b.ran[c]);
+            if (!is) continue;
+            const int one = title[c].kind == 1 && title[c].wait && !title[c].counted && check;
+            if (one) {
+                HOLDS(is->what == TOLD && is->at >= tlab_is.gpuAddress && is->at < tlab_is.gpuAddress + tlab_is->size && (!was || was->what == GIVEN));
+                waits++; nothing += !was;
+            } else HOLDS(was && was->what == is->what && was->at == is->at);
+            if (was) { HOLDS(!(was->before & ~is->before)); HOLDS(!(was->seen & ~is->seen)); HOLDS(!memcmp(was->g, is->g, sizeof was->g)); }
+        }
+        for (int i = 0; i < b.works; i++) calls += b.work[i].what == CALLS;
+    }
+    const int c = 0;
+    HOLDS(waits > 8000 && nothing > 1000 && calls == waits);
+    printf("ok, the bridge waits: %d calls behind a wait take their number from a place of the bridge's, %d of them run nothing. The encoders are told the same as when the processor waits\n", waits, nothing);
+    return 0;
+}
 
 // Every submission four times: with 5, 7, 6 and 8. All that a command came behind with 5 it still comes behind with 7, whatever stands between the two and whether the title has asked for it or not, and what it saw
 // with the option it still sees. 6 begins an encoder ahead of the barriers of its first program with rays, so one that nobody asked for can be gone further back: there only what the title asks for has to hold. 8 parts at more places, and there it is the same.
@@ -631,7 +689,9 @@ int main(int parts, char **part)
     for (int i = 0; i < 64; i++) { pipe_of[i] = [Pipe new]; pipe_of[i]->number = i; }
     for (int i = 0; i < 2; i++) { looking[i] = [Pipe new]; looking[i]->number = -1 - i; }
     m4_drain_event = [Event new];
+    m4_cut_event = [Event new];
     (void)ir_waits; (void)gk_on_by_itself;
+    if (parts > 1 && !strcmp(part[1], "held")) return held();
     if (parts > 1 && !strcmp(part[1], "ways")) return ways();
     for (older_is = 0; older_is < 2; older_is++) {
         typeof(count) without = { 0 }, with = { 0 }, more[2] = { { 0 } };
@@ -715,3 +775,4 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-f
 unset WINMAC_M4_GROUP_CHECK
 "$tmp/check"
 "$tmp/check" ways
+"$tmp/check" held

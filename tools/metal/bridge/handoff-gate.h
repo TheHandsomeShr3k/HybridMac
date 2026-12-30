@@ -25,6 +25,9 @@
 // nothing is handed over while an order is still with the GPU. And a signal that a queue got, that has not come although all the GPU got is back, and that after an error, is a lost one (hg_lost): what it
 // was to say is true, and it is told here. But not while a wait that was handed over without its value lasts on the GPU: what came behind that one is not lost, it is not its turn yet.
 //
+// One kind of step is for no queue at all: something the processor has to do when a wait is over and before what comes behind it is handed over (hg_call). It keeps its place in the row like the others.
+// group-check.h reads there how many groups a program is told to run.
+//
 // Each row has a thread of its own, so none holds up another. It waits for the event itself, and reads it every HG_LOOK all the same, should macOS forget to wake it. It takes none of the bridge's
 // locks. So whoever waits on the processor while holding submit_lock (WINMAC_DRAIN_BEFORE without ":cut", nh_look, a full row) waits for something that goes on without him: every row moves on when
 // its value comes, or after HG_LONG at the latest. And no row can wait for itself or in a circle: a value is waited for only after the order or the signal that brings it was put into its own row.
@@ -70,10 +73,11 @@ enum { HG_LOOK = 2 };                                // ms
 enum { HG_ROOM = 512 };
 enum { HG_MAIN, HG_RAYS, HG_PRESENT, HG_OLD, HG_ROWS };
 static const char *const hg_name[HG_ROWS] = { "main queue", "ray queue", "present queue", "old queue" };
-enum { HG_WAIT, HG_TELL, HG_HAND, HG_ORDER, HG_REACH, HG_PICTURE, HG_SHOW };
+enum { HG_WAIT, HG_TELL, HG_HAND, HG_ORDER, HG_REACH, HG_PICTURE, HG_SHOW, HG_CALL };
 // One step. event, value: what HG_WAIT and HG_TELL are about, and what HG_ORDER, or HG_HAND with WINMAC_M4_TURNS, waits for (0: nothing). what: the order, the residency set or the drawable. place: the order's in hf_tab, -1: none.
 // line: its number in the table for the log ([winmac-hang]), 0: none. number: the value of m4_handoff_event that an HG_ORDER signals (0: none); for how many ms at least HG_SHOW shows the picture.
-struct hg_step { int kind, place; id queue, what, options; id<MTLSharedEvent> event; u64 value, number, line; };
+// call: what HG_CALL does. It gets `with`, and whether `event` is at `value` by then.
+struct hg_step { int kind, place; id queue, what, options; id<MTLSharedEvent> event; u64 value, number, line; void (*call)(void *with, int there); void *with; };
 static struct hg_step hg_row[HG_ROWS][HG_ROOM];
 // Steps that came into a row since the start, and those of them that are done. Whoever holds submit_lock writes the first, only the row's thread the second: where they are equal the row is empty, and
 // the thread is through with the last step of it.
@@ -256,6 +260,7 @@ static void hg_do(const struct hg_step *s) API_AVAILABLE(macos(26.0))
             else [picture present];
             break;
         }
+        case HG_CALL: s->call(s->with, s->event.signaledValue >= s->value); break;
     }
 }
 // The main queue has reported an error, and the last four orders that it got after that (HG_CLOSED, as NH_AFTER in new-queue.h) have come back with one as well. So macOS runs nothing more of it, and what
@@ -498,6 +503,11 @@ static void hg_give(int r, struct hg_step s) API_AVAILABLE(macos(26.0))
 static int hg_row_of(id queue) { return queue == (id)nq_queue ? HG_RAYS : queue == (id)m4_present_queue ? HG_PRESENT : HG_MAIN; }
 static void hg_wait(id queue, id<MTLSharedEvent> event, u64 value) { hg_give(hg_row_of(queue), (struct hg_step){ .kind = HG_WAIT, .queue = queue, .event = event, .value = value }); }
 static void hg_tell(id queue, id<MTLSharedEvent> event, u64 value) { hg_give(hg_row_of(queue), (struct hg_step){ .kind = HG_TELL, .queue = queue, .event = event, .value = value }); }
+// Behind a wait for `value` in the same row: `call` once that is over, on the row's thread or on this one, ahead of all that comes into the row from here on.
+static void hg_call(id queue, id<MTLSharedEvent> event, u64 value, void (*call)(void *with, int there), void *with) API_AVAILABLE(macos(26.0))
+{
+    hg_give(hg_row_of(queue), (struct hg_step){ .kind = HG_CALL, .event = event, .value = value, .call = call, .with = with });
+}
 // WINMAC_M4_TURNS. The trial changes it while the game runs (hg_turns_set): the first order after that waits for the last one that had a turn, which is done long since.
 static _Atomic int hg_turns = -1;                    // 1: every order, 2: only those around rays
 static id<MTLSharedEvent> hg_turn;                   // the main queue signals it behind each order, also behind one that did not wait

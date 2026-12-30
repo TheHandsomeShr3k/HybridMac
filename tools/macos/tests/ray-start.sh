@@ -440,6 +440,15 @@ int main(int count, char **word)
             printf("ok: calm, and orders take turns %s\n", usual ? "but in noturns" : "never");
             return 0;
         }
+        if (count > 2 && !strcmp(word[1], "ahead")) {       // the bridge gets the word with each of these ways and no other, and the log says if it can do nothing
+            submission(1, 0, 0);
+            assert(tr_n == 4 && tr_ways[1].bits == TR_AHEAD && tr_ways[2].bits == (TR_AHEAD | TR_NO_TURNS) && tr_ways[3].bits == (TR_AHEAD | TR_START | 8));
+            u64 n = 1;
+            for (int way = 0; way < 4; way++) { n = until(n, way, 0); assert(!(tr_begin(++n) & TR_AHEAD) == !way); }
+            assert(!strstr(said, "\"ahead\" needs WINMAC_M4_HANDOFF_GATE=2") == (atoi(word[2]) == 2) && !strstr(said, "\"turns\" needs"));
+            printf("ok: ahead, WINMAC_M4_HANDOFF_GATE=%s\n", word[2]);
+            return 0;
+        }
         if (count > 1 && !strcmp(word[1], "later")) {       // the first lost order brings WINMAC_M4_RAY_START_AFTER_ERROR, and that stays
             const char *const first = getenv("WINMAC_M4_RAY_START"), *const second = getenv("WINMAC_M4_RAY_START_AFTER_ERROR");
             const unsigned is = first ? (unsigned)atoi(first) : 0, then = is && second && atoi(second) > 0 && atoi(second) <= 8 && !getenv("WINMAC_M4_TRIAL") ? (unsigned)atoi(second) : is;
@@ -599,6 +608,7 @@ WINMAC_M4_TRIAL=30:asis,calm WINMAC_M4_TRIAL_OUT=0 "$tmp/check" count
 WINMAC_M4_TRIAL=31:asis,calm "$tmp/check" end
 sum=onequeue+cut+strict+nochain+nobatch+nolazy+rebuild
 WINMAC_M4_TRIAL=2:asis,calm,$sum,noturns "$tmp/check" calm
+for gate in 1 2; do WINMAC_M4_HANDOFF_GATE=$gate WINMAC_M4_TRIAL=2:asis,ahead,ahead+noturns,ahead+start8 "$tmp/check" ahead $gate; done
 for turns in 1 2; do WINMAC_M4_TURNS=$turns WINMAC_M4_TRIAL=2:asis,calm,$sum,noturns "$tmp/check" calm; done
 first="$(for i in 1 2 3 4 5 6 7 8 9 10 11 12; do WINMAC_M4_TRIAL=30:asis,calm "$tmp/check" begin $i; done | sort -u | tr '\n' ' ')"
 [ "$first" = "asis calm " ] || { echo "the first round always begins with $first"; exit 1; }
@@ -684,6 +694,8 @@ static int drains;
 static int hg_drained(Event *e, u64 v, u64 limit) { assert(v && v < 256 && e->given[v] && limit >= 1000000000ull); join(&over, &e->done[v]); drains++; return 1; }
 static void dc_waited(u64 took) { (void)took; }        // drain-cost.h
 static void gk_waited(u64 next, int through, int order) { (void)next; (void)through; (void)order; }    // group-check.h
+static int behind_a_wait;                           // of the bridge: a number is read there
+static void gk_will_be(u64 next, Event *e, u64 v, int order) { (void)next; (void)order; assert(e->given[v]); behind_a_wait++; }
 static void m4_commit_cb(id al, Order *o, u64 serial, int is_final, int fsr4, id scratch, id tlab, id rt, int unres, NSMutableArray *keep, int prof, int bb)
 {
     (void)al; (void)serial; (void)is_final; (void)fsr4; (void)scratch; (void)tlab; (void)rt; (void)unres; (void)keep; (void)prof; (void)bb;
@@ -708,6 +720,8 @@ OBJC
     sed -n '/^\/\/ ---- begin schlange.inc.m/,/^\/\/ ---- end schlange.inc.m/p' "$bridge" | sed 's/id<MTL4CommandAllocator>/id/; s/id<MTL4CommandBuffer>/Order */; s/id<MTLBuffer>/id/g'
     sed -n '/^enum { RS_BITS = /,/ TR_WAYS = /p' "$root/tools/metal/bridge/ray-start.h"
     cat <<'OBJC'
+static int gate;                                    // WINMAC_M4_HANDOFF_GATE
+static int hg_mode(void) { return gate; }
 enum { NB_BAU = 1, NB_LAUF = 2, NB_AUS = 4, NB_MUSS = 8, M4_WAVE_NONE = 0 };
 static struct { int offen, voll, n; u64 z_abs, z_frei, z_warte[5], z_teil; } nb;
 struct nb_lauf { int an, eigen, tops, grund; };
@@ -749,6 +763,10 @@ static int cut_event;                               // WINMAC_M4_K_DRAIN_EVENT
 #define m4_k_drain_event_on() cut_event
 static id device;
 static Event *m4_drain_event, *m4_cut_event, *m4_pres_done_event;
+static int m4_cut_there(void) { return m4_cut_event != nil; }
+OBJC
+    sed -n '/^static int gk_ahead(/p' "$root/tools/metal/bridge/group-check.h"
+    cat <<'OBJC'
 static u64 m4_drain_val, m4_cut_val, m4_pres_inflight_ov, m4_pres_inflight_ov_parent;
 static u64 now_ns(void) { return 0; }
 OBJC
@@ -759,7 +777,7 @@ OBJC
         sed '/if (prof_slot >= 0.*{ \\$/,/^                } \\$/d; /^            prof_c_/d; s/^\(.*\)uint8_t _nb_a.*$/            (void)0; \\/; /prof_c_orig_pipe = _nb_o/d; s/^                u64 _nb_o.*$/                (void)0; \\/'
     cat <<'OBJC'
 // A stream: B a build, C a copy of positions for one, D a program that traces no rays, R one that does, P a pass that draws, ";" the end of a submission. W: here the processor waits until all of it is done
-// (WINMAC_DRAIN_BEFORE), w: here the order is only cut (":cut", with WINMAC_M4_K_DRAIN_EVENT in every other stream). ways: of each submission. free: the chain lets copies go without a wait (kt_frei),
+// (WINMAC_DRAIN_BEFORE), or with "ahead" the bridge, w: here the order is only cut (":cut", with WINMAC_M4_K_DRAIN_EVENT in every other stream, and then the bridge waits if it holds orders back). ways: of each submission. free: the chain lets copies go without a wait (kt_frei),
 // and here none of them ever needs one.
 static int op_encoder[MOST], op_submission[MOST], ops;
 static char op_kind[MOST];
@@ -805,15 +823,16 @@ OBJC
             const char c = *s;
             if (c == 'W' || c == 'w') {
                 const u64 len = 2, o[1] = { c == 'W' };
-                const int before_it = drains;
+                const int before_it = drains, read_before = behind_a_wait, ahead = gate == 2 && (c == 'W' ? (rs_bits & TR_AHEAD) != 0 : cut_event);
                 switch (K_DRAIN) {
 OBJC
     sed -n '/^            case K_DRAIN: {$/,/^            case K_RT_SIZE: {$/p' "$tmp/submit.text" | sed '$d'
     cat <<'OBJC'
                 }
-                assert(ok && drains == before_it + (c == 'W'));
+                assert(ok && drains == before_it + (c == 'W' && !ahead) && behind_a_wait == read_before + ahead);
                 for (int i = 0; i < ops; i++) {
-                    if (c == 'W' && !has(&over, op_encoder[i])) { printf("%s: the processor goes on ahead of %d (%c)\n", all, i, op_kind[i]); exit(1); }
+                    if (ahead && !has(&m4_queue->before, op_encoder[i])) { printf("%s: what is held back in the bridge goes on ahead of %d (%c)\n", all, i, op_kind[i]); exit(1); }        // of both queues
+                    if (c == 'W' && !ahead && !has(&over, op_encoder[i])) { printf("%s: the processor goes on ahead of %d (%c)\n", all, i, op_kind[i]); exit(1); }
                     if (c == 'w' && cut_event) assert(queue_of[op_encoder[i]] || has(&m4_queue->before, op_encoder[i]));      // the main queue waits for itself there
                 }
                 continue;
@@ -857,21 +876,24 @@ int main(void)
 {
     @autoreleasepool {
         static const unsigned calm = TR_ONE_QUEUE | TR_CUT | TR_STRICT | TR_NO_CHAIN | TR_NO_BATCH | TR_NO_LAZY | TR_REBUILD;
-        static const unsigned words[] = { 0, TR_ONE_QUEUE | TR_CUT, TR_STRICT, TR_NO_CHAIN, TR_NO_BATCH | TR_NO_LAZY, TR_ONE_QUEUE, TR_ONE_QUEUE | TR_ONE_ENCODER, calm };
+        static const unsigned words[] = { 0, TR_ONE_QUEUE | TR_CUT, TR_STRICT, TR_NO_CHAIN, TR_NO_BATCH | TR_NO_LAZY, TR_ONE_QUEUE, TR_ONE_QUEUE | TR_ONE_ENCODER, TR_AHEAD, TR_AHEAD | calm, calm };
         enum { WORDS = sizeof words / sizeof *words };
         static unsigned char was[MOST][MOST];
-        long more[WORDS + 1] = { 0 }, blocks = 0;
+        long more[WORDS + 1] = { 0 }, blocks = 0, ahead_of = 0;
         for (int round = 0; round < 6000; round++) { @autoreleasepool {
             char s[100];
             const int n = 8 + (int)any(80);
             for (int i = 0; i < n; i++) s[i] = "CCBBDDRPP;"[any(10)];
             for (int i = round % 3 ? 2 : 0; i--;) s[any((uint32_t)n)] = i ? 'W' : 'w';
             cut_event = round % 2;
+            gate = 1 + round % 4 / 2;
             s[n] = 0;
             for (int way = -1; way <= WORDS; way++) {                           // -1: as ever, to compare with; the last: another one for every submission
                 unsigned ways[101];
                 for (int i = 0; i <= n; i++) ways[i] = way < 0 ? 0 : way < WORDS ? words[way] : words[any(WORDS)];
+                const int read_before = behind_a_wait;
                 run(s, ways);
+                if (way >= 0 && way < WORDS && words[way] == TR_AHEAD) ahead_of += behind_a_wait - read_before;
                 for (int j = 0; j < ops; j++) for (int i = 0; i < j; i++) {
                     const int a = after(i, j), same = op_encoder[i] == op_encoder[j];
                     const char x = op_kind[i], y = op_kind[j];
@@ -893,7 +915,7 @@ int main(void)
                 }
             }
         } }
-        assert(!more[0] && more[1] > 1000 && more[2] > 1000 && more[WORDS - 1] >= more[1] && blocks > 10000);
+        assert(!more[0] && more[1] > 1000 && more[2] > 1000 && more[WORDS - 1] >= more[1] && blocks > 10000 && ahead_of > 1000);
         printf("ok: 6000 made-up streams: no way waits less than asis, also when they take turns; calm adds %ld waits, cut %ld, strict %ld, nochain %ld\n", more[WORDS - 1], more[1], more[2], more[3]);
     }
     return 0;
