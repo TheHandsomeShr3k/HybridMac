@@ -32,7 +32,7 @@ use super::layout::{Layout, layout};
 pub(crate) use super::order::called;
 use super::order::{by_change, changed, named_in};
 use super::targets::{Formats, Made, listed, packed, version};
-use crate::metal::bridge::{HOLDS_LOCKS, KEEP_BOUNDS};
+use crate::metal::bridge::{APART, HOLDS_LOCKS, KEEP_BOUNDS};
 use crate::metal::format::{self, mtl};
 use crate::metal::stream::GeometrySizes;
 use crate::metal::{DepthArgs, Handle, Program, RenderTargets, VertexInput, blend_word};
@@ -844,6 +844,14 @@ impl MetalPipeline {
             .last()
             .and_then(|s| u64::from_str_radix(&s.hash, 16).ok())
             .unwrap_or(0);
+        let writes = stages.iter().any(|(s, _)| {
+            s.translated().is_none_or(|t| t.host.memory_writes || t.host.heap_writes || !t.host.root_uavs.is_empty())
+        });
+        let pixel = stages.iter().any(|&(_, v)| v == Visibility::Pixel);
+        let asked = touched_asked(g, geometry.is_none() && rect_inputs.is_empty() && !rect_direct_vs, writes, pixel);
+        let again = asked.map_or(Touched::No, touched::kind);
+        let apart = touched::apart(again, holds_locks || in_order, || crate::hair_order::layered(&containers[0]));
+        let flags = flags | if apart { APART } else { 0 };
         let started = Instant::now();
         let pipeline = m.render_pipeline_tagged(first, fragment, &targets, &inputs, r_hash, flags);
         step(|s| s.metal = started.elapsed());
@@ -884,16 +892,7 @@ impl MetalPipeline {
         let static_samplers = stages.iter().map(|&(_, v)| stage_samplers(v)).collect();
         // `WINMAC_WIRE_OVERLAY`: wires with no input layout and no geometry program, that write no UAV or
         // title memory (atomics, counters are not scene geometry), keep their first program for the overlay.
-        let writes = stages.iter().any(|(s, _)| {
-            s.translated().is_none_or(|t| t.host.memory_writes || t.host.heap_writes || !t.host.root_uavs.is_empty())
-        });
-        let pixel = stages.iter().any(|&(_, v)| v == Visibility::Pixel);
-        let asked = touched_asked(g, geometry.is_none() && rect_inputs.is_empty() && !rect_direct_vs, writes, pixel);
-        let raster = Raster {
-            scene_wire: raster.scene_wire && !writes,
-            touched: asked.map_or(Touched::No, touched::kind),
-            ..raster
-        };
+        let raster = Raster { scene_wire: raster.scene_wire && !writes, touched: again, ..raster };
         if let Some(asked) = asked {
             let hash = |k: usize| stages.get(k).map_or("", |(s, _)| s.hash.as_str());
             tracing::info!(

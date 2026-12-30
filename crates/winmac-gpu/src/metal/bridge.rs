@@ -31,6 +31,9 @@ pub(crate) const KEEP_BOUNDS: u64 = 1 << 35;
 /// `PipelineArgs::kind` and `GraphicsArgs::kind` flag: one of the programs holds locks (`winmac_shader::emit::Options::atomic_locks`). Nothing is made in another
 /// way for it. If the GPU stops in an order, the log then says which of its programs have them (tools/metal/bridge/program-marks.h).
 pub(crate) const HOLDS_LOCKS: u64 = 1 << 36;
+/// `GraphicsArgs::kind` flag: its drawings may go side by side, each to a layer of its own (`crate::touched::apart`, tools/metal/bridge/lamp-grid.h).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const APART: u64 = 1 << 37;
 
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.

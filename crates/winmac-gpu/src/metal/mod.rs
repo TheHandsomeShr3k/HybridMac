@@ -478,7 +478,7 @@ impl Metal {
         self.render_pipeline_tagged(first, fragment, targets, inputs, 0, 0)
     }
 
-    /// `flags`: [`bridge::KEEP_BOUNDS`], [`bridge::HOLDS_LOCKS`].
+    /// `flags`: [`bridge::KEEP_BOUNDS`], [`bridge::HOLDS_LOCKS`], [`bridge::APART`].
     pub(crate) fn render_pipeline_tagged(
         &self,
         first: Program<'_>,

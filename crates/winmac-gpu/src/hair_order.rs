@@ -53,7 +53,7 @@ fn wanted(value: Option<&str>, own: bool, locks: bool) -> Result<bool, &'static 
 
 /// Whether the first program of a pipeline gives each primitive a layer of its own to be drawn into: then two fragments of one
 /// place are in no order. `container`: its translation, whose signatures of vertices and primitives name such an output.
-fn layered(container: &[u8]) -> bool {
+pub(crate) fn layered(container: &[u8]) -> bool {
     /// `D3D_NAME_RENDER_TARGET_ARRAY_INDEX`.
     const LAYER: u32 = 4;
     const ELEMENT: usize = 32;

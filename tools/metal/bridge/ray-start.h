@@ -44,6 +44,7 @@
 //   turns        every order goes to the main queue when the one before it is done, noturns: at once (WINMAC_M4_TURNS=1 and 0, handoff-gate.h)
 //   ahead        where the processor waits until the GPU is through (WINMAC_DRAIN_BEFORE without ":cut") it goes on with the frame instead, and the bridge holds back what it makes until then. The GPU gets
 //                everything in the same order and has the same waits, only what comes next is ready by then (group-check.h; needs WINMAC_M4_HANDOFF_GATE=2)
+//   grid         lamps are sorted into their grid on all cores, nogrid: on two (WINMAC_M4_GRID_LAYERS, lamp-grid.h). Not against dropouts, only for measuring
 //   calm         all of them that only add waiting to how structures are built: onequeue+cut+strict+nochain+nobatch+nolazy+rebuild
 // But for "nooption", "noturns" and a "start" below that of WINMAC_M4_RAY_START none of them takes away a wait of the GPU that anything needs. What an earlier way has built stays, and the next one goes on with it.
 //
@@ -54,7 +55,8 @@
 // begun, counts as well: on an M4 Max one was reported ten seconds late, and only those behind it had an error. All that comes within two seconds is one dropout, and it is that of an order with the reason
 // "hang" or "timeout", or else of the oldest. The first second of each turn has a count of its own: there, orders of the way before may still be on the GPU.
 enum { RS_BITS = 15, RS_MOST = 8, TR_NO_OPTION = 16, TR_ONE_QUEUE = 32, TR_ONE_ENCODER = 64, TR_START = 128, TR_NO_CHAIN = 256, TR_REBUILD = 512, TR_OPTION = 1024, TR_CUT = 2048, TR_STRICT = 4096,
-       TR_NO_BATCH = 8192, TR_NO_LAZY = 16384, TR_TURNS = 32768, TR_NO_TURNS = 65536, TR_AHEAD = 131072, TR_WAYS = 12 };
+       TR_NO_BATCH = 8192, TR_NO_LAZY = 16384, TR_TURNS = 32768, TR_NO_TURNS = 65536, TR_AHEAD = 131072, TR_GRID = 262144, TR_NO_GRID = 524288,
+       TR_WAYS = 12 };
 #define TR_STOOD .25                                 // s
 #define TR_EVERY 60000000000ull                      // ns from one table to the next. The game often ends without a last one: then no more than this is missing
 
@@ -141,7 +143,7 @@ static void tr_read(void)
         { "asis", 0 }, { "start0", TR_START }, { "start1", TR_START | 1 }, { "start2", TR_START | 2 }, { "start3", TR_START | 3 }, { "start4", TR_START | 4 },
         { "start5", TR_START | 5 }, { "start6", TR_START | 6 }, { "start7", TR_START | 7 }, { "start8", TR_START | 8 }, { "option", TR_OPTION }, { "nooption", TR_NO_OPTION }, { "onequeue", TR_ONE_QUEUE }, { "oneencoder", TR_ONE_QUEUE | TR_ONE_ENCODER },
         { "cut", TR_ONE_QUEUE | TR_CUT }, { "nochain", TR_NO_CHAIN }, { "rebuild", TR_REBUILD }, { "strict", TR_STRICT }, { "nobatch", TR_NO_BATCH }, { "nolazy", TR_NO_LAZY },
-        { "turns", TR_TURNS }, { "noturns", TR_NO_TURNS }, { "ahead", TR_AHEAD }, { "calm", TR_ONE_QUEUE | TR_CUT | TR_STRICT | TR_NO_CHAIN | TR_NO_BATCH | TR_NO_LAZY | TR_REBUILD },
+        { "turns", TR_TURNS }, { "noturns", TR_NO_TURNS }, { "ahead", TR_AHEAD }, { "grid", TR_GRID }, { "nogrid", TR_NO_GRID }, { "calm", TR_ONE_QUEUE | TR_CUT | TR_STRICT | TR_NO_CHAIN | TR_NO_BATCH | TR_NO_LAZY | TR_REBUILD },
     };
     char text[512];
     snprintf(text, sizeof text, "%s", getenv("WINMAC_M4_TRIAL"));
@@ -159,7 +161,7 @@ static void tr_read(void)
             for (size_t i = 0; i < sizeof words / sizeof *words; i++) if (!strcmp(word, words[i].name)) { way->bits |= words[i].bits; known = 1; }
             if (!known) bad = 1;
         }
-        if (way->bits & TR_TURNS && way->bits & TR_NO_TURNS) bad = 1;
+        if ((way->bits & TR_TURNS && way->bits & TR_NO_TURNS) || (way->bits & TR_GRID && way->bits & TR_NO_GRID)) bad = 1;
         all |= way->bits;
     }
     if (bad || !n) {

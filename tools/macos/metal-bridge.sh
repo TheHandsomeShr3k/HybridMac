@@ -1880,6 +1880,7 @@ static void nx_block(int place, u64 value, id order, id scratch, int marks);
 static void nx_look(u64 t);
 static void nx_back(u64 value, u64 submission, int error);
 #include "ray-start.h"
+#include "lamp-grid.h"
 #include "build-order.h"
 // ---- begin neben_kopf.inc.m (agenten/strahlen/patch/neben.py) ----
 // WINMAC_M4_RT_NEBEN (default 0): see neben.inc.m. Here: its fence, its switch, and which programs trace no rays.
@@ -9117,7 +9118,8 @@ static NTSTATUS make_graphics(void *p)
     int wire = (a->kind & WIRE_OVERLAY) != 0;
     keep_bounds = (a->kind & KEEP_BOUNDS) != 0;
     const uint32_t locks = a->kind & HOLDS_LOCKS ? PM_LOCKS : 0;
-    a->kind &= ~(WIRE_OVERLAY | KEEP_BOUNDS | HOLDS_LOCKS);
+    const int apart = (a->kind & APART) != 0;
+    a->kind &= ~(WIRE_OVERLAY | KEEP_BOUNDS | HOLDS_LOCKS | APART);
     u64 in_hash = a->ok;
     a->ok = 0;
     @autoreleasepool {
@@ -9189,6 +9191,7 @@ static NTSTATUS make_graphics(void *p)
                 d.rasterSampleCount = a->samples ? a->samples : 1;
                 d.alphaToCoverageEnabled = a->alpha_to_coverage != 0;
                 d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)a->topology;
+                if (lg_may(apart, a->kind)) d.maxVertexAmplificationCount = 2;          // lamp-grid.h
                 // An input layout: Metal's vertex fetch, the converter's
                 // stage-in attributes from 11, the title's slot s at buffer
                 // 6 + s, strides given with each draw's buffers.
@@ -16170,6 +16173,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         int cur_has_vp = 0, cur_vp_n = 0, cur_has_sc = 0, cur_sc_n = 0;
         u64 cur_vp_words[48] = {0}, cur_sc_words[32] = {0};
         int cb_had_fsr4 = 0;                                            // the open command buffer holds an upscaler, whose passes bb does not count: 1 FSR 4, 2 MetalFX's (mfx-direct.h)
+        int lamp_layers = 0; uint32_t lamp_at = 0;                      // lamp-grid.h: the layers of this pass, and the next one's number
         u64 pass_w = 0, pass_h = 0;
         u64 cur_pass_o[52] = {0};
         int cur_pass_valid = 0, m4_deferred_bar = 0;
@@ -18649,7 +18653,12 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 pass.renderTargetWidth = o[48];
                 pass.renderTargetHeight = pass_rt_h;
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
-                pass.renderTargetArrayLength = (o[51] > 1) ? o[51] : 0;
+                lamp_layers = lg_layers(o[48], pass_rt_h, o[50], o[51], new_att_mask, rs_bits); lamp_at = 0;
+                pass.renderTargetArrayLength = (o[51] > 1) ? o[51] : (NSUInteger)lamp_layers;
+                if (lamp_layers) {
+                    static int said;
+                    if (!said) { said = 1; fprintf(stderr, "winmac_metal: lamps are sorted into their grid on %d layers, %llux%llu cells (WINMAC_M4_GRID_LAYERS)\n", lamp_layers, o[48], o[49]); }
+                }
                 if (o[2] & WIRE_SEES) {
                     pass.visibilityResultBuffer = wire_guard_begins();
                     if (pass.visibilityResultBuffer) m4_ensure_resident(pass.visibilityResultBuffer);
@@ -18879,6 +18888,10 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 break;
             case K_VIEWPORTS: {
                 if (len < 2 || !re4 || len != 2 + 3 * o[0] || o[0] > 16) { ok = 0; break; }
+                if (lamp_layers) {      // lamp-grid.h: what is drawn next goes to a layer of its own. Each drawing at another corner comes with this command
+                    const MTLVertexAmplificationViewMapping next = { 0, lamp_at++ % (uint32_t)lamp_layers };
+                    [re4 setVertexAmplificationCount:1 viewMappings:&next];
+                }
                 u64 nw = 3 * o[0];
                 if (cur_has_vp && (u64)cur_vp_n == o[0] && memcmp(cur_vp_words, o + 1, nw * sizeof(u64)) == 0) break;
                 cur_has_vp = 1; cur_vp_n = (int)o[0];

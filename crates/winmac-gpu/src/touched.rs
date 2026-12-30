@@ -66,6 +66,13 @@ pub(crate) fn kind(a: Asked) -> Touched {
     }
 }
 
+/// Whether the drawings of such a pipeline may go side by side, each to a layer of its own, so that all cores of the GPU take part
+/// (`WINMAC_M4_GRID_LAYERS`, tools/metal/bridge/lamp-grid.h): it sorts into cells, and which of two drawings writes first is
+/// nobody's to say. `ordered`: it has locks, or goes in the GPU's order. `layered`: its first program says itself which layer.
+pub(crate) fn apart(t: Touched, ordered: bool, layered: impl FnOnce() -> bool) -> bool {
+    t == Touched::Cells && !ordered && !layered()
+}
+
 /// Where a draw goes again, in pixels: a hair inside the corners, so that what only borders on a pixel stays out of it.
 pub(crate) const CORNERS: [(f32, f32); 4] = [(-0.499, -0.499), (0.499, -0.499), (-0.499, 0.499), (0.499, 0.499)];
 
@@ -123,6 +130,14 @@ mod tests {
 
     const WIRE: Asked = Asked { triangles: true, targets: 4, depth: true, blends: false, stencil_twice: true, writes: false, pixel: true };
     const LIGHT: Asked = Asked { triangles: true, targets: 0, depth: false, blends: false, stencil_twice: true, writes: true, pixel: true };
+
+    #[test]
+    fn only_what_sorts_into_cells_goes_side_by_side() {
+        let all = [Touched::No, Touched::Thin, Touched::Cells];
+        assert_eq!(all.map(|t| apart(t, false, || false)), [false, false, true]);
+        assert_eq!(all.map(|t| apart(t, true, || false)), [false; 3]);
+        assert_eq!(all.map(|t| apart(t, false, || true)), [false; 3]);
+    }
 
     #[test]
     fn wires_and_light_cells_are_told_apart() {
