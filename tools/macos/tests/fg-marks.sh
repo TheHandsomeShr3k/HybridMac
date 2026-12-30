@@ -529,7 +529,7 @@ int main(int argc, char **argv)
         all.maxTotalThreadsPerThreadgroup = 1024;
         device = (id)all;
         const char *asks = getenv("WINMAC_METALFX_FG_MARKS"), *many = getenv("WINMAC_FG_PICTURES");
-        const int more = (asks && !strcmp(asks, "2")) || (many && atoi(many) > 2);
+        const int more = asks && *asks ? !strcmp(asks, "2") : many && atoi(many) > 2;                             // 1 is without the search, however many pictures there are
         assert(marks_more() == more);
         for (int i = 0; i < (more ? MK_ALL : MK_STEPS); i++) mk_run[i] = (id)all;
         grids = [NSMutableArray new];
@@ -594,5 +594,8 @@ for plane in "3840 2160 1280 720 32 68" "1920 1080 960 544 16 68" "3840 2400 128
 done
 # shellcheck disable=SC2086
 WINMAC_FG_PICTURES=3 "$tmp/ask" 3840 2160 1280 720 32 68 > /dev/null
+# With 1 the search is left out although more pictures are made: the steps get what they get with neither.
+"$tmp/ask" 3840 2160 1280 720 32 68 > "$tmp/usual"
+WINMAC_METALFX_FG_MARKS=1 WINMAC_FG_PICTURES=4 "$tmp/ask" 3840 2160 1280 720 32 68 | cmp -s - "$tmp/usual" || { echo "WINMAC_METALFX_FG_MARKS=1 does not leave the search out" >&2; exit 1; }
 "$tmp/ask" 3840 2440 1280 800 32 0
 echo "The marks of made pictures: tests passed"
