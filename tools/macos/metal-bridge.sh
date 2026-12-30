@@ -13877,6 +13877,7 @@ static void m4_marken_stand(const struct m4_prof_pass *pass, int n, const u64 *t
     const double rest = vor < 0 ? 0 : bis_s * 24000000. - (double)ts[vor];     // both clocks count from the start of the Mac. If they do not, it is far off
     if (rest >= weit && rest < 20 * 24000000.) von = vor;
     if (von < 0) return;
+    atomic_store_explicit(&mk_placed, 1, memory_order_relaxed);
     for (int i = 0; i < n; i++) {
         const struct m4_prof_pass *const p = &pass[i];
         u64 program[MK_APART];

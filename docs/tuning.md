@@ -402,8 +402,11 @@ session. That is more waiting, and a stop that stays away from then on says some
 
 **An M3 or M4 no longer gets that**, with the hang log on neither: there it did harm. At one and the same place of the game an M4 Pro lost 19 orders in 19,773 frames with a pass for every program and one in 11,536 with
 whole passes. Versions 2026-12-29 and 2026-12-29-2 parted programs on these chips too once they had stopped, and in the logs of two players the chip then stood 22 times in a program that had been parted like that, 19 of
-them in the same one (counted). It traces rays, and what runs right ahead of it is a program with a single group, which had a pass of its own then too (see `8` under `WINMAC_M4_RAY_START`). The marks themselves stay:
-in one of these logs a frame took the chip 27.8 ms with them and 27.8 without. How much rarer the dropouts get, the next logs will tell.
+them in the same one (counted). It traces rays, and what runs right ahead of it is a program with a single group, which had a pass of its own then too (see `8` under `WINMAC_M4_RAY_START`). How much rarer the dropouts
+get, the next logs will tell.
+
+The marks come on there as before, but they end as soon as they have said once where the chip stood, and stay off until the game is started again. They cost nothing that could be measured (27.8 ms of the chip a frame with
+them and 27.8 without, in one of these logs), and nobody has shown that they do harm. They are just of no use to you, and what comes behind them shows whether they have a part in it.
 
 **A handful of marks for the first loss:** most sessions lose one order and end with it, so nobody learns where in it the chip stood. `WINMAC_M4_FEW_MARKS=1` sets
 at most 16 marks in an order from the start on: one on each side of every pass that traces rays, one behind the wires that are drawn again, and one at every eighth pass. The log then names the pass, if it

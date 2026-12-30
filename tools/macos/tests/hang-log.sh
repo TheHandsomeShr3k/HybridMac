@@ -551,6 +551,7 @@ static void apart(void)
     marks(2 * PASSES);
     assert(!stood(2 * PASSES, last + .001) && !said[0]);                     // nothing took long
     if (profile || hears) assert(mk_now(t) == usual);
+    said[0] = 0;
     for (int i = 9; i < 2 * PASSES; i++) ts[i] += half;                         // pass 5, five programs, one of them this library's own
     pass[4].pipes[2] = 9999;
     if (!hears) {                                       // no marks after an error, or somebody measures
@@ -558,10 +559,15 @@ static void apart(void)
         return;
     }
     if (atoi(getenv("WINMAC_M4_RAY_START") ?: "0")) {   // an M3 or M4: the pass is named, and it stays whole
-        assert(!stood(2 * PASSES, last + .5) && mk_now(t) == usual && !mk_apart(m4_ph_get(401)));
+        assert(mk_now(t) == usual && !stood(2 * PASSES, last + .5) && !mk_apart(m4_ph_get(401)));
         SAYS("it stood in pass 5. Its 5 programs stay in one pass: parting them made chips like this one stop more often (WINMAC_M4_RAY_START)");
         SAYS_NOT("a pass of their own");
-        assert(!stood(2 * PASSES, last + .5) && !said[0] && mk_now(t) == usual);        // said once
+        const int then = profile ? usual : 0;           // the place is known, so the marks end. With the hang log on they stay
+        assert(mk_now(t) == then);
+        if (!profile) SAYS("the time marks have said where the GPU stood, so the passes get no more of them until the game is started again");
+        assert(!stood(2 * PASSES, last + .5) && !said[0] && mk_now(t) == then);         // both are said once
+        mk_lost(5);
+        assert(mk_now(t) == then && mk_now(t + 60000000000ull) == then && !said[0]);
         return;
     }
     assert(stood(2 * PASSES, last + .5) == 4);

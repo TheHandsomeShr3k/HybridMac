@@ -12,6 +12,9 @@
 // once in 11,536 with whole passes. And in the logs of two players an M4 Max and an M4 Pro stood 22 times in a program that this here had parted, 19 of them in the same one: it traces rays, and a program with a
 // single group ran right ahead of it, alone in its pass then (8 in ray-start.h says why that may be). Which programs these chips stand in is known by now, and a pass is named as before.
 //
+// There the marks also end once they have said where the GPU stood, until the game is started again. Of 207 losses in the logs of these chips 191 came while there were marks. A chip that has stopped once does it
+// again soon without them too, so that proves nothing. But the marks are of no use to the player, one place a session is enough to know, and what comes behind it shows whether they have a part in it.
+//
 // WINMAC_M4_MARKS_AFTER_ERROR=<minutes>, 10 without it, 0: never. So long after the last error they end. Where WINMAC_M4_PASS_PROFILE is set already, that holds and nothing here runs.
 enum { M4_PROF_OFF = -3 };                          // the place for time marks of an order that was to have none (-1, -2: it was to, m4_prof_acquire)
 static int mk_minutes(void)
@@ -23,6 +26,7 @@ static int mk_minutes(void)
 static _Atomic u64 mk_error;                        // the submission that was lost + 1, until the next one has taken note of it
 static u64 mk_until;                                // submit_lock held. 0: off
 static int mk_none;                                 // the same. There are no marks to be had on this Mac
+static _Atomic int mk_placed;                       // they have said where the GPU stood
 enum { MK_APART = 16 };
 static u64 mk_program[MK_APART];                    // so many as mk_programs says. There are only ever more of them
 static _Atomic int mk_programs;
@@ -65,6 +69,11 @@ static int mk_now(u64 now)
 {
     const int set = m4_pass_profile_on();
     if (set || mk_none || !mk_minutes()) return set == 1 && atomic_load_explicit(&mk_programs, memory_order_relaxed) ? 3 : set;
+    if (atomic_load_explicit(&mk_placed, memory_order_relaxed) && mk_whole()) {
+        if (mk_until) fprintf(stderr, "winmac_metal: the time marks have said where the GPU stood, so the passes get no more of them until the game is started again (WINMAC_M4_MARKS_AFTER_ERROR)\n");
+        mk_until = 0;
+        return 0;
+    }
     if (!mk_until && !atomic_load_explicit(&mk_error, memory_order_relaxed)) return 0;
     const u64 lost = atomic_exchange_explicit(&mk_error, 0, memory_order_relaxed);
     if (lost) {
