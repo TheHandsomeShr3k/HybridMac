@@ -365,11 +365,11 @@ shaders that trace rays no longer count as if they worked out addresses by thems
 `1`. With this switch it was a dozen a minute at most, nearly all of them while the game began, in 17 of 19 test drives on an M5 Pro, one of them 200 seconds through the city (counted). In the other two, some
 barriers asked again after one and a half to two and a half minutes. In one of them we know why: a copy had written less than 1 KB through one address, and a program read it through the other.
 
-**Why the barriers asked again after a while.** In the logs of players there were none for 1 to 28 minutes, then suddenly 45 to 150 a picture, and that stayed. The game's streamed memory lies in steps of
+**Why the barriers asked again after a while.** In the logs of players there were none for 1 to 28 minutes, then suddenly 30 to 77 a picture on average in 25 of 30 of them (counted), and that stayed. The game's streamed memory lies in steps of
 32 MB, each with one address. To unpack the indices of a mesh for ray tracing, the program was given all of them and 260 bytes to spare. Where a mesh was the last thing in its step, these spare bytes lay in the next
-one, and both steps got a second address for them, 64 MB in all, while shaders still had the first. The spare bytes now end with the step, unless something of the game's really lies across that edge. Of 253 places named
+one, and both steps got a second address for them, 64 MB in all, while shaders still had the first. The spare bytes now end with the step, unless something of the game's really lies across that edge. Of 289 places named
 in the logs, 154 came from this (counted). **The rest did not**: there the game puts a new buffer where an older one was, and a descriptor heap may still have the old address. In 13 of 25 sessions that came first, mostly within five
-minutes. A few hundred bytes of it are enough for nearly as many barriers. So every 15 seconds, while there are any, a thread now looks through the heaps for such addresses: one that no slot has any more
+minutes. A few hundred bytes of it are enough for nearly as many barriers. So every 15 seconds, while there are any, a thread now looks through the heaps for such addresses, 64 MB of them at a time: one that no slot has any more
 no longer counts, until a slot gets it again. Where a slot keeps the old address, the barriers go on asking; how much that is, nobody has measured yet, and the line `metal memory with two GPU addresses` now says it
 (`that clash are in a slot still`).
 

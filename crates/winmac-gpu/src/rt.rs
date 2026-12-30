@@ -318,9 +318,9 @@ impl Geometry {
 ///
 /// `len` ends with a reserve ([`crate::bvh::PACKED_RESERVE`]). Where such a buffer is the last thing in its step, the reserve alone
 /// ran over the edge, and for these few bytes both steps (64 MiB) got one more Metal buffer over them. With it all of that memory
-/// had a second GPU address, for as long as the steps stood, while what had been given before still had the first. So 45 to 150
+/// had a second GPU address, for as long as the steps stood, while what had been given before still had the first. So 30 to 77
 /// barriers a frame needed `MTL4VisibilityOptionResourceAlias` from then on ([`crate::metal::given`]), after 1 to 28 minutes, by
-/// where the title's meshes came to lie. (Counted in the logs of players: of 253 places that clashed, 154 were in the arena, and
+/// where the title's meshes came to lie. (Counted in the logs of players: of 289 places that clashed, 154 were in the arena, and
 /// all of these in two steps over which such a buffer had been made before.)
 ///
 /// The arena knows what it handed out: if nothing lies across the edge, neither does this buffer, and what is behind the edge is
