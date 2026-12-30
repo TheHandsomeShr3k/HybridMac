@@ -11890,8 +11890,8 @@ static MTL4PrimitiveAccelerationStructureDescriptor *rt_bottom_m4(const u64 *g, 
         }
         if (triangles && vb && g[1] < vb.length)
             d.vertexBuffer = MTL4BufferRangeMake(vb.gpuAddress + g[1], g[11] ? g[11] : (vb.length - g[1]));
-        else
-            d.vertexBuffer = MTL4BufferRangeMake(0, 0);
+        else                                        // Metal asks for an address that is not 0 also with no triangle (MTL4AccelerationStructure.h). The Rust side names a small buffer of zeros for such a geometry
+            d.vertexBuffer = vb ? MTL4BufferRangeMake(vb.gpuAddress, vb.length) : MTL4BufferRangeMake(0, 0);
         d.vertexStride = g[2];
         d.vertexFormat = (MTLAttributeFormat)g[3];
         if (triangles && g[6] && ib && g[5] < ib.length) {
@@ -12239,7 +12239,7 @@ static int nb_unten(struct nb_lauf *l, const u64 *w, u64 at, u64 len, u64 scratc
         const u64 *g = o + 5 + i * RT_GEOMETRY_WORDS, *q = g[7] ? nb_finde(w, g) : NULL;
         u64 *z = nb_worte + i * RT_GEOMETRY_WORDS;
         if (g[7] && (!q || !nb_format(g[3]))) { da = 0; break; }
-        const u64 neu[RT_GEOMETRY_WORDS] = { q ? q[0] : 0, q ? q[1] + q[2] + 36 * q[3] : 0, 12, 30, 0, 0, 0, g[7], g[8], 0, 0, 36 * g[7], 0 };
+        const u64 neu[RT_GEOMETRY_WORDS] = { q ? q[0] : g[0], q ? q[1] + q[2] + 36 * q[3] : g[1], 12, 30, 0, 0, 0, g[7], g[8], 0, 0, 36 * g[7], 0 };
         memcpy(z, neu, sizeof neu);
         if (q) { kt_liest(q[0], neu[1], 36 * g[7]); nb.pool = q[0]; }
     }
