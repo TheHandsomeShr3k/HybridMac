@@ -231,7 +231,7 @@ OPTIONEN = (
     Option('frame_multiplier', 'Frame multiplier', 'picture', (Wert('2', '2×'), Wert('3', '3×'), Wert('4', '4×')),
            'Only with AMD Redstone. 2× shows one made picture for each real one, 3× up to two and 4× up to three, as many as your screen has room for: at 120 Hz that is 120 a second from 40 real '
            'ones with 3×, and from 30 with 4×. With 60 Hz it changes little. The game itself gets no faster. Each made picture more takes the graphics chip 0.6 to 1.7 ms (measured on an '
-           'M5 Pro), and a real one shows a few ms later (calculated). 3× and 4× ran for a few minutes only so far.',
+           'M5 Pro), and a real one shows up to 10 ms later (measured there as well). 3× and 4× ran for a few minutes only so far.',
            (Beleg('WINMAC_FG_PICTURES', BRUECKE, 'getenv("WINMAC_FG_PICTURES")'),
             Beleg('WINMAC_FG_LATE', BRUECKE, 'getenv("WINMAC_FG_LATE")'))),
     Option('frame_rate_shown', 'Limit with frame generation', 'picture',

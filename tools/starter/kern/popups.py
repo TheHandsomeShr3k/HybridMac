@@ -481,8 +481,9 @@ def mehr_gezeigt(orte):
     return orte.ordner/'mehr-bilder-gezeigt'
 
 
-# Echte und gezeigte Bilder je Sekunde beim Fahren auf einem M5 Pro mit 120 Hz, Ausgabe 1440p, mit Raytracing (gemessen am 30.12.2026). Bei 2× sind es genau zweimal die echten
-TACHO = {'2': (28, 56), '3': (26, 78), '4': (28, 103)}
+# Echte und gezeigte Bilder je Sekunde beim Fahren auf einem M5 Pro mit 120 Hz, Ausgabe 1440p, mit Raytracing (gemessen am 30.12.2026). Bei 2× sind es genau zweimal
+# die echten, bei 4× das Mittel aus zwei Fahrten: 28 wurden 103 und 25 wurden 84
+TACHO = {'2': (27, 54), '3': (26, 78), '4': (26, 93)}
 
 
 def mehr_bilder(lage, wunsch):
@@ -503,7 +504,7 @@ def mehr_bilder(lage, wunsch):
                 frames=dict(name=o.NACH_ID['frame_multiplier'].titel, chosen='3' if alt else '4', soon=['MetalFX with more than 2×', 'Coming soon!'],
                             values=[dict(id=w.id, name=w.name, real=TACHO[w.id][0], shown=TACHO[w.id][1]) for w in o.NACH_ID['frame_multiplier'].werte],
                             facts=['Smoother gameplay', 'Up to three made pictures for each real one, and all of them at even gaps.',
-                                   'A little less latency', 'With 3× and 4× a new picture arrives a little earlier than with 2×.',
+                                   'Reacts as fast as 2×', 'The first picture with your move in it comes as early, the real one up to 10 ms later (measured).',
                                    'On the Neural Engine', 'From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game.']),
                 buttons=([knopf('get', holen, 'amd', main=True)] if holen else [knopf(w.id, 'Use '+w.name) for w in o.NACH_ID['frame_multiplier'].werte])+[knopf('no', 'Not now')])
 

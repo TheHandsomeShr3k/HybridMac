@@ -1053,7 +1053,7 @@ class MehrBilder(unittest.TestCase):
         self.assertEqual((z['id'], z['title'], z['points'], z['wait'], z['frames']['chosen'], z['frames']['name'], z['frames']['soon']),
                          ('more-pictures', 'AMD Redstone: now up to 4×', [], 0, '4', 'Frame multiplier', ['MetalFX with more than 2×', 'Coming soon!']))
         self.assertEqual([(b['id'], b['title'], b['main'], b['go']) for b in z['buttons']], [('2', 'Use 2×', False, ''), ('3', 'Use 3×', False, ''), ('4', 'Use 4×', False, ''), ('no', 'Not now', False, '')])
-        self.assertEqual([(w['id'], w['name'], w['real'], w['shown']) for w in z['frames']['values']], [('2', '2×', 28, 56), ('3', '3×', 26, 78), ('4', '4×', 28, 103)])
+        self.assertEqual([(w['id'], w['name'], w['real'], w['shown']) for w in z['frames']['values']], [('2', '2×', 27, 54), ('3', '3×', 26, 78), ('4', '4×', 26, 93)])
         self.assertTrue(all(2*w['real'] <= w['shown'] <= int(w['id'])*w['real'] for w in z['frames']['values']))
         self.assertIn('The controls still follow the real pictures.', z['text'])
         self.assertNotIn('nobody', z['text'])

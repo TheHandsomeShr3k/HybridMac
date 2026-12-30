@@ -15,7 +15,7 @@ struct Script: Codable {
         struct Frames: Codable {
             struct Value: Codable { var id, name: String; var real, shown: Int }
             var name = "Frame multiplier", chosen = "4", facts = ["Smoother gameplay", "Even gaps."], soon = ["MetalFX with more than 2×", "Coming soon!"]
-            var values = [Value(id: "2", name: "2×", real: 28, shown: 56), Value(id: "3", name: "3×", real: 26, shown: 78), Value(id: "4", name: "4×", real: 28, shown: 103)]
+            var values = [Value(id: "2", name: "2×", real: 27, shown: 54), Value(id: "3", name: "3×", real: 26, shown: 78), Value(id: "4", name: "4×", real: 26, shown: 93)]
         }
         struct Ride: Codable { var now = "Enjoyed the ride?", picture = "bank", time = "3 h 34 min", line = "without a crash", fps = "24.1", chip = "M3 Max", mac = "36 GB, macOS 27.2"; var what: String? }
         var frames: Frames?, ride: Ride?
@@ -430,7 +430,7 @@ extension Click {
         /// What is on it now. Its values are drawn, so this asks for the buttons: only one value has one at a time
         func seen(_ value: String) -> Set<String> { Set(Lines(FramesSheet(popup: starter.popup!, frames: starter.popup!.frames!, chosen: value), starter).texts) }
         await ask(Script(popups: [more]))
-        check("each value has its number and its button", [("2", "56", "28 made"), ("3", "78", "52 made"), ("4", "103", "75 made")].allSatisfy { value, shown, made in
+        check("each value has its number and its button", [("2", "54", "27 made"), ("3", "78", "52 made"), ("4", "93", "67 made")].allSatisfy { value, shown, made in
             seen(value).isSuperset(of: [shown, made, "Use \(value)×", "Not now", "What's new", "Coming soon!"]) && seen(value).filter { $0.hasPrefix("Use ") }.count == 1
         })
         window = sheet()
@@ -491,7 +491,7 @@ extension Click {
         check("and the ticket", try height(shared) <= small)
         var wordy = get
         wordy.text = "When it is ready, choose 3× or 4× on the tab Picture, in the menu under Frame generation. The numbers were measured on an M5 Pro at 1440p, and nobody has measured it on an M3 Ultra yet."
-        wordy.frames!.facts = ["Smoother gameplay", "Up to three made pictures for each real one, and all of them at even gaps.", "A little less latency", "With 3× and 4× a new picture arrives a little earlier than with 2×.",
+        wordy.frames!.facts = ["Smoother gameplay", "Up to three made pictures for each real one, and all of them at even gaps.", "Reacts as fast as 2×", "The first picture with your move in it comes as early, the real one up to 10 ms later (measured).",
                                "On the Neural Engine", "From M3 on it does most of the work, at 4K as well. That leaves the graphics chip to the game."]
         check("and the dial, with every line it can have", try height(wordy) <= small)
         check("and the one with new settings", try height(better) == height(better, room: small))
