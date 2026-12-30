@@ -49,7 +49,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|PAD_S
                        r'RENDER_AT|TRIAL_SHAPE|PICTURE_ASPECT|FRAME_HZ\w*|M4_PROF_LOG|M4_PROF_TABLE|CONSERVATIVE_RASTER|'      # innere Groesse, Form des Bildes (heute und unter ihrem spaeteren Namen), Bildrate, und was noch einmal gezeichnet wird
                        r'M4_LODBIAS|SECOND_LODBIAS|ANISOTROPY\w*|'         # wie scharf die Texturen sind: steht in den Samplern, bis zum M4 daneben, und in keinem Shader
                        r'M4_RT_ECKEN|M4_RT_NIE|'       # was von kaputten Ecken in die Raytracing-Strukturen kommt: eigene Programme der Bruecke, die hier nicht vorbereitet werden
-                       r'M4_RAY_START|M4_TRIAL|M4_TRIAL_OUT|'       # was vor einem Programm mit Strahlen laeuft: ein winziges der Bruecke, auch das wird hier nicht vorbereitet
+                       r'M4_RAY_START|M4_RAY_START_AFTER_ERROR|M4_TRIAL|M4_TRIAL_OUT|'       # was vor einem Programm mit Strahlen laeuft: ein winziges der Bruecke, auch das wird hier nicht vorbereitet
                        r'METAL_FWD_PROGRESS|'       # was Metal vom Warten der Faeden erfaehrt: gehoert zur fertigen Pipeline, nicht zu ihrem Code (compute-tuning.sh)
                        r'WATER_FLOW|M4_WAKE|M4_HANDOFF_GATE|M4_TURNS|M4_FSR4_BLAME|M4_OLD_QUEUE_TEST|'       # was der Prozessor vom Wasser liest, der Weckruf fuer die Karte, wann ein Bild und wann jeder Auftrag zu ihr geht; und wie es ist, wenn die alte Schlange nichts mehr tut
                        r'NO_DEPTH_WRITE|'             # der Tiefenzustand gehoert in Metal nicht zum Shader

@@ -2130,7 +2130,8 @@ class Werkstatt(unittest.TestCase):
         for weg, (name, (_, familie, _, _)) in itertools.product('56', MACS.items()):
             lage = mac(name)
             lage.merker['strahlen_weg'] = weg
-            self.assertEqual(u.bauen(dict(o.STANDARD, raytracing='off', fsr4='off'), lage)[0].get('WINMAC_M4_RAY_START'), weg if familie == 1009 else None, name)
+            e = u.bauen(dict(o.STANDARD, raytracing='off', fsr4='off'), lage)[0]
+            self.assertEqual((e.get('WINMAC_M4_RAY_START'), e.get('WINMAC_M4_RAY_START_AFTER_ERROR')), (weg, '8') if familie == 1009 else (None, None), name)
 
     def test_was_die_ferne_weich_macht(self):
         """Ab Werk steht kein Schalter da: Es bleibt das Bild des Spiels. "Off" setzt genau den einen, auf jedem Mac, und ein aelteres Programm bietet es nicht an. In keinem Profil, und der
@@ -2269,7 +2270,7 @@ class Werkstatt(unittest.TestCase):
             self.assertEqual(kennung(dict(WINMAC_GPU='metal')), kennung(dict(WINMAC_GPU='metal', WINMAC_SPILL_SHADERS='1')))
             self.assertIn('WINMAC_SPILL_SHADERS', kennung(dict(WINMAC_GPU='metal', **u.WENIG_SPEICHER)))
             # Und nicht, ob kaputte Ecken aus den Raytracing-Strukturen heraus bleiben
-            self.assertEqual(kennung(dict(WINMAC_GPU='metal')), kennung(dict(WINMAC_GPU='metal', WINMAC_M4_RT_ECKEN='1', WINMAC_M4_RT_NIE='1', WINMAC_M4_RAY_START='6')))
+            self.assertEqual(kennung(dict(WINMAC_GPU='metal')), kennung(dict(WINMAC_GPU='metal', WINMAC_M4_RT_ECKEN='1', WINMAC_M4_RT_NIE='1', WINMAC_M4_RAY_START='6', WINMAC_M4_RAY_START_AFTER_ERROR='8')))
 
     def test_karte(self):
         """Was jeder Chip fuer die Grafikkarte bekommt, steht in einer Tabelle, und nur dort: Wer einen Wert aendert, hat ihn fuer jede Wahl geaendert. Rechts steht dasselbe wie in
@@ -2535,9 +2536,9 @@ class Werkstatt(unittest.TestCase):
                      **{'WINMAC_'+n: '0' for n in ('METAL_ATOMIC_ROOM', 'HAIR_ATOMIC64', 'M4_HANDOFF_GATE', 'M4_WAKE', 'M4_ROW_WAIT', 'M4_COUNTS_CLEAR', 'M4_GROUP_CHECK', 'M4_ALTE_LUECKEN', 'RT_FENCE_SPLIT', 'M4_MARKS_AFTER_ERROR', 'M4_SLOW_PASSES', 'CLOUD_MOTION', 'METALFX_MOTION_SHARP', 'METALFX_DROPS', 'METALFX_DIRECT',
                                                    'WATER_FLOW', 'CONSERVATIVE_RASTER', 'METALFX_FG_DISPLAYS', 'METALFX_FG_MARKS', 'METALFX_FG_PACING',
                                                    'M4_MESH_OWN_COUNT', 'METAL_WHOLE_PRIMITIVES', 'METAL_ATOMIC_LAYERS', 'M4_LODBIAS', 'SECOND_LODBIAS', 'ANISOTROPY', 'METAL_ALIAS_OWN', 'M4_RT_ECKEN', 'M4_RT_NIE',
-                                                   'M4_RAY_START', 'METAL_FWD_PROGRESS', 'M4_TURNS', 'M4_FSR4_BLAME', 'HAIR_ORDER', 'METAL_TARGET_EVICT', 'METAL_TIGHT', 'METAL_VIEW_AGE', 'AMBIENT_OPEN')})
+                                                   'M4_RAY_START', 'M4_RAY_START_AFTER_ERROR', 'METAL_FWD_PROGRESS', 'M4_TURNS', 'M4_FSR4_BLAME', 'HAIR_ORDER', 'METAL_TARGET_EVICT', 'METAL_TIGHT', 'METAL_VIEW_AGE', 'AMBIENT_OPEN')})
         self.assertEqual({n: schalter for n, (schalter, _, _) in u.VERSUCHE.items()},
-                         {'compare': {'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'}, 'overlap': {'WINMAC_M4_TURNS': '0'}, 'whole-passes': {'WINMAC_M4_RAY_START': '5'}, 'layers': {'WINMAC_METAL_ATOMIC_LAYERS': '0'},
+                         {'compare': {'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'}, 'overlap': {'WINMAC_M4_TURNS': '0'}, 'whole-passes': {'WINMAC_M4_RAY_START': '5', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0'}, 'layers': {'WINMAC_METAL_ATOMIC_LAYERS': '0'},
                           'wait': warten, 'no-wait': weiter, 'wait-gpu': dict(weiter, WINMAC_M4_K_DRAIN_EVENT='1'), 'one-queue': {'WINMAC_M4_RT_QUEUE2': '0'},
                           'counts': gruppen, 'clean': dict(gruppen, **warten, WINMAC_M4_VIS_ALIAS='0', WINMAC_METAL_BUF_HEAP_MB='256', WINMAC_M4_RT_ECKEN='1'),
                           'as-before': davor, 'alias': schranken, 'one-address': {'WINMAC_M4_VIS_ALIAS': '3', 'WINMAC_METAL_ALIAS_OWN': '1'}, 'tables': tafeln, 'rules': {'WINMAC_SHADER_STEPS_OFF': 'grenze,licht,maske,raute'},
@@ -2578,7 +2579,7 @@ class Werkstatt(unittest.TestCase):
                 nichts['keep-all' if familie and familie < M5 else 'let-go'] = 'nothing, this Mac does that anyway'
                 nichts['neural'] = 'nothing unless "Frame generation" is "AMD Redstone" and that option is off'       # hier gibt es keine Zwischenbilder
                 nichts.update({} if familie and familie >= M5 else dict.fromkeys(('checks', 'single-reads'), 'nothing, it is only for M5 and later'))
-                ohne = {'WINMAC_HAIR_ATOMIC64', 'WINMAC_HAIR_ORDER', 'WINMAC_ANISOTROPY', 'WINMAC_M4_LODBIAS', 'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME'}
+                ohne = {'WINMAC_HAIR_ATOMIC64', 'WINMAC_HAIR_ORDER', 'WINMAC_ANISOTROPY', 'WINMAC_M4_LODBIAS', 'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_M4_RAY_START_AFTER_ERROR', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME'}
                 for versuch, (schalter, was, _) in u.VERSUCHE.items():
                     e, gilt, fenstersatz, benchmarksatz, text = stelle(versuch)
                     # Bei den Schranken hatte vorher nur ein M3 oder M4 je etwas anderes als 1, um die Ecken geht es nur mit Raytracing, eigene Wege durch FSR 4 gibt es nur mit ihm, Platz

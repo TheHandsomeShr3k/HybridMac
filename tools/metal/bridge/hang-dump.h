@@ -432,7 +432,7 @@ static void hd_settings(struct hd_text *t, u64 picture)
 {
     hd_put(t, "== settings\n%s, process %d, %.1f s after the first submission\n", hd_mac, getpid(), tl_now() - hd_born);
     // Those of them that hold without being named, as they are used. The rest is the title's side's.
-    hd_put(t, "in use: WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=%d WINMAC_M4_GROUP_CHECK=%d WINMAC_M4_ROW_WAIT=%d WINMAC_M4_COUNTS_CLEAR=%d WINMAC_M4_RAY_START=%d\n", gl_now(picture), gk_on(), ir_on(), cm_whole(), rs_set());
+    hd_put(t, "in use: WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=%d WINMAC_M4_GROUP_CHECK=%d WINMAC_M4_ROW_WAIT=%d WINMAC_M4_COUNTS_CLEAR=%d WINMAC_M4_RAY_START=%d\n", gl_now(picture), gk_on(), ir_on(), cm_whole(), rs_now());
     // What has a path in it may name somebody.
     for (char **e = *_NSGetEnviron(); e && *e; e++) {
         const char *const is = strchr(*e, '=');

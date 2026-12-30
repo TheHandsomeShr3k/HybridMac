@@ -302,6 +302,7 @@ Some switches for the graphics chip depend on which one it is. HybridMac's windo
 | `WINMAC_M4_RT_ECKEN` | `1` | `1` | not set | Whether triangles with impossible corners (no number, infinite, very far away) are repaired before they go into the structures that rays are traced through. They have no size then, and no ray hits them |
 | `WINMAC_M4_RT_NIE` | `1` | `1` | not set | Whether such a structure is built in full when the game asks to refresh it and nothing has built it yet: its memory still holds whatever lay there |
 | `WINMAC_M4_RAY_START` | not set | `6` | not set | Whether a tiny program of ours goes ahead of one that traces rays, where rays would be the first work of a pass or come right behind a barrier that empties the caches, and whether other work may go ahead of the rays in the same pass (below) |
+| `WINMAC_M4_RAY_START_AFTER_ERROR` | not set | `8` | not set | The same from the moment on that the chip has lost an order, until the game is started again: nothing very short runs right ahead of rays any more (below) |
 | `WINMAC_METAL_FWD_PROGRESS` | not set | `2` | not set | Whether Metal is told that the threads of the game's compute programs often wait for each other (below) |
 | `WINMAC_DRAIN_BEFORE` | `4fb41636:cut` | `4fb41636` | `4fb41636:cut` | Whether the processor waits for the chip each time before it works out what is out of sight (below) |
 | `WINMAC_METAL4_TBDR_OVERLAP` | `0` | `0` | `1` | What a pass that draws waits for: with all it does, or often only with its pixels (below) |
@@ -600,7 +601,7 @@ yet**: we have no M3 or M4 here.
 | `5` | As `1`, and also where such a program would be the first of its pass behind a barrier without the option |
 | `6` | As `5`, and a pass that began with other work is parted ahead of the first such program |
 | `7` | As `5`, and of these passes only those for the shadows on hair and for reflections are parted. For comparing: no chip has it by itself |
-| `8` | As `6`, and what runs right ahead of a pass with rays traces rays itself or takes about 0.1 ms. For comparing: no chip has it by itself yet |
+| `8` | As `6`, and what runs right ahead of a pass with rays traces rays itself or takes about 0.1 ms. An M3 or M4 gets it as soon as its chip has lost an order (`WINMAC_M4_RAY_START_AFTER_ERROR`) |
 
 None of them leaves out a barrier that the game asks for, they only add waiting. `6` and `8` begin the new pass ahead of the barriers of that program, though. So a wait that nobody asked for, because it only came about beside
 another one, can be missing further back: that was so in at most 4 of 1,000 made-up submissions. `7` parts behind the barriers and keeps those, too.
@@ -615,6 +616,10 @@ microseconds, in 3 two small passes that draw, in 3 a program with very few thre
 out). In logs of the game it was a pass of 5 to 7 µs each of the 11 times that could be seen, and at the longest stops a pass that draws nothing. Some of these short passes are what `6` parts off. With `8`
 a program with one thread takes its time at the end of what is parted off, beside the game's work in there. Where rays begin right behind a pass that draws, or behind other work, it gets a pass of its own between the two.
 **Whether that ends the dropouts nobody knows yet.** `trial compare` below finds out.
+
+**An M3 or M4 gets `8` by itself once its chip has lost an order**, and keeps it until the game is started again (`WINMAC_M4_RAY_START_AFTER_ERROR=8`, `0`: never). `8` costs about 0.4 ms a frame (measured on an M5 Pro with
+the settings of an M4). Of 207 losses in the logs of these chips 191 came within ten minutes of another one (counted): who has none pays nothing, and who has one could be spared most of the others. The log says when it comes on, in a line
+with `programs that trace rays start as with`, so the logs of the next version show whether the chip stops less often behind that line. A trial with `WINMAC_M4_TRIAL` keeps its ways as they are.
 
 `WINMAC_M4_TRIAL=<seconds>:<way>,<way>,…` finds out in one run what helps. The ways take turns of so many seconds, and the log says for each how long it ran and how often the chip lost an order meanwhile, in
 lines with `[winmac-trial]`. A way is one of these words, or several with `+` between them: `asis` (whatever the other switches say), `start0` to `start8` (the table above), `option` (every barrier has the option, as with `WINMAC_M4_VIS_ALIAS=1`), `nooption` (no barrier has the
@@ -707,8 +712,8 @@ see whether it matters.
 
 | Name | The switch | What it does | Why this one | What it costs on an M5 Pro |
 |---|---|---|---|---|
-| `compare` | `WINMAC_M4_TRIAL=30:asis,start8`, `WINMAC_M4_TRIAL_OUT=0` | **M3 and M4 with ray tracing only.** Every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short (`8`, above). The summary of the session log says how many dropouts each had in 1,000 pictures | It compares them in one session, at the same place and on the same Mac. The speed may change every 30 seconds, and **a dropout can still end the game, so save more often**. 30 minutes or more in the city help me most (below), then send me the log | Not measured |
-| `whole-passes` | `WINMAC_M4_RAY_START=5` | **M3 and M4 with ray tracing only.** A pass that began with other work goes on when it comes to programs that trace rays, as in version 2026-12-28-6. By itself it is parted there now (above) | If your Mac has more dropouts since that version, or if it is slower, this says whether parting the passes is why | Not measured |
+| `compare` | `WINMAC_M4_TRIAL=30:asis,start8`, `WINMAC_M4_TRIAL_OUT=0` | **M3 and M4 with ray tracing only.** Every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short (`8`, above). The summary of the session log says how many dropouts each had in 1,000 pictures | It compares them in one session, at the same place and on the same Mac. The speed may change every 30 seconds, and **a dropout can still end the game, so save more often**. 30 minutes or more in the city help me most (below), then send me the log | 0.2 to 0.4 ms a frame while it is the turn of the new way (two drives on an M5 Pro with the settings of an M4) |
+| `whole-passes` | `WINMAC_M4_RAY_START=5`, `WINMAC_M4_RAY_START_AFTER_ERROR=0` | **M3 and M4 with ray tracing only.** A pass that began with other work goes on when it comes to programs that trace rays, as in version 2026-12-28-6. By itself it is parted there now (above) | If your Mac has more dropouts since that version, or if it is slower, this says whether parting the passes is why | Not measured |
 | `overlap` | `WINMAC_M4_TURNS=0` | The chip gets the work with ray tracing before it is done with what comes before it, as up to version 2026-12-28-4 | For an M3 or M4: what does it cost there to wait, and are there more dropouts without it? The others do that anyway | Nothing, it saves 0.8 to 1.3 ms a frame (row `WINMAC_M4_TURNS` in section 6) |
 | `no-wait` | `WINMAC_DRAIN_BEFORE` with `:cut` | The processor no longer waits at the place above | If the dropouts are gone since your Mac waits there, this shows whether the wait has done it: then they come back | Nothing, it saves what `wait` costs |
 | `wait` | `WINMAC_DRAIN_BEFORE` without `:cut` | The processor waits at the place above | An M3 or M4 does that anyway. For another Mac that drops out | 0.97 ± 0.12 ms from one frame to the next, about 3 % |
@@ -741,7 +746,7 @@ see whether it matters.
 `WINMAC_M4_ROW_WAIT`, `WINMAC_M4_COUNTS_CLEAR`, `WINMAC_M4_GROUP_CHECK`, `WINMAC_M4_ALTE_LUECKEN`, `WINMAC_RT_FENCE_SPLIT`, `WINMAC_M4_MARKS_AFTER_ERROR`, `WINMAC_M4_SLOW_PASSES`, `WINMAC_SLOT_BULK`, `WINMAC_SLOT_LATE`, `WINMAC_CONSERVATIVE_RASTER`, `WINMAC_CLOUD_MOTION`, `WINMAC_METALFX_MOTION_SHARP`, `WINMAC_METALFX_DROPS`, `WINMAC_METALFX_DIRECT`,
 `WINMAC_WATER_FLOW`, `WINMAC_METALFX_FG_DISPLAYS`, `WINMAC_METALFX_FG_MARKS`, `WINMAC_METALFX_FG_PACING`, `WINMAC_M4_MESH_OWN_COUNT`, `WINMAC_METAL_WHOLE_PRIMITIVES`,
 `WINMAC_METAL_ATOMIC_LAYERS`, `WINMAC_M4_LODBIAS`, `WINMAC_SECOND_LODBIAS`, `WINMAC_ANISOTROPY`, `WINMAC_METAL_ALIAS_OWN`, `WINMAC_M4_RT_ECKEN`, `WINMAC_M4_RT_NIE`,
-`WINMAC_M4_RAY_START`, `WINMAC_METAL_FWD_PROGRESS`, `WINMAC_M4_TURNS`, `WINMAC_M4_FSR4_BLAME`, `WINMAC_HAIR_ORDER`, `WINMAC_METAL_TARGET_EVICT` (it was on then, but let nothing go), `WINMAC_METAL_TIGHT`, `WINMAC_METAL_VIEW_AGE` and, without ray tracing,
+`WINMAC_M4_RAY_START`, `WINMAC_M4_RAY_START_AFTER_ERROR`, `WINMAC_METAL_FWD_PROGRESS`, `WINMAC_M4_TURNS`, `WINMAC_M4_FSR4_BLAME`, `WINMAC_HAIR_ORDER`, `WINMAC_METAL_TARGET_EVICT` (it was on then, but let nothing go), `WINMAC_METAL_TIGHT`, `WINMAC_METAL_VIEW_AGE` and, without ray tracing,
 `WINMAC_AMBIENT_OPEN`. FSR 4 goes its usual way and not the one that was fastest on your Mac (`WINMAC_FSR4_WAYS`),
 and "Make native" leaves out the eight steps of the optimizers that are new since (`WINMAC_SHADER_STEPS_OFF`). HDR was off by itself then, and Anti-lag and AMD Redstone did not exist, so nothing of it runs on the Neural Engine either. A test
 compares all of it with the starter of that version, switch for switch. Some of what is off is there to keep the chip from standing still, so **with `as-before` it may stand still more often**:

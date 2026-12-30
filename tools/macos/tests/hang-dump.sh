@@ -60,7 +60,7 @@ static int ir_on(void) { return 1; }
 static int gk_on(void) { return 1; }
 static int cm_whole(void) { return 0; }
 static int gl_now(u64 picture) { return 2; }
-static int rs_set(void) { return 0; }
+static int rs_now(void) { return 0; }
 OBJC
     cat "$root/tools/metal/bridge/error-reason.h"
     sed -n '/^\/\/ ---- begin zeittafel/,/^\/\/ ---- end zeittafel/p' "$bridge"

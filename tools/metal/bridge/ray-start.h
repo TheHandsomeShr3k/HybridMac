@@ -22,6 +22,10 @@
 //      logs of the game it was an encoder of 5 to 7 us each time that could be seen, or a pass that draws nothing, and some of the short ones are those that 6 parts off. Not proven yet, so no chip has it by itself
 // No barrier is ever left out, there is only more waiting.
 //
+// WINMAC_M4_RAY_START_AFTER_ERROR (0 without it, M3 and M4 have 8): takes the place of WINMAC_M4_RAY_START as soon as an order was lost, until the game is started again. Of 207 losses in the logs of these chips 191
+// came within ten minutes of another one. So whoever has none pays nothing for it, and nearly all of them could be spared the others if 8 is what helps. How often a chip stops before and behind that line of
+// the log says whether it does. A trial keeps its ways as they are.
+//
 // WINMAC_M4_TRIAL=SECONDS:WAY,WAY,... for a chip that loses orders: the ways take turns of so many seconds within one run, and the log counts for each how often the GPU stood still. So all of them see the
 // same place, the same picture and the same state of the Mac. A way is one word, or several with "+" between them:
 //   asis         as the other switches have it
@@ -100,6 +104,20 @@ static int tr_out(void)
 }
 static int tr_asked(void) { static int on = -1; if (on < 0) { const char *e = getenv("WINMAC_M4_TRIAL"); on = e && e[0]; } return on; }
 static int rs_watch(void) { return rs_set() || tr_asked(); }
+static _Atomic int rs_after;                        // an order was lost
+static int rs_later(void)
+{
+    static int later = -1;
+    if (later < 0) { const char *e = getenv("WINMAC_M4_RAY_START_AFTER_ERROR"); const int n = e ? atoi(e) : 0; later = n < 0 || n > RS_MOST || !rs_set() || tr_asked() ? 0 : n; }
+    return later;
+}
+static int rs_now(void) { return rs_later() && atomic_load_explicit(&rs_after, memory_order_relaxed) ? rs_later() : rs_set(); }
+static void rs_lost(u64 submission)                 // on a handler's thread
+{
+    if (!rs_later() || rs_later() == rs_set() || atomic_exchange(&rs_after, 1)) return;
+    hf_sag("[winmac-hang] submission %llu was lost: from here on programs that trace rays start as with WINMAC_M4_RAY_START=%d, no longer as with %d, until the game is started again (WINMAC_M4_RAY_START_AFTER_ERROR)\n",
+           (unsigned long long)submission, rs_later(), rs_set());
+}
 static int tr_is_out(int way) { return way && tr_out() && tr_ways[way].early.lost + tr_ways[way].late.lost >= tr_out(); }
 
 static void tr_mix(void)                            // the order of the next round
@@ -198,7 +216,7 @@ static void tr_turns(unsigned bits)                 // whether orders take turns
 static unsigned tr_begin(u64 submission)
 {
     tr_read();
-    if (!tr_n) return (unsigned)rs_set();
+    if (!tr_n) return (unsigned)rs_now();
     os_unfair_lock_lock(&tr_lock);
     if (atomic_load(&hf_ohne_strahlen)) {           // an order that built structures was lost. The programs run on, but there is nothing for a ray to hit any more: no longer what is to be compared
         tr_table("rays are switched off since the last loss, so the trial ends here");

@@ -440,6 +440,25 @@ int main(int count, char **word)
             printf("ok: calm, and orders take turns %s\n", usual ? "but in noturns" : "never");
             return 0;
         }
+        if (count > 1 && !strcmp(word[1], "later")) {       // the first lost order brings WINMAC_M4_RAY_START_AFTER_ERROR, and that stays
+            const char *const first = getenv("WINMAC_M4_RAY_START"), *const second = getenv("WINMAC_M4_RAY_START_AFTER_ERROR");
+            const unsigned is = first ? (unsigned)atoi(first) : 0, then = is && second && atoi(second) > 0 && atoi(second) <= 8 && !getenv("WINMAC_M4_TRIAL") ? (unsigned)atoi(second) : is;
+            u64 n = 0;
+            for (int i = 0; i < 9; i++) assert((tr_begin(++n) & RS_BITS) == is && (unsigned)rs_now() == is);
+            said[0] = 0;
+            for (int i = 0; i < 3; i++) {
+                rs_lost(7);
+                assert((tr_begin(++n) & RS_BITS) == then && (unsigned)rs_now() == then);
+            }
+            char want[80];
+            snprintf(want, sizeof want, "submission 7 was lost: from here on programs that trace rays start as with W");
+            const char *const line = strstr(said, want);
+            assert(!line == (is == then) && !(line && strstr(line + 1, want)));             // said once, and only where something changes
+            snprintf(want, sizeof want, "WINMAC_M4_RAY_START=%u, no longer as with %u,", then, is);
+            assert(!line || strstr(line, want));
+            printf("ok: programs that trace rays start as with %u, and as with %u behind a lost order\n", is, then);
+            return 0;
+        }
         if (count > 2 && !strcmp(word[1], "asks")) {        // an order with rays is known as one if anybody asks, and then no other one is. Nothing else changes
             asked = atoi(word[2]);
             IS("R", 0, 1, "NFORE"); IS("D|R", 0, 1, "NFODORE"); IS("DPr", 0, 0, "NFDENFRE"); IS("D|D", 0, 1, "NFODODE");
@@ -548,13 +567,21 @@ int main(int count, char **word)
 OBJC
 } > "$tmp/check.m"
 xcrun clang -fobjc-arc -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-objc-method-access -mmacosx-version-min=26.0 -O1 -framework Foundation -framework Metal "$tmp/check.m" -o "$tmp/check"
-unset WINMAC_M4_RAY_START WINMAC_M4_TRIAL WINMAC_M4_TRIAL_OUT WINMAC_M4_TURNS
+unset WINMAC_M4_RAY_START WINMAC_M4_RAY_START_AFTER_ERROR WINMAC_M4_TRIAL WINMAC_M4_TRIAL_OUT WINMAC_M4_TURNS
 WINMAC_M4_RAY_START=1 "$tmp/check"
 "$tmp/check" asks 0
 WINMAC_M4_TURNS=1 "$tmp/check" asks 0
 WINMAC_M4_TURNS=2 "$tmp/check" asks 1
 for start in 5 6 7 8; do WINMAC_M4_RAY_START=$start "$tmp/check" asks 1; done
 WINMAC_M4_TRIAL=30:asis,calm "$tmp/check" asks 1
+# What an M3 or M4 has, then the same without one of the two, with a number there is not, twice the same one, and in a trial
+WINMAC_M4_RAY_START=6 WINMAC_M4_RAY_START_AFTER_ERROR=8 "$tmp/check" later
+WINMAC_M4_RAY_START=6 "$tmp/check" later
+WINMAC_M4_RAY_START_AFTER_ERROR=8 "$tmp/check" later
+for no in 0 9 -1; do WINMAC_M4_RAY_START=5 WINMAC_M4_RAY_START_AFTER_ERROR=$no "$tmp/check" later; done
+WINMAC_M4_RAY_START=8 WINMAC_M4_RAY_START_AFTER_ERROR=8 "$tmp/check" later
+WINMAC_M4_RAY_START=6 WINMAC_M4_RAY_START_AFTER_ERROR=8 WINMAC_M4_TRIAL=30:asis "$tmp/check" later
+grep -q '^ *if (hf_weiter()) { mk_lost(teil_von); rs_lost(teil_von); }$' "$bridge" || { echo "nobody tells ray-start.h of a lost order"; exit 1; }
 # The bridge starts a program of the title's at two places, one with a size of its own (o[0]) and one that reads it from memory (o[8]). M4_RAY_START is right ahead of both.
 for at in 0 8; do
     sed -n "/^ *M4_RAY_START(o\[$at\]);\$/{n;p;}" "$bridge" | grep -q "^ *if (cur_cpipe != o\[$at\]) { \[ce4 setComputePipelineState:OBJ(o\[$at\])\]" || { echo "a program that traces rays is not known as one where o[$at] starts"; exit 1; }

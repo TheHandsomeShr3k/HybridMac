@@ -389,6 +389,9 @@ WARTEN = ABGEBEN.partition(':')[0]
 #                anfaengt, blieb sie stehen, obwohl rund jedes vierte Programm mit Strahlen in so einem laeuft. Das ist ein Hinweis, kein Beweis: 15 der 18 lagen im selben Abschnitt, dem fuer den
 #                Schatten auf Haaren. 6 trennt solche Abschnitte vor den ersten Strahlen. Es kommt nur Warten dazu, und ob es reicht, kann erst ein M3 oder M4 zeigen. M1 und M2 verfolgen bei uns keine Strahlen.
 #                7 trennt nur die Abschnitte fuer Haar und Spiegelungen. Das gibt es nur im Versuch 'compare', keinem Chip von selbst
+# RAY_START_AFTER_ERROR  8: Sobald die Karte einmal einen Auftrag verloren hat, laeuft bis zum Ende des Spiels vor Strahlen nie mehr etwas ganz Kurzes, denn dahinter blieb sie stehen, wo immer man es sehen
+#                konnte. Das kostet rund 0,4 ms je Bild (gemessen, M5 Pro mit diesen Einstellungen). 191 von 207 Verlusten in den Protokollen von M3 und M4 kamen nach einem anderen: Wer keinen hat, zahlt
+#                nichts. Ob es hilft, zeigt sich daran, was hinter der Zeile im Protokoll noch kommt
 # FWD_PROGRESS   2: Metal erfaehrt, dass die Faeden der Rechenprogramme oft aufeinander warten, sodass jede Gruppe an die Reihe kommen muss (compute-tuning.h, ab macOS 27). Von selbst waehlte es auf einem
 #                M5 Pro fuer alle, die wir fragten, "selten". Programme der Konsole fuer Gruppen von 64 Faeden laufen hier als zwei Haelften zu 32, die sich ueber Schranken treffen, und eines mit
 #                vielen solchen Stellen steht in dem Abschnitt, in dem jener M4 Pro 15 Auftraege verlor. Das urspruengliche Projekt setzt es fuer jeden Chip. Bewiesen ist auch das nicht, und was es kostet,
@@ -434,6 +437,7 @@ KARTE = {
     'WINMAC_M4_RT_ECKEN':                   ('1',     '1',     None),
     'WINMAC_M4_RT_NIE':                     ('1',     '1',     None),
     'WINMAC_M4_RAY_START':                  (None,    '6',     None),
+    'WINMAC_M4_RAY_START_AFTER_ERROR':      (None,    '8',     None),
     'WINMAC_METAL_FWD_PROGRESS':            (None,    '2',     None),
     'WINMAC_DRAIN_BEFORE':                  (ABGEBEN, WARTEN,  ABGEBEN),
     'WINMAC_METAL4_TBDR_OVERLAP':           ('0',     '0',     '1'),
@@ -487,14 +491,15 @@ DAVOR = {'WINMAC_M4_VIS_ALIAS': '2', 'WINMAC_DRAIN_BEFORE': ABGEBEN, 'WINMAC_MET
                           'WINMAC_M4_MARKS_AFTER_ERROR', 'WINMAC_M4_SLOW_PASSES', 'WINMAC_SLOT_BULK', 'WINMAC_SLOT_LATE', 'WINMAC_CONSERVATIVE_RASTER', 'WINMAC_CLOUD_MOTION', 'WINMAC_METALFX_MOTION_SHARP', 'WINMAC_METALFX_DROPS', 'WINMAC_METALFX_DIRECT', 'WINMAC_WATER_FLOW',
                           'WINMAC_METALFX_FG_DISPLAYS', 'WINMAC_METALFX_FG_MARKS', 'WINMAC_METALFX_FG_PACING',
                           'WINMAC_M4_MESH_OWN_COUNT', 'WINMAC_METAL_WHOLE_PRIMITIVES', 'WINMAC_METAL_ATOMIC_LAYERS', 'WINMAC_M4_LODBIAS', 'WINMAC_SECOND_LODBIAS', 'WINMAC_ANISOTROPY',
-                          'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_HAIR_ORDER',
+                          'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_M4_RAY_START_AFTER_ERROR', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_HAIR_ORDER',
                           'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_AMBIENT_OPEN'), '0')}
 VERSUCHE = {
     'compare': ({'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'},
                 'every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short, which most hangs in a small test of mine '
                 'had in common. The session log says how many dropouts each has in 1,000 pictures. The speed may change every 30 seconds, and a dropout can still end the game: save more often. If ray tracing goes '
-                'off after a dropout, start the game again, the comparison has ended then. 30 minutes or more in the city help me most, then send me the log', None),
-    'whole-passes': ({'WINMAC_M4_RAY_START': '5'}, 'a pass that began with other work goes on when it comes to ray tracing, as in version 2026-12-28-6', None),
+                'off after a dropout, start the game again, the comparison has ended then. 30 minutes or more in the city help me most, then send me the log',
+                'about 0.4 ms a frame while it is the turn of the new way (measured with the settings of an M4)'),
+    'whole-passes': ({'WINMAC_M4_RAY_START': '5', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0'}, 'a pass that began with other work goes on when it comes to ray tracing, as in version 2026-12-28-6', None),
     'overlap': ({'WINMAC_M4_TURNS': '0'}, 'the graphics chip gets the work with ray tracing before it is done with what comes before it, as up to version 2026-12-28-4',
                 'nothing, it saves about 1 ms a frame'),
     'wait': ({'WINMAC_DRAIN_BEFORE': WARTEN}, 'several times a frame the processor waits until the graphics chip has done everything it was given so far', 'about 1 ms a frame'),
@@ -557,7 +562,7 @@ VON_DER_BRUECKE = 'compare', 'neural'           # die kann die Bruecke oder kann
 VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES': '0', 'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_M4_ROW_WAIT': '1', 'WINMAC_M4_COUNTS_CLEAR': '1', 'WINMAC_M4_GROUP_CHECK': '2', 'WINMAC_M4_ALTE_LUECKEN': '1', 'WINMAC_RT_FENCE_SPLIT': '1', 'WINMAC_M4_MARKS_AFTER_ERROR': '10', 'WINMAC_M4_SLOW_PASSES': '3',
               'WINMAC_METALFX_FG_DISPLAYS': '1', 'WINMAC_METALFX_FG_MARKS': '1', 'WINMAC_METALFX_FG_PACING': '1', 'WINMAC_METALFX_MOTION_SHARP': '1', 'WINMAC_METALFX_DROPS': '1', 'WINMAC_METALFX_DIRECT': None, 'WINMAC_METALFX_EXPOSURE': '0.05',
               'WINMAC_M4_MESH_OWN_COUNT': '1', 'WINMAC_METAL_WHOLE_PRIMITIVES': '1', 'WINMAC_METAL_ATOMIC_LAYERS': '1', 'WINMAC_M4_LODBIAS': '0', 'WINMAC_SECOND_LODBIAS': '0', 'WINMAC_ANISOTROPY': '0',
-              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0'}
+              'WINMAC_METAL_ALIAS_OWN': '0', 'WINMAC_M4_RT_NIE': '0', 'WINMAC_M4_RAY_START': '0', 'WINMAC_M4_RAY_START_AFTER_ERROR': '0', 'WINMAC_METAL_FWD_PROGRESS': '0', 'WINMAC_M4_TURNS': '0', 'WINMAC_M4_FSR4_BLAME': '0', 'WINMAC_HAIR_ORDER': '0'}
 # Und was es nur mit Raytracing gibt: Ohne stellt ein Versuch das nicht um
 NUR_MIT_STRAHLEN = {'WINMAC_M4_RT_ECKEN': '0', 'WINMAC_M4_TRIAL': '', 'WINMAC_M4_TRIAL_OUT': '3'}
 # Und nur ohne: das Ersatzlicht und wie viel Himmel es im Schatten draussen bekommt (ambient_estimate_set.rs)
