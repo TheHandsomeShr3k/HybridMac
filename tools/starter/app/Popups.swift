@@ -9,7 +9,7 @@ extension Status {
     struct Popup: Decodable, Sendable, Identifiable {
         /// Is it meant for this Mac? `level`: yes or no
         struct Advice: Decodable, Sendable { let level, text: String }
-        /// `go`: where the window goes afterwards, "shaders", "native" (it makes them at once), "update", "amd", "share" (a form in the browser) or nowhere
+        /// `go`: where the window goes afterwards, "shaders", "native" (it makes them at once), "update", "amd", "share" and "report" (a form and a message in the browser) or nowhere
         struct Button: Decodable, Sendable, Identifiable { let id, title: String; let main: Bool; let go: String }
         let id, title, text: String
         let points: [String]
@@ -19,7 +19,7 @@ extension Status {
         var log: String?        // the name of the session log it is about, if it is about one
         var shapes: Shapes?     // of the one with the screens (Shapes.swift)
         var frames: Frames?     // of the one with the dial (Dial.swift)
-        var ride: Ride?         // of the ticket after a long session (Ticket.swift)
+        var ride: Ride?         // of the ticket after a long session or a crash (Ticket.swift)
     }
 
     /// Right after an update the files are newer than the window that is still open. If it cannot read these, it goes on without them.
@@ -68,6 +68,7 @@ extension Starter {
             if button.go == "update" { install() }
             if button.go == "amd" { getAMD() }
             if button.go == "share" { await openForm(for: popup.log) }
+            if button.go == "report" { await openMessage(about: popup.log) }
             replying = false
         }
     }
@@ -76,6 +77,12 @@ extension Starter {
     private func openForm(for name: String?) async {
         guard let log = status?.logs.list.first(where: { $0.name == name }), let report = await report("world", "", on: log) else { return }
         installer.outside.browse(report.link)
+    }
+
+    /// The message to HybridMac about a crash. Only once "Share my log" was clicked, and only the player can send it.
+    private func openMessage(about name: String?) async {
+        guard let log = status?.logs.list.first(where: { $0.name == name }) else { return }
+        await send(log.note, on: log)
     }
 
     /// May HybridMac look for updates by itself?

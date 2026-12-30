@@ -178,8 +178,8 @@ struct LogSheet: View {
     private static let replaced = "Names, addresses, serial numbers and the files of your game are already replaced."
     private static let submits = " “Submit to MetalWatch” opens the form of a page that compares how fast such projects run, with the frame rate of this session in it."
     private var about: String {
-        "“Share log…” opens a message in your browser, filled in, and shows the file in Finder: drag it into the message. Only you can send it, with your GitHub "
-            + "account, and then everyone can read it. \(Self.replaced)" + (log.benchmark.reason.isEmpty ? Self.submits : "") + ((log.hours ?? 0) > 0 ? " The log is deleted after \(log.hours!) hours." : "")
+        "“Share log…” opens a message in your browser, filled in, and copies the file: click into the message and press ⌘V, or drag it there from Finder. Only you can "
+            + "send it, with your GitHub account, and then everyone can read it. \(Self.replaced)" + (log.benchmark.reason.isEmpty ? Self.submits : "") + ((log.hours ?? 0) > 0 ? " The log is deleted after \(log.hours!) hours." : "")
     }
 
     /// The result of a finished benchmark has a button of its own. One big button at a time: while the frame rate can be shared, it is that one
@@ -193,16 +193,13 @@ struct LogSheet: View {
         if starter.uploads { Button("Upload to private repo", action: upload) }
     }
 
-    /// The file to drag into the message, and the message in front of it
     private func share() {
         Task {
             working = true
             defer { working = false }
-            guard let message = await starter.share(whole, on: log) else { return }
-            log = message.log
+            guard let new = await starter.send(whole, on: log) else { return }
+            log = new
             (place, note) = Self.apart(log)
-            NSWorkspace.shared.activateFileViewerSelecting([log.url])
-            NSWorkspace.shared.open(message.issue)
         }
     }
 

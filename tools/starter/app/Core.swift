@@ -99,7 +99,7 @@ struct Core: Sendable {
         let p = Process()
         // Where a popup can lead to and what it can show that the first window did not know, and "use": Return does not press that button (kern/popups.py). Which source
         // this window is from (kern/quelle.py), that it makes room for a newer one by itself (kern/wechsel.py), the screens of this Mac (kern/bildformat.py), and what stands on its keys (kern/tasten.py)
-        let buttons = ["WINMAC_HYBRID_BUTTONS": "amd share use aspect frames ride", "WINMAC_HYBRID_SCREENS": screens(), "WINMAC_HYBRID_HZ": hz(), "WINMAC_HYBRID_LETTERS": letters(),
+        let buttons = ["WINMAC_HYBRID_BUTTONS": "amd share use aspect frames ride crash", "WINMAC_HYBRID_SCREENS": screens(), "WINMAC_HYBRID_HZ": hz(), "WINMAC_HYBRID_LETTERS": letters(),
                        "WINMAC_HYBRID_WINDOW": Core.source, "WINMAC_HYBRID_RENEWS": "1"]
         p.environment = ProcessInfo.processInfo.environment.merging(buttons) { $1 }.merging(more) { $1 }
         p.executableURL = URL(filePath: "/usr/bin/python3")

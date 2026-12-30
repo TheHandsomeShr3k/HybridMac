@@ -956,6 +956,12 @@ def gespielt(run):
         return False
 
 
+def abgerissen(orte):
+    """Ist die letzte Sitzung noch nicht zu Ende gebracht, weil der Mac ausging oder jemand diesen Starter beendete? Dann haben sie und ihr Fortschritt noch kein Log und keine Kopie (lauf.nachholen).
+    Eine, die gerade laeuft, sieht genauso aus"""
+    return any(gespielt(r) and not (r/'fertig').exists() for r in unsere_laeufe(orte)[:1])
+
+
 def loeschen(orte):
     """Alle gespeicherten Logs und liegen gebliebenen Laufordner dieses Starters. Rueckgabe: Bytes."""
     n = 0

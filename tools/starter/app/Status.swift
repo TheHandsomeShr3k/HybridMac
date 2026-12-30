@@ -62,7 +62,8 @@ struct Status: Decodable, Sendable {
     struct Start: Decodable, Sendable { let ok: Bool; let reason: String }
     /// The built-in benchmark: Series X or Series S, and what to do in the game. `reason`: why it is not possible here, empty if it is.
     struct Benchmark: Decodable, Sendable { let values: [Value]; let steps: [String]; let chosen, reason, settings, shaders: String }
-    struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String }
+    /// `lost`: nobody has brought the last session to its end, because the Mac went off. It has no log yet
+    struct Logs: Decodable, Sendable { let list: [SessionLog]; let bytes: Int; let unsaved: String; var lost: Bool? }
     struct Built: Decodable, Sendable, Identifiable { let id, commit, built: String }
     struct Original: Decodable, Sendable { let tag, commit: String; let ready: Bool }
     /// The most important keys. `shown`: the window has shown them on its own already. `spoken`: a row as VoiceOver says it.

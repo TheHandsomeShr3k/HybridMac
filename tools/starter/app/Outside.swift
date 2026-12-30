@@ -25,6 +25,12 @@ struct Outside: Sendable {
     var quit: @MainActor @Sendable () -> Void = { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
 
     var browse: @MainActor @Sendable (URL) -> Void = { NSWorkspace.shared.open($0) }       // a page in the browser
+    /// A file for that page: ⌘V puts it there, and from Finder it can be dragged there, if the browser does not take it that way
+    var hand: @MainActor @Sendable (URL) -> Void = { file in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([file as NSURL])
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+    }
 
     static let packageBytes = 162_525_532                   // of Homebrew 7.0.22, only for the progress
     static let team = "927JGANW46"                          // whose signature Homebrew's package has to carry

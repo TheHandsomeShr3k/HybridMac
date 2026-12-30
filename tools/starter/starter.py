@@ -19,7 +19,8 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py shaders status|all|warm   shaders for exactly this graphics chip: progress, prepare all, only prewarm
   starter.py saves   list|original|restore ID|take      which save the next start uses, and which ones other ports on this Mac have
   starter.py saves   take [FILE OR FOLDER] [--play|--add]      copy a save from somewhere else; --play starts from it at once, --add only adds its slots
-  starter.py logs    list|show|pack|note|share|report|upload|delete      share: a message to HybridMac about a log, filled in. Only you can send it
+  starter.py logs    list|show|pack|note|share|report|rescue|upload|delete      share: a message to HybridMac about a log, filled in. Only you can send it
+                                       rescue: the log and the progress of a session that was cut off, for example because the Mac went off. The next start does that too
   starter.py update  status|check|auto|install|switch|versions|back|original
   starter.py private [FOLDER]          take over the private folder of another Mac, or say what yours has
   starter.py amd                       get FSR 4 and AMD Redstone from their makers, as far as they are missing; asks first
@@ -287,8 +288,8 @@ def lage_zeigen(args):
         popups.native_merken(lage.orte, args.popup)
     if (args.popup or '').startswith(popups.BESSER):
         popups.bessere_merken(lage.orte, args.popup)
-    if (args.popup or '').startswith(popups.LANG):
-        popups.lang_merken(lage.orte, args.popup, args.button == popups.NIE)
+    if (args.popup or '').startswith((popups.LANG, popups.CRASH)):
+        popups.karte_merken(lage.orte, args.popup, args.button == popups.NIE)
     if args.popup == popups.MEHR:
         umstieg.steht(popups.mehr_gezeigt(lage.orte))
     if args.popup == popups.AUSSETZER:
@@ -551,6 +552,14 @@ def logs(args):
                 sagen('%s   %5.1f MB   %s   %s' % (x['name'], x['bytes']/1e6, '%.1f FPS' % x['fps'] if x['fps'] else x['ended'], x['note']))
             sagen('%d logs, %.1f MB' % (len(z), sum(x['bytes'] for x in z)/1e6))
         return 0
+    if args.what == 'rescue':
+        from kern import lauf, wache
+        wache.FUER_APP = args.json
+        if not lauf.belegt(orte):           # sonst spielt gerade jemand, und dann gibt es nichts zu retten
+            with lauf.allein(orte):
+                lauf.nachholen(orte)
+                lauf.aufraeumen(orte, drin=True)
+        return 0
     if args.what == 'delete':
         if not args.yes and (not sys.stdin.isatty() or input('Delete %d logs for good? [y/N] ' % len(alle)).strip().lower() not in ('y', 'yes')):
             raise ValueError('Nothing was deleted. Say --yes to delete all logs for good.')
@@ -576,13 +585,15 @@ def logs(args):
         if args.what == 'report':
             z, frage = bericht.machen(p, orte, args.scene or '', args.text or ''), popups.lange_sitzung(orte)
             if frage and frage['log'] == p.name:        # wer diese Sitzung schon von sich aus teilt, wird nicht mehr danach gefragt
-                popups.lang_merken(orte, frage['id'])
+                popups.karte_merken(orte, frage['id'])
             json_zeile(z) if args.json else sagen('%s\nBoth links open a page in your browser, filled in with this text. Only you can send it there, and then everyone can read it.\n\n'
                                                   'To HybridMac%s:\n%s\n\nTo MetalWatch, which compares how fast such projects run (tick the two boxes at the end):\n%s' % (
                                                       z['text'], ' (please drag the log file into it: %s)' % p if z['attach'] else '', z['issue'], z['link']))
             return 0
         if args.what == 'share':
-            z = bericht.teilen(p, orte, args.text)
+            z, frage = bericht.teilen(p, orte, args.text, args.copied), popups.absturz(orte)
+            if frage and frage['log'] == p.name:        # wie oben: Wer es schon schickt, wird nicht mehr gefragt
+                popups.karte_merken(orte, frage['id'])
             json_zeile(z) if args.json else sagen('%s\n\n%s\nThis link opens the message in your browser, filled in. Only you can send it, with your GitHub account, and then everyone can read it.\n'
                                                   'Drag this file into it: %s\n\n%s' % (z['title'], z['text'], p, z['issue']))
             return 0
@@ -700,10 +711,11 @@ def parser(hilfe=False):
     wie.add_argument('--add', action='store_true', help='for take: only add its slots to your save, where a place is free')
     q.set_defaults(los=staende)
     q = u.add_parser('logs', help='session logs')
-    q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'share', 'report', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
+    q.add_argument('what', choices=('list', 'show', 'pack', 'note', 'share', 'report', 'rescue', 'upload', 'can-upload', 'delete'), nargs='?', default='list')
     q.add_argument('path', nargs='?', help='which log, otherwise the newest')
     q.add_argument('--text', help='what happened (for note, share and pack), or what you did in the scene (for report)')
     q.add_argument('--scene', help='for report, a benchmark others can compare: world, water, street, cell, menu or replay')
+    q.add_argument('--copied', action='store_true', help='for share: the window has copied the file, and the message says how to paste it')
     q.add_argument('--yes', action='store_true')
     q.set_defaults(los=logs)
     for name in ('game', 'shaders', 'saves', 'logs'):

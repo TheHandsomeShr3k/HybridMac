@@ -289,7 +289,7 @@ class Redstone(unittest.TestCase):
                 self.assertEqual((self.ids(), self.dateien()), ([], []))
         self.assertEqual(self.ids(), ['redstone'])
         app = ''.join(p.read_text(encoding='utf-8') for p in (HIER.parent/'app').glob('*.swift'))
-        self.assertEqual((app.count('"%s": "amd share use aspect frames ride"' % popups.KNOEPFE), app.count('if button.go == "amd" { getAMD() }')), (1, 1))
+        self.assertEqual((app.count('"%s": "amd share use aspect frames ride crash"' % popups.KNOEPFE), app.count('if button.go == "amd" { getAMD() }')), (1, 1))
 
     def test_wer_es_nicht_braucht(self):
         self.assertEqual(self.ids(lage=mac('Apple M5 Pro', 1010, self.d, da=False)), [])          # Setup ist nicht fertig
@@ -707,12 +707,12 @@ class KarteVoll(tp.MitLauf):
         self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
 
 
-class LangeSitzung(tp.MitLauf):
-    """Nach einer halben Stunde Spielzeit, die gut ausging, oder mehr als 35 echten Bildern je Sekunde ohne Zwischenbilder zeigt HybridMac eine Eintrittskarte und fragt, ob jemand sie mit MetalWatch
-    teilen moechte: zu jeder Sitzung einmal. Ohne einen Klick wird nichts verschickt, und auch danach erst vom Menschen selbst"""
+class Karten(tp.MitLauf):
+    """Was die Eintrittskarten nach einer Sitzung brauchen"""
+    KANN = 'amd share use ride'
     def setUp(self):
         super().setUp()
-        for p in (mock.patch.object(update, 'wartet', return_value=None), mock.patch.dict(os.environ, {popups.KNOEPFE: 'amd share use ride'}), mock.patch.object(popups, 'dieses_update', lambda: '2026-12-30')):
+        for p in (mock.patch.object(update, 'wartet', return_value=None), mock.patch.dict(os.environ, {popups.KNOEPFE: self.KANN}), mock.patch.object(popups, 'dieses_update', lambda: '2026-12-30')):
             p.start()
             self.addCleanup(p.stop)
         self.lage = Lage(self.orte, dict(geraet=dict(chip='Apple M5 Pro', familie=1010), optionen={}))
@@ -733,6 +733,10 @@ class LangeSitzung(tp.MitLauf):
     def ids(self, *worte):
         return [z['id'] for z in zustand(self.lage, *worte)['popups']]
 
+
+class LangeSitzung(Karten):
+    """Nach einer halben Stunde Spielzeit, die gut ausging, oder mehr als 35 echten Bildern je Sekunde ohne Zwischenbilder zeigt HybridMac eine Eintrittskarte und fragt, ob jemand sie mit MetalWatch
+    teilen moechte: zu jeder Sitzung einmal. Ohne einen Klick wird nichts verschickt, und auch danach erst vom Menschen selbst"""
     def test_was_darin_steht(self):
         p = self.sitzung()
         z = self.karte()
@@ -811,7 +815,7 @@ class LangeSitzung(tp.MitLauf):
         p = self.sitzung(nach(0))
         for knopf in ('no', 'share'):
             self.assertEqual((self.ids(), self.ids(), self.ids('--popup', popups.LANG+p.name, '--button', knopf), self.ids()), ([popups.LANG+p.name],)*2+([], []))
-            popups.lang_gefragt(self.orte).unlink()
+            popups.karte_gefragt(self.orte).unlink()
         self.sitzung(nach(1), lambda s: s['performance'].update(seconds=300))
         self.assertEqual(self.ids(), [popups.LANG+p.name])
         schlecht = self.sitzung(nach(2), lambda s: s.update(ended='hang', hang='x'))
@@ -822,8 +826,8 @@ class LangeSitzung(tp.MitLauf):
         neu = self.sitzung(nach(3))
         self.assertEqual((self.ids(), self.ids('--popup', popups.LANG+neu.name, '--button', 'no'), self.ids()), ([popups.LANG+neu.name], [], []))        # und die davor kommt nicht hinterher
         self.assertEqual(popups.heute(self.orte), ['aspect', 'redstone'])
-        popups.lang_merken(self.orte, popups.LANG+p.name)           # eine von frueher macht das nicht rueckgaengig
-        self.assertEqual((popups.lang_stand(self.orte)[0], self.ids()), (neu.name, []))
+        popups.karte_merken(self.orte, popups.LANG+p.name)           # eine von frueher macht das nicht rueckgaengig
+        self.assertEqual((popups.karte_stand(self.orte)[0], self.ids()), (neu.name, []))
         letzte = self.sitzung(nach(4))
         for welches, danach in ((p, [popups.LANG+letzte.name]), (letzte, [])):       # wer genau diese Sitzung schon selbst teilt, muss nicht mehr gefragt werden
             with mock.patch.object(starter.Orte, 'lesen', return_value=self.orte), contextlib.redirect_stdout(io.StringIO()):
@@ -832,10 +836,10 @@ class LangeSitzung(tp.MitLauf):
 
     def test_nicht_mehr_fragen(self):
         p = self.sitzung()
-        self.assertEqual((self.ids('--popup', popups.LANG+p.name, '--button', 'never'), popups.lang_stand(self.orte)[0]), ([], 'never'))
+        self.assertEqual((self.ids('--popup', popups.LANG+p.name, '--button', 'never'), popups.karte_stand(self.orte)[0]), ([], 'never'))
         self.sitzung('20261224-120000-000001_Hybrid_1')
-        popups.lang_merken(self.orte, popups.LANG+p.name)
-        self.assertEqual((self.ids(), popups.lang_stand(self.orte)[0]), ([], 'never'))
+        popups.karte_merken(self.orte, popups.LANG+p.name)
+        self.assertEqual((self.ids(), popups.karte_stand(self.orte)[0]), ([], 'never'))
 
     def test_die_bilder(self):
         """Jedes einmal, bevor eines wiederkommt, nie zweimal dasselbe hintereinander, und zu derselben Sitzung immer dasselbe. Es sind genau die, die die App zeichnen kann"""
@@ -843,9 +847,9 @@ class LangeSitzung(tp.MitLauf):
             aus = []
             for i in range(ab, ab+18):
                 log = 'hybridmac-log-202612%02d-%02d0000-hybrid-medium.zip' % (1+i//24, i % 24)
-                bild = popups.lang_bild(log, popups.lang_stand(self.orte)[1])
-                self.assertEqual(popups.lang_bild(log, popups.lang_stand(self.orte)[1]), bild)
-                popups.lang_merken(self.orte, popups.LANG+log)
+                bild = popups.karte_bild(log, popups.karte_stand(self.orte)[1])
+                self.assertEqual(popups.karte_bild(log, popups.karte_stand(self.orte)[1]), bild)
+                popups.karte_merken(self.orte, popups.LANG+log)
                 aus.append(bild)
             return aus
         drei = [runde(i) for i in (0, 18, 36)]
@@ -855,10 +859,10 @@ class LangeSitzung(tp.MitLauf):
         app = (HIER.parent/'app/TicketScenes.swift').read_text(encoding='utf-8')
         self.assertEqual([b for b in popups.BILDER if 'func %s()' % b not in app or b != 'coast' and 'case "%s": c.%s()' % (b, b) not in app], [])
         for alt in ('long-session-2026-12-30', '', 'x y z'):         # die Datei einer frueheren Fassung oder eine kaputte: Dann hat noch niemand geantwortet
-            popups.lang_gefragt(self.orte).write_text(alt)
-            self.assertEqual(popups.lang_stand(self.orte), ('', []))
-        popups.lang_gefragt(self.orte).write_bytes(b'\xff\xfe')
-        self.assertEqual(popups.lang_stand(self.orte), ('', []))
+            popups.karte_gefragt(self.orte).write_text(alt)
+            self.assertEqual(popups.karte_stand(self.orte), ('', []))
+        popups.karte_gefragt(self.orte).write_bytes(b'\xff\xfe')
+        self.assertEqual(popups.karte_stand(self.orte), ('', []))
 
     def test_nie_mit_einem_anderen(self):
         """Und auch nicht gleich danach: Erst wenn die App das naechste Mal fragt"""
@@ -871,7 +875,7 @@ class LangeSitzung(tp.MitLauf):
     def test_volle_platte(self):
         p = self.sitzung()
         with mock.patch.object(Path, 'write_text', side_effect=OSError(28, 'voll')):
-            popups.lang_merken(self.orte, popups.LANG+p.name)
+            popups.karte_merken(self.orte, popups.LANG+p.name)
         self.assertEqual(self.ids(), [popups.LANG+p.name])
 
     def test_nichts_privates(self):
@@ -888,6 +892,143 @@ class LangeSitzung(tp.MitLauf):
             for privat in (tp.HAUS, str(self.w), str(Path.home()), Path.home().name, str(self.orte.spiel), self.orte.exe_name, 'karla', 'geheim', '/Users/', 'C:\\'):
                 self.assertNotIn(privat.lower(), t.lower(), wo)
         self.assertTrue(r['link'].startswith('https://github.com/metalwatch-vi/metalwatch-vi.github.io/issues/new?template=benchmark_report.yml&'))
+
+
+
+class Absturz(Karten):
+    """Nach einem Absturz fragt HybridMac mit so einer Karte nach dem Log: gleich danach oder beim naechsten Oeffnen, zu jedem einmal. Der Knopf oeffnet eine ausgefuellte Meldung bei uns, absenden kann nur der Mensch"""
+    KANN = 'amd share use ride crash'
+    NACH = staticmethod(lambda n: '20261224-1%d0000-000001_Hybrid_1' % n)
+    KNALL = staticmethod(lambda s: s.update(ended='error', exit_code=3))
+    VOLL = dict(seconds=99, world_seconds=3400, fps=9.1, other_fps=17.2, compressed_at_start_GB=9.5, swap_at_start_GB=6.1, full_at_start=True)
+
+    def test_was_darin_steht(self):
+        p = self.sitzung(aendern=lambda s: s.update(ended='hang', exit_code=97, hang='x'))
+        z = self.karte()
+        self.assertEqual((z['id'], z['log'], z['title'], z['ride']['now'], z['text'], z['advice'], z['wait'], [(b['id'], b['title'], b['main'], b['go']) for b in z['buttons']]),
+                         ('crash-'+p.name, p.name, 'Crashed last time?', 'Crashed?', 'Share your log!', None, 0,
+                          [('share', 'Share my log', True, 'report'), ('no', 'Not now', False, ''), ('never', "Don't ask again", False, '')]))
+        m = protokoll.lesen(p)[0]['mac']
+        self.assertEqual({n: w for n, w in z['ride'].items() if n not in ('now', 'picture')},
+                         dict(time='30 min', line='and then it crashed', what='Graphics chip hung', fps='19.9', chip=m['chip'].replace('Apple ', ''), mac='%s GB, macOS %s' % (m['memory_GB'], m['macos'])))
+        self.assertEqual(popups.knapp(z['points']), z['points'])
+        self.assertRegex(' '.join(z['points']), 'where and why it stopped.*opens a message to HybridMac on GitHub.*copies the log.*press ⌘V.*Nothing is sent before you do that')
+        self.assertNotRegex(z['title']+z['text']+' '.join(z['points']), r"(?i)\b(we|us|our|ours|let's)\b")
+        for welt, menue, wach, zeit in ((0, 0, 20, '<1 min'), (30, 29, 59, '<1 min'), (30, 30, 20, '1 min'), (0, 0, 900, '15 min'), (12300, 600, 100, '3 h 35 min')):          # was laenger ist: gezaehlte Bilder oder Uhr
+            self.zip_aendern(p, lambda s, _: (s['performance'].update(seconds=welt, menu_seconds=menue), s.update(awake_s=wach)))
+            self.assertEqual(self.karte()['ride']['time'], zeit)
+        self.zip_aendern(p, lambda s, _: s['performance'].pop('average_fps'))         # abgestuerzt, bevor die Welt da war
+        self.assertEqual(self.karte()['ride']['fps'], '')
+
+    def test_was_als_absturz_zaehlt(self):
+        """Was jemand selbst beendet, auch hart, ist keiner, und was das Spiel uebersteht, auch nicht. Und nie kommen beide Karten zu einer Sitzung in Frage"""
+        p = self.sitzung()
+        teile, an = p.read_bytes(), dt.datetime.fromisoformat(protokoll.lesen(p)[0]['started_utc']).timestamp()
+        for was, mac_an, soll in ((dict(ended='hang', exit_code=97, hang='x'), an-9, 'Graphics chip hung'), (dict(ended='hang', exit_code=97, hang='x', held_by_macos=True), an-9, 'Graphics chip hung'),
+                                  (dict(ended='error', exit_code=3), an-9, 'Game closed by itself'), (dict(ended='error', exit_code=58), an-9, 'Game closed by itself'), (dict(ended='error', exit_code=-11), an-9, 'Game closed by itself'),
+                                  (dict(ended='error', exit_code=-9, voll=self.VOLL), an-9, 'Memory ran out'), (dict(ended='error', exit_code=-9), an-9, None),
+                                  (dict(ended='still running or lost', exit_code=None), an+9, 'The Mac restarted'), (dict(ended='still running or lost', exit_code=None), an-9, None), (dict(ended='still running or lost', exit_code=None), 0, None),
+                                  (dict(ended='normal', exit_code=0), an+9, None), (dict(ended='stopped by you', exit_code=-9), an+9, None), (dict(ended='stopped by you', exit_code=58), an+9, None),
+                                  (dict(ended='quit from outside', exit_code=-15), an+9, None), (dict(ended='benchmark finished', exit_code=-9), an+9, None), (dict(ended='normal', exit_code=0, held_by_macos=True), an-9, None),
+                                  (dict(ended='normal', exit_code=0, ueberstanden=9), an-9, None)):
+            def setzen(s, _):
+                s['memory']['short'], s['guard']['dropouts_survived'] = was.get('voll', {}), was.get('ueberstanden', 0)
+                s.update({n: w for n, w in was.items() if n not in ('voll', 'ueberstanden')})
+            self.zip_aendern(p, setzen)
+            with mock.patch.object(wache, 'mac_start', return_value=(mac_an, 'x')):
+                z, fahrt = popups.absturz(self.orte), popups.lange_sitzung(self.orte)
+            self.assertEqual(z and z['ride']['what'], soll, was)
+            self.assertFalse(z and fahrt, was)
+            p.write_bytes(teile)
+
+    def test_nur_die_letzte_und_nur_diese_fassung(self):
+        p = self.sitzung(self.NACH(0), self.KNALL)
+        teile = p.read_bytes()
+        self.assertEqual(self.ids(), ['crash-'+p.name])
+        for was, tun in (('von davor', lambda s: s['launcher'].update(update='2026-12-29')), ('ganz alt', lambda s: s.pop('launcher')), ('das Original', lambda s: s['settings'].update(version='original'))):
+            self.zip_aendern(p, lambda s, _: tun(s))
+            self.assertIsNone(self.karte(), was)
+            p.write_bytes(teile)
+        p.write_bytes(teile[:len(teile)//2])
+        self.assertIsNone(self.karte())                 # halb geschrieben
+        p.write_bytes(teile)
+        for alt in ('', 'amd share use aspect ride'):         # ein Fenster von davor kann ihn nicht
+            with mock.patch.dict(os.environ, {popups.KNOEPFE: alt}):
+                self.assertIsNone(self.karte())
+        self.assertEqual(popups.alle(mac('Apple M5 Pro', 1010, self.orte.ordner, da=False), o.STANDARD, None), [])       # Setup ist nicht fertig
+        with lauf.allein(self.orte):
+            self.assertEqual(self.ids(), [])            # nie im Spiel
+        gut = self.sitzung(self.NACH(1))            # danach lief es: Dann geht es um diese
+        self.assertEqual(self.ids(), [popups.LANG+gut.name])
+
+    def test_vor_allem_anderen_und_zu_jedem_einmal(self):
+        """Ansehen verbraucht nichts, jeder Knopf beantwortet diesen einen Absturz. Danach kommt, was sonst noch zu fragen ist, und der naechste Absturz fragt wieder, auch am selben Tag"""
+        popups.redstone_gezeigt(self.orte).unlink()
+        p = self.sitzung(self.NACH(0), self.KNALL)
+        for knopf in ('no', 'share'):
+            self.assertEqual((self.ids(), self.ids(), self.ids('--popup', 'crash-'+p.name, '--button', knopf), self.ids()), (['crash-'+p.name],)*2+(['redstone'],)*2)
+            popups.karte_gefragt(self.orte, popups.PANNE).unlink()
+        popups.redstone_gezeigt(self.orte).touch()
+        for kennung in ('aspect', 'redstone'):
+            popups.heute_merken(self.orte, kennung)
+        self.ids('--popup', 'crash-'+p.name, '--button', 'no')
+        self.assertEqual((self.ids(), popups.heute(self.orte), popups.karte_stand(self.orte)), ([], ['aspect', 'redstone'], ('', [])))         # mit der anderen Karte hat es nichts zu tun
+        neu = self.sitzung(self.NACH(1), self.KNALL)
+        self.assertEqual(self.ids(), ['crash-'+neu.name])
+        popups.karte_merken(self.orte, 'crash-'+p.name)           # eine Antwort zu einem von frueher macht das nicht rueckgaengig, und umgekehrt
+        self.assertEqual(self.ids(), ['crash-'+neu.name])
+        self.assertEqual((self.ids('--popup', 'crash-'+neu.name, '--button', 'never'), popups.karte_stand(self.orte, popups.PANNE)[0], popups.karte_stand(self.orte)[0]), ([], 'never', ''))
+        self.sitzung(self.NACH(2), self.KNALL)
+        self.assertEqual(self.ids(), [])
+        gut = self.sitzung(self.NACH(3))
+        self.assertEqual(self.ids(), [popups.LANG+gut.name])          # und nach einer guten fragt die andere weiter
+
+    def test_wer_es_selbst_schickt(self):
+        """Mit "Share log…" im Fenster oder im Terminal: Dann fragt niemand mehr danach. In der Meldung steht, wie die Datei hineinkommt: Das Fenster hat sie schon kopiert"""
+        davor, p = (self.sitzung(self.NACH(n), self.KNALL) for n in (0, 1))
+        def teilen(welches, *worte):
+            with mock.patch.object(starter.Orte, 'lesen', return_value=self.orte), contextlib.redirect_stdout(io.StringIO()) as aus:
+                self.assertEqual(starter.main(['logs', 'share', str(welches), '--json', *worte]), 0)
+            return json.loads(aus.getvalue())
+        self.assertIn('**Please drag this file into this box before you send it:** `%s`' % davor.name, teilen(davor)['text'])
+        self.assertEqual(self.ids(), ['crash-'+p.name])         # das war ein anderes
+        z = teilen(p, '--copied')
+        self.assertIn('**Please click into this box and press ⌘V before you send it: the log is copied already.** `%s`\n' % p.name, z['text'])
+        self.assertIn('drag the file in: “Show in Finder” in HybridMac finds it', z['text'])
+        self.assertIn('press ⌘V', urllib.parse.parse_qs(urllib.parse.urlsplit(z['issue']).query)['body'][0])
+        self.assertRegex(z['title'], r'^Game closed by itself \(code 3\) on M\d')
+        self.assertEqual(self.ids(), [])
+
+    def test_wenn_der_mac_ausging(self):
+        """Dann hat die Sitzung noch kein Log. Das Fenster holt es beim Oeffnen nach, mit dem Fortschritt, und fragt danach"""
+        run = self.lauf(bilder=9000, name=self.NACH(0))
+        (run/'Ende.json').unlink()
+        start = json.loads((run/'Start.json').read_text())
+        (run/'Start.json').write_text(json.dumps(dict(start, command=['x'], fassungen=dict(starter=dict(commit='', update='2026-12-30')))))
+        def retten():
+            with mock.patch.object(starter.Orte, 'lesen', return_value=self.orte), contextlib.redirect_stdout(io.StringIO()) as aus, mock.patch.object(wache, 'FUER_APP', False):
+                self.assertEqual(starter.main(['logs', 'rescue', '--json']), 0)
+            return [json.loads(z) for z in aus.getvalue().splitlines()]
+        self.assertEqual((self.ids(), zustand(self.lage)['logs']['lost']), ([], True))
+        with lauf.allein(self.orte):            # sie laeuft noch
+            self.assertEqual((zustand(self.lage)['logs']['lost'], retten()), (False, []))
+        zeilen = retten()
+        self.assertEqual(([z['text'] for z in zeilen][:1], [z['art'] for z in zeilen].count('log')), (['Your last session was cut off. Checking what can be saved …'], 1))
+        [p] = protokoll.alle(self.orte)
+        self.assertEqual((self.ids(), zustand(self.lage)['logs']['lost'], self.karte()['ride']['what'], self.karte()['ride']['time']), (['crash-'+p.name], False, 'The Mac restarted', '6 min'))
+        self.assertEqual(retten(), [])          # und ein zweites Mal gibt es nichts zu holen
+
+    def test_die_bilder(self):
+        """Jedes einmal, bevor eines wiederkommt, und es sind genau die, die die App zeichnen kann. Jede der zwei Karten hat ihre eigenen"""
+        gesehen = []
+        for i in range(36):
+            log = 'hybridmac-log-202612%02d-%02d0000-hybrid-medium.zip' % (1+i//24, i % 24)
+            gesehen.append(popups.karte_bild(log, popups.karte_stand(self.orte, popups.PANNE)[1], popups.PANNE))
+            popups.karte_merken(self.orte, 'crash-'+log)
+        self.assertEqual([sorted(gesehen[:18]), sorted(gesehen[18:])], [sorted(popups.PANNEN)]*2)
+        self.assertFalse({*popups.PANNEN} & {*popups.BILDER} or [1 for a, b in zip(gesehen, gesehen[1:]) if a == b])
+        app = ''.join((HIER.parent/'app'/n).read_text(encoding='utf-8') for n in ('TicketScenes.swift', 'CrashScenes.swift'))
+        self.assertEqual([b for b in popups.PANNEN if 'func %s()' % b not in app or 'case "%s": c.%s()' % (b, b) not in app], [])
 
 
 class MehrBilder(unittest.TestCase):

@@ -17,7 +17,7 @@ struct Script: Codable {
             var name = "Frame multiplier", chosen = "4", facts = ["Smoother gameplay", "Even gaps."], soon = ["MetalFX with more than 2×", "Coming soon!"]
             var values = [Value(id: "2", name: "2×", real: 28, shown: 56), Value(id: "3", name: "3×", real: 26, shown: 78), Value(id: "4", name: "4×", real: 28, shown: 103)]
         }
-        struct Ride: Codable { var now = "Enjoyed the ride?", picture = "bank", time = "3 h 34 min", line = "without a crash", fps = "24.1", chip = "M3 Max", mac = "36 GB, macOS 27.2" }
+        struct Ride: Codable { var now = "Enjoyed the ride?", picture = "bank", time = "3 h 34 min", line = "without a crash", fps = "24.1", chip = "M3 Max", mac = "36 GB, macOS 27.2"; var what: String? }
         var frames: Frames?, ride: Ride?
     }
     struct Report: Codable { var text = "t", name = "n.txt", line = "l", link = "https://example.org/form?metrics=1", issue = "https://example.org/issue" }
@@ -317,17 +317,75 @@ extension Click {
         starter.openLog = nil
         try act("absturz")
         (starter.answered, starter.closed) = ([:], .distantPast)
-        await say(Script(popups: [fresh]))
+        await say(Script(popups: []))
         starter.play()
         await wait("one that crashed") { !starter.busy && starter.openLog != nil }
-        check("opens its log with what went wrong, whatever the core says", starter.played == nil && starter.trouble != nil && starter.due == nil)
+        check("opens its log with what went wrong, if there is no ticket for it", starter.played == nil && starter.trouble != nil && starter.notice == nil && starter.due == nil)
+        starter.openLog = nil
+
+        // After a crash there is a ticket, too. It says what happened, and its button opens the message to HybridMac and copies the log for it. Nothing else does
+        var crash = fresh
+        (crash.id, crash.title, crash.text, crash.points) = ("crash-newest", "Crashed last time?", "Share your log!", ["One.", "Two.", "Three."])
+        crash.ride = .init(now: "Crashed?", picture: "tow", time: "<1 min", line: "and then it crashed", fps: "", what: "Game closed by itself")
+        crash.buttons = [.init(id: "share", title: "Share my log", main: true, go: "report"), .init(id: "no", title: "Not now"), .init(id: "never", title: "Don't ask again")]
+        for shares in [false, true] {
+            (starter.answered, starter.closed, opened, handed) = ([:], .now, [], [])
+            await say(Script(popups: [crash]))
+            starter.play()
+            await wait("the game begins") { starter.busy }
+            await wait("and crashes") { !starter.busy }
+            check("its ticket is due at once, and the log stays closed", starter.openLog == nil && starter.notice == nil && starter.trouble != nil && starter.due?.id == crash.id && starter.due?.log == starter.played)
+            starter.showPopup()
+            let says = Lines(PopupSheet.of(starter.popup!, played: starter.played), starter).texts
+            check("it says what happened, and what the core had to say about it \(says)", ["Crashed?", "Game closed by itself", "<1 min", "and then it crashed"].allSatisfy(says.contains)
+                && says.contains { $0.contains("did not end normally") } && !says.contains { $0.contains("real FPS") })
+            window = sheet()
+            try await Task.sleep(for: .milliseconds(700))
+            check("Return sends nothing", !enter(in: window) && starter.popup?.id == crash.id && opened.isEmpty && handed.isEmpty)
+            if shares {
+                starter.answer(starter.popup!, with: starter.popup!.buttons[0])
+                await wait("a click opens the message about this log, once, and the file is copied for it") { !starter.replying && opened.count == 1 && handed == [starter.status!.logs.list[0].url] }
+                check("it is filled in", opened[0].path() == "/TheHandsomeShr3k/HybridMac/issues/new" && opened[0].query()?.contains("title=Game%20closed%20by%20itself") == true
+                    && opened[0].query()?.contains(starter.status!.logs.list[0].name) == true && now().answers == [[crash.id, "share"]])
+            } else {
+                await wait("Esc means Not now here as well") { esc(in: window) }
+                await wait("and nothing was copied or opened") { now().answers == [[crash.id, "no"]] && !starter.replying && opened.isEmpty && handed.isEmpty }
+            }
+            check("what went wrong is not kept for the next log", starter.trouble == nil && starter.openLog == nil && starter.notice == nil)
+        }
+
+        // The Mac went off while somebody played. That session has no log yet: the window has it made when it opens, and then there is a ticket for it
+        struct Paths: Decodable { let laeufe: String }
+        let runs = try JSONDecoder().decode(Paths.self, from: Data(contentsOf: URL(filePath: starter.core!.paths!))).laeufe
+        let run = URL(filePath: runs).appending(path: "20991231-100000-000001_Hybrid_1")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let chosen = try JSONSerialization.jsonObject(with: JSONEncoder().encode(starter.status!.choice))
+        try JSONSerialization.data(withJSONObject: ["starter": "WinMac Hybrid", "command": ["x"], "wahl": chosen]).write(to: run.appending(path: "Start.json"))
+        try Data("cut off\n".utf8).write(to: run.appending(path: "Spiel.log"))
+        (starter.answered, starter.closed) = ([:], .distantPast)
+        await say(Script(popups: [crash]))
+        check("the core says that a session was cut off", starter.status?.logs.lost == true && starter.status!.logs.list.allSatisfy { !$0.name.contains("20991231") })
+        await starter.rescue()
+        let late = starter.status!.logs.list[0]
+        check("its log is there now, and its ticket is due: \(late.name), \(starter.due?.id ?? "-") \(starter.due?.log ?? "-")", !starter.busy && starter.status?.logs.lost == false && late.name.contains("20991231") && starter.due?.log == late.name)
+        starter.showPopup()
+        check("it asks about the last time", starter.openLog == nil && Lines(PopupSheet.of(starter.popup!, played: starter.played), starter).texts.contains("Crashed last time?"))
+        starter.answer(starter.popup!, with: starter.popup!.buttons[1])
+        await wait("and that was it, too") { !starter.replying && starter.due == nil && starter.trouble == nil }
+        let words = starter.messages.count
+        await starter.rescue()
+        check("a second time there is nothing to save", starter.messages.count == words)
+        try FileManager.default.removeItem(at: late.url)
+        await starter.load()
+        let saves = Starter(status: starter.status, shaders: starter.shaders, work: .saving, messages: [Message(text: "Your last session was cut off. Checking what can be saved …")])
+        check("while it is saved every page says so, and nobody starts or stops anything", PageName.allCases.allSatisfy { saves.topic(on: $0) == .working } && !saves.obstacle.isEmpty)
         (starter.openLog, starter.notice, starter.answered) = (nil, nil, [:])
         starter.set("log", to: .name("off"))
         await wait("the log is off again") { starter.status?.choice["log"] == .name("off") }
         try act("gut")
 
         // Otherwise a question about a session never comes beside or right after something else
-        (starter.answered, starter.openLog) = ([:], starter.status!.logs.list[0])
+        (starter.answered, starter.openLog, opened) = ([:], starter.status!.logs.list[0], [])
         await say(Script(popups: [shared], report: .init()))
         check("nothing beside the log of a session", starter.due == nil)
         starter.openLog = nil

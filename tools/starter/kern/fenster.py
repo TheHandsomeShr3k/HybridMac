@@ -151,6 +151,6 @@ def aufbauen(lage, wunsch, updates=None, neu=None):
         size='' if fuer_original else groessenhinweis(wahl, lage), saves=None if fuer_original else spielstaende(orte),
         guard=dict(on=not fuer_original, text=original.OHNE_SCHUTZ if fuer_original else 'Hang protection: always on'),
         start=dict(ok=not fehlt, reason=fehlt), benchmark=benchmark.anzeige(lage, wunsch), blocked=gesperrt, running=laeuft,
-        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else ''), keys=tasten.anzeige(orte, tasten.gesperrt(lage, wahl), tasten.einblendungen(lage)),
+        logs=dict(list=logs, bytes=sum(x['bytes'] for x in logs), unsaved=offen[0] if offen else '', lost=not laeuft and protokoll.abgerissen(orte)), keys=tasten.anzeige(orte, tasten.gesperrt(lage, wahl), tasten.einblendungen(lage)),
         controller=lagen.dazu(orte, controller.anzeige(lage, wahl), tasten.einblendungen(lage)), updates=updates,
         popups=[] if gesperrt or laeuft else popups.alle(lage, wunsch, neu))

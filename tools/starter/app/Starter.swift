@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class Starter {
-    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, setup }
+    enum Work: Equatable { case none, starting, playing(since: Date), shaders, updating, setup, saving }
     struct Notice: Identifiable { let id = UUID(); let title, text: String; var unsaved: String?; var setup = false; var photo: URL? }
 
     private(set) var core: Core?
@@ -29,7 +29,7 @@ final class Starter {
         }
     }
     private(set) var photos: Notice?                // the photos of this session, until somebody has read of them: with its log, or by themselves
-    private(set) var trouble: Notice?               // what went wrong in the session whose log is open. It stands on top of that log
+    private(set) var trouble: Notice?               // what went wrong in the session whose log or ticket is open. It stands there too
     var notice: Notice? { didSet { shut(oldValue, notice) } }
     var importing: SaveImport? { didSet { shut(oldValue, importing) } }     // the sheet "Import a save" is open
     var goingBack: Versions? { didSet { shut(oldValue, goingBack) } }       // the sheet "Go back to previous version" is open
@@ -39,7 +39,12 @@ final class Starter {
     let hub: PadHub                                 // the controllers that are connected
     @ObservationIgnored private(set) lazy var controls = Controls(self)     // what the page Controls shows
     var changingKeys: KeyEditor? { didSet { shut(oldValue, changingKeys) } }        // the sheet "Change keys" is open (KeyBindings.swift)
-    var popup: Status.Popup? { didSet { shut(oldValue, popup) } }           // the one that is open. Everything about them is in Popups.swift
+    var popup: Status.Popup? {              // the one that is open. Everything about them is in Popups.swift
+        didSet {
+            if popup == nil, oldValue?.ride != nil { trouble = nil }
+            shut(oldValue, popup)
+        }
+    }
     var replying = false                            // the core has not taken in the answer to one yet
     private(set) var reading = 0                    // so many answers of the core are on their way: whether the game runs is not known until then
     private(set) var newer: NewWindow?              // lies where this app was started. This one makes room for it (Renewal.swift)
@@ -47,7 +52,7 @@ final class Starter {
     var leaving = false                             // the other one is just opening, and this one quits: nobody starts anything here now
     @ObservationIgnored var own = NewWindow.Own()
     @ObservationIgnored var answered: [String: Date] = [:]
-    private(set) var played: String?                // the log of the session that has just ended, if it went well: its ticket comes at once and says so
+    private(set) var played: String?                // the log of the session that has just ended, if there is a ticket for it: that comes at once and says so
     @ObservationIgnored var closed = Date.distantPast                       // when the last sheet or message over this window was closed
     @ObservationIgnored var back = Date.now                                 // when somebody opened this window or came back to it
     @ObservationIgnored private var screens = ""            // those the core heard of last
@@ -150,7 +155,16 @@ final class Starter {
         if ready, built { await load() }
         if !ready || !built || status?.setup.done == false { return installer.begin(for: self) }
         welcome(CommandLine.arguments)
+        await rescue()
         await installed()
+    }
+
+    /// The Mac went off while somebody played: the log and the progress of that session are saved now, and not only when the next one begins. Then there is a ticket for it.
+    func rescue() async {
+        guard status?.logs.lost == true, status?.running == false, status?.blocked.isEmpty == true else { return }
+        var notes: [String] = []
+        await perform(.saving, .starter, ["logs", "rescue", "--json"]) { if $0.art == "note", let text = $0.text { notes.append(text) } }
+        if !notes.isEmpty, status?.popups?.list.first?.ride?.what != nil { trouble = Notice(title: "Your last session was cut off", text: notes.joined(separator: " ")) }
     }
 
     /// Is Setup through? Only this one word is read here: an app that was downloaded is older than the project it loads.
@@ -254,6 +268,7 @@ final class Starter {
             waiting = nil
             if let log = packed {       // the core knows by now whether there is a ticket for it. Otherwise it opens
                 packed = nil
+                if let trouble, notice?.id == trouble.id { notice = nil }       // it stands there from now on
                 if status?.popups?.list.first(where: { $0.log == log.name })?.ride != nil { played = log.name } else { openLog = log }
             }
             if notice == nil, openLog == nil { (notice, photos) = (photos, nil) }
@@ -276,13 +291,10 @@ final class Starter {
         if let waiting, waiting.id != said { (notice, said) = (waiting, waiting.id) }
     }
 
-    /// The log of this session is there, or an offer to save one. If nothing went wrong, a ticket may come instead of it, and that is known in a moment.
+    /// The log of this session is there, or an offer to save one. A ticket may come instead of the log, and that is known in a moment.
     private func finish(_ message: Message) {
-        if waiting == nil, let log = message.log {
-            packed = log
-        } else if let log = message.log {
-            if let waiting, notice?.id == waiting.id { notice = nil }
-            (trouble, waiting, openLog) = (waiting, nil, log)
+        if let log = message.log {
+            (packed, trouble, waiting) = (log, waiting, nil)
         } else {
             waiting?.unsaved = message.offer
             if notice?.id == waiting?.id { notice = waiting }
@@ -335,9 +347,16 @@ final class Starter {
     /// `issue`: a message to HybridMac about a log, filled in. It is only opened, and only the player can send it.
     struct Share: Decodable, Sendable { let issue: URL; let title: String; let log: SessionLog }
 
-    /// What the player has written goes into the message and into the log.
-    func share(_ text: String, on log: SessionLog) async -> Share? {
-        do { return try await core?.ask(["logs", "share", log.path, "--text=" + text, "--json"], as: Share.self) } catch {
+    /// It opens in the browser, and the file for it is copied. What the player has written goes into the message and into the log. Returns that log, as it is now.
+    @discardableResult
+    func send(_ text: String, on log: SessionLog) async -> SessionLog? {
+        do {
+            guard let message = try await core?.ask(["logs", "share", log.path, "--text=" + text, "--copied", "--json"], as: Share.self) else { return nil }
+            for popup in status?.popups?.list ?? [] where popup.log == log.name { answered[popup.id] = .now }       // nobody has to ask about this session any more
+            installer.outside.hand(message.log.url)
+            installer.outside.browse(message.issue)
+            return message.log
+        } catch {
             show("The message was not made", error)
             return nil
         }

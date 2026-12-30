@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 // The window after a long session: a ticket with its time, how fast it ran and on which Mac, beside one of many pictures (TicketScenes.swift). One button opens the
-// form of MetalWatch with these numbers in it. When there is one, what stands on it and which picture it gets is up to the core (kern/popups.py).
+// form of MetalWatch with these numbers in it. After a crash there is one too, with pictures of its own (CrashScenes.swift): its button opens a message to HybridMac
+// and copies the log for it. When there is one, what stands on it and which picture it gets is up to the core (kern/popups.py).
 import SwiftUI
 
 extension Status.Popup {
-    /// `now`: the title right after the game. `line`: how it ended, below the time. `mac`: its memory and its macOS
-    struct Ride: Decodable, Sendable { let now, picture, time, line, fps, chip, mac: String }
+    /// `now`: the title right after the game. `line`: how it ended, below the time. `what`: what happened, after a crash. `fps` is empty if nobody knows. `mac`: its memory and its macOS
+    struct Ride: Decodable, Sendable { let now, picture, time, line, fps, chip, mac: String; var what: String? }
 }
 
 struct TicketSheet: View {
@@ -30,6 +31,7 @@ struct TicketSheet: View {
                         }
                     }
                 }
+                if let trouble = starter.trouble { Text(trouble.text.replacing("\n\n", with: " ").together).lines(.small).foregroundStyle(.text) }       // for example that something was turned off again
             }
             HStack(spacing: Look.Sheet.between) {
                 if let never = button("never") {
@@ -37,7 +39,7 @@ struct TicketSheet: View {
                 }
                 Spacer(minLength: 0)
                 if let no = button("no") { Button(no.title) { starter.answer(popup, with: no) }.keyboardShortcut(awake ? .cancelAction : nil) }
-                // Not with Return: that opens a form with the numbers of a session, and nobody does it by accident
+                // Not with Return: that opens a page with the numbers of a session, and nobody does it by accident
                 if let share = button("share") { Button(share.title) { starter.answer(popup, with: share) }.buttonStyle(.push(.main)) }
             }
             .allowsHitTesting(awake)
@@ -66,8 +68,13 @@ struct Ticket: View {
                 .foregroundStyle(.text).padding(.leading, 20.pt).padding(.top, 6.pt).environment(\.colorScheme, TicketPicture.scheme(ride.picture))
             }
             VStack(spacing: 0) {
-                Text(ride.fps).lettering(Lettering(48, .black, tracking: -0.03)).monospacedDigit()
-                Text("real FPS on average").lettering(.small)
+                if let what = ride.what {
+                    Text(what).lettering(Lettering(25, .black, tracking: -0.02)).multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    if !ride.fps.isEmpty { Text("\(ride.fps) real FPS until then").lettering(.small).padding(.top, 3.pt) }
+                } else {
+                    Text(ride.fps).lettering(Lettering(48, .black, tracking: -0.03)).monospacedDigit()
+                    Text("real FPS on average").lettering(.small)
+                }
                 Rectangle().fill(.ink.opacity(0.25)).frame(width: 96.pt, height: 2.pt).padding(.vertical, 12.pt)
                 Text(ride.chip).lettering(Lettering(20, .black))
                 Text(ride.mac).lettering(.small)

@@ -9,6 +9,7 @@ import itertools
 import os
 import random
 import re
+from typing import NamedTuple
 
 from . import bericht, bildformat, f10, karte_voll, optionen as o, profile, protokoll, quelle, umstieg, wache
 from .orte import dieses_update, umwandler_fassung
@@ -22,8 +23,11 @@ NEU, ALT = 'updated', 'old-window'       # die beiden aus wechsel.py. Auch sie s
 LANG, LANG_S, WELT_S = 'long-session-', 30*60, 20*60       # so beginnt die Kennung der Eintrittskarte nach einer guten Sitzung: dahinter ihr Log. So lange war sie, und so lange davon war jemand in der Welt
 SCHNELL, SCHNELL_S = 35, 5*60     # oder mehr als so viele echte Bilder je Sekunde ganz ohne Zwischenbilder, und dann genuegen so viele gemessene Sekunden (davor liegen zwei Minuten Aufwaermen)
 NIE, LANG_BLICK = 'never', 6      # der Knopf, nach dem niemand mehr fragt, und in so viele Logs schaut es hoechstens
-# Die Bilder auf der Karte, gezeichnet in app/TicketScenes.swift und app/HeistScenes.swift
+# Die Bilder auf der Karte, gezeichnet in app/TicketScenes.swift
 BILDER = ('coast', 'night', 'boat', 'beach', 'wetlands', 'bridge', 'hotels', 'storm', 'pier', 'bank', 'fuel', 'chase', 'pair', 'vault', 'truck', 'jewels', 'casino', 'plan')
+CRASH = 'crash-'       # so beginnt die Kennung der Karte nach einem Absturz: dahinter ihr Log
+# und deren Bilder, gezeichnet in app/CrashScenes.swift
+PANNEN = ('hydrant', 'trunk', 'pool', 'board', 'beached', 'gap', 'nosedive', 'rooftop', 'donut', 'tow', 'gator', 'hood', 'spill', 'rails', 'stuck', 'crane', 'channel', 'glitch')
 MEHR = 'more-pictures'       # die Kennung des Fensters mit dem Tacho (app/Dial.swift): AMD Redstone zeigt jetzt bis zu vier Bilder je echtem
 HZ = 'WINMAC_HYBRID_HZ'      # so viele Bilder je Sekunde zeigt der schnellste Schirm. Das weiss nur die App (app/Screens.swift)
 BESSER, BESSER_FSR4 = 'better-', 'better-fsr4'       # so beginnt die Kennung des Fensters mit den neuen empfohlenen Einstellungen: dahinter das Profil. Das zweite holt erst FSR 4 dafuer
@@ -36,11 +40,24 @@ STELLT_EIN = {('m5_shaders', 'on'): dict(m5_shaders='on', log='on', log_level='m
               **{(BILDWAHL, k): dict(aspect=k) for k in o.FORMATE}, **{(MEHR, n): dict(frame_generation='redstone', frame_multiplier=n) for n in '234'}}
 
 
+class Karte(NamedTuple):
+    """Eine Karte, die nach einer Sitzung aufgeht: womit ihre Kennung beginnt, worin steht, was jemand geantwortet hat, und ihre Bilder"""
+    vorne: str
+    datei: str
+    bilder: tuple
+
+
+FAHRT, PANNE = Karte(LANG, 'lange-sitzung-gefragt', BILDER), Karte(CRASH, 'absturz-gefragt', PANNEN)
+
+
 def alle(lage, wunsch, neu):
-    """`neu`: das Update, das wartet (update.wartet). Bevor Setup fertig ist, gehoert das Fenster Setup. Von den Fragen kommt das Bildformat zuerst. Hat heute schon jemand auf zwei davon
-    geantwortet, warten die anderen bis morgen (JE_TAG)."""
+    """`neu`: das Update, das wartet (update.wartet). Bevor Setup fertig ist, gehoert das Fenster Setup. Die Karte nach einem Absturz kommt allein und vor allem anderen: Danach weiss
+    niemand mehr, was war. Von den Fragen kommt das Bildformat zuerst. Hat heute schon jemand auf zwei davon geantwortet, warten die anderen bis morgen (JE_TAG)."""
     if not lage.orte.da:
         return []
+    panne = 'crash' in os.environ.get(KNOEPFE, '').split() and absturz(lage.orte)
+    if panne:
+        return [panne]
     genug = len(heute(lage.orte)) >= JE_TAG
     frei = lambda *fenster: [f for f in fenster if f and not (genug and f['id'].startswith(FRAGEN))]
     voll = karte_voll.fenster(lage.orte, o.angepasst(wunsch, lage)[0])
@@ -150,45 +167,58 @@ def altes_fenster(grund):
                 quelle.kurz(quelle.REPO))
 
 
-def lang_gefragt(orte):
+def karte_gefragt(orte, art=FAHRT):
     """Darin steht das Log, zu dem zuletzt jemand auf die Karte geantwortet oder das er schon selbst geteilt hat, oder "never", und darunter die Bilder, die in dieser Runde schon dran waren"""
-    return orte.ordner/'lange-sitzung-gefragt'
+    return orte.ordner/art.datei
 
 
-def lang_stand(orte):
-    """(Das Log oder 'never', die Bilder). Bis 2026-12-30 stand dort die Fassung: Dann hat zu einem Log noch niemand geantwortet"""
+def karte_stand(orte, art=FAHRT):
+    """(Das Log oder 'never', die Bilder). Bis 2026-12-30 stand in der einen die Fassung: Dann hat zu einem Log noch niemand geantwortet"""
     try:
-        erste, *bilder = lang_gefragt(orte).read_text(encoding='utf-8').split()
+        erste, *bilder = karte_gefragt(orte, art).read_text(encoding='utf-8').split()
     except (OSError, ValueError):
         return '', []
-    name = erste.removeprefix(LANG)
-    return name if name == NIE or protokoll.NAME.fullmatch(name) else '', [b for b in bilder if b in BILDER]
+    name = erste.removeprefix(art.vorne)
+    return name if name == NIE or protokoll.NAME.fullmatch(name) else '', [b for b in bilder if b in art.bilder]
 
 
-def lang_bild(log, bilder):
+def karte_bild(log, bilder, art=FAHRT):
     """Irgendeines, aber jedes einmal, bevor eines wiederkommt. Zu demselben Log immer dasselbe, so oft die Karte auch aufgeht"""
-    return random.Random(log).choice([b for b in BILDER if b not in bilder] or [b for b in BILDER if b != bilder[-1]])
+    return random.Random(log).choice([b for b in art.bilder if b not in bilder] or [b for b in art.bilder if b != bilder[-1]])
 
 
-def lang_merken(orte, kennung, nie=False):
+def karte_merken(orte, kennung, nie=False):
     """Auf einer ganz vollen Platte geht das nicht. Dann fragt sie noch einmal, und mehr geschieht nicht. Die Antwort gilt auch fuer alles, was davor war: Eine Karte nach der anderen will niemand"""
-    log, (vorher, bilder) = kennung.removeprefix(LANG), lang_stand(orte)
+    art = PANNE if kennung.startswith(CRASH) else FAHRT
+    log, (vorher, bilder) = kennung.removeprefix(art.vorne), karte_stand(orte, art)
     if vorher == NIE or not protokoll.NAME.fullmatch(log) or vorher and _wann(vorher) > _wann(log):
         return
-    bild = lang_bild(log, bilder)
+    bild = karte_bild(log, bilder, art)
     with contextlib.suppress(OSError):
-        lang_gefragt(orte).write_text('\n'.join([NIE if nie else LANG+log, *([] if bild in bilder else bilder), bild])+'\n', encoding='utf-8')
+        karte_gefragt(orte, art).write_text('\n'.join([NIE if nie else art.vorne+log, *([] if bild in bilder else bilder), bild])+'\n', encoding='utf-8')
 
 
 def _wann(log):
     return protokoll.NAME.fullmatch(log)[1], log
 
 
+def teilen_oder_nicht(titel, wohin):
+    return [knopf('share', titel, wohin, main=True), knopf('no', 'Not now'), knopf(NIE, 'Don\'t ask again')]
+
+
+def wie_lange(s):
+    return '<1 min' if s < 60 else '%d min' % (s//60) if s < 3600 else '%d h %d min' % divmod(s//60, 60)
+
+
+def auf_welchem(m):
+    return dict(chip=(m['chip'] or 'Mac').replace('Apple ', ''), mac=', '.join(x for x in ('%s GB' % m['memory_GB'] if m['memory_GB'] else '', 'macOS %s' % m['macos'] if m['macos'] else '') if x))
+
+
 def lange_sitzung(orte):
     """Je Sitzung einmal, wenn sie eine halbe Stunde oder laenger war oder ohne Zwischenbilder besonders schnell, mit dieser Fassung lief und gut zu Ende ging: ob jemand sie mit MetalWatch teilen
     moechte. Auch die vor der letzten zaehlt, wenn die letzte nur kurz war: Wer HybridMac mitten im Spiel hart beendet, sieht die Karte, wenn er es das naechste Mal oeffnet. Verschickt wird nichts:
     "Share my results" oeffnet das Formular, und absenden kann es nur der Mensch davor. `log`: Um welches es geht, muss die App wissen."""
-    fassung, (zuletzt, bilder) = dieses_update(), lang_stand(orte)
+    fassung, (zuletzt, bilder) = dieses_update(), karte_stand(orte)
     if not fassung or zuletzt == NIE:
         return None
     for p in protokoll.alle(orte)[:LANG_BLICK]:
@@ -206,17 +236,51 @@ def lange_sitzung(orte):
             lang = zeit >= LANG_S and lief['seconds'] >= WELT_S
             if not lang and not (b['average_fps'] > SCHNELL and b['seconds'] >= SCHNELL_S and not bericht.mit_zwischenbildern(s)):
                 continue
-            m, dauer = s['mac'], '%d min' % (zeit//60) if zeit < 3600 else '%d h %d min' % divmod(zeit//60, 60)
             return dict(id=LANG+p.name, log=p.name, title='Enjoyed your last ride?', advice=None, wait=0, text='Share your results with MetalWatch!',
                         points=['It shows everybody how well HybridMac runs on which Mac.',
                                 '“Share my results” opens MetalWatch right away, with everything filled in and the open world as the scene. Tick its two boxes and submit it with your GitHub account.',
                                 'No names, no folders. Nothing is sent before you do that.'],
-                        ride=dict(now='Enjoyed the ride?', picture=lang_bild(p.name, bilder), time=dauer, line=wie, fps='%.1f' % b['average_fps'],
-                                  chip=(m['chip'] or 'Mac').replace('Apple ', ''), mac=', '.join(x for x in ('%s GB' % m['memory_GB'] if m['memory_GB'] else '', 'macOS %s' % m['macos'] if m['macos'] else '') if x)),
-                        buttons=[knopf('share', 'Share my results', 'share', main=True), knopf('no', 'Not now'), knopf(NIE, 'Don\'t ask again')])
+                        ride=dict(now='Enjoyed the ride?', picture=karte_bild(p.name, bilder), time=wie_lange(zeit), line=wie, fps='%.1f' % b['average_fps'], **auf_welchem(s['mac'])),
+                        buttons=teilen_oder_nicht('Share my results', 'share'))
         except Exception:       # von einer frueheren Fassung, halb geschrieben, oder ein anderer Starter loescht es gerade: Dann fragt eben niemand
             return None
     return None
+
+
+def abgestuerzt(s):
+    """Woran diese Sitzung endete, wenn es ein Absturz war, sonst ''. Ein -9 ist nur einer, wenn dem Mac der Speicher ausging: Sonst hat jemand das Spiel hart beendet. Von einer, zu der niemand mehr
+    das Ende aufschrieb, weiss man es nur, wenn der Mac seit ihrem Anfang neu gestartet ist: Dann blieb er wohl stehen oder ging aus. Was das Spiel ueberstanden hat, zaehlt nicht"""
+    if s['settings'].get('version') == 'original':
+        return ''
+    if s['hang']:
+        return 'Graphics chip hung'
+    if s['ended'] == 'error' and s['exit_code'] == -9:
+        return 'Memory ran out' if s['memory'].get('short') else ''
+    if s['ended'] == 'still running or lost':
+        return 'The Mac restarted' if wache.mac_start()[0] > dt.datetime.fromisoformat(s['started_utc']).timestamp() else ''
+    return 'Game closed by itself' if s['ended'] == 'error' else ''
+
+
+def absturz(orte):
+    """Je Absturz einmal, wenn die letzte Sitzung einer war und mit dieser Fassung lief: ob jemand ihr Log schickt. Gleich danach, oder wenn HybridMac das naechste Mal aufgeht, auch nach einem Neustart des
+    Macs. Verschickt wird nichts: "Share my log" oeffnet eine ausgefuellte Meldung bei uns und kopiert das Log, und absenden kann es nur der Mensch davor"""
+    fassung, (zuletzt, bilder), p = dieses_update(), karte_stand(orte, PANNE), next(iter(protokoll.alle(orte)), None)
+    if not fassung or not p or zuletzt == NIE or zuletzt and _wann(p.name) <= _wann(zuletzt):
+        return None
+    try:
+        s = protokoll.lesen(p)[0]
+        was, lief = abgestuerzt(s), s['performance']
+        if not was or s['launcher'].get('update') != fassung:
+            return None
+        zeit, fps = max((lief.get('seconds') or 0)+(lief.get('menu_seconds') or 0), protokoll.dauer_s(s)), lief.get('average_fps')
+        return dict(id=CRASH+p.name, log=p.name, title='Crashed last time?', advice=None, wait=0, text='Share your log!',
+                    points=['It shows me where and why it stopped. That is how I find what to fix.',
+                            '“Share my log” opens a message to HybridMac on GitHub, filled in, and copies the log. Click into the message, press ⌘V and submit it with your GitHub account.',
+                            'Names, addresses and game files are already replaced. Nothing is sent before you do that.'],
+                    ride=dict(now='Crashed?', picture=karte_bild(p.name, bilder, PANNE), time=wie_lange(zeit), line='and then it crashed', what=was, fps='%.1f' % fps if fps else '', **auf_welchem(s['mac'])),
+                    buttons=teilen_oder_nicht('Share my log', 'report'))
+    except Exception:       # von einer frueheren Fassung, halb geschrieben, oder ein anderer Starter loescht es gerade: Dann fragt eben niemand
+        return None
 
 
 def ausgegangen(s):

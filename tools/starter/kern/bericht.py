@@ -417,6 +417,9 @@ BITTE = '<!-- Please write here in a few words what happened. What did you do ri
 # Eine Meldung kam ohne ihre Datei an: Der Name in dieser Zeile sah aus, als hinge sie schon daran (Issue 52)
 DATEI = ('**Please drag this file into this box before you send it:** `%s`\n“Show in Finder” in HybridMac finds it. It is attached when a line with a link to it appears here. '
          'Without the file I can hardly help: the lines below say what happened, only the file says where and why.')
+# Das Fenster hat sie schon kopiert. Ob die Seite sie so annimmt, haengt am Browser: Darum steht auch hier, wie es sonst geht
+KOPIERT = ('**Please click into this box and press ⌘V before you send it: the log is copied already.** `%s`\nIt is attached when a line with a link to it appears here. If none does, drag the file in: '
+           '“Show in Finder” in HybridMac finds it. Without the file I can hardly help: the lines below say what happened, only the file says where and why.')
 
 
 def kurz_gesagt(s):
@@ -570,9 +573,9 @@ def woertlich(text):
     return re.sub(r'(?m)^(\s*)(?=```|~~~)', r'\1\\', text).replace('<', '\\<')
 
 
-def teilen(p, orte, worte=None):
+def teilen(p, orte, worte=None, kopiert=False):
     """Der Link zu einer fertig ausgefuellten Meldung bei uns, mit den Worten des Menschen, einer Bitte um die Datei (ein Link kann keine anhaengen) und den
-    Eckdaten. `worte`: was er gerade geschrieben hat, sonst das, was im Log schon steht. Es steht danach auch in der Datei. Absenden kann nur er."""
+    Eckdaten. `worte`: was er gerade geschrieben hat, sonst das, was im Log schon steht. Es steht danach auch in der Datei. `kopiert`: Er hat sie in der Zwischenablage. Absenden kann nur er."""
     from .protokoll import angaben, lesen, notiz_dazu
     s = lesen(p)[0]
     worte = s['note'] if worte is None else worte.strip()
@@ -581,7 +584,7 @@ def teilen(p, orte, worte=None):
         s = lesen(p)[0]
     z, gesagt, titel = eckdaten(s), woertlich(s['note']), kurz_gesagt(s)
     while True:
-        inhalt = '**What happened?**\n%s\n\n%s\n\n```text\n%s\n```\n' % (gesagt or BITTE, DATEI % p.name, '\n'.join(z).strip())
+        inhalt = '**What happened?**\n%s\n\n%s\n\n```text\n%s\n```\n' % (gesagt or BITTE, (KOPIERT if kopiert else DATEI) % p.name, '\n'.join(z).strip())
         url, passt = adresse(MELDUNG, dict(title=titel, body=inhalt))
         if passt or not (len(z) > 3 or len(gesagt) > 100):
             break

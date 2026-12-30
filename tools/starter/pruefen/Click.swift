@@ -95,11 +95,13 @@ struct Lines {
 @main
 struct Click {
     @MainActor static var opened: [URL] = []            // the pages a real browser would have shown
+    @MainActor static var handed: [URL] = []            // and the files that would have been copied for them
 
     @MainActor static func main() async throws {
         let words = CommandLine.arguments, game = URL(filePath: words[3]), wrong = URL(filePath: words[4])
         var noBrowser = Outside()
         noBrowser.browse = { opened.append($0) }
+        noBrowser.hand = { handed.append($0) }
         let starter = Starter(core: Core(repo: URL(filePath: words[1]), paths: words[2]), installer: Installer(noBrowser))
 
         func check(_ what: String, _ good: Bool) {
@@ -458,12 +460,14 @@ struct Click {
         check("and it was not the built-in one", noted?.benchmark.builtin == "" && noted?.benchmark.result == "")
         check("and makes none", report == nil && starter.notice?.title == "The benchmark was not made" && starter.notice?.text.hasPrefix("Too short") == true)
         starter.notice = nil
-        let message = await starter.share("- It ran fine, really.", on: starter.openLog!)
-        check("a message about the log is filled in, and what was written stands in both", message?.issue.host() == "github.com" && message?.issue.path() == "/TheHandsomeShr3k/HybridMac/issues/new"
-            && message?.issue.query()?.contains("It%20ran%20fine%2C%20really.") == true && message?.log.note == "- It ran fine, really." && message?.title.hasPrefix("Log ") == true && message?.log.hours == 72)
+        let shared = await starter.send("- It ran fine, really.", on: starter.openLog!), issue = opened.last
+        check("a message about the log is filled in, and what was written stands in both", issue?.host() == "github.com" && issue?.path() == "/TheHandsomeShr3k/HybridMac/issues/new" && opened.count == 1
+            && issue?.query()?.contains("It%20ran%20fine%2C%20really.") == true && issue?.query()?.contains("title=Log%20") == true && shared?.note == "- It ran fine, really." && shared?.hours == 72)
+        check("the file for it is copied, and the message says how it gets there", handed == [shared?.url] && issue?.query()?.contains("the%20log%20is%20copied%20already") == true)
+        (opened, handed) = ([], [])
         // Return and Esc only close the sheet. Whatever is unfolded, it is never higher than the window under it. It is never shown for this
         for (name, key, code) in [("Return", "\r", 36), ("Esc", "\u{1b}", 53)] as [(String, String, UInt16)] {
-            let log = message!.log, view = NSHostingView(rootView: LogSheet(log: log).environment(starter)), window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+            let log = shared!, view = NSHostingView(rootView: LogSheet(log: log).environment(starter)), window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = view
             view.layoutSubtreeIfNeeded()
             let press = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
@@ -524,10 +528,19 @@ struct Click {
         check("quitting is not an error", starter.notice == nil)
         starter.openLog = nil
 
-        // What went wrong stands on top of the log. Without a log it is said on its own
+        // After a crash the core has a ticket for it, and the log stays closed. For whoever wants no more of them the log opens, and what went wrong stands on top of it.
+        // Without a log it is said on its own
         try script("absturz")
         starter.play()
-        await wait("a crash is over") { !starter.busy && starter.openLog != nil }
+        await wait("the game begins once more") { starter.busy }
+        await wait("a crash is over") { !starter.busy && starter.due != nil }
+        check("there is a ticket for it, and it names what happened \(starter.due!.id) \(starter.due!.ride?.what ?? "-")", starter.openLog == nil && starter.notice == nil && starter.due?.log == starter.played
+            && starter.due?.id == "crash-" + starter.status!.logs.list[0].name && starter.due?.ride?.what == "Game closed by itself" && starter.trouble?.title == "The game did not end normally")
+        starter.showPopup()
+        starter.answer(starter.popup!, with: starter.popup!.buttons.last!)
+        await wait("no more tickets, and nothing was opened or copied") { !starter.replying && starter.due?.ride == nil && starter.trouble == nil && opened.isEmpty && handed.isEmpty }
+        starter.play()
+        await wait("another crash is over") { !starter.busy && starter.openLog != nil }
         check("it stands on top of the log and nowhere else", starter.notice == nil && starter.openLog != nil && starter.trouble?.title == "The game did not end normally" && starter.trouble?.text.contains("(code ") == true)
         starter.openLog = nil
         check("and is gone with it", starter.trouble == nil)
@@ -539,11 +552,11 @@ struct Click {
         check("its log can still be saved", starter.notice?.unsaved != nil && !starter.news(on: .performance).isEmpty)
         starter.saveLog(of: starter.notice!.unsaved!)
         await wait("and is saved") { starter.openLog != nil }
-        await wait("five logs are listed") { starter.status?.logs.list.count == 5 }
+        await wait("six logs are listed") { starter.status?.logs.list.count == 6 }
         check("the dot stays for the session the Mac went off in", !starter.news(on: .performance).isEmpty)
         starter.openLog = nil
         starter.saveLog(of: starter.status!.logs.unsaved)
-        await wait("its log is saved too") { starter.openLog != nil && starter.status?.logs.list.count == 6 }
+        await wait("its log is saved too") { starter.openLog != nil && starter.status?.logs.list.count == 7 }
         check("and the dot is gone", starter.news(on: .performance).isEmpty)
         // By now every menu of the window has something in it. The one for the scene is in the sheet of a log
         let pages = Lines.pages(starter) + [Lines(BenchmarkPart(log: noted!.long), starter)], wrongs = faults(starter.status!, pages)

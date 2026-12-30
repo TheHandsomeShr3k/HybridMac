@@ -14,7 +14,7 @@
 // The scene change draws the sheet "Change keys" over the window, change=ACTION/SLOT with the keyboard on that key, and change=ACTION/SLOT/wait while that key is being chosen.
 // The scene pad=KIND/SITUATION draws the page Controls with that controller connected (KIND keyboard: the keys). More words may follow, each after a /: none (nothing is
 // connected), the name of a button (it is pressed), settings (the other part of the page), told (a message is above it), stick (the left one is up), round (calibrating), field=BUTTON or key=KEY (the field that changes it, about where macOS puts it).
-// The scene popup=ID draws one of the "popups" in STATUS.json or SHADERS.json over the window, about where macOS puts it. With the word now a ticket is the one right after the game.
+// The scene popup=ID draws one of the "popups" in STATUS.json or SHADERS.json over the window, about where macOS puts it. With the word now a ticket is the one right after the game, and with told it says what the core had to say about a crash.
 import SwiftUI
 
 extension Installer {
@@ -95,6 +95,10 @@ struct Picture {
         case "hung": Starter(status: status, shaders: shaders, trouble: .init(title: "Please restart your Mac", text: "The graphics chip hung. The game was closed right away so that the Mac "
             + "does not freeze with it. It is still busy.\n\nPlease restart your Mac before you play again (Apple menu, Restart…). Until then the game does not start here. Your original save is safe."))
         case "photos": Starter(status: status, shaders: shaders, photos: .init(title: "3 photos saved", text: "3 photos saved in Pictures > HybridMac.", photo: URL(filePath: "/x.png")))
+        case "saving": Starter(status: status, shaders: shaders, work: .saving, messages: [Message(text: "Your last session was cut off. Checking what can be saved …")])
+        case _ where scene.hasPrefix("popup=") && words.contains("told"): Starter(status: status, shaders: shaders, trouble: .init(title: "The game did not end normally", text: "The graphics chip hung. The game "
+            + "was closed right away so that the Mac does not freeze with it. “3×” was on. It is off again now.\n\nThe chip is free again, so you can start the game again right away. If this happens again, restart your Mac "
+            + "first. Your original save is safe."))
         case _ where scene.hasPrefix("pad="): Starter(status: status, shaders: shaders, messages: pad.contains("told") ? said : [], hub: .scene(pad))
         default: Starter(status: status, shaders: shaders)
         }

@@ -259,7 +259,7 @@ enum Topic: CaseIterable { case blocked, working, locked, anyway, last }
 
 extension Starter {
     /// Setup, an update or the shaders are at work. The game is not: the big button shows that.
-    private var works: Bool { [.shaders, .updating, .setup].contains(work) }
+    private var works: Bool { [.shaders, .updating, .setup, .saving].contains(work) }
 
     /// Work that no card on this page shows. The shaders and an update have a card of their own.
     func works(awayFrom page: PageName) -> Bool { works && page != (work == .shaders ? .shaders : work == .updating ? .mac : nil) }
@@ -344,7 +344,7 @@ private struct WorkStrip: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if starter.work != .shaders { ShowAll() }
-            Button(starter.work == .shaders ? "Pause" : "Stop", action: starter.stop).fixedSize().disabled(starter.stopping)
+            if starter.work != .saving { Button(starter.work == .shaders ? "Pause" : "Stop", action: starter.stop).fixedSize().disabled(starter.stopping) }
         }
         .modifier(Strip())
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
-// The pictures on the ticket after a long session (Ticket.swift): nine rides and nine heists. All of it is drawn here, with people of its own and nothing from the
-// game. Which one a session gets is up to the core (kern/popups.py, BILDER). Everything is written down for 452 x 222.
+// The pictures on the ticket after a long session (Ticket.swift): nine rides and nine heists. Those after a crash are in CrashScenes.swift. All of it is drawn, with
+// people of its own and nothing from the game. Which one a session gets is up to the core (kern/popups.py, BILDER). Everything is written down for 452 x 222.
 import SwiftUI
 
 struct TicketPicture: View {
@@ -9,7 +9,8 @@ struct TicketPicture: View {
     let name: String
 
     /// Night stays night, whatever the window looks like
-    static func scheme(_ name: String) -> ColorScheme { ["coast", "boat", "beach", "wetlands", "bridge", "bank", "chase", "pair"].contains(name) ? .light : .dark }
+    static func scheme(_ name: String) -> ColorScheme { light.contains(name) ? .light : .dark }
+    private static let light: Set = ["coast", "boat", "beach", "wetlands", "bridge", "bank", "chase", "pair", "hydrant", "trunk", "pool", "board", "beached", "gap", "nosedive", "donut", "tow", "gator", "spill", "crane"]
 
     var body: some View {
         Canvas { context, all in
@@ -33,6 +34,24 @@ struct TicketPicture: View {
             case "jewels": c.jewels()
             case "casino": c.casino()
             case "plan": c.plan()
+            case "hydrant": c.hydrant()
+            case "trunk": c.trunk()
+            case "pool": c.pool()
+            case "board": c.board()
+            case "beached": c.beached()
+            case "gap": c.gap()
+            case "nosedive": c.nosedive()
+            case "rooftop": c.rooftop()
+            case "donut": c.donut()
+            case "tow": c.tow()
+            case "gator": c.gator()
+            case "hood": c.hood()
+            case "spill": c.spill()
+            case "rails": c.rails()
+            case "stuck": c.stuck()
+            case "crane": c.crane()
+            case "channel": c.channel()
+            case "glitch": c.glitch()
             default: c.coast()          // also a name that only a newer core knows
             }
         }
@@ -50,7 +69,7 @@ private let warm = Color(red: 1, green: 0.95, blue: 0.77)
 
 // MARK: What the pictures share
 
-private extension GraphicsContext {
+extension GraphicsContext {
     var w: CGFloat { TicketPicture.size.width }
     var h: CGFloat { TicketPicture.size.height }
     func moved(_ x: CGFloat, _ y: CGFloat, _ scale: CGFloat = 1, turned: Double = 0, flipped: Bool = false, draw: (GraphicsContext) -> Void) {
@@ -169,6 +188,21 @@ private extension GraphicsContext {
             c.disc(3, -56, radius: 1.3, black); c.disc(7.5, -56, radius: 1.3, black); c.box(2, -51, 6, 2, black, radius: 1)
         }
     }
+    /// It looks to the left. `whole`: with its rotor
+    func copter(_ paint: Paint, whole: Bool = true) {
+        fill(Path { b in
+            b.move(to: p(-34, -2)); b.addCurve(to: p(4, -18), control1: p(-32, -14), control2: p(-14, -18))
+            b.addCurve(to: p(26, 0), control1: p(20, -18), control2: p(26, -8)); b.addCurve(to: p(-20, 12), control1: p(20, 12), control2: p(-6, 13))
+            b.addCurve(to: p(-34, -2), control1: p(-30, 11), control2: p(-35, 4))
+        }, paint)
+        fill(Path { b in
+            b.move(to: p(-32, -3)); b.addCurve(to: p(-10, -15), control1: p(-29, -11), control2: p(-20, -15)); b.addLine(to: p(-10, -1)); b.closeSubpath()
+        }, .carGlass)
+        shape([p(20, -8), p(74, -13), p(74, -8), p(24, 3)], paint); shape([p(68, -11), p(82, -27), p(84, -8)], cream)
+        if whole { box(-44, -25, 86, 3, cream, radius: 1.5) } else { moved(0, -23, turned: 17) { $0.box(-13, -1.5, 34, 3, cream, radius: 1.5) } }
+        box(-2, -23, 4, 7, cream); line(p(-26, 18), p(18, 18), cream, width: 2.6); line(p(-14, 11), p(-16, 18), cream, width: 2)
+        line(p(8, 11), p(10, 18), cream, width: 2); disc(-5, 13, radius: 4, .headLight)
+    }
     func crookMask(_ x: CGFloat, _ y: CGFloat, _ paint: Paint) {
         fill(Path { m in
             m.move(to: p(x - 13, y + 8)); m.addCurve(to: p(x, y - 22), control1: p(x - 15, y - 12), control2: p(x - 10, y - 22))
@@ -180,7 +214,7 @@ private extension GraphicsContext {
 
 // MARK: Rides
 
-private extension GraphicsContext {
+extension GraphicsContext {
     func coast() {
         sky(); sun(w - 92, 104, radius: 44)
         moved(w * 0.36, 139, 0.72) { $0.city(0, 0, width: 330) }
@@ -396,7 +430,7 @@ private extension GraphicsContext {
 
 // MARK: Heists
 
-private extension GraphicsContext {
+extension GraphicsContext {
     func bank() {
         sky(); sun(30, 122, radius: 30); moved(12, 160, 0.5) { $0.city(0, 0, width: 330) }
         box(0, 158, 452, 64, .pavement); box(0, 184, 452, 38, .road); line(p(8, 206), p(452, 206), .roadDash, width: 3.5, dash: [16, 15])
@@ -523,19 +557,7 @@ private extension GraphicsContext {
         box(0, 168, 452, 6, .pavement); road(174)
         light([p(352, 58), p(360, 58), p(330, 206), p(196, 206)], Color(red: 1, green: 0.97, blue: 0.85), p(354, 58), p(270, 206), 0.62)
         // the helicopter
-        moved(358, 44, 1.0) { h in
-            h.fill(Path { b in
-                b.move(to: p(-34, -2)); b.addCurve(to: p(4, -18), control1: p(-32, -14), control2: p(-14, -18))
-                b.addCurve(to: p(26, 0), control1: p(20, -18), control2: p(26, -8)); b.addCurve(to: p(-20, 12), control1: p(20, 12), control2: p(-6, 13))
-                b.addCurve(to: p(-34, -2), control1: p(-30, 11), control2: p(-35, 4))
-            }, blue)
-            h.fill(Path { b in
-                b.move(to: p(-32, -3)); b.addCurve(to: p(-10, -15), control1: p(-29, -11), control2: p(-20, -15)); b.addLine(to: p(-10, -1)); b.closeSubpath()
-            }, .carGlass)
-            h.shape([p(20, -8), p(74, -13), p(74, -8), p(24, 3)], blue); h.shape([p(68, -11), p(82, -27), p(84, -8)], cream); h.box(-44, -25, 86, 3, cream, radius: 1.5)
-            h.box(-2, -23, 4, 7, cream); h.line(p(-26, 18), p(18, 18), cream, width: 2.6); h.line(p(-14, 11), p(-16, 18), cream, width: 2)
-            h.line(p(8, 11), p(10, 18), cream, width: 2); h.disc(-5, 13, radius: 4, .headLight)
-        }
+        moved(358, 44, 1.0) { $0.copter(blue) }
         // the truck
         moved(196, 206) { t in
             t.box(0, -66, 98, 54, flat(0xC9BBE6), radius: 4); t.box(0, -30, 98, 18, flat(0xA594CC), radius: 3); t.box(28, -58, 58, 12, plum, radius: 2)
