@@ -482,8 +482,8 @@ def mehr_gezeigt(orte):
 
 
 # Echte und gezeigte Bilder je Sekunde beim Fahren auf einem M5 Pro mit 120 Hz, Ausgabe 1440p, mit Raytracing (gemessen am 30.12.2026). Bei 2× sind es genau zweimal
-# die echten, bei 4× das Mittel aus zwei Fahrten: 28 wurden 103 und 25 wurden 84
-TACHO = {'2': (27, 54), '3': (26, 78), '4': (26, 93)}
+# die echten, bei 4× fuenf Sekunden mit 26 echten, seit auch bei 24 bis 29 echten das dritte gemachte Bild kommt
+TACHO = {'2': (27, 54), '3': (26, 78), '4': (26, 102)}
 
 
 def mehr_bilder(lage, wunsch):

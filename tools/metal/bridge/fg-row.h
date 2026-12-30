@@ -18,8 +18,8 @@ struct fg_row {
     __unsafe_unretained NSArray<id<CAMetalDrawable>> *onto;             // something to draw to for each, and perhaps more than there are
     __strong NSMutableArray<id<CAMetalDrawable>> *made;                 // those that are drawn
 };
-static __strong id<MTLTexture> fr_out[2];           // the ones beside the middle: the first of a row, and one behind it. Like rs_out, and only one order at a time has them
-static u64 fr_is[2][4];
+static __strong id<MTLTexture> fr_out[3];           // the ones beside the middle, as many as a row can have: over five pictures of the screen three are at 1, 3 and 4. Like rs_out, and only one order at a time has them
+static u64 fr_is[3][4];
 static int fr_failed;                               // so many times in a row there was nothing. Under submit_lock
 
 // What those are made in. Ahead of the commit of the list of memory. `more`: for so many of them there is something to draw to. 0: there is no row.
@@ -30,7 +30,7 @@ static int fr_ready(MTLPixelFormat format, NSUInteger w, NSUInteger h, int more,
     static int said;
     if (fg_between && !said++) fprintf(stderr, "winmac_metal: up to %d pictures for each of the title's, where the screen has room for them (WINMAC_FG_PICTURES)\n", fg_pictures());
     if (!fg_between || more < 2) return more == 1;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < fg_pictures() - 1; i++)
         if (!mfx_ensure_private_tex(&fr_out[i], &fr_is[i][0], &fr_is[i][1], &fr_is[i][2], &fr_is[i][3], w, h, format, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, keep)) return 0;
     return 1;
 }
@@ -67,9 +67,9 @@ static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, co
     for (int i = n; i < p->n; i++) {
         s.t = (float)p->part[i];
         s.made = sheet->made;
-        if (p->many < 2 || (fabs(p->part[i] - 0.5) > 1e-6 && out > 1 && fabs(p->part[i] - 0.5) < 0.2)) s.t = 0.5f;      // both places are taken: then the one in the middle, a little beside its time
+        if (p->many < 2) s.t = 0.5f;
         else if (fabs(p->part[i] - 0.5) > 1e-6) {
-            s.made = out < 2 ? fr_out[out++] : nil;
+            s.made = out < 3 ? fr_out[out++] : nil;
             const int good = s.made && rb_make(cb, way, s.t, s.before, s.now, sheet->made, s.made, s.fence);
             fr_failed = good ? 0 : fr_failed + 1;
             if (!good) continue;                    // nobody sees that one, and all else goes on
