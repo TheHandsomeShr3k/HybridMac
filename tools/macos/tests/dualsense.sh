@@ -1738,6 +1738,49 @@ static BOOL stick_on_dpad(void)
     NEED(has(-0.5f, 0, 0, 0.7f, DOWN), "no settings in macOS");
     return YES;
 }
+// macOS says that a stick is the D-pad, and it is not: nothing here may turn that round.
+static BOOL stick_only_said(void)
+{
+    Pad *p = playing();
+    for (int swapped = 0; swapped < 2; swapped++) {
+        p->lands = nil;
+        on_one(p->ls, 0, 0, 0);
+        on_one(p->dpad, 0, 0, 0);
+        NEED(has(0, 0, 0, 0, 0), "at rest");
+        p->lands = [(swapped ? @{ GCInputLeftThumbstick : GCInputDirectionPad, GCInputDirectionPad : GCInputLeftThumbstick }
+                             : @{ GCInputLeftThumbstick : GCInputDirectionPad }) retain];
+        rest(50);
+        for (int i = 1; i < 7; i++) {               // the thumb goes to the end, as fast as a hand does
+            on_one(p->ls, i / 7.f, i / 14.f, 0);
+            rest(16);
+        }
+        on_one(p->ls, 1, 0.5f, 0);
+        NEED(has(1, 0.5f, 0, 0, 0), swapped ? "changed places, only said: the stick" : "only said: the stick");
+        on_one(p->dpad, 0, 0, LEFT);
+        NEED(has(1, 0.5f, 0, 0, LEFT), swapped ? "changed places, only said: the D-pad" : "only said: the D-pad");
+        on_one(p->ls, 0, 0, 0);
+        NEED(has(0, 0, 0, 0, LEFT), "only said: let go");
+        on_one(p->dpad, 0, 0, 0);
+    }
+    // They have really changed places, and the D-pad goes on for long: it never looks like a stick.
+    p->lands = nil;
+    NEED(has(0, 0, 0, 0, 0), "at rest again");
+    p->lands = [@{ GCInputLeftThumbstick : GCInputDirectionPad, GCInputDirectionPad : GCInputLeftThumbstick } retain];
+    for (int i = 0; i < 24; i++) {
+        const int side = 1 << (i & 3);
+        on_one(p->ls, 0, 0, side);
+        if (i % 3 == 0) {                           // a corner, on the circle
+            on_one(p->ls, i & 1 ? 0.7071f : -0.7071f, 0.7071f, 0);
+            NEED(has(0, 0, 0, 0, UP | (i & 1 ? RIGHT : LEFT)), "a corner of the D-pad");
+        } else {
+            NEED(has(0, 0, 0, 0, side), "a side of the D-pad");
+        }
+    }
+    on_one(p->ls, 0, 0, 0);
+    on_one(p->dpad, 0.4f, 0.3f, 0);
+    NEED(has(0.4f, 0.3f, 0, 0, 0), "and the stick is still the stick");
+    return YES;
+}
 static BOOL stick_on_dpad_wanted(void)
 {
     setenv("WINMAC_PAD_STICKS", "0", 1);
@@ -1836,6 +1879,7 @@ static const struct { const char *name; BOOL (*run)(void); const char *text; BOO
     CASE(random_order, "reconnects in random order (SEED, ROUNDS)")
     CASE(stick_on_dpad, "macOS makes a stick the D-pad, and here it stays a stick")
     CASE(stick_on_dpad_wanted, "the same, and somebody wants it so")
+    CASE(stick_only_said, "macOS says so and does not do it")
     CASE(end, "shutdown")
     CASE(end_with_hung_haptics, "shutdown while the haptics never answer")
 };

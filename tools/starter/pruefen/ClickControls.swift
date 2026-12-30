@@ -254,6 +254,16 @@ extension Click {
         check("the two have changed places: both at once", both.pressed == [.south, .down, .left] && both.left == CGPoint(x: 0, y: 1))
         check("the right stick", camera.pressed == [.south] && camera.right == CGPoint(x: 0.6, y: 0.2) && camera.left == CGPoint(x: 0.3, y: 0))
         check("and the D-pad somewhere else", none.pressed == [.south] && none.left == CGPoint(x: 1, y: 0))
+        // Only where macOS really does it. It stands where it was, or the D-pad is on it: then it does. It goes on like a stick: then it only says so
+        func own(_ says: [(Double, Double)]) -> Bool {
+            var stick = OwnStick(of: .left)
+            for at in says { stick.says(CGPoint(x: at.0, y: at.1)) }
+            return stick.goesOn
+        }
+        let corners = [(0.7071, 0.7071), (0, 1), (-0.7071, 0.7071), (-1, 0), (0, 0), (-0.7071, -0.7071), (0, -1), (1, 0)]
+        check("a stick that stands still is on the D-pad", !own(Array(repeating: (0.3, 0), count: 50)) && !own([(0.3, 0), (0, 0)] + Array(repeating: (0, 0), count: 50)))
+        check("the D-pad on it does not look like a stick", !own(corners + corners + corners))
+        check("one that goes on is where it belongs", own([(0, 0), (0.15, 0), (0.3, 0.1), (0.5, 0.2), (0.8, 0.3)]) && !own([(0, 0), (0.15, 0), (0.3, 0.1), (0.5, 0.2)]))
 
         // What is tried on a controller ends by itself, and before that with everything that comes between
         func pad(_ kind: PadKind, _ type: AnyClass) -> PadHub.Pad { .init(id: ObjectIdentifier(type), kind: kind) }

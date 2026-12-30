@@ -192,8 +192,10 @@ typedef struct {
     GCExtendedGamepad       *asked;             // the profile that was asked for Share and the paddles
     GCControllerButtonInput *extras[DS_EXTRAS]; // nil: it has none
     int                      more;              // ds_more, as Share has heard of it
-    int                      thumb;             // DS_THUMB_*, for a stick that macOS has put on the D-pad
-    BOOL                     turned;            // the log has said that it has
+    int                      turned;            // the stick that macOS has put on the D-pad: 0 none, 1 left, 2 right
+    int                      thumb;             // DS_THUMB_*, for that one
+    float                    own_x, own_y;      // where that stick itself said last that it is
+    int                      own_moves;         // how often it has gone on from there as only a stick can
 }
 @end
 
@@ -794,6 +796,14 @@ static void ds_directions(GCControllerDirectionPad *d, float v[4])
     v[0] = d.up.value; v[1] = d.down.value; v[2] = d.left.value; v[3] = d.right.value;
 }
 
+// A D-pad on a stick gives 0, 1 or a corner of the circle, and never this.
+static BOOL ds_between(float v)
+{
+    v = fabsf(v);
+    return v > 0.1f && v < 0.99f && fabsf(v - 0.7071f) > 0.01f;
+}
+
+enum { DS_OWN_MOVES = 4 };
 static void ds_sticks_stay(WinMacDSPad *p, GCExtendedGamepad *gp, wm_ds_reading *r)
 {
     static int as_macos = -1;
@@ -805,10 +815,31 @@ static void ds_sticks_stay(WinMacDSPad *p, GCExtendedGamepad *gp, wm_ds_reading 
         return [[gp mappedElementAliasForPhysicalInputName:what] isEqualToString:where];
     };
     const BOOL left = lands(GCInputLeftThumbstick, GCInputDirectionPad);
-    if (as_macos || (!left && !lands(GCInputRightThumbstick, GCInputDirectionPad))) {
-        p->turned = NO;
-        return;
+    const int turned = as_macos ? 0 : left ? 1 : lands(GCInputRightThumbstick, GCInputDirectionPad) ? 2 : 0;
+    NSString *own = left ? GCInputLeftThumbstick : GCInputRightThumbstick;
+    float *x = left ? &r->lx : &r->rx, *y = left ? &r->ly : &r->ry;
+    if (turned != p->turned) {
+        p->turned = turned;
+        p->own_x = *x; p->own_y = *y;
+        p->own_moves = 0;
+        if (turned) {
+            fprintf(stderr, "winmac_metal: native controller: macOS makes its %s stick the D-pad (System Settings, Game "
+                    "Controllers); it stays a stick here\n", left ? "left" : "right");
+        }
     }
+    if (!turned) return;
+
+    // The stick itself says nothing new then: it stands where it was last, or the D-pad is on it. If it goes on like a
+    // stick, macOS says that of it and does not do it, and everything is where it belongs. Never seen so far.
+    if (p->own_moves < DS_OWN_MOVES && (*x != p->own_x || *y != p->own_y) &&
+        !lands(left ? GCInputRightThumbstick : GCInputLeftThumbstick, own)) {
+        p->own_x = *x; p->own_y = *y;
+        if ((ds_between(*x) || ds_between(*y)) && ++p->own_moves == DS_OWN_MOVES) {
+            fprintf(stderr, "winmac_metal: native controller: that stick still moves by itself; it stays as it comes\n");
+        }
+    }
+    if (p->own_moves == DS_OWN_MOVES) return;
+
     float stick[4], dpad[4] = {0};
     ds_directions(gp.dpad, stick);
     if (lands(GCInputDirectionPad, GCInputDirectionPad)) {
@@ -817,20 +848,15 @@ static void ds_sticks_stay(WinMacDSPad *p, GCExtendedGamepad *gp, wm_ds_reading 
             memcpy(dpad, stick, sizeof dpad);
             memset(stick, 0, sizeof stick);
         }
-    } else if (lands(GCInputDirectionPad, left ? GCInputLeftThumbstick : GCInputRightThumbstick)) {
+    } else if (lands(GCInputDirectionPad, own)) {
         ds_directions(left ? gp.leftThumbstick : gp.rightThumbstick, dpad);     // the two have changed places
     }
     r->buttons &= ~(uint64_t)DS_BTN_DPAD;
     for (int i = 0; i < 4; i++) {
         if (dpad[i] > 0.5f) r->buttons |= (uint64_t)DS_BTN_UP << i;
     }
-    *(left ? &r->lx : &r->rx) = ds_clamp_axis(stick[3] - stick[2]);
-    *(left ? &r->ly : &r->ry) = ds_clamp_axis(stick[0] - stick[1]);
-    if (!p->turned) {
-        p->turned = YES;
-        fprintf(stderr, "winmac_metal: native controller: macOS makes its %s stick the D-pad (System Settings, Game "
-                "Controllers); it stays a stick here\n", left ? "left" : "right");
-    }
+    *x = ds_clamp_axis(stick[3] - stick[2]);
+    *y = ds_clamp_axis(stick[0] - stick[1]);
 }
 
 // A, B, X and Y go by their place (GCExtendedGamepad.h): on a DualShock 4 they are cross, circle, square and triangle,
@@ -874,6 +900,7 @@ static wm_ds_reading ds_read(WinMacDSPad *p, GCExtendedGamepad *gp)
         .ry = ds_clamp_axis(gp.rightThumbstick.yAxis.value),
     };
     if (gp.hasRemappedElements) ds_sticks_stay(p, gp, &r);
+    else p->turned = 0;
     return r;
 }
 

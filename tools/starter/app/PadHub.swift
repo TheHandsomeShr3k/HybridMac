@@ -27,6 +27,7 @@ final class PadHub {
     @ObservationIgnored private var watch: [NSObjectProtocol] = []
     @ObservationIgnored private var shown: PadKind?
     @ObservationIgnored private var thumb = Thumb()
+    @ObservationIgnored private var own = OwnStick()
     @ObservationIgnored private var ending: Task<Void, Never>?
     @ObservationIgnored private var end: (@MainActor () -> Void)?           // takes back what is being tried
     @ObservationIgnored private var engine: CHHapticEngine?
@@ -122,7 +123,7 @@ final class PadHub {
         shown = kind
         guard !drawn else { return }
         for device in devices.values { device.extendedGamepad?.valueChangedHandler = nil }
-        (reading, paddles, turned, thumb) = (PadReading(), [], nil, Thumb())
+        (reading, paddles, turned, thumb, own) = (PadReading(), [], nil, Thumb(), OwnStick())
         guard let kind, let pad = pad(kind), let device = devices[pad.id], let gamepad = device.extendedGamepad else { return }
         pads = pads.map { $0.id == pad.id ? Self.described(device) : $0 }         // how full its battery is now
         if !freed, feeling == nil, NSApplication.shared.isActive, let gamepad = gamepad as? GCDualSenseGamepad {       // should this app have crashed while they were being tried
@@ -165,8 +166,11 @@ final class PadHub {
         func lands(_ what: String, _ place: String) -> Bool { g.mappedElementAlias(forPhysicalInputName: what) == place }
         func sides(_ pad: GCControllerDirectionPad) -> [Double] { [pad.up, pad.down, pad.left, pad.right].map { Double($0.value) } }
         let new: Turned? = !g.hasRemappedElements ? nil : lands(GCInputLeftThumbstick, GCInputDirectionPad) ? .left : lands(GCInputRightThumbstick, GCInputDirectionPad) ? .right : nil
-        if new != turned { turned = new }
-        if let new {
+        if own.of != new { own = OwnStick(of: new) }
+        if let new, !lands(new == .left ? GCInputRightThumbstick : GCInputLeftThumbstick, new == .left ? GCInputLeftThumbstick : GCInputRightThumbstick) { own.says(new == .left ? now.left : now.right) }
+        let really = own.goesOn ? nil : new
+        if really != turned { turned = really }
+        if let new = really {
             let changed = lands(GCInputDirectionPad, new == .left ? GCInputLeftThumbstick : GCInputRightThumbstick)
             now.putRight(new, of: sides(g.dpad), dpad: lands(GCInputDirectionPad, GCInputDirectionPad) ? nil : changed ? sides(new == .left ? g.leftThumbstick : g.rightThumbstick) : [], thumb: &thumb)
         }
@@ -243,6 +247,22 @@ struct Thumb {
     mutating func goes(_ sides: [Double]) {
         let far = sides.filter { $0 >= 0.1 }
         if far.isEmpty { place = .off } else if far.contains(where: { $0 < 1 }) { place = .stick } else if place == .off { place = .dpad }
+    }
+}
+
+/// What the stick itself says while macOS has it on the D-pad: nothing new, or all or nothing where the D-pad is on it. If it goes on like a stick, macOS says that of it and does not do it.
+struct OwnStick {
+    private(set) var of: PadHub.Turned?
+    private var last: CGPoint?, moves = 0
+    init(of stick: PadHub.Turned? = nil) { of = stick }
+    var goesOn: Bool { moves > 3 }
+
+    mutating func says(_ at: CGPoint) {
+        guard !goesOn, at != last else { return }
+        // 0.7071: a corner of the D-pad, on the circle
+        let between = [at.x, at.y].contains { abs($0) > 0.1 && abs($0) < 0.99 && abs(abs($0) - 0.7071) > 0.01 }
+        if last != nil, between { moves += 1 }
+        last = at
     }
 }
 
