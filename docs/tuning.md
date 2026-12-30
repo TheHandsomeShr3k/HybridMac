@@ -580,11 +580,11 @@ reads the game's memory about 35 ms after the first one, and by then the game ma
 picture, nine times over, and nothing hides them. That could hold the chip for seconds. One hang on an M3 Max after two and a half hours looks like it; nobody has proved it.
 
 **Every Mac has a guard against that now.** Each wire is first drawn once into a picture of 63×35 pixels, where the chip counts how much of it the wire fills, as it does for the game's own visibility tests.
-One that would fill more than a quarter of the picture is left out, and so is each that does not fit into one whole picture any more together with those before it. A cable of 3 cm half a metre in front
-of the camera fills about a tenth (calculated), and one that wide is whole in the game's own picture anyway, so nothing changes for real wires. The worst that is left is about 3 to 5 ms at 1080p, and on a
-small chip some 20 ms at 4K (calculated). If more than a hundred wires were made of any numbers at once, what lies between the counted places could add about 10 ms at 1080p, and 40 ms at 4K on a small chip
-(calculated). The counting takes one more draw for each wire, about 0.05 to 0.1 ms a picture (calculated from what the nine others take on an M5 Pro). No wait and no barrier
-is gone for it. `tools/macos/tests/wire-guard.sh` and `wire-guard-chip.sh` check it.
+One that would fill more than half of the picture is left out, and so is each that does not fit into one whole picture any more together with those before it. A cable of 3 cm half a metre in front
+of the camera fills about a tenth, a bundle of 22 of them 5 metres away up to 40 of 100, and a street full of wires all together 2 to 10 (calculated), so nothing changes for real wires. The worst that is
+left is about 3 to 5 ms at 1080p, and on a small chip some 20 ms at 4K (calculated). If more than a hundred wires were made of any numbers at once, what lies between the counted places could add about 10 ms
+at 1080p, and 40 ms at 4K on a small chip (calculated). The counting takes one more draw for each wire, about 0.05 to 0.1 ms a picture (calculated from what the nine others take on an M5 Pro). No wait and
+no barrier is gone for it. `tools/macos/tests/wire-guard.sh` and `wire-guard-chip.sh` check it.
 
 **And the chip looks whether a wire is still what the game drew.** Behind the game's own draws, in the same piece of work, it notes what each wire reads: the entries of its tables, and the numbers in the
 constants and buffers that they name. The game is told only when that piece of work is done. Right before the second draw the chip looks again. A wire that has another buffer by then, or other

@@ -228,7 +228,7 @@ int main(void)
             printf("\n");
         }
     }
-    // The most that WINMAC_WIRE_GUARD lets through: four that fill a quarter of the picture each.
+    // The most that WINMAC_WIRE_GUARD lets through, a whole picture for each draw: four that fill a quarter of it each.
     @autoreleasepool {
         id<MTLTexture> const mask = texture(MTLPixelFormatR16Float, 1920, 1080, MTLStorageModePrivate);
         for (int n = 0; n < 4; n++) many[n] = (struct args){ { 1920, 1080 }, 0, 135 + 270 * n, 0, { 270, 270, 270, 270 }, 640 };

@@ -153,6 +153,7 @@ struct Fill {
 static double real(double from, double to) { static uint32_t dice = 5; dice = dice * 1664525 + 1013904223; return from + (to - from) * (dice >> 8) / 0xffffff; }
 int main()
 {
+    int bad = 0;
     // Any numbers in place of a wire, 2816 triangles, as 22 full mesh groups make them. Whatever is drawn of them fills no more than twice what one wire may: numbers that lie close together around the middle, or
     // along the lines through it, as they do where all are divided by a much larger one, must not slip through between the samples. The same anywhere else.
     for (int place = 0; place < 60; place++) for (double wide : { 1.0, 0.3, 0.1, 0.05, 0.03, 0.01, 0.001 }) for (double high : { 1.0, 0.3, 0.1, 0.05, 0.03, 0.01, 0.001 }) {
@@ -164,6 +165,32 @@ int main()
         printf("numbers up to %g and %g around %g, %g: %llu samples of %u, so they are drawn, and fill the picture %.1f times\n", wide, high, at.x, at.y, (unsigned long long)f.samples, SMALL[0] * SMALL[1], f.pictures);
         return 1;
     }
+    // Real cables of 3 cm close by, with both of their sides, as they are seen from a roof or a helicopter: a bundle stays, whichever way the camera looks. If each of those groups is a cable, that is 22 of them
+    // in one draw, here 5 m away, and then fewer and nearer ones. The picture is 50 degrees high.
+    const std::pair<int, double> bundles[] = { { 22, 5 }, { 12, 3 }, { 8, 2 }, { 4, 1 } };
+    for (const auto &[cables, away] : bundles) {
+        int gone = 0;
+        double most = 0;
+        for (int view = 0; view < 200; view++) {
+            const double yaw = real(-0.9, 0.9), pitch = real(-0.5, 0.5), gap = real(0.15, 0.3), wide = 1 / std::tan(25 * M_PI / 180);
+            Fill f;
+            for (int c = 0; c < cables; c++) {
+                const double off = (c - (cables - 1) / 2.0) * gap, y = off / 2 + real(-0.3, 0.3), z = away + off * 0.3, sag = real(0, 0.3);
+                const auto point = [&](int i, double side, Fill::P &p) {
+                    const double t = i / 16.0, x = -20 + 40 * t, h = y + side - sag * (1 - (2 * t - 1) * (2 * t - 1));
+                    const double ahead = x * std::sin(yaw) + z * std::cos(yaw), depth = ahead * std::cos(pitch) + h * std::sin(pitch);
+                    p = { (x * std::cos(yaw) - z * std::sin(yaw)) * wide / depth * 9 / 16, (h * std::cos(pitch) - ahead * std::sin(pitch)) * wide / depth };
+                    return depth > 0.1;
+                };
+                Fill::P a, b, d, e;
+                for (int i = 0; i < 16; i++) if (point(i, -0.015, a) && point(i, 0.015, b) && point(i + 1, -0.015, d) && point(i + 1, 0.015, e)) for (int side = 0; side < 2; side++) { f.triangle(a, b, d); f.triangle(d, b, e); }
+            }
+            gone += !f.drawn();
+            most = std::max(most, 100.0 * f.samples / (SMALL[0] * SMALL[1]));
+        }
+        if (gone) { printf("%d cables of 3 cm, %g m away: left out in %d of 200 views; they fill up to %.0f %% of the picture\n", cables, away, gone, most); bad = 1; }
+    }
+    if (bad) return 1;
     { Guard g; for (int i = 0; i < 40; i++) g.wire(i % 7); assert(g.run() == std::string(40, '1') && g.said.large == 0 && g.said.other == 0 && g.said.one == 6 && g.said.all == 115 && g.said.pictures == 1); }
     // One that would fill more than the picture goes, and does not count against the others. Counts beyond 32 bits do not wrap round.
     { Guard g; g.wire(3); g.wire(577); g.wire(576); g.wire(5'000'000'000ull); g.wire(~0ull); g.wire(4); assert(g.run() == "101001" && g.said.large == 3 && g.said.one == 576 && g.said.all == 583); }

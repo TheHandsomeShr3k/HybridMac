@@ -155,7 +155,7 @@ static NSData *mask(uint32_t w, uint32_t h, int guard)
         if (n_looks) look(1);
         u64 o[3 + 4 * MOST], n = 0;
         const uint32_t all = SMALL[0] * SMALL[1];
-        o[n++] = WIRE_DECIDE; o[n++] = two((uint32_t)n_wires, all / 4); o[n++] = two(all, all);
+        o[n++] = WIRE_DECIDE; o[n++] = two((uint32_t)n_wires, all / 2); o[n++] = two(all, all);
         for (int i = 0; i < n_wires; i++) {
             const struct wire *const v = &wires[i];
             const uint32_t c = v->groups * 64 * 6, asked[5] = { v->kind == 3 ? v->groups : c, 1, v->kind == 3 ? 1 : 0, 0, 0 };
