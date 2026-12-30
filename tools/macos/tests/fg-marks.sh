@@ -431,6 +431,13 @@ int main(int argc, char **argv)
         play("a number that counts", 0, pan, [&](int i, float2, float2) { part("stands", float2(0.0f)); words(3300 - 26.0f * (i / 3), 180, 4 + i / 3, 77 + uint(i) * 5); });
         play("a bar that grows as the world goes", 0, [](int) { return float2(16.0f, 0.0f); }, [&](int i, float2, float2) { part("stands", float2(0.0f)); box(600, 1900, 640 + 16.0f * i, 1918, WHITE); });
         play("another line is chosen", 0, pan, [&](int i, float2, float2) { part("stands", float2(0.0f)); box(500, 600 + 90.0f * (i / 3), 1020, 660 + 90.0f * (i / 3), WHITE); });
+        // The roads of a map with nothing between them scroll nearly as the world goes while both are slow, and do not come along: what stands on them, and around them, would shake.
+        play("a map that scrolls", 0, [](int i) { return float2(-0.3f * i + 1.2f, 2.4f + 0.2f * i); }, [&](int i, float2, float2) {
+            part("stands", float2(0.0f));
+            const float s = 3.9f * i;
+            box(330, 1500, 350, 1760, WHITE, 0.8f); box(240, 1560 + s, 460, 1574 + s, WHITE, 0.8f); box(270, 1640 + s, 430, 1650 + s, WHITE, 0.8f); disc(340, 1690, 30, GREEN);
+            box(262, 1530 + s, 274, 1700 + s, WHITE, 0.8f); box(410, 1520 + s, 424, 1690 + s, WHITE, 0.8f);
+        });
         play("strokes one stroke apart", 0, [](int) { return float2(24.0f, 0.0f); }, [&](int, float2, float2) { part("stands", float2(0.0f)); for (int s = 0; s < 12; s++) box(1500 + 24.0f * s, 1700, 1508 + 24.0f * s, 1740, WHITE); });
     }
 }

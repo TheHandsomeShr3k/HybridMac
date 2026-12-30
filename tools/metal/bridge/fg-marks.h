@@ -414,7 +414,8 @@
 @"    for (int k = 0; k < 5; k++) part[int(me) * 8 + k] = sums[k];\n"
 @"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 @"    for (int k = 0; k < 5; k++) { sums[k] = 0; for (int i = 0; i < min(pieces, tiles); i++) sums[k] += part[i * 8 + k]; }\n"
-@"    bool is = m.how == 2u || (sums[0] > 2.0f && length(d) >= 1.0f && sums[4] <= sums[0] && min(sums[1], sums[2]) >= 0.25f * sums[0] &&\n"
+// And it has to have come 6 pixels, in tiles of 32: the roads of a map scroll, and while the world is slow they go as it does by chance. A hint that is that slow is hardly beside its place where it stands.
+@"    bool is = m.how == 2u || (sums[0] > 2.0f && length(d) >= 0.1875f * a.side && sums[4] <= sums[0] && min(sums[1], sums[2]) >= 0.25f * sums[0] &&\n"
 @"        (went != 0 || (sums[3] <= 0.5f * sums[0] && sums[4] <= 0.15f * sums[0] && length(d - from) <= 3.0f)));\n"
 @"    if (me == 0u) atomic_fetch_add_explicit(&told[is ? 1 : 2], 1u, memory_order_relaxed);\n"
 @"    if (!is) return;\n"
