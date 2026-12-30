@@ -294,8 +294,8 @@ if __name__ == '__main__':
         rohlog.HOECHSTENS, rohlog.KOPF, rohlog.ENDE, rohlog.TAKT = 2**22, 2**20, 2**20, .1       # vorn mehr als wache.GELADEN Bilder der Welt
     if os.environ.get('WINMAC_PRUEFUNG_M4'):
         GERAET.update(chip='Apple M4 Max', klasse='max', familie=1009)
-    if os.environ.get('WINMAC_PRUEFUNG_M2'):
-        GERAET.update(chip='Apple M2 Max', klasse='max', familie=1008)
+    if os.environ.get('WINMAC_PRUEFUNG_M1'):
+        GERAET.update(chip='Apple M1 Max', klasse='max', familie=1007)
     nebenbei.Fremdlast.pruefung_holen = lambda self: None
     hier = Path(sys.argv[sys.argv.index('--pfade')+1]).parents[1]
     werkstatt.DATEI = hier/'werkstatt.py' if (hier/'werkstatt.py').is_file() else werkstatt.DATEI

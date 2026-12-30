@@ -180,7 +180,7 @@ OPTIONEN = (
            "the game uses its own upscaler.",
            (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
             Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
-    # Auf dem M2 eines iPad stimmt es, und im Spiel lief es auf einem M2 Max ohne Fehler (Meldung 129). Auf einem M1 lief es noch nie. Darum ist es auf beiden aus, bis jemand es einschaltet. Ab dem M3 entscheidet der Chip (umgebung.py, KARTE), und den Schalter gibt es nicht
+    # Nur auf einem M1, denn dort lief es noch nie: Es ist aus, bis jemand es einschaltet. Jeder neuere macht es von selbst (umgebung.py, KARTE), und den Schalter gibt es dort nicht
     Option('metalfx_direct', 'Experimental faster MetalFX', 'picture', AN_AUS,
            'Only while FSR 4 is off. MetalFX then works inside each frame and not beside it, so the graphics chip waits less. On my M5 Pro that gave about 5 % more frames per '
            'second and the same picture (measured), and a player with an M2 Max measured 3 %. If the graphics chip drops out or stands still with it, it turns itself off until the game ends.',
@@ -372,13 +372,13 @@ def marke(name, wert, wahl, lage=None):
     return {TESTED: '', OLDER: 'older build', UNTESTED: 'untested'}[s]
 
 
-NUR_AUF, AB_M3 = {'m5_shaders': (1009,), 'metalfx_direct': (1007, 1008)}, 1009
+NUR_AUF, AB_M3 = {'m5_shaders': (1009,), 'metalfx_direct': (1007,)}, 1009
 EXPERIMENTE = (*NUR_AUF, 'redstone_neural', 'frame_multiplier')         # was erst wenige Macs kennen: Nach einem Haenger bald nach dem Start geht es von selbst aus (wache.py, zurueck)
 
 
 def gibt_es(id, familie):
     """Gibt es diese Option auf einem Chip dieser GPU-Familie ueberhaupt? "M3/M4 Experimental Shader Speedup" nur auf M3 und M4 (Apple9): Ein M5 laeuft immer so, und fuer M1
-    und M2 spricht nichts dafuer. "Experimental faster MetalFX" nur auf M1 und M2: Ab dem M3 macht es der Chip von selbst, wo macOS ihn laesst. AMDs Netze auf der Neural Engine
+    und M2 spricht nichts dafuer. "Experimental faster MetalFX" nur auf einem M1: Ab dem M2 macht es der Chip von selbst, wo macOS ihn laesst. AMDs Netze auf der Neural Engine
     erst ab dem M3: Die der beiden davor schafft zu wenig, und niemand hat es dort versucht."""
     return (familie or 0) >= AB_M3 if id == 'redstone_neural' else id not in NUR_AUF or familie in NUR_AUF[id]
 
@@ -714,7 +714,7 @@ def stand(name, wert, wahl, lage=None):
                           'My test drives used FSR 4.' if ohne else 'I nearly always play with FSR 4. MetalFX ran for a few minutes here, and players use it on M1 to M4.')
     if (name, wert) == ('metalfx_direct', 'on'):
         return UNTESTED, ('It does nothing here: the game uses its own upscaler, not MetalFX.' if ohne else
-                          'Nobody has played with it on an M1 or M2 yet. Please send me the log after a longer session, whether it helped or not.')
+                          'Nobody has played with it on an M1 yet. Please send me the log after a longer session, whether it helped or not.')
     if (name, wert) == ('redstone_neural', 'on') and wahl['frame_generation'] == 'redstone':        # ohne AMD Redstone tut es nichts
         return UNTESTED, 'It ran for a few minutes only so far, on one M5 Pro. Please send me the log after a longer session, whether it helped or not.'
     if name == 'frame_multiplier' and wert != '2' and wahl['frame_generation'] == 'redstone':

@@ -155,7 +155,7 @@ class Lage:
             return 'Needs an M3 chip or newer.'
         if wert == 'on' and name in o.NUR_AUF and not o.gibt_es(name, self.familie):       # die Neural Engine fuer AMD Redstone ist von sich aus an. Vor dem M3 tut das nichts, und niemand hat es gewaehlt
             if name == 'metalfx_direct':
-                return 'An M3 or newer does that by itself where macOS lets it.' if (self.familie or 0) >= M3 else 'Only for M1 and M2.'
+                return 'An M2 or newer does that by itself where macOS lets it.' if (self.familie or 0) > 1007 else 'Only for an M1.'
             return 'An M5 always runs like this.' if (self.familie or 0) >= M5 else 'Only for M3 and M4.'
         if (name, wert) in (('console', 'x'), ('output', '4k')) and (self.geraet.get('ram_gib') or RAM_X) < RAM_X:         # 4K auch nicht als Series S
             return 'Needs %d GB of memory.' % RAM_X

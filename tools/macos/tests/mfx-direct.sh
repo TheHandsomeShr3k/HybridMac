@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     assert(d.asked && !d.beat && mfx_direct_now(&d, 1, 5 * s) && mfx_direct_now(&d, 1, 500 * s) && !mfx_direct_now(&d, 0, 5 * s));
     d = mfx_direct_read("0", 0, 1010, 0);
     assert(!d.asked && !mfx_direct_now(&d, 1, s));
-    d = mfx_direct_read(0, "10", 1008, 5 * s);
+    d = mfx_direct_read(0, "10", 1007, 5 * s);
     assert(!d.asked && d.beat == 10 && !mfx_direct_now(&d, 1, 14 * s) && !mfx_direct_now(&d, 1, 25 * s));       // the beat turns nothing on
     d = mfx_direct_read("1", "10", 1009, 5 * s);
     assert(d.beat == 10 && mfx_direct_now(&d, 1, 14 * s) && !mfx_direct_now(&d, 1, 15 * s) && !mfx_direct_now(&d, 1, 24 * s) && mfx_direct_now(&d, 1, 25 * s) && !mfx_direct_now(&d, 0, 25 * s));
@@ -237,12 +237,12 @@ C
 [ "$(grep -c 'mfx_direct_encode(mfx_temporal, m4_cb, m4_fence);' "$lines")" = 1 ] && [ "$(grep -c '^#define NQ_TEILEN() do {' "$lines")" = 1 ] && [ "$(grep -c 'mfx_direct_stood(raw_ms);' "$lines")" = 1 ] && [ "$(grep -c 'newer()' "$lines")" = 1 ] && [ "$(grep -c 'older() *;\|older();' "$lines")" = 1 ] || { echo "mfx-direct.sh: the bridge's lines are not where they were"; exit 1; }
 clang -std=gnu11 -Wall -Werror -Wno-unused-variable -Wno-unused-function -I. -x c -o "$check" "$lines"
 "$check"
-# On which chip: by itself from the M3 on (family 1009). An M1 or M2, or a chip nobody could name, has it only when it is asked for.
+# On which chip: by itself from the M2 on (family 1008). An M1, or a chip nobody could name, has it only when it is asked for.
 way() { env -u WINMAC_METALFX_DIRECT -u WINMAC_METALFX_DIRECT_BEAT "$@"; }
-[ "$(for f in 0 1007 1008 1009 1010 1011; do way "$check" $f; done)" = 000111 ]
-[ "$(way WINMAC_METALFX_DIRECT=1 "$check" 1007; way WINMAC_METALFX_DIRECT=0 "$check" 1010; way WINMAC_METALFX_DIRECT=0 "$check" 1009; way WINMAC_METALFX_DIRECT= "$check" 1009; way WINMAC_METALFX_DIRECT= "$check" 1008)" = 10010 ]
+[ "$(for f in 0 1007 1008 1009 1010 1011; do way "$check" $f; done)" = 001111 ]
+[ "$(way WINMAC_METALFX_DIRECT=1 "$check" 1007; way WINMAC_METALFX_DIRECT=0 "$check" 1010; way WINMAC_METALFX_DIRECT=0 "$check" 1009; way WINMAC_METALFX_DIRECT= "$check" 1008; way WINMAC_METALFX_DIRECT= "$check" 1007)" = 10010 ]
 # The starter sets the same for each chip, and nothing that starts the title without it says a word about this.
-grep -q "^ *'WINMAC_METALFX_DIRECT': *('0', *'1', *'1')" tools/starter/kern/umgebung.py
+grep -q "^ *'WINMAC_METALFX_DIRECT': *('1', *'1', *'1')" tools/starter/kern/umgebung.py && grep -q "^NUR_M1 = {'WINMAC_METALFX_DIRECT': '0'}" tools/starter/kern/umgebung.py
 ! grep -l WINMAC_METALFX_DIRECT tools/macos/play-*.sh tools/macos/rays*.sh tools/macos/winmac.sh tools/macos/sets/* tools/starter/kern/grundschalter.json || { echo "mfx-direct.sh: one of these sets it for every chip"; exit 1; }
 # The scaler gets the fence ahead of its work: nothing else on the GPU makes it wait for the picture, or what comes behind it for the scaler. And it does not keep it.
 [ "$(sed -n '/^static void mfx_direct_encode(/,/^}/p' tools/metal/bridge/mfx-direct.h | grep '^    ' | tr -s ' \n' ' ')" = " scaler.fence = fence; [(id<MTL4FXTemporalScaler>)scaler encodeToCommandBuffer:cb]; scaler.fence = nil; " ]

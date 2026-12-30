@@ -439,8 +439,9 @@ WARTEN = ABGEBEN.partition(':')[0]
 #                auch wenn der Grafikspeicher fast voll ist (WINMAC_METAL_TIGHT)
 # METALFX_DIRECT 1: MetalFX rechnet im Auftrag des Bildes hoch, wie FSR 4, und nicht in einem eigenen daneben. Um den eigenen herum stand die Karte eines M5 Pro rund 2,5 ms je Bild still
 #                (gemessen). Auf dem A17 Pro eines iPhone, dessen Grafikkarte gebaut ist wie die von M3 und M4 (Apple9), war jedes von 240 Bildern in jeder Groesse Byte fuer Byte dasselbe, und jedes
-#                brauchte 2,0 bis 2,5 ms weniger (gemessen, ausserhalb des Spiels). Auf dem M2 eines iPad ebenso, dort 1,2 ms weniger, und im Spiel auf einem M2 Max 16,8 statt 16,3 FPS (Meldung 129). Ein M1 fehlt noch, darum bleibt
-#                es dort beim eigenen, bis jemand "Experimental faster MetalFX" einschaltet. Verliert ein M1 bis M4 einen Auftrag, in dem MetalFX steckt, geht die Bruecke bis zum Ende des Spiels auf den eigenen zurueck. Auf einem M5 ab 20 GPU-Kernen nimmt macOS
+#                brauchte 2,0 bis 2,5 ms weniger (gemessen, ausserhalb des Spiels). Auf dem M2 eines iPad ebenso, dort 1,2 ms weniger, und im
+#                Spiel lief es auf einem M2 Max ohne Fehler, mit 16,8 statt 16,3 FPS (Meldung 129). Nur auf einem M1 lief es noch nie: Dort bleibt es beim eigenen (NUR_M1), bis jemand "Experimental faster
+#                MetalFX" einschaltet. Verliert ein M1 bis M4 einen Auftrag, in dem MetalFX steckt, geht die Bruecke bis zum Ende des Spiels auf den eigenen zurueck. Auf einem M5 ab 20 GPU-Kernen nimmt macOS
 #                eine andere Art Hochrechner, und mit der laesst es die Bruecke auch (mfx-kind.h). Fehlt der Schalter, entscheidet sie nach dem Chip, genau wie hier (mfx-direct.h)
 # WIRE_AA        Leitungen zeichnet unser Programm in voller Groesse noch einmal (metal/wire_overlay.rs): bisher neunmal mit je einer Stelle im Bildpunkt, mit 3x8 dreimal mit je acht. Eine Leitung von einem
 #                Zehntel Bildpunkt fehlt so an 3 statt 29 von 100 Punkten, und auf dem M5 Pro kostet es bei 1080p gleich viel (0,46 statt 0,52 ms bei 88 Leitungen, bei 4K 0,97 statt 0,73, gemessen mit eigenen
@@ -470,7 +471,7 @@ KARTE = {
     'WINMAC_M4_FSR4_BLAME':                 (None,    '1',     None),
     'WINMAC_ANISOTROPY':                    ('4',     '8',     '16'),
     'WINMAC_METAL_TARGET_EVICT':            ('count', 'count', '1'),
-    'WINMAC_METALFX_DIRECT':                ('0',     '1',     '1'),
+    'WINMAC_METALFX_DIRECT':                ('1',     '1',     '1'),
     'WINMAC_WIRE_AA':                       ('5x4',   '5x4',   '3x8'),
     'WINMAC_M4_GRID_LAYERS':                ('16',    '16',    '16')}
 
@@ -479,12 +480,14 @@ KARTE = {
 # Spiel brauchte insgesamt rund 0,2 GB mehr, und beim Laden waren kurz 14,4 statt 11,9 GB belegt (gemessen, je eine Fahrt). Ein M1 oder M2 verfolgt bei uns keine Strahlen, dort war es nur
 # Vorsorge. Hat er weniger als 24 GB, bekommt er darum wieder, was er bis 2026-12-28-2 hatte: Die eine Adresse kam mit 2026-12-28-3
 KNAPP = {'WINMAC_M4_VIS_ALIAS': '1', 'WINMAC_METAL_ALIAS_OWN': None}
+# Was ein M1 noch nie gefahren hat, ein M2 aber schon. Ist es dort gemessen, fallen das hier und der Schalter dazu weg (optionen.py, NUR_AUF)
+NUR_M1 = {'WINMAC_METALFX_DIRECT': '0'}
 
 
 def karte(familie, gb=None):
     """Die Spalte aus KARTE fuer diesen Chip mit so viel Speicher, {} = der Starter kennt ihn nicht"""
     spalte = {n: w[(familie >= 1009)+(familie >= 1010)] for n, w in KARTE.items()} if familie else {}
-    return {**spalte, **KNAPP} if familie and familie < 1009 and gb and gb < 24 else spalte
+    return {**spalte, **(NUR_M1 if familie == 1007 else {}), **(KNAPP if familie and familie < 1009 and gb and gb < 24 else {})}
 
 
 # Fuer jemanden, dessen Grafikkarte ab und zu aussetzt: `starter.py trial NAME` stellt ab dem naechsten Start genau das hier anders, bis `trial off`. Ob etwas davon hilft, weiss

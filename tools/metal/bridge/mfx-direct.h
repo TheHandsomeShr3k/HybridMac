@@ -20,19 +20,19 @@
 // same scaler went on, and none of the 60 pictures was missing.
 //
 // M3 and M4 work this way, too. The A17 Pro has graphics cores of the same kind (Apple9). There 240 pictures, with three under way at a time, came out as they do the other way, byte for byte and in every
-// size, and a picture took 2.0 to 2.5 ms less (both measured, outside the game). An M1 or M2 has never run it, so there the scaler works as before until somebody asks for this way ("Experimental faster
-// MetalFX" in the window). The starter sets that for each chip (KARTE in tools/starter/kern/umgebung.py), and without the starter the bridge does the same by itself.
+// size, and a picture took 2.0 to 2.5 ms less (both measured, outside the game). So does an M2: the one of an iPad drew the same, byte for byte, in 1.2 ms less a picture (measured outside the game), and a
+// player's M2 Max ran the game that way without an error. An M1 has never run it, so there the scaler works as before until somebody asks for this way ("Experimental faster MetalFX" in the window). The starter sets that for each chip (KARTE in tools/starter/kern/umgebung.py), and without the starter the bridge does the same by itself.
 #include "mfx-kind.h"
 #define MFX_DIRECT_KEY 32u                      // in mfx_temporal_key.cfg_flags: one of these cannot stand in for one of the older kind
 #define MFX_DIRECT_PASS 0x3ef4                  // its name in the profile and in the log of a lost order, as FSR 4's is 0xf544
 
 // Whether this picture's scaler is one for Metal 4. `can`: the chip and macOS have it. WINMAC_METALFX_DIRECT: 0 is off, anything else is on, and where it says nothing the chip decides: on from
-// the M3 on (`family` 1009). WINMAC_METALFX_DIRECT_BEAT=SECONDS: so long with it, then so long without, in turn, to measure it in one run; every change makes a new scaler, which begins without
+// the M2 on (`family` 1008). WINMAC_METALFX_DIRECT_BEAT=SECONDS: so long with it, then so long without, in turn, to measure it in one run; every change makes a new scaler, which begins without
 // what the last one had gathered.
 struct mfx_direct { int asked; long beat; uint64_t from; };
 static struct mfx_direct mfx_direct_read(const char *on, const char *beat, int family, uint64_t now)
 {
-    return (struct mfx_direct){ .asked = on && *on ? strcmp(on, "0") != 0 : family >= 1009, .beat = beat && atol(beat) > 0 ? atol(beat) : 0, .from = now };
+    return (struct mfx_direct){ .asked = on && *on ? strcmp(on, "0") != 0 : family >= 1008, .beat = beat && atol(beat) > 0 ? atol(beat) : 0, .from = now };
 }
 static int mfx_direct_now(const struct mfx_direct *d, int can, uint64_t now)
 {

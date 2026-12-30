@@ -124,7 +124,7 @@ def merken(orte, lauf, grund, allen=True):
 
 def experimente(run):
     """Welche der Optionen, die erst wenige Macs kennen (optionen.EXPERIMENTE), in diesem Lauf an waren und etwas taten, nach dem, was das Spiel bekam: {Option: Titel}.
-    Die 0 nennt umgebung.py nur mit der ersten. Die 1 der zweiten hat jeder ab dem M3 von selbst, und mit FSR 4 rechnet MetalFX nicht. Die dritte steht nur da, wenn sie an ist und AMD Redstone gewaehlt,
+    Die 0 nennt umgebung.py nur mit der ersten. Die 1 der zweiten hat jeder ab dem M2 von selbst, und mit FSR 4 rechnet MetalFX nicht. Die dritte steht nur da, wenn sie an ist und AMD Redstone gewaehlt,
     und ebenso 3× und 4×."""
     try:
         e = json.loads((run/'env.json').read_text(encoding='utf-8'))
