@@ -371,7 +371,8 @@ static const char *WIRE_GUARD_SOURCE =
     "        constant One &w = wires[i];\n"
     "        bool was = true, beside = false;\n"
     "        for (uint k = 0; k < w.looks; k++) { was = was && same[w.look + k] != 0u; beside = beside || same[w.look + k] == 2u; }\n"
-    "        bool fits = seen[i] <= ulong(a.one) && all + seen[i] <= ulong(a.all);\n"
+    // Something else at the beginning of a larger buffer may be another's, or the very numbers of this wire: it is drawn only as long as it is small.
+    "        bool fits = seen[i] <= ulong(beside ? a.one / 8u : a.one) && all + seen[i] <= ulong(a.all);\n"
     "        if (was && fits) { all += seen[i]; one = max(one, uint(seen[i])); said.beside += beside ? 1u : 0u; }\n"
     "        else if (was) said.large += 1u;\n"
     "        else said.other += 1u;\n"

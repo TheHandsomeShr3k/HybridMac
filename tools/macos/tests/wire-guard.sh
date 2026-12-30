@@ -236,6 +236,14 @@ int main()
         // One that is both is counted once, as changed.
         a[0] = 0; g.seen[0] = 9999; const uint before = g.said.other; assert(g.run() == "01011" && g.said.other == before + 2 && g.said.large == 0);
     }
+    // With something else at the beginning of a larger buffer a wire is drawn only up to an eighth of what one may fill otherwise.
+    {
+        std::vector<uint> large(1028, 4);
+        Guard g; g.entry(large); g.look(false);
+        g.wire(72, 100, 1); g.wire(73, 100, 1); g.wire(500);
+        assert(g.run() == "111" && g.said.large == 0 && g.said.beside == 0);
+        large[5] = 0; assert(g.run() == "101" && g.said.large == 1 && g.said.other == 0 && g.said.beside == 1);
+    }
     // A buffer that does not end with four numbers is looked at to its end, and one of fewer than four at all. Nothing is read behind it (the build of this test would say so).
     {
         std::vector<uint> seven{ 1, 2, 3, 4, 5, 6, 7 }, three{ 0, 0, 0 }, one{ 5 };
