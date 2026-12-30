@@ -36,7 +36,7 @@ LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
 SYSENV = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C')
 
 # Schalter der Umgebung, die nur fuer eine Spielfahrt gelten. Sie aendern keinen uebersetzten Shader.
-NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|KEYS|PAD_SCRIPT|PAD_SETTINGS|HOST_\w+|LOG|LOG_FILE|DATA_DIR|CACHE_DIR|METAL_CACHE|METAL_DLL|'
+NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|THREAD_FLOOR|KEYS|PAD_SCRIPT|PAD_SETTINGS|HOST_\w+|LOG|LOG_FILE|DATA_DIR|CACHE_DIR|METAL_CACHE|METAL_DLL|'
                        r'METAL_FRAME_\w+|METAL_FPS_OVERLAY|METALFX_FG\w*_EXPLICIT|METALFX_EXPOSURE|REDSTONE_\w+|RC_PTS|DXIL_PACK|FSR4\w*|FULLSCREEN|SAVE\w*|\w*SPLASH\w*|'
                        r'METALFX_FG_(DISPLAYS|SPACING|PACING|GUARD|MARKS|PRESERVE|MV_SCALE)|FG_\w+|WIRE_MOTION|'      # wie die Bruecke Zwischenbilder macht und zeigt
                        r'SHADER_HINWEIS|M4_FLUG\w*|M4_NOTBREMSE|M4_RESID_WARTEN|M4_WEITER|M4_NEW_QUEUE\w*|M4_ERHOLUNG\w*|TON_\w+|NATIVE_MSL\w*|'

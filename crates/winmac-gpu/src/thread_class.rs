@@ -71,6 +71,19 @@
 //! so does one for the whole process, for all threads made until then). So
 //! they are set again right after the title's `SetThreadPriority`
 //! ([`titles_call`]), and looked at every so often for every other way.
+//!
+//! # The least a thread of the title's gets
+//!
+//! macOS starves a thread at 22 (`THREAD_PRIORITY_LOWEST`) for as long as
+//! others have work for every core. Measured with a load of its own on an M5
+//! Pro, 3 s each, a thread that wants a core every 9 ms: at 22 it had one
+//! once, at 27, 31 and 0 more than 300 times; with a load that sleeps in
+//! between, one at 0 waited up to 0.9 s and one at 27 36 ms at most. Windows
+//! lifts a thread that has waited for some seconds, and the console has a
+//! core for it. The title has two to four threads at 22 and five or six at
+//! 0. They need little (0.03 to 0.11 cores together), but what they do the player
+//! waits for: the picture goes on, and what is to come next does not. So
+//! none of them gets less than 27 ([`at_least`], `WINMAC_THREAD_FLOOR`).
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -140,6 +153,9 @@ const BUILT_IN_BIND: &str = "mixer,apu,xma,storage";
 
 /// What `WINMAC_THREAD_GROUPS=1` groups: work that has time.
 const BUILT_IN_GROUPS: &str = "recorder,apu+xma,storage+reaper";
+
+/// The least the title's threads get unless `WINMAC_THREAD_FLOOR` says otherwise, as macOS counts: `THREAD_PRIORITY_BELOW_NORMAL`.
+const FLOOR: u8 = 27;
 
 /// The NT priorities of the title's threads that record, of its job threads
 /// and of its mixer (macOS 31, 40 and 63).
@@ -253,6 +269,63 @@ fn plan() -> Option<&'static Plan> {
         plan
     })
     .as_ref()
+}
+
+/// `WINMAC_THREAD_FLOOR` as an NT priority: one of macOS's 22, 27 and 31, [`FLOOR`] where it is unset or something else, and
+/// `None` for `0`: the title's threads get what it asks for.
+fn floor_of(text: &str) -> Option<u8> {
+    let text = text.trim();
+    let of = |least: u8| (6..=NORMAL).find(|&nt| mac(nt) == least);
+    (text != "0").then(|| text.parse().ok().and_then(of).or_else(|| of(FLOOR))).flatten()
+}
+
+fn floor() -> Option<u8> {
+    static FLOORED: OnceLock<Option<u8>> = OnceLock::new();
+    *FLOORED.get_or_init(|| floor_of(&std::env::var("WINMAC_THREAD_FLOOR").unwrap_or_default()))
+}
+
+/// `priority` as `SetThreadPriority` counts it, or the least one where it is lower (`least` is an NT priority).
+fn lifted(priority: i32, least: Option<u8>) -> i32 {
+    least.map_or(priority, |least| priority.max(i32::from(least) - i32::from(NORMAL)))
+}
+
+/// What the title's thread `thread` gets where the title asks for `priority` (`SetThreadPriority`, bound in `winmac-hle`'s
+/// `job_waits`): never less than the floor.
+pub fn at_least(thread: *mut core::ffi::c_void, priority: i32) -> i32 {
+    let gets = lifted(priority, floor());
+    if gets != priority {
+        static TIMES: AtomicU32 = AtomicU32::new(0);
+        let times = TIMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if times <= 32 || times.is_power_of_two() {
+            #[cfg(windows)]
+            let tid = nt::id(thread);
+            #[cfg(not(windows))]
+            let (tid, _) = (0, thread);
+            tracing::info!(tid, asked = priority, gets, times, "WINMAC_THREAD_FLOOR: a thread of the title's does not go that low: macOS would starve it");
+        }
+    }
+    gets
+}
+
+/// To be called by a thread of the title's that hands over what is to be loaded. The first time it comes by the log says who
+/// it is, and one below the floor, however it got there, is lifted.
+#[inline]
+pub fn loads() {
+    thread_local! {
+        static SEEN: Cell<bool> = const { Cell::new(false) };
+    }
+    if !SEEN.replace(true) {
+        first_load();
+    }
+}
+
+#[cold]
+fn first_load() {
+    #[cfg(windows)]
+    if let Some(now) = nt::current() {
+        let lifted = floor().filter(|&least| now < least).map(|least| nt::set_current(least) >= 0);
+        tracing::info!(tid = nt::id(nt::this()), priority = mac(now), ?lifted, "dstorage: a thread of the title's that asks for what is to be loaded");
+    }
 }
 
 /// Whether a thread at NT priority `now` that comes by as `group` is one: the
@@ -617,6 +690,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn no_thread_of_the_titles_goes_below_the_floor() {
+        for (text, least) in [("", Some(7)), (" ", Some(7)), ("27", Some(7)), (" 31 ", Some(8)), ("22", Some(6)), ("0", None), ("28", Some(7)), ("49", Some(7)), ("x", Some(7)), ("-1", Some(7))] {
+            assert_eq!(floor_of(text), least, "{text:?}");
+        }
+        // As `SetThreadPriority` counts: idle, lowest, below normal, normal, above normal, highest, time critical
+        let asked = [-15, -2, -1, 0, 1, 2, 15];
+        assert_eq!(asked.map(|p| lifted(p, floor_of(""))), [-1, -1, -1, 0, 1, 2, 15]);
+        assert_eq!(asked.map(|p| lifted(p, floor_of("31"))), [0, 0, 0, 0, 1, 2, 15]);
+        assert_eq!(asked.map(|p| lifted(p, floor_of("22"))), [-2, -2, -1, 0, 1, 2, 15]);
+        assert_eq!(asked.map(|p| lifted(p, floor_of("0"))), asked);
+        assert_eq!(asked.map(|p| at_least(std::ptr::null_mut(), p)), asked.map(|p| p.max(-1)), "unset, it is 27");
     }
 
     #[test]

@@ -6,13 +6,14 @@
 //! job threads call almost nothing of ours, but they wait hundreds of times
 //! a frame. So the waits' imports are bound here: each call looks at its
 //! thread now and then and is passed on as it is. So is the title's
-//! `SetThreadPriority`, which it calls again on threads that already work.
+//! `SetThreadPriority`, which it calls again on threads that already work,
+//! but for a priority at which macOS starves a thread (`at_least`).
 #![allow(non_snake_case)]
 
 use core::ffi::c_void;
 
 use windows_sys::Win32::System::Threading as host;
-use winmac_gpu::thread_class::{Group, enter, names, titles_call};
+use winmac_gpu::thread_class::{Group, at_least, enter, names, titles_call};
 
 use crate::{HleModule, hle_export};
 
@@ -65,7 +66,7 @@ extern "system" fn SleepConditionVariableSRW(
 
 extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     // SAFETY: the title's call, passed on.
-    let set = unsafe { host::SetThreadPriority(thread, priority) };
+    let set = unsafe { host::SetThreadPriority(thread, at_least(thread, priority)) };
     if set != 0 {
         titles_call(thread);
     }
@@ -138,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_priority_is_set_as_the_host_sets_it() {
+    fn a_priority_is_set_as_the_host_sets_it_down_to_the_floor() {
         std::thread::spawn(|| {
             // SAFETY: plain calls on the calling thread; the last handle is none.
             unsafe {
@@ -146,6 +147,10 @@ mod tests {
                 for priority in [1, 2, 0, -1, 15] {
                     assert_ne!(SetThreadPriority(this, priority), 0);
                     assert_eq!(host::GetThreadPriority(this), priority);
+                }
+                for low in [-2, -15] {
+                    assert_ne!(SetThreadPriority(this, low), 0);
+                    assert_eq!(host::GetThreadPriority(this), -1, "macOS would starve it");
                 }
                 assert_eq!(SetThreadPriority(null_mut(), 0), 0);
             }

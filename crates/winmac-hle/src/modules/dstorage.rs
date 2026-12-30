@@ -445,6 +445,8 @@ struct Lanes {
     /// Threads currently waiting on `Scheduler::finished` (`close_lane` or
     /// full-queue `enqueue`), protected by `Scheduler::lanes`.
     finished_waiters: usize,
+    /// mac: workers that sleep on `Scheduler::work`.
+    asleep: usize,
 }
 
 /// `WINMAC_DSTORAGE_OPT=1` (off by default): lossless DirectStorage worker
@@ -618,6 +620,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     ordered: order_on(),
                     overtaken: [0; 3],
                     finished_waiters: 0,
+                    asleep: 0,
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -688,13 +691,20 @@ fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(job) = lanes.start() else {
+            lanes.asleep += 1;
             lanes = scheduler
                 .work
                 .wait(lanes)
                 .unwrap_or_else(|e| e.into_inner());
+            lanes.asleep -= 1;
             continue;
         };
+        // mac: the thread that submitted may have lost its core before it had woken all of them ([`submit`]).
+        let another = lanes.wants_another();
         drop(lanes);
+        if another {
+            scheduler.work.notify_one();
+        }
         let started = std::time::Instant::now();
         // A read into a mip handle's transient buffer (`WINMAC_MIPS_ON_CARD`):
         // claim the buffer's hold before executing so private `crate::mips`
@@ -737,6 +747,11 @@ fn work(scheduler: &'static Scheduler) {
 }
 
 impl Lanes {
+    /// mac: whether a worker sleeps while something is left to read.
+    fn wants_another(&self) -> bool {
+        self.asleep > 0 && self.lanes.values().any(|l| !l.reads.is_empty())
+    }
+
     /// Counts a finished request; every 5 s a debug line sums them up.
     fn count(&mut self, job: &Job, started: std::time::Instant) {
         if super::read_stats::on() {
@@ -1268,6 +1283,7 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
 /// Adds a command to the queue; blocks while the queue is full, and
 /// submits on its own once half of it is enqueued, as the console does.
 fn queue(this: QueueRef, command: Command) {
+    winmac_gpu::thread_class::loads();
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
@@ -1293,7 +1309,10 @@ fn queue(this: QueueRef, command: Command) {
                 tracing::warn!("dstorage: a full queue's reads into physical pages start before the title's Submit");
             }
             lanes.submit(id);
+            drop(lanes); // as in `submit`
             scheduler.work.notify_all();
+            lanes = scheduler.lock();
+            continue;
         } else if !lane.auto_submit && !lane.unsubmitted.is_empty() {
             // mac: full of requests that wait for a Submit the title cannot
             // make while it waits here (`WINMAC_DSTORAGE_OPTIONS`).
@@ -1302,7 +1321,10 @@ fn queue(this: QueueRef, command: Command) {
                 tracing::warn!("dstorage: a full queue with auto-submit disabled submitted before the title's Submit");
             }
             lanes.submit(id);
+            drop(lanes);
             scheduler.work.notify_all();
+            lanes = scheduler.lock();
+            continue;
         }
         lanes = scheduler.wait_finished(lanes);
     }
@@ -1315,8 +1337,9 @@ fn queue(this: QueueRef, command: Command) {
     if lane.auto_submit && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
         let capacity = lane.capacity;
         lanes.submit_as(id, false);
-        scheduler.work.notify_all();
         let held = lanes.lanes.get(&id).map_or(0, |l| l.held.len());
+        drop(lanes); // as in `submit`
+        scheduler.work.notify_all();
         let n = AUTO_SUBMITS.fetch_add(1, Ordering::Relaxed) + 1;
         AUTO_SUBMITTED.store(winmac_loader::recent::now(), Ordering::Relaxed);
         if n.is_power_of_two() {
@@ -1331,6 +1354,7 @@ fn queue(this: QueueRef, command: Command) {
 }
 
 extern "system" fn submit(this: QueueRef) {
+    winmac_gpu::thread_class::loads();
     // SAFETY: as above.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
@@ -1341,11 +1365,15 @@ extern "system" fn submit(this: QueueRef) {
     tracing::debug!(commands = pending, "dstorage: submit");
     let before = lanes.overtaken[0];
     lanes.submit(id);
+    let ([submits, reads, statuses], ordered) = (lanes.overtaken, lanes.ordered);
+    // mac: the lock goes back first. A worker that wakes takes the core of the thread that woke it where all are busy
+    // and that thread is of a lower priority, and then it would wait, and all loading with it, until this one got a
+    // core again: up to 0.5 s in a model of the two with macOS's scheduler, and 2 ms at most this way round.
+    drop(lanes);
     scheduler.work.notify_all();
-    let [submits, reads, statuses] = lanes.overtaken;
     if submits != before && submits.is_power_of_two() {
-        let order = if lanes.ordered { "1" } else { "off" };
-        let place = if lanes.ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
+        let order = if ordered { "1" } else { "off" };
+        let place = if ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
         tracing::info!(
             "dstorage: {submits} Submits released held commands after later reads: reads reordered {reads}, \
              statuses matched {statuses} (WINMAC_DSTORAGE_ORDER={order}: {place})"
@@ -2292,6 +2320,7 @@ mod tests {
             ordered: false,
             overtaken: [0; 3],
             finished_waiters: 0,
+            asleep: 0,
         }
     }
 
@@ -3099,6 +3128,7 @@ mod tests {
                 ordered: false,
                 overtaken: [0; 3],
                 finished_waiters: 0,
+                asleep: 0,
             }),
             work: Condvar::new(),
             finished: Condvar::new(),
@@ -3133,6 +3163,28 @@ mod tests {
         }
         handle.join().unwrap();
         assert_eq!(sched.lock().finished_waiters, 0);
+    }
+
+    /// A worker that takes a read wakes the next one while there are more, and nobody else.
+    #[test]
+    fn a_worker_wakes_another_only_for_a_read_that_is_left() {
+        let mut l = lanes(STAGING);
+        l.lanes.insert(1, Lane::new(0, 64));
+        l.lanes.insert(2, Lane::new(0, 64));
+        l.asleep = 2;
+        assert!(!l.wants_another(), "nothing to read");
+        read(&mut l, 2, 0, 16);
+        read(&mut l, 2, 0, 16);
+        assert!(!l.wants_another(), "not submitted");
+        l.submit(2);
+        assert!(l.wants_another());
+        assert!(l.start().is_some());
+        assert!(l.wants_another(), "one is left");
+        l.asleep = 0;
+        assert!(!l.wants_another(), "all are at work");
+        l.asleep = 1;
+        assert!(l.start().is_some());
+        assert!(!l.wants_another(), "the last one is taken");
     }
 
     #[test]
