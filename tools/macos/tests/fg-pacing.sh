@@ -125,6 +125,7 @@ typedef struct {
     int bound;                  // it has no clock: it calls 8 ms after the last call came back
     int hitch, lost;            // every so many pictures it stops for 40 ms; every so many the made ones never come
     double missed;              // so much of all pictures the screen shows one of its own later
+    double shown;               // the player wants no more pictures a second than that, real and made (0: any)
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 typedef struct { double rate, all, first, last, most, uneven, left; int changes; } Row;
@@ -135,7 +136,7 @@ static Row row(Title t, Screen s, int most, double seconds)
     enum { ALL = 6000, BEGINS = 4 };
     static FGPair way[ALL];
     static double pics[ALL * 4], free_at[ALL * 4];
-    FGPlan plan = { .least = s.least, .fine = s.step, .limit = t.limit, .most = most, .own = 1 };
+    FGPlan plan = { .least = s.least, .fine = s.step, .limit = t.limit, .most = most, .own = 1, .cap = t.shown > 0 ? 1 / t.shown : 0 };
     double tick = 1, returned = 1, chip = 1, began = 0, pace = 0, thread = 0, engine = 0, before = 0, real = 0, from = 0, to = 0, sum[2] = { 0 }, longest = 0, uneven = 0;
     int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0;
     seed = 7;
@@ -256,6 +257,14 @@ static void rows(void)
     const Title twenty = { .rate = 20, .shake = .002, .chip = .012, .limit = 1 / 30.0 };
     const Row three = row(twenty, sixty, 3, 40);
     holds(three.all > 59 && three.uneven < .4, "no third one", "20 a second", sixty.name, 3, three, two);
+    // The player's own limit of what is shown (WINMAC_FRAME_HZ_SHOWN) holds for them as well.
+    Title few = of[1].t;
+    few.shown = 60;
+    const Row sixty_only = row(few, steps, 3, 40), plain = row(of[1].t, steps, 1, 40);
+    few.shown = 90;
+    const Row ninety = row(few, steps, 3, 40);
+    holds(sixty_only.all < 60.5 && sixty_only.all > 59 && sixty_only.last < plain.last + .1, "more than the player wants", "30 a second, 60 shown", steps.name, 3, sixty_only, plain);
+    holds(ninety.all < 90.5 && ninety.all > 88, "not what the player wants", "30 a second, 90 shown", steps.name, 3, ninety, plain);
     // A scene of 28 to 32 a second, a second each: there is about room for four. It stays with what it has. One that goes from 30 to 60 every two seconds changes with it, and is not held up.
     const Title about = { .rate = 28, .then = 32, .turn = 1, .shake = .002, .chip = .012, .limit = 1 / 60.0 }, turns = { .rate = 30, .then = 60, .turn = 2, .shake = .002, .chip = .010, .limit = 1 / 60.0 };
     const Row stays = row(about, steps, 3, 40), goes = row(turns, steps, 3, 40), alone = row(turns, steps, 1, 40);
