@@ -23,7 +23,7 @@ use std::ffi::{c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use winmac_formats::bcpack::Tables;
 use winmac_loader::recent::What;
@@ -112,14 +112,11 @@ fn from_win32(error: &std::io::Error) -> HRESULT {
 
 type Factory = *const Object;
 
-/// Opens `path` for reading; the file object owns the handle.
-extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
+/// Opens a file of the title's (`path` ends with a NUL) to read it.
+fn open_to_read(path: *const u16) -> std::io::Result<std::fs::File> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_READ: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
-    if path.is_null() {
-        return E_INVALIDARG;
-    }
     // Goes through `files`, so paths on our virtual drives work too.
     let handle = super::files::CreateFileW(
         path,
@@ -130,24 +127,38 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         0,
         std::ptr::null_mut(),
     );
-    // SAFETY: the title passes a NUL-terminated path.
-    let name = unsafe {
-        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
-    };
     if handle as isize == -1 {
-        let error = std::io::Error::last_os_error();
-        tracing::warn!(path = name, %error, "dstorage: opening a file failed");
-        return from_win32(&error);
+        return Err(std::io::Error::last_os_error());
     }
-    tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     // mac: `WINMAC_FILE_CACHE_LEAN`: its reads leave nothing in macOS's file cache.
     #[cfg(windows)]
     winmac_gpu::file_pages::streamed(&file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, path: name });
-    put(out, file)
+    Ok(file)
+}
+
+/// Opens `path` for reading; the file object owns the handle.
+extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
+    if path.is_null() {
+        return E_INVALIDARG;
+    }
+    let opened = open_to_read(path);
+    // SAFETY: the title passes a NUL-terminated path.
+    let name = unsafe {
+        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
+    };
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(path = name, %error, "dstorage: opening a file failed");
+            return from_win32(&error);
+        }
+    };
+    tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
+    let file = File { file, path: name, anew: Mutex::new(None), renewed: AtomicBool::new(false) };
+    put(out, Instance::create(Object::new("dstorage file", &FILE_VTABLE), file))
 }
 
 /// `(capacity, name, iid, out)`.
@@ -277,8 +288,31 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
-    /// As the title named it (diagnostics).
+    /// As the title named it (diagnostics, and to open it again).
     path: String,
+    /// The same file opened again, once a read of `file` came to nothing ([`read_again`]).
+    anew: Mutex<Option<Arc<std::fs::File>>>,
+    /// Whether there is one: until then nobody takes the lock.
+    renewed: AtomicBool,
+}
+
+impl File {
+    /// What to read from instead of `file`.
+    fn newer(&self) -> Option<Arc<std::fs::File>> {
+        self.renewed
+            .load(Ordering::Acquire)
+            .then(|| self.anew.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .flatten()
+    }
+
+    /// Opens it again under the name the title gave it. Without success it stays as it is.
+    fn renew(&self) {
+        let path: Vec<u16> = self.path.encode_utf16().chain([0]).collect();
+        if let Ok(file) = open_to_read(path.as_ptr()) {
+            *self.anew.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(file));
+            self.renewed.store(true, Ordering::Release);
+        }
+    }
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -540,11 +574,12 @@ pub fn stands() -> Vec<String> {
         said.push(lanes.map_or("loading: busy right now".into(), |lanes| {
             let sum = |n: fn(&Lane) -> usize| lanes.lanes.values().map(n).sum::<usize>();
             format!(
-                "loading: {} requests ready, {} running, {} not submitted, {} held for the title's Submit, {} failed since the start",
+                "loading: {} requests ready, {} running, {} not submitted, {} held for the title's Submit, {} reads went well only when tried again, {} failed since the start",
                 sum(|l| l.reads.len()),
                 sum(|l| l.running.len()),
                 sum(|l| l.unsubmitted.len()),
                 sum(|l| l.held.len()),
+                SAVED.load(Ordering::Relaxed),
                 FAILED.load(Ordering::Relaxed),
             )
         }));
@@ -1640,23 +1675,79 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
-    let file = &unsafe { &*request.source.cast::<Instance<File>>() }
-        .state
-        .file;
+    let file = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let started = std::time::Instant::now();
-    let mut done = 0;
-    let result = loop {
-        if done == out.len() {
-            break Ok(());
-        }
-        match file.seek_read(&mut out[done..], request.offset + done as u64) {
-            Ok(0) => break Err(END_OF_FILE),
-            Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
-        }
+    let result = match read_all(file.newer().as_deref().unwrap_or(&file.file), out, request.offset) {
+        Err(hr) if hr != END_OF_FILE => read_again(file, out, request.offset, hr),
+        done => done,
     };
     READING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     result
+}
+
+fn read_all(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), HRESULT> {
+    let mut done = 0;
+    while done < out.len() {
+        match file.seek_read(&mut out[done..], offset + done as u64) {
+            Ok(0) => return Err(END_OF_FILE),
+            Ok(n) => done += n,
+            Err(error) => return Err(from_win32(&error)),
+        }
+    }
+    Ok(())
+}
+
+/// Reads that went well only when they were tried again, and reads that never did.
+static SAVED: AtomicU64 = AtomicU64::new(0);
+static LOST: AtomicU64 = AtomicU64::new(0);
+/// Since the last read that never went well no other failed one did: the files are gone, for now.
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// mac: A read of `file` failed, with `hr`: it is tried again, at once and then a little later each time, and from the second time on with the file
+/// opened anew. The title takes one failed read for a broken file, and ends: a player's session did after 3,568 of them, 22 minutes in. What
+/// can be over a moment later: a Mac without memory for it, a disk that was away, a handle somebody else closed. While they are gone for good
+/// ([`GONE`]) nobody waits for long, for each of thousands would do so in vain.
+#[cold]
+fn read_again(file: &File, out: &mut [u8], offset: u64, hr: HRESULT) -> Result<(), HRESULT> {
+    const WAITS: [u64; 6] = [0, 5, 50, 200, 500, 1000];
+    let started = std::time::Instant::now();
+    let mut last = hr;
+    for (n, wait) in WAITS.into_iter().enumerate() {
+        if n > 1 && GONE.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        if n > 0 {
+            file.renew();
+        }
+        match read_all(file.newer().as_deref().unwrap_or(&file.file), out, offset) {
+            Ok(()) => {
+                GONE.store(false, Ordering::Relaxed);
+                let saved = SAVED.fetch_add(1, Ordering::Relaxed) + 1;
+                if saved <= 20 || saved % 1000 == 0 {
+                    tracing::warn!(
+                        path = file.path,
+                        offset,
+                        hr = format_args!("{:#010x}", hr as u32),
+                        tries = n + 2,
+                        after_ms = started.elapsed().as_millis() as u64,
+                        saved,
+                        "dstorage: a read failed at first and went well when it was tried again"
+                    );
+                }
+                return Ok(());
+            }
+            Err(END_OF_FILE) => return Err(END_OF_FILE),
+            Err(hr) => last = hr,
+        }
+    }
+    GONE.store(true, Ordering::Relaxed);
+    let lost = LOST.fetch_add(1, Ordering::Relaxed) + 1;
+    if lost <= 20 || lost % 1000 == 0 {
+        let error = std::io::Error::from_raw_os_error((last as u32 & 0xffff) as i32);
+        tracing::warn!(path = file.path, offset, %error, lost, "dstorage: a file of the title's cannot be read any more");
+    }
+    Err(last)
 }
 
 /// Runs `fill` on the destination's first `len` bytes; `fill` returns how
@@ -2101,6 +2192,53 @@ mod tests {
         assert!(failed.is_some_and(|n: u64| n >= 2), "{said:?}");
         let _held = SCHEDULER.get().unwrap().as_ref().unwrap().lanes.lock();
         assert_eq!(stands()[0], "loading: busy right now");
+    }
+
+    /// A file whose handle can be read no more, for any of the reasons there are: this one never could.
+    #[test]
+    fn a_read_that_fails_is_tried_again_with_the_file_opened_anew() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        let contents = pattern(4096);
+        let dir = tempfile::tempdir().unwrap();
+        let broken = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &contents).unwrap();
+            let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(&path).unwrap();
+            let file = File { file, path: path.to_str().unwrap().into(), anew: Mutex::new(None), renewed: AtomicBool::new(false) };
+            Instance::create(Object::new("dstorage file", &FILE_VTABLE), file)
+        };
+        let array = status_array(1);
+        let queue = new_queue(0);
+        let read = |file, offset: usize| {
+            let mut out = vec![0u8; 100];
+            let started = Instant::now();
+            enqueue(queue, &request(0, out.as_mut_ptr().cast(), 100, file, offset as u64, 100));
+            enqueue_status(queue, array, 0);
+            void(queue, 0x30);
+            let hr = wait(array, 0);
+            assert!(hr != S_OK || out == contents[offset..offset + 100]);
+            (hr, started.elapsed())
+        };
+        let file = broken("data.bin");
+        let saved = SAVED.load(Ordering::Relaxed);
+        assert_eq!(read(file, 7).0, S_OK);
+        assert_eq!(read(file, 1000).0, S_OK);
+        assert_eq!(SAVED.load(Ordering::Relaxed), saved + 1, "the second read has the new one from the start");
+        // The end of the file is none of that.
+        assert_eq!(read(file, 4090).0, END_OF_FILE);
+
+        // Gone altogether: the first read waits for it, the ones behind it do not, and once it is back they go well.
+        let file = broken("gone.bin");
+        let (path, away) = (dir.path().join("gone.bin"), dir.path().join("away.bin"));
+        std::fs::rename(&path, &away).unwrap();
+        let (hr, took) = read(file, 0);
+        assert!(hr != S_OK && hr != END_OF_FILE && took > Duration::from_millis(1700), "{hr:#x} after {took:?}");
+        let (hr, took) = read(file, 0);
+        assert!(hr != S_OK && hr != END_OF_FILE && took < Duration::from_millis(700), "{hr:#x} after {took:?}");
+        std::fs::rename(&away, &path).unwrap();
+        assert_eq!(read(file, 0).0, S_OK);
+        assert!(!GONE.load(Ordering::Relaxed));
     }
 
     #[test]
