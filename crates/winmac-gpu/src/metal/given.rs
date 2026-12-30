@@ -262,6 +262,8 @@ struct Chunk {
     rows: [Row; ROWS],
     /// Of each block, 1: every line is marked as read, 2: as written, 4: as written at any time, 8: as given elsewhere than in a slot.
     full: [AtomicU32; BLOCKS],
+    /// Of each block, how many of its rows have anything in [`Row::looked`].
+    looked: [AtomicU32; BLOCKS],
 }
 
 /// How many rows have [`Fine`] marks; for the log.
@@ -537,8 +539,14 @@ impl Twice {
         if looked == 0 {
             self.away.remove(&number);
         }
-        if let Some(row) = numbered(number) {
-            row.looked.store(looked, Ordering::SeqCst);
+        if let Some(chunk) = chunk(number * ROW) {
+            let was = chunk.rows[(number * ROW % CHUNK / ROW) as usize].looked.swap(looked, Ordering::SeqCst);
+            let rows = &chunk.looked[(number * ROW % CHUNK / BLOCK) as usize];
+            match (was != 0, looked != 0) {
+                (false, true) => _ = rows.fetch_add(1, Ordering::SeqCst),
+                (true, false) => _ = rows.fetch_sub(1, Ordering::SeqCst),
+                _ => {}
+            }
         }
         LOOKED.store(self.away.len() as u64, Ordering::SeqCst);
     }
@@ -715,9 +723,15 @@ pub(crate) fn shown(gpu: u64, len: u64) {
 #[inline(never)]
 fn shown_now(gpu: u64, len: u64) {
     let end = gpu.saturating_add(len);
-    let looked = |at: u64, lines: u64| row(at).is_some_and(|r| r.looked.load(Ordering::SeqCst) & lines != 0);
-    // (A long view is over more rows than there are any to look for.)
-    if len <= 4 * ROW && !rows_of(gpu, len).any(|(at, lines)| looked(at, lines)) {
+    // Who finds nothing takes no lock: marks may be away for the rest of a session, and slots are written by many threads at once. A
+    // long view is over many rows, and asks its blocks.
+    let any = if len <= 4 * ROW {
+        rows_of(gpu, len).any(|(at, lines)| row(at).is_some_and(|r| r.looked.load(Ordering::SeqCst) & lines != 0))
+    } else {
+        let looked = |c: &Chunk, block: u64| c.looked[(block % BLOCKS as u64) as usize].load(Ordering::SeqCst) != 0;
+        (gpu / BLOCK..end.div_ceil(BLOCK)).any(|block| chunk(block * BLOCK).is_some_and(|c| looked(c, block)))
+    };
+    if !any {
         return;
     }
     if let Some(t) = twice().as_mut() {
@@ -2204,6 +2218,74 @@ mod tests {
         }
     }
 
+    /// Marks may be away for the rest of a session, and slots are written by many threads at once: a view takes the lock only if one of
+    /// its rows, or of its blocks if it is a long one, is looked for. And whatever its length, it brings back what it shows and no more.
+    #[test]
+    fn a_view_of_other_memory_takes_no_lock_while_marks_are_away() {
+        let _one = alone();
+        let (a, span, len) = (at(59), at(60), 4 * BLOCK);
+        fresh(a, len);
+        fresh(span, len);
+        shown_twice(913, span, std::iter::once((a, len as usize)));
+        let away = |at: u64| {
+            mark(a + at, 0x10, Use::ViewWrites);
+            mark(span + at, 0x10, Use::RootWrites);
+        };
+        away(BLOCK + 0x1000);
+        assert_eq!(look(|_| true), (1, 0));
+        let beside = [(a + BLOCK + 0x1100, 0x100), (a + BLOCK + ROW, 4 * ROW), (a, BLOCK), (a + 2 * BLOCK, 2 * BLOCK), (span, len)];
+        let held = twice();
+        let (told, came) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                FORCED.set(Some(true));
+                beside.into_iter().for_each(|(gpu, len)| shown(gpu, len));
+                let _ = told.send(());
+            });
+            let came = came.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            assert!(came.is_ok(), "one of them waits for the lock");
+        });
+        assert!(no_clash());
+        shown(a, len);
+        assert!(clash(a + BLOCK + 0x1000, 0x10));
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 20) % n
+        };
+        let mut long = 0;
+        for round in 0..400 {
+            let mut lines: Vec<u64> = (0..1 + next(6)).map(|_| next(len / LINE)).collect();
+            lines.push(BLOCK / LINE + 0x10);
+            lines.sort_unstable();
+            lines.dedup();
+            lines.iter().for_each(|line| away(line * LINE));
+            look(|_| true);
+            assert!(no_clash());
+            let from = next(len - 1);
+            let most = [6 * ROW, len][next(2) as usize].min(len - from);
+            let bytes = 1 + next(most);
+            shown(a + from, bytes);
+            long += u64::from(bytes > 4 * ROW);
+            for &line in &lines {
+                let shows = line >= from / LINE && line <= (from + bytes - 1) / LINE;
+                assert_eq!(clash(a + line * LINE, 1), shows, "round {round}: line {line}, {bytes} bytes from {from:#x}");
+            }
+            // (The next round is about new buffers.)
+            shown_once(913);
+            fresh(a, len);
+            fresh(span, len);
+            shown_twice(913, span, std::iter::once((a, len as usize)));
+            assert_eq!(LOOKED.load(Ordering::SeqCst), 0);
+            assert!(chunk(a).is_some_and(|c| c.looked.iter().all(|n| n.load(Ordering::SeqCst) == 0)), "round {round}");
+        }
+        assert!(long > 100, "{long}");
+        shown_once(913);
+    }
+
     /// What was given out for anything but a slot stays, whoever has it.
     #[test]
     fn an_address_given_out_elsewhere_is_never_taken_away() {
@@ -2356,6 +2438,8 @@ mod tests {
             shown_once(920);
             shown_once(921);
             assert!(no_clash() && LOOKED.load(Ordering::SeqCst) == 0, "round {round}");
+            let none_left = |b: u64| chunk(b).is_some_and(|c| c.looked.iter().all(|n| n.load(Ordering::SeqCst) == 0));
+            assert!(bases.iter().all(|&b| none_left(b)), "round {round}");
         }
         assert!(taken > 100 && needed > 10_000 && brought > 100, "{taken} {needed} {brought}");
     }
