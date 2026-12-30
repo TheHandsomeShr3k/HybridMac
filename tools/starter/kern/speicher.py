@@ -21,6 +21,8 @@ MINDESTENS = 10         # Minuten dazwischen. Kuerzer sagt es nichts
 NENNEN = 300            # MB. Weniger schwankt auch so
 AUSPACKEN = 2000        # MB je Sekunde, die macOS auspackt, was es eben erst zusammenpresste: ab da bremst es das Spiel. In fuenf Protokollen mit genug Speicher (5 h in der Welt) kam das in keiner Sekunde vor
 KNAPP_S, KNAPP_TEIL, LANGSAMER = 60, .05, .9     # erst wenn es so viele Sekunden und so viel von der Zeit in der Welt waren und das Spiel darin so viel langsamer lief, ist es der Rede wert
+KNAPP_IMMER = .8        # und ab so viel davon war es die ganze Zeit: Dann gibt es nichts zum Vergleichen
+WEGGERAEUMT = .25       # so viel vom Speicher des Macs hatten andere Programme schon vor dem Start gepresst oder ausgelagert: Dann war er voll, auch wenn macOS gerade keinen Mangel meldet
 NAMEN = {'title': 'the game itself', 'low': 'the game\'s program', 'our heap': 'HybridMac\'s own data', 'native heap': 'macOS and Metal within the game', 'translator': 'the translation to Apple\'s '
          'processor', 'stacks': 'stacks', 'high': 'Wine', 'other': 'other', 'rest': 'not known', 'outside': 'all but the graphics', 'textures': 'textures', 'targets': 'pictures the game draws into',
          'buffers': 'buffers on the graphics chip', 'rays': 'ray tracing', 'graphics': 'other graphics'}
@@ -81,10 +83,10 @@ def text(w):
         '%s: +%d MB' % (NAMEN.get(t['what'], t['what']), t['to_MB']-t['from_MB']) for t in gross))
 
 
-def knapp(ram, bilder):
+def knapp(ram, bilder, mac_gb=0):
     """{} = der Speicher des Macs reichte. Sonst wie viele Sekunden (seconds) von denen in der Welt (world_seconds) macOS staendig auspacken musste, wie schnell das Spiel darin lief (fps) und wie
-    schnell sonst (other_fps), und was andere Programme beim Start schon fuellten. Mit 16 GB lief dasselbe Spiel auf demselben Mac mit 11,8 oder mit 7,0 Bildern je Sekunde, und wer das nur sah, hielt
-    das neue Update fuer langsamer. `ram`: Zeilen aus ram.tsv, `bilder`: die aus der Welt (bericht.in_der_welt)"""
+    schnell sonst (other_fps, None = es war die ganze Zeit so), und was andere Programme beim Start schon fuellten. Mit 16 GB lief dasselbe Spiel auf demselben Mac mit 11,8 oder mit 7,0 Bildern je Sekunde, und wer das nur sah, hielt
+    das neue Update fuer langsamer. `ram`: Zeilen aus ram.tsv, `bilder`: die aus der Welt (bericht.in_der_welt), `mac_gb`: wie viel Speicher der Mac hat"""
     enden, voll, davor = [], [], None
     for z in ram:
         t, mehr = int(z['monotonic_ns']), 0
@@ -99,11 +101,13 @@ def knapp(ram, bilder):
         if i < len(voll):
             zeit[voll[i]] += b[2]/1000
             n[voll[i]] += 1
-    if min(zeit) < KNAPP_S or zeit[1] < KNAPP_TEIL*sum(zeit) or n[1]/zeit[1] > LANGSAMER*n[0]/zeit[0]:
+    immer = zeit[1] >= max(KNAPP_S, KNAPP_IMMER*sum(zeit))
+    if not immer and (min(zeit) < KNAPP_S or zeit[1] < KNAPP_TEIL*sum(zeit) or n[1]/zeit[1] > LANGSAMER*n[0]/zeit[0]):
         return {}
     gb = lambda name: round(float(ram[0].get(name) or 0)/2**30, 1)
-    return dict(seconds=round(zeit[1]), world_seconds=round(sum(zeit)), fps=round(n[1]/zeit[1], 1), other_fps=round(n[0]/zeit[0], 1),
-                full_at_start=ram[0].get('pressure') not in ('1', '-1'), compressed_at_start_GB=gb('compressor_B'), swap_at_start_GB=gb('swap_B'))
+    weg = gb('compressor_B')+gb('swap_B')
+    return dict(seconds=round(zeit[1]), world_seconds=round(sum(zeit)), fps=round(n[1]/zeit[1], 1), other_fps=None if immer else round(n[0]/zeit[0], 1),
+                full_at_start=ram[0].get('pressure') not in ('1', '-1') or bool(mac_gb) and weg >= WEGGERAEUMT*mac_gb, compressed_at_start_GB=gb('compressor_B'), swap_at_start_GB=gb('swap_B'))
 
 
 def halter_text(h):
@@ -120,5 +124,5 @@ def knapp_dauer(w):
 
 def knapp_text(w):
     """Ein Satz fuer Menschen, '' = der Speicher des Macs reichte"""
-    return 'ran short: for %s macOS had to make room all the time, and the game ran at %.1f FPS then, at %.1f in the rest%s' % (knapp_dauer(w), w['fps'], w['other_fps'], (
+    return 'ran short: for %s macOS had to make room all the time, and the game ran at %.1f FPS then%s%s' % (knapp_dauer(w), w['fps'], ', at %.1f in the rest' % w['other_fps'] if w['other_fps'] else '', (
         '. Other programs had filled it before the game started: %.1f GB compressed, %.1f GB moved to the disk' % (w['compressed_at_start_GB'], w['swap_at_start_GB']))*w['full_at_start']) if w else ''

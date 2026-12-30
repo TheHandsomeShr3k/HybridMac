@@ -646,6 +646,9 @@ class KarteVoll(tp.MitLauf):
                          ({'Windows programs': 7.9, 'browsers': .4}, 'Other programs held 8.3 GB before the game started, a Windows program that was still running 7.9 GB of it. Quit them first.'),
                          ({'apps': 2.}, 'Other programs held 2.0 GB before the game started. Quit them first.'), ({'macOS': 6.}, z['points'][0])):
             self.assertEqual(karte_voll.vorher(dict(kinds={n: dict(GB=x) for n, x in gb.items()}, macos={})), satz)
+        with mock.patch.object(protokoll.speicher, 'knapp', return_value=dict(knapp, fps=5.2, other_fps=None)):
+            self.sitzung(self.GROSS, 0, '20261224-103000-000001_Hybrid_1')
+        self.assertEqual(fragen()[0]['text'], 'In your last session macOS had to make room in memory all the time. The game ran at 5.2 frames per second.')
         klein = dict(self.GROSS, output='1080p', inner='960x544', raytracing='off')
         self.assertIsNone(karte_voll.fenster(self.orte, klein))                 # hat es schon selbst umgestellt
         zustand(self.lage, '--popup', z['id'], '--button', 'no')

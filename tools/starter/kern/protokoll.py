@@ -540,7 +540,7 @@ def zusammenfassung(run, orte, d, notiz):
         suddenly_slow=d.get('langsam') or [] if wahl['log'] == 'on' else [], shaders=d.get('shader') or {} if wahl['log'] == 'on' else {}, audio=d['ton'] if wahl['log'] == 'on' and wahl['log_level'] != 'low' else {},
         sound=d.get('klang') or {} if wahl['log'] == 'on' else {}, game_clock=d.get('tempo') or {} if wahl['log'] == 'on' else {},
         memory=dict(peak_GB=gross('peak_B'), swap_GB=gross('swap_B'), swap_delta_GB=dazu, device_GB=d['geraet_GB'], growth=d.get('speicher') or {} if wahl['log'] == 'on' else {},
-                    seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram), short=speicher.knapp(ram, welt)),
+                    seconds_under_pressure=sum(z['pressure'] not in ('1', '-1') for z in ram), short=speicher.knapp(ram, welt, g.get('ram_gib') or 0)),
         thermal_max=max((int(z['thermal']) for z in ram), default=0), power=dict(start=start.get('strom') or {}, end=end.get('strom') or {}),
         other_programs=ohne_namen(start.get('fremdlast')), chip_shared=mitrechner.ergebnis(tafel(run/'karte.tsv'), start.get('monotonic_ns') or 0),
         earlier=bisher(run, orte), guard=dict(confirmed=bool(p.get('schutz')), longest_gap_s=w.get('laengste_pause_s'), finished_buffers=w.get('auftraege'), dropouts_survived=w.get('weiter', 0), restarts=neustarts(start, end), without_rays=bool(w.get('ohne_strahlen')), new_queues=w.get('schlangen') or {}, at_the_end=bool(w.get('zuletzt')),

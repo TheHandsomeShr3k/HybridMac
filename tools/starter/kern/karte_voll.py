@@ -92,8 +92,8 @@ def fenster(orte, wahl):
     andere = (vorher((s.get('other_programs') or {}).get('memory')) if knapp.get('full_at_start') else
               'Other apps use the same memory. Close the ones you do not need%s.' % (', above all the browser'*bool(knapp)))
     return dict(id=kennung, title='Your Mac ran short of memory' if knapp else 'The graphics memory was full', advice=None, wait=0,
-                text='In your last session macOS had to make room in memory for %s. The game ran at %.1f frames per second then, and at %.1f in the rest of the time.' % (
-                    speicher.knapp_dauer(knapp), knapp['fps'], knapp['other_fps']) if knapp else
+                text='In your last session macOS had to make room in memory %s. The game ran at %.1f frames per second%s.' % (*(
+                    ('for '+speicher.knapp_dauer(knapp), knapp['fps'], ' then, and at %.1f in the rest of the time' % knapp['other_fps']) if knapp['other_fps'] else ('all the time', knapp['fps'], '')),) if knapp else
                 'In your last session the graphics chip ran out of memory and dropped %s. Parts of the picture can go black then, and the game can end.' % verlor(s),
                 points=[*[andere]*bool(knapp), *[rat(wahl)+'.']*bool(neu),
                         *['Ray tracing off needs less%s.' % (' too' if neu else '')]*(wahl['raytracing'] == 'on'),

@@ -2435,14 +2435,26 @@ class LangeSitzung(MitLauf):
             w = z.split()
             return not (z.startswith('GPUCLOCK') and 100 <= (int(w[-2])-t0)/1e9 < 200 and int(w[2]) % 2)
         (run/'Spiel.log').write_text(''.join(filter(da, zeilen)))
-        for druck, dazu in ((2, '. Other programs had filled it before the game started: 6.0 GB compressed, 3.0 GB moved to the disk'), (1, '')):
+        for druck, voll, dazu in ((2, 6, '. Other programs had filled it before the game started: 6.0 GB compressed, 3.0 GB moved to the disk'), (2, 1, '. Other programs had filled it before the game started: 1.0 GB compressed, 0.5 GB moved to the disk'),
+                                  (1, 6, '. Other programs had filled it before the game started: 6.0 GB compressed, 3.0 GB moved to the disk'), (1, 1, '')):
             (run/'ram.tsv').write_text(ram)
-            self.packt_aus(run, lange, druck, 6)
+            self.packt_aus(run, lange, druck, voll)
             s, text = packen()
             w = s['memory']['short']
-            self.assertEqual((w['full_at_start'], w['compressed_at_start_GB'], w['swap_at_start_GB']), (druck == 2, 6, 3))
+            self.assertEqual((w['full_at_start'], w['compressed_at_start_GB'], w['swap_at_start_GB']), (bool(dazu), voll, voll/2))
             self.assertTrue(95 <= w['seconds'] <= 105 and 220 <= w['world_seconds'] <= 230 and 9 <= w['fps'] <= 11 and 19 <= w['other_fps'] <= 21, w)
             satz = 'ran short: for 2 of 4 minutes macOS had to make room all the time, and the game ran at %.1f FPS then, at %.1f in the rest%s' % (w['fps'], w['other_fps'], dazu)
+            self.assertIn('\nMemory of the Mac '+satz+'\n', text)
+            self.assertIn('           of the Mac '+satz, protokoll.bericht.eckdaten(s))
+        # War er die ganze Zeit voll, gibt es nichts zum Vergleichen, und gesagt wird es erst recht. So ging es einem Spieler am 30.12.2026: 5 Bilder je Sekunde, und der Mac meldete beim Start keinen Mangel,
+        # obwohl andere Programme schon 7 von 16 GB hatten weglegen muessen
+        for voll, dazu in ((4, '. Other programs had filled it before the game started: 4.0 GB compressed, 2.0 GB moved to the disk'), (1, '')):
+            (run/'ram.tsv').write_text(ram)
+            self.packt_aus(run, range(1000), 1, voll)
+            s, text = packen()
+            w = s['memory']['short']
+            self.assertEqual((w['other_fps'], w['full_at_start']), (None, voll == 4), s['mac'])
+            satz = 'ran short: for 4 of 4 minutes macOS had to make room all the time, and the game ran at %.1f FPS then%s' % (w['fps'], dazu)
             self.assertIn('\nMemory of the Mac '+satz+'\n', text)
             self.assertIn('           of the Mac '+satz, protokoll.bericht.eckdaten(s))
 
