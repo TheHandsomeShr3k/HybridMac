@@ -18313,6 +18313,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                                                 knd == K_BLEND_COLOR || knd == K_STENCIL_REF || knd == K_ARGS ||
                                                 knd == K_DRAW || knd == K_DRAW_INDEXED || knd == K_DRAW_MESH ||
                                                 knd == K_DRAW_GEOMETRY || knd == K_VERTEX_BUFFERS || (knd == K_EXPAND_RECTS_INDIRECT && m4_hoist_rects_on()) ||
+                                                (knd == K_WIRE_GUARD && (w[i + 1] == WIRE_COUNT || w[i + 1] == WIRE_DRAW)) ||
                                                 (knd == K_BARRIER && (((h >> 32) & 1ull) || ((h >> 34) & 1ull))) ||
                                                 (knd == K_INDIRECT && l == 17 && w[i + 1] != 2));
                                 if (!ok_hoist) {
@@ -18350,6 +18351,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                                                    jk == K_BLEND_COLOR || jk == K_STENCIL_REF || jk == K_ARGS ||
                                                    jk == K_DRAW || jk == K_DRAW_INDEXED || jk == K_DRAW_MESH ||
                                                    jk == K_DRAW_GEOMETRY || jk == K_VERTEX_BUFFERS || (jk == K_EXPAND_RECTS_INDIRECT && m4_hoist_rects_on()) ||
+                                                   (jk == K_WIRE_GUARD && (w[j + 1] == WIRE_COUNT || w[j + 1] == WIRE_DRAW)) ||
                                                    (jk == K_BARRIER && (((jh >> 32) & 1ull) || ((jh >> 34) & 1ull))) ||
                                                    (jk == K_INDIRECT && jl == 17 && w[j + 1] != 2));
                                         if (!jok) break;
@@ -18383,6 +18385,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                                                     knd == K_BLEND_COLOR || knd == K_STENCIL_REF || knd == K_ARGS ||
                                                     knd == K_DRAW || knd == K_DRAW_INDEXED || knd == K_DRAW_MESH ||
                                                     knd == K_DRAW_GEOMETRY || knd == K_VERTEX_BUFFERS || (knd == K_EXPAND_RECTS_INDIRECT && m4_hoist_rects_on()) ||
+                                                    (knd == K_WIRE_GUARD && (w[i + 1] == WIRE_COUNT || w[i + 1] == WIRE_DRAW)) ||
                                                     (knd == K_BARRIER && (((h >> 32) & 1ull) || ((h >> 34) & 1ull))) ||
                                                     (knd == K_INDIRECT && l == 17 && w[i + 1] != 2));
                                     if (!ok_hoist) break;

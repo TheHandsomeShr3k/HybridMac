@@ -168,4 +168,73 @@ int main()
 CPP
 } | xcrun clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -Wall -Werror -Wno-unused-function -x c++ - -o "$parts"
 "$parts"
+
+# A wire whose size the graphics chip alone knows is not counted, and has to be drawn as before all this. On an M5 its counts are clamped ahead of several passes at once (WINMAC_METAL4_TBDR_OVERLAP=1), and what
+# that search does not reach is not drawn at all. So here is that search as it is, over the words of wires that are counted and one behind them that is not.
+{
+    cat <<'C'
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+typedef unsigned long long u64;
+enum {
+C
+    sed -n '/^    K_DISPATCH = 1,/,/^};/p' tools/macos/metal-bridge.sh
+    grep '^enum { WIRE_COUNT, ' tools/metal/bridge/wire-overlay.h
+    sed -n '/^struct clamp_job {/,/^};/p' tools/macos/metal-bridge.sh
+    cat <<'C'
+static uint8_t memory[4096];
+static struct { void *contents; } scratch = { memory };
+static struct { u64 words; } order, *const a = &order;
+static u64 w[1024], clamped_at[4];
+static int clamps;
+static int m4_hoist_rects_on(void) { return 0; }
+static int va_vorbei(const u64 *words, u64 from, u64 to) { return 0; }
+static void m4_hoist_diag_note(uint16_t what, uint32_t tag, u64 jobs, u64 passes, int next, int split) { }
+static u64 m4_bmeta_lookup(u64 handle, u64 *bytes) { return handle; }
+static uint32_t dt_kind(const u64 *c) { return (uint32_t)c[0]; }
+#define GL_PROGRAM(p) .vertices = (uint32_t)(p)
+#define M4_COMPUTE
+#define M4_C_BARRIER(stage)
+#define M4_RESET_COMPUTE_CACHE()
+#define MTLStageDispatch 1
+#define dispatch_clamp_batch_m4(...) clamps++
+static void search(int tbdr_ov)
+{
+    const int clamp_hoist = 0, clamp_hoist_diag = 1, ind_limit = 1, m4_alias = 0;
+    const u64 at = 0, len = 53, indirect = 4, indirect_seen = 0;
+    u64 clamp_scan_hi = 0, scratch_used = 16;
+    int va_c = 0, va_b = 0, va_vor = 0, va_nb = 0, prof_slot = -1;
+    uint32_t prof_c_ops = 0, prof_c_other = 0, m4_c_dirty = 0, m4_c_used = 0;
+    _Atomic u64 m4_clamp_hoisted = 0;
+C
+    sed -n '/^ *if (at >= clamp_scan_hi) {$/,/^ *if (rect_scratch && rect_offs) {$/p' tools/macos/metal-bridge.sh | sed '$d'
+    cat <<'C'
+}
+static u64 *put(u64 kind, int operands) { u64 *const o = w + a->words; *o = kind | (u64)(operands + 1) << 16; a->words += operands + 1; return o + 1; }
+static void indirect_mesh(void) { u64 *const o = put(K_INDIRECT, 16); o[0] = 3; o[1] = 7; o[4] = 1; }
+static void wire(u64 what) { put(K_RENDER_PIPELINE, 2); put(K_ARGS, 5); put(K_RASTER, 7); put(K_VIEWPORTS, 4); put(K_WIRE_GUARD, what == WIRE_COUNT ? 2 : 6)[0] = what; if (what == WIRE_COUNT) put(K_DRAW_MESH, 6); }
+static void begin(void) { memset(w, 0, sizeof w); memset(clamped_at, 0, sizeof clamped_at); a->words = 0; put(K_PASS, 52); }
+int main(void)
+{
+    for (int m5 = 0; m5 < 2; m5++) for (u64 what = WIRE_COUNT; what <= WIRE_DRAW; what += WIRE_DRAW - WIRE_COUNT) {
+        begin(); indirect_mesh(); wire(what); wire(what); indirect_mesh(); wire(what); indirect_mesh(); put(K_END_PASS, 0);
+        search(m5);
+        for (int i = 0; i < 3; i++) assert(clamped_at[i]);                              // each of the three has its counts, wherever it stands among the wires
+        assert(!clamped_at[3] && clamped_at[0] < clamped_at[1] && clamped_at[1] < clamped_at[2]);
+    }
+    // What the guard computes outside of a pass is work of its own, and the search ends there: what comes behind is looked at when its pass begins.
+    for (u64 what = WIRE_DECIDE; what <= WIRE_LOOK; what += WIRE_LOOK - WIRE_DECIDE) {
+        begin(); indirect_mesh(); put(K_END_PASS, 0); put(K_WIRE_GUARD, 6)[0] = what; put(K_PASS, 52); indirect_mesh(); put(K_END_PASS, 0);
+        search(1);
+        assert(clamped_at[0] && !clamped_at[1]);
+    }
+    assert(clamps == 6);
+    return 0;
+}
+C
+} > "$programs"
+xcrun clang -O1 -g -fsanitize=address,undefined -Wall -Wno-unused-function -Wno-unused-but-set-variable -Wno-unused-variable -x c "$programs" -o "$parts"
+"$parts"
 echo "wire guard tests passed"
