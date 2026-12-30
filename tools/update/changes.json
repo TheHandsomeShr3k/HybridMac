@@ -1,4 +1,14 @@
 {"v": 1, "updates": [
+ {"id": "2026-12-30", "before": "647d142bd2773a7605a9e3cdd44ed0a64c89bbd1",
+  "changes": [
+   {"text": "M3 and M4: my own search after a stop of the chip made more. Fixed.", "chips": ["M3", "M4"]},
+   {"text": "M3 and M4: after a first stop a new remedy begins by itself. Tell me.", "chips": ["M3", "M4"]},
+   {"text": "M3: if macOS slows the chip down after a stop, the game tells you.", "chips": ["M3"]},
+   {"text": "16:10 no longer hides behind the camera of a MacBook.", "chips": "all"},
+   {"text": "If a full memory slows the game down, I say so, and what holds it.", "chips": "all"},
+   {"text": "A game file that cannot be read at once is tried again.", "chips": "all"},
+   {"text": "The log says whether a DualSense does what its triggers are told.", "chips": "all"}],
+  "recommended": {"chips": ["M3", "M4"], "why": "After a stop of the graphics chip fewer should follow."}},
  {"id": "2026-12-29-2", "before": "f8344f65d00450fb97e9dc7d783c1c7536d7d9f2",
   "changes": [
    {"text": "New tab Controls for controller and keys. The game's hints follow it.", "chips": "all"},
