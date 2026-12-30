@@ -66,6 +66,7 @@ void redstone_let_go(struct redstone_ahead *ahead);
 int redstone_times_ready(MTLPixelFormat format, uint64_t w, uint64_t h);
 // Behind the last step of the picture in the middle, that is redstone_make, or act 2 of `ahead`, and before the next picture is begun: `out` gets the one at `t`, 0 to 1. The textures are all like `now`.
 // `fence`: waited for before it, updated behind it. 0: nothing was encoded (`why`).
+// `middle` nil: one that does without the networks. Then it may stand right behind act 0, or redstone_make, in the same command buffer, and is done long before they are.
 int redstone_times(id<MTLCommandBuffer> commands, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> middle, id<MTLTexture> out, id<MTLFence> fence,
                    char *why, size_t room);
 

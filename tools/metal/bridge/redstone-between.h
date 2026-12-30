@@ -18,3 +18,8 @@ __attribute__((unused)) static int rb_make(id<MTLCommandBuffer> cb, struct redst
     if (told < 3) { told++; fprintf(stderr, "winmac_metal: AMD Redstone made no picture at %.2f: %s\n", t, why); }
     return 0;
 }
+// The same without the networks, for the first of several: right behind act 0 (or redstone_make), in the same `cb`. `between`: the fence that this updated.
+__attribute__((unused)) static int rb_first(id<MTLCommandBuffer> cb, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> to, id<MTLFence> between)
+{
+    return rb_make(cb, ahead, t, before, now, nil, to, between);
+}

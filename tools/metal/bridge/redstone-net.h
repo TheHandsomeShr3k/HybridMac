@@ -869,13 +869,13 @@ inline void put_all(const RSNet *net, id<MTLComputeCommandEncoder> e, NSString *
 }
 
 // This picture's motion and depth are the ones before of the next: no copy, they change places.
-inline void passed(RSNet *net, id<MTLCommandBuffer> commands, const RSFrame *frame)
+inline void passed(RSNet *net, id<MTLCommandBuffer> commands, const RSFrame *frame, bool reset)
 {
     for (const auto &pair : net->plan.swaps) std::swap(net->textures[pair.first], net->textures[pair.second]);
     net->queue = commands.commandQueue;
     net->older = net->last;
     net->last = *frame;
-    net->history = std::min(net->history + 1, 2u);
+    net->history = reset ? 1 : std::min(net->history + 1, 2u);       // behind a cut there is one, and no way from it to the ones before
     net->turns++;
 }
 
@@ -905,7 +905,7 @@ inline int rs_encode(RSNet *net, id<MTLCommandBuffer> commands, const RSInput *i
             net->copied = true;
         }
     }
-    passed(net, commands, frame);
+    passed(net, commands, frame, t.reset);
     return t.reset ? 0 : 1;
 }
 
@@ -1044,7 +1044,7 @@ inline int rs_act(RSNet *net, int act, id<MTLCommandBuffer> commands, const RSIn
         if (!e) return refuse("the command buffer takes no more work");
         put_all(net, e, @"Redstone, ahead of the Neural Engine", steps, steps + net->acts.end[0], fresh);
         net->copied = false;
-        passed(net, commands, frame);
+        passed(net, commands, frame, fresh.reset);
         fresh.in.fence = nil;
         fresh.in.prelude = nil;
         fresh.number = net->turns;

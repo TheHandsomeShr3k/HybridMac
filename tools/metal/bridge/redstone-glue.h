@@ -619,7 +619,7 @@ extern "C" int redstone_times(id<MTLCommandBuffer> commands, struct redstone_ahe
 {
     const std::shared_ptr<Pictures> with = of ? of->with : there();
     if (!with || with->timed.load(std::memory_order_acquire) != 2) { say(why, room, "it was not ready"); return 0; }
-    if (of && (of->turn.number != with->net->turns || of->turn.next != rsnet::ACTS)) { say(why, room, "the picture in the middle is not the last one, or not done"); return 0; }
+    if (of && (of->turn.number != with->net->turns || (middle && of->turn.next != rsnet::ACTS))) { say(why, room, "the picture in the middle is not the last one, or not done"); return 0; }
     const char *wrong = "";
     if (!rsnet::times_put(with->net, *with->times, commands, t, before, now, middle, out, fence, wrong)) { say(why, room, wrong); return 0; }
     [commands addCompletedHandler:^(id<MTLCommandBuffer>) { (void)with; }];      // the net stays until the chip is through with it
