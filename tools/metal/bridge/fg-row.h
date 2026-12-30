@@ -94,7 +94,7 @@ static double fr_times(const FGPair *pair, NSArray<id<CAMetalDrawable>> *made, d
     const double least = fg_plan.least;
     double lasts[PLAN_MOST + 1];
     for (int i = 0; i < pair->n; i++) lasts[i] = plan_last(&fg_plan, i + 1 < pair->n ? pair->at[i + 1] : pair->real);
-    const double last = plan_last(&fg_plan, pair->real);
+    const double last = plan_last(&fg_plan, pair->real) + (pair->n ? 0 : least);        // with none of them to show the real one has the screen for itself
     os_unfair_lock_unlock(&spacing_lock);
     double at = 0;
     for (int i = 0; i < pair->n; i++) {

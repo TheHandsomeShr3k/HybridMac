@@ -440,6 +440,7 @@ static void fn_times(WinMacAhead *a, u64 called, const FGPair *pair, double gap)
         // The picture is worth while for as long as the last of its made ones is.
         const double last = fr_times(pair, a->made, a->made_at, &a->real_at);
         a->job.last = fmin(last, a->real_at - 0.001);
+        a->job.unseen = !pair->n;
     } else if (pair->planned) {
         os_unfair_lock_lock(&spacing_lock);
         const double least = fg_plan.least, way = fg_plan.way;

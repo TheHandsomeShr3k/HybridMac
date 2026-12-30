@@ -30,7 +30,7 @@
 enum { RT_FREE, RT_ACT0, RT_NET1, RT_ACT1, RT_NET2, RT_ACT2, RT_GONE };
 // rt_job.is: it may still be shown; the chip draws it; it was shown; it was left out before the chip drew it; it came too late.
 enum { RT_OPEN, RT_DRAWS, RT_SHOWN, RT_LEFT, RT_LATE };
-enum { RT_LATELY = 120, RT_LOOKS = 60, RT_ROW = 3, RT_MANY = 6, RT_LEARNS = 8, RT_MINUTE = 4096, RT_PACES = 6 };
+enum { RT_LATELY = 120, RT_LOOKS = 60, RT_ROW = 3, RT_MANY = 6, RT_SHORT = 20, RT_LEARNS = 8, RT_MINUTE = 4096, RT_PACES = 6 };
 #define RT_HANGS 1.0                                // s behind its time: a Neural Engine that is not back by then does not come back
 #define RT_MOST 0.035                               // s behind the first act that somebody waits for a made picture at the most: the title's own is on the screen that much later
 #define RT_REST 5.0                                 // s of a break after it was late too often; twice as long each time it happens again soon, up to RT_LONGEST
@@ -55,19 +55,20 @@ struct rt_job {
     _Atomic int is;
     double ready;                                   // when the third act was done; 0: it was not
     double at;                                      // or when it would have been, as far as anybody knows
+    int unseen;                                     // told ahead: none of what it makes is to show, so nobody waits for it, and what becomes of it says nothing
     int failed, unbegun;                            // the chip lost an act of it; or it was given up before the first act was over, and nobody knows how long the rest would have taken
 };
 // What the log is told of a minute.
-struct rt_sum { double since; int n, shown, late, none, ready, told; double left, net[2], done, act[3]; float each[RT_MINUTE]; };
+struct rt_sum { double since; int n, shown, late, hurried, none, ready, told; double left, net[2], done, act[3]; float each[RT_MINUTE]; };
 struct rt {
     _Atomic int at;
     os_unfair_lock lock;                            // for all below
     double until;                                   // the `last` of the picture that has the turn
-    double takes[RT_ACT2 + 1];                      // what each step takes, about: RT_NET1 to RT_ACT2
+    double takes[RT_ACT2 + 1], usual;               // what each step takes, about: RT_NET1 to RT_ACT2; and all of them together
     // Of the last pictures: from the title's call until the chip was through with the first act, where that waited for the title's own work; what the first act takes; and from its end until all was done.
     double front[RT_LATELY], first, behind[RT_LATELY]; unsigned fronts, behinds;
     unsigned seen;                                  // how many went this way since it is on
-    uint64_t looks; int row, waits;                 // which of the last ones were late, how many in a row, and how many times in a row the turn was not free
+    uint64_t looks, hurried; int row, waits;        // which of the last ones were late, and which of them because they had too little time; how many in a row, and how many times in a row the turn was not free
     double rests, again, since;                     // how long the last break was, when to try again (0: it is not off), and since when it is on
     int never, lines;
     int tight, paces;                               // the title is too fast for it now; and how often the log heard of that
@@ -222,9 +223,11 @@ static void rt_line(struct rt *t, double now, char *to, size_t room)
         const int k = s->told < RT_MINUTE ? s->told : RT_MINUTE;
         qsort(s->each, (size_t)k, sizeof *s->each, rt_less);
         const double c = s->told ? 1e3 / s->told : 0, d = s->ready ? 1e3 / s->ready : 0;
-        snprintf(to, room, "AMD Redstone over the Neural Engine (%.0f s): %d pictures, %d shown, %d late, %d not begun because the one before was not over; done %.2f ms after the chip began (95 of 100 within %.2f), "
+        char hurried[40] = "";
+        if (s->hurried) snprintf(hurried, sizeof hurried, " (%d of them with too little time)", s->hurried);
+        snprintf(to, room, "AMD Redstone over the Neural Engine (%.0f s): %d pictures, %d shown, %d late%s, %d not begun because the one before was not over; done %.2f ms after the chip began (95 of 100 within %.2f), "
                  "%.2f ms ahead of time; the graphics chip %.2f + %.2f + %.2f = %.2f ms a picture, the networks %.2f + %.2f",
-                 now - s->since, s->n, s->shown, s->late, s->none, s->done * c, k ? (double)s->each[(k * 95 + 99) / 100 - 1] * 1e3 : 0.0, s->left * d,
+                 now - s->since, s->n, s->shown, s->late, hurried, s->none, s->done * c, k ? (double)s->each[(k * 95 + 99) / 100 - 1] * 1e3 : 0.0, s->left * d,
                  s->act[0] * c, s->act[1] * c, s->act[2] * c, (s->act[0] + s->act[1] + s->act[2]) * c, s->net[0] * d, s->net[1] * d);
         t->lines++;
     }
@@ -326,14 +329,19 @@ static void rt_time_is_up(struct rt_job *j, const struct rt_hands *h, void *who)
     else if (rt_turns(j, RT_DRAWS, RT_LATE)) h->real(who);                      // the chip still draws to it
 }
 
-// A picture is through: does the next one go this way? The lock is held.
-static void rt_judge(struct rt *t, const struct rt_job *j, int late, const char *broken, double now, char *line, size_t room)
+// A picture is through: does the next one go this way? `hurried`: it is late, but it had less time than all this takes, for the title's own work took longer than it was said to, or because it was planned too
+// soon. Where the window holds nobody up (rt.late) that is no fault of the Neural Engine's, and there is time for the next one: a title that stumbled for three pictures lost the Neural Engine for five seconds,
+// then for ten and for twenty (three times in a minute, seen in the game on a screen of 60). Only if a third of them are late the chip has it, for its own are never left out. The lock is held.
+static void rt_judge(struct rt *t, const struct rt_job *j, int late, int hurried, const char *broken, double now, char *line, size_t room)
 {
     if (t->seen > RT_LEARNS) {                        // the first few only say how long it takes
-        t->looks = (t->looks << 1 | (uint64_t)late) & ((1ull << RT_LOOKS) - 1);
-        t->row = late ? t->row + 1 : 0;
+        const uint64_t all = (1ull << RT_LOOKS) - 1;
+        t->looks = (t->looks << 1 | (uint64_t)late) & all;
+        t->hurried = (t->hurried << 1 | (uint64_t)hurried) & all;
+        if (!late) t->row = 0;
+        else if (!hurried) t->row++;
     }
-    const int many = __builtin_popcountll(t->looks);
+    const int late_ones = __builtin_popcountll(t->looks), many = late_ones > RT_SHORT ? late_ones : __builtin_popcountll(t->looks & ~t->hurried);
     if (broken) {
         t->never = 1;
         snprintf(line, room, "AMD Redstone computes on the graphics chip again, for good: the Neural Engine says: %s", broken);
@@ -395,9 +403,11 @@ static void rt_run(struct rt *t, struct rt_job *j, const struct rt_hands *h, voi
     if (!gone) {
         os_unfair_lock_lock(&t->lock);
         t->seen += !broken && !j->failed;
-        t->sum.n++;
-        t->sum.shown += shows;
-        t->sum.late += !shows;
+        if (!j->unseen) {
+            t->sum.n++;
+            t->sum.shown += shows;
+            t->sum.late += !shows;
+        }
         if (j->ready) {
             t->sum.ready++;
             t->sum.left += j->last - j->ready;
@@ -405,7 +415,10 @@ static void rt_run(struct rt *t, struct rt_job *j, const struct rt_hands *h, voi
             t->sum.net[1] += net[1];
             t->nets += 0.05 * (fmin(net[0] + net[1], 2 * t->nets) - t->nets);       // one long picture says nothing: it counts as twice the usual at the most
         }
-        rt_judge(t, j, !shows, broken, now, line, room);
+        const int hurried = t->late && !shows && !j->unseen && !broken && !j->failed && t->usual > 0 && (first <= 0 || j->last - begun < 1.1 * t->usual + 0.0005);
+        if (j->ready) t->usual += (t->usual > 0 ? 0.1 : 1) * (j->ready - begun - t->usual);
+        t->sum.hurried += hurried;
+        if (!j->unseen || broken) rt_judge(t, j, !shows, hurried, broken, now, line, room);
         os_unfair_lock_unlock(&t->lock);
         // Free before the window hears of this one: the title waits for the window's pictures, and what gives one back is that this one shows or is let go. Not if it was given up meanwhile.
         for (int at = atomic_load(&t->at); at != RT_GONE && !rt_moves(t, at, RT_FREE); at = atomic_load(&t->at)) { }

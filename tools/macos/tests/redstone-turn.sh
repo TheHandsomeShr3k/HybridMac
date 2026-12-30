@@ -24,6 +24,7 @@ static int loses, says_no, hangs, up_said;          // the act that the chip los
 static char told[4000], line[1000];
 static double shown_at, real_at;
 static double title;                                // the chip is with the title's own picture for so long behind the call: act 0 waits for that. With this the turn is told how long everything took (rt_told)
+static int unseen;                                  // none of what is made is to show
 static int tells;
 static void tell(const char *what) { snprintf(told + strlen(told), sizeof told - strlen(told), "%s%s", told[0] ? " " : "", what); }
 static int away;                                    // the step in which the thread is held up behind its look at the clock, for longer than anybody waits for it: the title goes on meanwhile
@@ -93,7 +94,7 @@ static const char *picture(double room)
     up_said = 0;
     if (!rt_takes(&t, now_is, needs, took, line, sizeof line)) return "the chip";
     if (line[0]) { tell("|"); tell(line); tell("|"); }
-    j = (struct rt_job){ .asked = now_is, .given = now_is, .last = now_is + room };
+    j = (struct rt_job){ .asked = now_is, .given = now_is, .last = now_is + room, .unseen = unseen };
     rt_begins(&t, &j);
     IS(rt_until(&t) == j.last && atomic_load(&t.at) == RT_ACT0, "it has the turn");
     rt_run(&t, &j, &hands, NULL, line, sizeof line);
@@ -112,7 +113,7 @@ static void anew(void)
     const double usual[5] = { 0.002, 0.003, 0.001, 0.005, 0.001 };
     memcpy(takes, usual, sizeof takes);
     loses = -1;
-    says_no = hangs = tells = 0;
+    says_no = hangs = tells = unseen = 0;
     title = 0;
     needs = took = 0;
 }
@@ -279,6 +280,35 @@ static void one_by_one(void)
         }
         IS(went == (many == 7), "%d of 60", many);
     }
+
+    // One that had less time than all this takes is late for that, and says nothing about the Neural Engine where the window holds nobody up. A third of them does, and so do three that had the time. Where the
+    // window does, or did in the usual way, three are enough whatever they had.
+    for (int late = 0; late < 2; late++) for (int why = 0; why < 2; why++) {
+        anew();
+        t.late = late;
+        for (int i = 0; i < 20; i++) picture(0.020);
+        int n = 0, went = 0;
+        title = why ? 0.012 : 0;                    // the title's own takes too long, or it was planned too soon
+        while (n < 40 && !went) { went = strstr(picture(why ? 0.020 : 0.010), "graphics chip again") != NULL; n++; }
+        IS(went && n == (late ? RT_SHORT + 1 : RT_ROW), "%s, %s: the chip has it after %d", why ? "a long picture of the title's" : "planned too soon", late ? "late" : "as ever", n);
+        IS(t.sum.hurried == (late ? n : 0), "%d of them with too little time", t.sum.hurried);
+    }
+    anew();
+    t.late = 1;
+    for (int i = 0; i < 600; i++) IS(!strstr(picture(i > 20 && i % 3 == 0 ? 0.010 : 0.020), "graphics chip again"), "every third had too little time: picture %d", i);
+    for (int i = 0; i < RT_LOOKS; i++) picture(0.020);
+    takes[3] = 0.030;
+    for (int i = 0; i < 3; i++) picture(0.020);
+    IS(strstr(told, "graphics chip again, for 5 s: with the Neural Engine it was late 3 times in a row"), "three that had the time: %s", told);
+    // None of what it makes is to show: whatever becomes of that is nobody's loss, and nothing is counted.
+    anew();
+    for (int i = 0; i < 20; i++) picture(0.020);
+    unseen = 1;
+    const int counted = t.sum.n;
+    for (int i = 0; i < 100; i++) IS(!strstr(picture(i % 2 ? 0.010 : 0.020), "graphics chip again"), "nobody was to see it: %s", told);
+    IS(t.sum.n == counted && !t.sum.late, "%d counted, %d late", t.sum.n - counted, t.sum.late);
+    says_no = 1;
+    IS(strstr(picture(0.020), "for good: the Neural Engine says: no more"), "but one that says no does so for good: %s", told);
 
     // What is known of the times.
     anew();
