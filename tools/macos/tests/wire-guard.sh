@@ -9,7 +9,7 @@ programs=$(mktemp "${TMPDIR:-/tmp}/winmac-wire-guard.XXXXXX")
 trap 'rm -f "$parts" "$programs"' EXIT
 
 # Its place in the bridge: both ways of encoding know the command, and make room for its words.
-for line in 'case K_WIRE_GUARD: {' 'k == K_WIRE_GUARD && w\[i + 1\] == WIRE_DECIDE' 'wire_guard_begins()' 'wire_guard_parts(o + 1, len - 2, &parts)'; do
+for line in 'case K_WIRE_GUARD: {' 'k == K_WIRE_GUARD && (w\[i + 1\] == WIRE_DECIDE || w\[i + 1\] == WIRE_LOOK)' 'wire_guard_begins()' '!wire_guard_ones(o + 1, len - 2, &ask) : o\[0\] != WIRE_LOOK || !heap || !wire_guard_looks(o + 1, len - 2, '; do
     [ "$(grep -c "$line" tools/macos/metal-bridge.sh)" = 2 ] || { echo "not twice in the bridge: $line"; exit 1; }
 done
 
@@ -27,41 +27,42 @@ static char line[4096];
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-    // The words of what_wires_may_cost_goes_to_the_library (crates/winmac-gpu/src/metal/stream.rs), without the first two.
+    // The words of what_wires_may_cost_goes_to_the_library (crates/winmac-gpu/src/metal/stream.rs), without the first two of each command.
     u64 w[] = {
-        2 | 2ull << 32, 3 | 576ull << 32, 1152 | 576ull << 32, 0,
-        7 | 1ull << 32, 2, 0, 2,
-        600 | 2ull << 32, 0xfffffffbull << 32, 9 | 2ull << 32, 1,
-        0x1000, 8, 1 | 2ull << 32, 3 | 4ull << 32,
-        0x2000, 4, 5 | 6ull << 32, 7 | 8ull << 32,
-        1ull << 32, 1,
-    };
-    enum { N = sizeof w / sizeof *w };
-    struct wire_parts p;
-    assert(wire_guard_parts(w, N, &p));
-    assert(p.ask.wires == 2 && p.ask.pieces == 2 && p.ask.refs == 3 && p.ask.one == 576 && p.ask.all == 1152 && p.ask.picture == 576);
-    assert(p.one[0].asked[0] == 7 && p.one[0].asked[1] == 1 && p.one[0].asked[2] == 2 && p.one[0].ref == 0 && p.one[0].refs == 2);
-    assert(p.one[1].asked[0] == 600 && p.one[1].asked[1] == 2 && (int)p.one[1].asked[3] == -5 && p.one[1].asked[4] == 9 && p.one[1].ref == 2 && p.one[1].refs == 1);
-    assert(p.piece[0].at == 0x1000 && p.piece[0].words == 8 && p.piece[0].is[3] == 4 && p.piece[1].at == 0x2000 && p.piece[1].is[0] == 5);
-    assert(p.ref[0] == 0 && p.ref[1] == 1 && p.ref[2] == 1);
-    // Words that are not as they must be are not taken: the programs would read past what they are given.
-    assert(!wire_guard_parts(w, N - 1, &p) && !wire_guard_parts(w, N + 1, &p) && !wire_guard_parts(w, 3, &p));
-#define BAD(at, value) do { const u64 was = w[at]; w[at] = value; assert(!wire_guard_parts(w, N, &p)); w[at] = was; } while (0)
-    BAD(0, 0 | 2ull << 32); BAD(0, (WIRES_MOST + 1ull) | 2ull << 32); BAD(0, 2 | (WIRES_MOST + 1ull) << 32); BAD(1, ~0ull);
-    BAD(7, 4); BAD(10, 9 | 3ull << 32); BAD(10, 9 | 4ull << 32); BAD(21, 2); BAD(20, 2);
-    assert(wire_guard_parts(w, N, &p));
+        2 | 144ull << 32, 576 | 576ull << 32,
+        7 | 1ull << 32, 2, 32000ull << 32, 2,
+        600 | 2ull << 32, 0xfffffffbull << 32, 9 | 32002ull << 32, 1,
+    }, l[] = { 0, 77, 32000 | 3ull << 32, 5 | 9ull << 32, 4 };
+    enum { N = sizeof w / sizeof *w, L = sizeof l / sizeof *l };
+    struct wire_ask ask;
+    const struct wire_one *const one = wire_guard_ones(w, N, &ask);
+    assert(one && ask.wires == 2 && ask.one == 144 && ask.all == 576 && ask.picture == 576);
+    assert(one[0].asked[0] == 7 && one[0].asked[1] == 1 && one[0].asked[2] == 2 && one[0].look == 32000 && one[0].looks == 2);
+    assert(one[1].asked[0] == 600 && one[1].asked[1] == 2 && (int)one[1].asked[3] == -5 && one[1].asked[4] == 9 && one[1].look == 32002 && one[1].looks == 1);
+    struct wire_looks look;
+    assert(wire_guard_looks(l, L, 10 * 24, &look) && look.first == 32000 && look.count == 3 && !look.compares);
+    const uint32_t *const slots = (const void *)(l + 3);
+    assert(slots[0] == 5 && slots[1] == 9 && slots[2] == 4);
+    // Words that are not as they must be are not taken: the programs would read past what they are given, or past the heap.
+    assert(!wire_guard_ones(w, N - 1, &ask) && !wire_guard_ones(w, N + 1, &ask) && !wire_guard_ones(w, 1, &ask));
+    assert(!wire_guard_looks(l, L - 1, 240, &look) && !wire_guard_looks(l, L + 1, 240, &look) && !wire_guard_looks(l, 3, 240, &look) && !wire_guard_looks(l, L, 9 * 24 + 23, &look));
+#define BAD(a, at, value) do { const u64 was = a[at]; a[at] = value; assert(!(a == w ? wire_guard_ones(w, N, &ask) != NULL : wire_guard_looks(l, L, 240, &look))); a[at] = was; } while (0)
+    BAD(w, 0, 144ull << 32); BAD(w, 0, (WIRES_MOST + 1ull) | 144ull << 32); BAD(w, 0, 3 | 144ull << 32); BAD(w, 5, WIRE_LOOKS); BAD(w, 5, ~0u); BAD(w, 8, 9 | (u64)WIRE_LOOKS << 32);
+    BAD(l, 2, 32000); BAD(l, 2, (WIRE_LOOKS - 2ull) | 3ull << 32); BAD(l, 2, ~0ull); BAD(l, 3, 5 | 10ull << 32); BAD(l, 4, ~0ull);
+    l[0] = 1;
+    assert(wire_guard_ones(w, N, &ask) && wire_guard_looks(l, L, 240, &look) && look.compares);
 
     // The line for the log: at once when something is left out, then each time it has doubled, else after 600, 1200, 2400 pictures.
     struct wire_said s;
-#define LINE(...) (line[0] = 0, s = (struct wire_said){ __VA_ARGS__ }, wire_guard_tell(&s, 576), line[0] != 0)
+#define LINE(large_, other_, one_, all_, pictures_) (line[0] = 0, s = (struct wire_said){ .large = large_, .other = other_, .beside = 3, .one = one_, .all = all_, .pictures = pictures_ }, wire_guard_tell(&s, 576), line[0] != 0)
     assert(!LINE(0, 0, 11, 30, 1) && !LINE(0, 0, 11, 30, 599) && LINE(0, 0, 11, 30, 600));
-    assert(strstr(line, "in 600 pictures 0 were left out") && strstr(line, "filled 1.9 %") && strstr(line, "at most 5.2 %"));
+    assert(strstr(line, "in 600 pictures 0 were left out") && strstr(line, "filled 1.9 %") && strstr(line, "at most 5.2 %") && strstr(line, "(3 more had"));
     assert(!LINE(0, 0, 11, 30, 601) && !LINE(0, 0, 11, 30, 1199) && LINE(0, 0, 11, 30, 1200));
     assert(LINE(1, 0, 11, 30, 1201) && strstr(line, " 1 were left out because") && !LINE(1, 0, 11, 30, 1202) && LINE(1, 1, 11, 30, 1203) && strstr(line, ", and 1 because"));
     assert(!LINE(1, 2, 11, 30, 1204) && LINE(2, 2, 11, 30, 1205));
-    // The places in the buffer of three pictures: the numbers told and the pieces' words of one do not touch those of another.
+    // The places in the buffer of three pictures do not touch each other.
     wire_turn = 2;
-    assert(wire_told_at(WIRES_MOST - 1) + 20 <= 2ull * WIRE_GUARD_BYTES + WIRE_SAME_AT && wire_told_at(0) + WIRE_GUARD_BYTES == (u64)WIRE_TURNS * WIRE_GUARD_BYTES);
+    assert(wire_told_at(WIRES_MOST - 1) + 20 <= 3ull * WIRE_GUARD_BYTES && wire_told_at(0) == 2ull * WIRE_GUARD_BYTES);
     FILE *f = fopen(argv[1], "w");
     fputs(WIRE_GUARD_SOURCE, f);
     fclose(f);
@@ -97,22 +98,22 @@ CPP
     cat <<'CPP'
 struct Guard {
     Ask ask{};
-    std::vector<One> ones; std::vector<Piece> pieces; std::vector<uint> refs; std::vector<gpu_ulong> seen; std::vector<uint> same, told;
+    std::vector<One> ones; std::vector<gpu_ulong> seen; std::vector<uint> told, same = std::vector<uint>(512, 9), slots; std::vector<Entry> heap; std::vector<Note> notes = std::vector<Note>(512);
     Said said{};
     Guard() { ask.one = 576; ask.all = 1152; ask.picture = 576; }
-    void wire(gpu_ulong samples, std::vector<uint> its = {}) {
-        One w{ { 10u + uint(ones.size()), 1, 1, 7, 9 }, uint(refs.size()), uint(its.size()), 0 };
-        ones.push_back(w); seen.push_back(samples); refs.insert(refs.end(), its.begin(), its.end());
+    void wire(gpu_ulong samples, uint look = 0, uint looks = 0) { ones.push_back(One{ { 10u + uint(ones.size()), 1, 1, 7, 9 }, look, looks, 0 }); seen.push_back(samples); }
+    void entry(const std::vector<uint> &m) { heap.push_back(Entry{ m.data(), 5, 4 * m.size() }); slots.push_back(uint(slots.size())); }
+    void look(bool compares) {
+        const Look l{ 100, uint(slots.size()), compares, 0 };
+        for (uint i = 0; i < (slots.size() + 31) / 32 * 32; i++) wire_look(l, slots.data(), heap.data(), notes.data(), same.data(), i);
+        for (size_t i = 0; i < same.size(); i++) assert(i < 100 || i >= 100 + slots.size() ? same[i] == 9 : same[i] == 9 || (compares && same[i] < 3));       // the group is wider than the entries are many
     }
-    static uint4 sum(const std::vector<uint> &m) { uint4 s(1, 2, 3, 4); for (size_t k = 0; k + 4 <= m.size(); k += 4) s = (s ^ uint4(m[k], m[k + 1], m[k + 2], m[k + 3])) * 0x9E3779B1u; return s; }
-    void piece(const std::vector<uint> &m) { pieces.push_back(Piece{ m.data(), uint(m.size()), 0, sum(m) }); }
     // Which wires are drawn, as text.
     std::string run() {
-        ask.wires = uint(ones.size()); ask.pieces = uint(pieces.size()); ask.refs = uint(refs.size());
-        same.assign(pieces.size() + 32, 9); told.assign(5 * ones.size() + 5, 99);
-        for (uint i = 0; i < pieces.size() + 31; i++) wire_pieces(ask, pieces.data(), same.data(), i);
-        for (size_t i = pieces.size(); i < same.size(); i++) assert(same[i] == 9);           // the group is wider than the pieces are many
-        wire_decide(ask, ones.data(), refs.data(), same.data(), seen.data(), told.data(), said);
+        ask.wires = uint(ones.size());
+        told.assign(5 * ones.size() + 5, 99);
+        if (!slots.empty()) look(true);
+        wire_decide(ask, ones.data(), same.data(), seen.data(), told.data(), said);
         std::string s;
         for (size_t i = 0; i < ones.size(); i++) {
             const bool drawn = told[5 * i] != 0;
@@ -132,19 +133,35 @@ int main()
     { Guard g; g.wire(500); g.wire(500); g.wire(500); g.wire(100); g.wire(60); g.wire(52); assert(g.run() == "110101" && g.said.large == 2 && g.said.all == 1152); }
     // What a wire is made of is not what it was: that wire goes, and each other one that is made of it.
     {
-        std::vector<uint> a{ 1, 2, 3, 4, 5, 6, 7, 8 }, b(256, 0), c{ 9, 9, 9, 9 };
-        Guard g; g.piece(a); g.piece(b); g.piece(c);
-        g.wire(1, { 0, 1 }); g.wire(1, { 1, 2 }); g.wire(1, { 0 }); g.wire(1);
-        assert(g.run() == "1111" && g.said.other == 0);
-        for (size_t k : { 0, 3, 100, 255 }) { b[k] = 1; assert(g.run() == "0011"); b[k] = 0; }
-        a[7] = 0; assert(g.run() == "0101"); a[7] = 8;
-        c[0] = 8; assert(g.run() == "1011"); c[0] = 9;
+        std::vector<uint> a{ 1, 2, 3, 4, 5, 6, 7, 8 }, b(1024, 0), c{ 9, 9, 9, 9 }, large(1028, 4);
+        Guard g; g.entry(a); g.entry(b); g.entry(c); g.entry(large); g.heap.push_back(Entry{ nullptr, 12, 0 }); g.slots.push_back(4);
+        g.look(false);
+        g.wire(1, 100, 2); g.wire(1, 101, 2); g.wire(1, 100, 1); g.wire(1); g.wire(1, 103, 2);
+        assert(g.run() == "11111" && g.said.other == 0 && g.said.beside == 0);
+        for (size_t k : { 0, 3, 100, 1023 }) { b[k] = 1; assert(g.run() == "00111"); b[k] = 0; }
+        a[7] = 0; assert(g.run() == "01011"); a[7] = 8;
+        c[0] = 8; assert(g.run() == "10111"); c[0] = 9;
         // Swapped rows are something else, too, and so is a change in only one bit of a number.
-        std::swap(a[0], a[4]); assert(g.run() == "0101"); std::swap(a[0], a[4]);
-        for (int bit = 0; bit < 32; bit++) { c[2] ^= 1u << bit; assert(g.run() == "1011"); c[2] ^= 1u << bit; }
-        assert(g.run() == "1111" && g.said.other == 4 * 2 + 2 + 1 + 2 + 32 && g.said.large == 0);
+        std::swap(a[0], a[4]); assert(g.run() == "01011"); std::swap(a[0], a[4]);
+        for (int bit = 0; bit < 32; bit++) { c[2] ^= 1u << bit; assert(g.run() == "10111"); c[2] ^= 1u << bit; }
+        assert(g.run() == "11111" && g.said.other == 4 * 2 + 2 + 1 + 2 + 32 && g.said.large == 0 && g.said.beside == 0);
+        // The same numbers somewhere else are another buffer: the program would still read them, but who knows for how long. Nothing is read where an entry points by then.
+        const std::vector<uint> copy = a;
+        const Entry was = g.heap[0];
+        const uint others = g.said.other;
+        g.heap[0].at = copy.data(); assert(g.run() == "01011");
+        g.heap[0].at = (const uint *)8; assert(g.run() == "01011");
+        g.heap[0] = Entry{ nullptr, 5, 0 }; assert(g.run() == "01011");
+        g.heap[0] = was; g.heap[0].bytes = 16; assert(g.run() == "01011");
+        g.heap[0] = was; assert(g.said.other == others + 8);
+        // Of a larger buffer only the beginning is looked at, and that need not be the wire's. The same with another texture: it is drawn, and counted.
+        large[5] = 0; assert(g.run() == "11111" && g.said.beside == 1); large[5] = 4;
+        large[1027] = 0; assert(g.run() == "11111" && g.said.beside == 1); large[1027] = 4;
+        g.heap[4].view = 13; assert(g.run() == "11111" && g.said.beside == 2);
+        g.heap[4].at = a.data(); assert(g.run() == "11110" && g.said.beside == 2);
+        g.heap[4] = Entry{ nullptr, 12, 0 };
         // One that is both is counted once, as changed.
-        a[0] = 0; g.seen[0] = 9999; const uint was = g.said.other; assert(g.run() == "0101" && g.said.other == was + 2 && g.said.large == 0);
+        a[0] = 0; g.seen[0] = 9999; const uint before = g.said.other; assert(g.run() == "01011" && g.said.other == before + 2 && g.said.large == 0);
     }
     return 0;
 }

@@ -1390,6 +1390,18 @@ fn near_after(since: Option<u64>, list: &super::Stream, moved: bool) -> Option<u
     if moved { since } else { since.into_iter().chain(list.near_stands()).min() }
 }
 
+/// `WINMAC_WIRE_GUARD`: what the wires kept so far read is noted at the end of `words`, behind all that draws them, so before the title is
+/// told that it is done ([`super::wire_overlay::note`]). `behind`: there are commands ahead of it. Whether there was anything to note.
+fn note_wires(words: &mut Vec<u64>, near_since: &mut Option<u64>, behind: bool) -> bool {
+    let Some(mut notes) = super::wire_overlay::note() else { return false };
+    if behind {
+        words.push(super::Stream::border(near_since));
+    }
+    words.extend_from_slice(notes.sealed());
+    *near_since = (*near_since).into_iter().chain(notes.near_since()).min();
+    true
+}
+
 fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
     if super::metal().is_none() {
         return 0;
@@ -1511,6 +1523,9 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
             }
             // `WINMAC_WIRE_OVERLAY`: the wires kept so far, drawn over the output of the upscale this segment
             // ends with.
+            if segment.wire_replay.is_some() {
+                any_commands |= note_wires(&mut batch_words, &mut near_since, any_commands);
+            }
             if let Some(target) = segment.wire_replay
                 && let Some(mut overlay) = super::wire_overlay::replay(&super::wire_overlay::take(), &target)
             {
@@ -1535,6 +1550,7 @@ fn pump_with_prefix(s: &mut State, mut prefix: Option<SubmitJob>) -> u32 {
             }
             o.segments.push(segment);
         }
+        note_wires(&mut batch_words, &mut near_since, any_commands);
         // Every address in the words has been looked up by now. If that, or a list recorded meanwhile, gave some memory a second
         // one, what was found before does not count.
         if narrow_since.is_some_and(|since| since != super::one_address::changed()) {

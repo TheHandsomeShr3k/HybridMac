@@ -3060,12 +3060,33 @@ impl Recording {
             }
         }
         emit(&mut draw);
+        let (heap, slots) = if crate::metal::wire_overlay::guards() { self.wire_slots(p) } else { (0, Vec::new()) };
         self.current.wire_captures.push(Arc::new(crate::metal::wire_overlay::Capture {
             pipeline: p,
             viewports: self.viewports.clone(),
             args,
             draw,
+            heap,
+            slots,
         }));
+    }
+
+    /// The twin of the view heap, and its entries that `p`'s programs ahead of the pixels read from their tables.
+    fn wire_slots(&self, p: &crate::pipeline::metal::MetalPipeline) -> (crate::metal::Handle, Vec<u32>) {
+        let Some((start, end, step, twin)) = self.heap_spans[0] else { return (0, Vec::new()) };
+        let mut slots = Vec::new();
+        let programs = p.stages.iter().filter(|(_, visibility)| *visibility != Visibility::Pixel);
+        for u in programs.filter_map(|(shader, _)| shader.translated()).flat_map(|t| &t.used).filter(|u| u.root == RootType::Table) {
+            let Some(Root::Table(table)) = self.roots[0].get(usize::from(u.slot)) else { continue };
+            let at = table + u64::from(u.table_offset_dwords) * 4;
+            if at >= start && at < end {
+                let slot = ((at - start) / step) as u32;
+                if !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+            }
+        }
+        (twin.handle(), slots)
     }
 
     /// `WINMAC_CONSERVATIVE_RASTER`: after a draw of `p`, which `emit` recorded, the pixels its triangles only touch, where

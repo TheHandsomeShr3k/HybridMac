@@ -111,27 +111,21 @@ pub(crate) enum Kind {
     /// `WINMAC_CLOUD_MOTION`: keeps where the title's clouds were for the upscale that follows ([`Stream::cloud_motion`]).
     CloudMotion = 47,
     /// `WINMAC_WIRE_GUARD`: what the wires that are drawn again may cost, and whether what they read is still theirs
-    /// ([`Stream::wire_count`], [`Stream::wire_decide`], [`Stream::wire_draw`]).
+    /// ([`Stream::wire_count`], [`Stream::wire_decide`], [`Stream::wire_draw`], [`Stream::wire_look`]).
     WireGuard = 48,
 }
 
-/// The most wires that [`Stream::wire_decide`] takes, and as many pieces of memory (`WIRES_MOST`, tools/metal/bridge/wire-overlay.h).
+/// The most wires that [`Stream::wire_decide`] takes (`WIRES_MOST`, tools/metal/bridge/wire-overlay.h).
 pub(crate) const WIRES_MOST: usize = 4096;
+/// How many notes [`Stream::wire_look`] has room for (`WIRE_LOOKS`).
+pub(crate) const WIRE_LOOKS: u32 = 32768;
 
 /// What [`Stream::wire_decide`] is told of a wire: the counts of its draw as an indirect draw reads them ([`Stream::one_draw`]), and which
-/// of the pieces of memory are what it is made of (a range of the list beside them).
+/// notes of [`Stream::wire_look`] say whether what it is made of is still there (the first, how many).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WireOne {
     pub(crate) asked: [u32; 5],
-    pub(crate) refs: (u32, u32),
-}
-
-/// A piece of the title's memory: where for the GPU, how many dwords (a multiple of 4, 256 at most), and what `wire_sum` made of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WirePiece {
-    pub(crate) gpu: u64,
-    pub(crate) words: u32,
-    pub(crate) is: [u32; 4],
+    pub(crate) looks: (u32, u32),
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -1205,24 +1199,29 @@ impl Stream {
     }
 
     /// Outside of a render pass, behind the one that counted: says how much of each of `wires` is drawn by [`Stream::wire_draw`], all of
-    /// it or nothing. Nothing if it covered more than `most[0]` samples, or all up to it more than `most[1]`, of `picture` samples that
-    /// there are, or if one of its `pieces` is not what it was. It reads those from the title's memory.
-    pub(crate) fn wire_decide(&mut self, wires: &[WireOne], pieces: &[WirePiece], refs: &[u32], most: [u32; 2], picture: u32) {
+    /// it or nothing. Nothing if it covered more than `most[0]` samples, or does not fit any more with those ahead of it into `most[1]`, of
+    /// `picture` samples that there are, or if [`Stream::wire_look`] has found something else in one of its notes.
+    pub(crate) fn wire_decide(&mut self, wires: &[WireOne], most: [u32; 2], picture: u32) {
         let two = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
-        let mut o = Vec::with_capacity(5 + 4 * (wires.len() + pieces.len()) + refs.len().div_ceil(2));
-        o.extend([1, two(wires.len() as u32, pieces.len() as u32), two(refs.len() as u32, most[0]), two(most[1], picture), 0]);
+        let mut o = Vec::with_capacity(3 + 4 * wires.len());
+        o.extend([1, two(wires.len() as u32, most[0]), two(most[1], picture)]);
         for w in wires {
             let a = w.asked;
-            o.extend([two(a[0], a[1]), two(a[2], a[3]), two(a[4], w.refs.0), two(w.refs.1, 0)]);
+            o.extend([two(a[0], a[1]), two(a[2], a[3]), two(a[4], w.looks.0), two(w.looks.1, 0)]);
         }
-        for p in pieces {
-            o.extend([p.gpu, two(p.words, 0), two(p.is[0], p.is[1]), two(p.is[2], p.is[3])]);
-        }
-        o.extend(refs.chunks(2).map(|r| two(r[0], r.get(1).copied().unwrap_or(0))));
         self.push(Kind::WireGuard, &o);
-        if pieces.is_empty() {
-            self.alone();
-        }
+        self.alone();
+    }
+
+    /// Outside of a render pass: looks at the entries `slots` of the view heap `heap` and at what is in the constants and buffers they
+    /// name. It notes that from note `first` on, or compares it with what is noted there. What a program can read, this reads as well: it is no
+    /// more than that, so it comes where the program may run.
+    pub(crate) fn wire_look(&mut self, heap: Handle, first: u32, slots: &[u32], compares: bool) {
+        let two = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
+        let mut o = Vec::with_capacity(4 + slots.len().div_ceil(2));
+        o.extend([3, u64::from(compares), heap, two(first, slots.len() as u32)]);
+        o.extend(slots.chunks(2).map(|s| two(s[0], s.get(1).copied().unwrap_or(0))));
+        self.push(Kind::WireGuard, &o);
     }
 
     /// The draw that `draw` is ([`Stream::one_draw`]), with the counts that [`Stream::wire_decide`] wrote for wire `which`.
@@ -1882,32 +1881,28 @@ mod tests {
         assert_eq!(words[15..17], [13, 128]);
 
         let mut s = Stream::default();
-        let one = |asked: Option<[u32; 5]>, refs| WireOne { asked: asked.unwrap(), refs };
-        s.wire_decide(
-            &[one(mesh.one_draw(), (0, 2)), one(indexed.one_draw(), (2, 1))],
-            &[WirePiece { gpu: 0x1000, words: 8, is: [1, 2, 3, 4] }, WirePiece { gpu: 0x2000, words: 4, is: [5, 6, 7, 8] }],
-            &[0, 1, 1],
-            [576, 1152],
-            576,
-        );
+        let one = |asked: Option<[u32; 5]>, looks| WireOne { asked: asked.unwrap(), looks };
+        s.wire_look(77, 32000, &[5, 9, 4], false);
+        s.wire_look(77, 32000, &[5, 9], true);
+        s.wire_decide(&[one(mesh.one_draw(), (32000, 2)), one(indexed.one_draw(), (32002, 1))], [144, 576], 576);
         assert_eq!(s.words(), [
-            48 | 24 << 16, 1,
-            2 | 2 << 32, 3 | 576 << 32, 1152 | 576 << 32, 0,
-            7 | 1 << 32, 2, 0, 2,
-            600 | 2 << 32, 0xffff_fffb << 32, 9 | 2 << 32, 1,
-            0x1000, 8, 1 | 2 << 32, 3 | 4 << 32,
-            0x2000, 4, 5 | 6 << 32, 7 | 8 << 32,
-            1 << 32, 1,
+            48 | 7 << 16, 3, 0, 77, 32000 | 3 << 32, 5 | 9 << 32, 4,
+            48 | 6 << 16, 3, 1, 77, 32000 | 2 << 32, 5 | 9 << 32,
+            48 | 12 << 16, 1, 2 | 144 << 32, 576 | 576 << 32,
+            7 | 1 << 32, 2, 32000 << 32, 2,
+            600 | 2 << 32, 0xffff_fffb << 32, 9 | 32002 << 32, 1,
         ]);
     }
 
-    /// The longest of them still fits the 16 bits that a command has for its length.
+    /// The longest of them still fit the 16 bits that a command has for its length.
     #[test]
     fn a_command_holds_the_most_wires_there_can_be() {
-        let mut s = Stream::default();
-        s.wire_decide(&vec![WireOne::default(); WIRES_MOST], &vec![WirePiece { gpu: 0, words: 4, is: [0; 4] }; WIRES_MOST], &vec![0; 8 * WIRES_MOST], [0; 2], 1);
-        assert_eq!((s.words()[0] >> 16) as usize, s.words().len());
-        assert!(s.words().len() < 1 << 16);
+        for all in [true, false] {
+            let mut s = Stream::default();
+            if all { s.wire_decide(&vec![WireOne::default(); WIRES_MOST], [0; 2], 1) } else { s.wire_look(1, 0, &vec![0; WIRE_LOOKS as usize], true) };
+            assert_eq!((s.words()[0] >> 16) as usize, s.words().len());
+            assert!(s.words().len() < 1 << 16);
+        }
     }
 
     /// The library reads the kind, three words and two textures (`K_CLOUD_MOTION`).

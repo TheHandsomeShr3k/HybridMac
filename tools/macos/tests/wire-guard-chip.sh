@@ -9,7 +9,8 @@
 #   wires                 the mask with the guard is the same as without it, to the last bit, for mesh groups, plain draws and draws with indices
 #   any numbers           with nine draws of one wire in a small picture it is measured what they take without the guard. Then with the guard: more and more of them, up to 64 wires of 22 groups at 1920x1080.
 #                         No submission may take 60 ms, or the test stops there, and nothing of them is in the mask while the wires beside them are
-#   other memory          a wire whose memory is not what it was when it was handed over is left out, and only that one
+#   other memory          what the wires read is noted in one submission. Then the processor writes over some of it, as a title may once it has been told that the first is done, and a second submission draws
+#                         them: a wire with other numbers in a constant or with another buffer is left out, and only that one
 #
 # The steps are small, and the first submission that takes too long ends the test. All of it is far below what macOS would stop.
 set -eu
@@ -42,17 +43,17 @@ vertex V nowhere() { return { float4(-2, -2, 0, 1) }; }
 enum { MOST = 80, GROUPS = 22, BYTES = GROUPS * 64 * 4 * 12 };
 static const uint32_t SMALL[2] = { 32, 18 };
 struct args { u64 points, more[7]; };                         // 64 bytes, as the title's are
-struct wire { int kind; uint32_t groups; id<MTLBuffer> points; struct args args; uint32_t piece[2]; int pieces; };       // kind: 0 a plain draw, 1 with indices, 3 mesh groups
+struct wire { int kind; uint32_t groups; id<MTLBuffer> points; struct args args; uint32_t look, looks; };       // kind: 0 a plain draw, 1 with indices, 3 mesh groups
 static struct wire wires[MOST];
 static int n_wires, metal4;
 static u64 p_draws[2], p_counts[2], words[1 << 17], n_words;   // by mesh or not
-static id<MTLBuffer> indices, back;
+static id<MTLBuffer> indices, heap;
 static id<MTLTexture> depth, small;
 static _Atomic u64 completion, errors, gpu_ns;
 static uint8_t frag[48];
 static double last_ms;
-static struct { u64 at; uint32_t words, pad, is[4]; } pieces[MOST];
-static uint32_t n_pieces;
+static uint32_t n_looks;                                      // so many entries of the heap are in use, and note FIRST + k is entry k's
+enum { FIRST = WIRE_LOOKS - 256 };
 
 static u64 handle(id o) { return (u64)(uintptr_t)(__bridge void *)o; }
 static u64 two(uint32_t a, uint32_t b) { return a | (u64)b << 32; }
@@ -99,13 +100,20 @@ static void wire(int kind, uint32_t groups, int numbers)
         if (numbers) { p[0] = real(-3, 3); p[1] = real(-3, 3); p[2] = real(0, 1); }
     }
 }
-static void clear_wires(void) { for (int i = 0; i < n_wires; i++) wires[i].points = nil; n_wires = 0; n_pieces = 0; }
-static void sum(const uint32_t *m, uint32_t n, uint32_t is[4]) { for (int i = 0; i < 4; i++) is[i] = 1 + i; for (uint32_t k = 0; k + 4 <= n; k += 4) for (int i = 0; i < 4; i++) is[i] = (is[i] ^ m[k + i]) * 0x9E3779B1u; }
-static void piece(struct wire *w, uint32_t offset, uint32_t n)       // the first numbers of a wire's memory, as they are now
+static void clear_wires(void) { for (int i = 0; i < n_wires; i++) wires[i].points = nil; n_wires = 0; n_looks = 0; }
+static void entry(struct wire *w, uint32_t offset, uint32_t bytes)       // the wire's tables name that part of its memory as well
 {
-    pieces[n_pieces].at = w->points.gpuAddress + offset; pieces[n_pieces].words = n;
-    sum((const uint32_t *)((const uint8_t *)w->points.contents + offset), n, pieces[n_pieces].is);
-    w->piece[w->pieces++] = n_pieces++;
+    u64 *const e = (u64 *)heap.contents + 3 * n_looks;
+    e[0] = w->points.gpuAddress + offset; e[1] = 0; e[2] = bytes;
+    if (!w->looks++) w->look = FIRST + n_looks;
+    n_looks++;
+}
+static void look(int compares)
+{
+    u64 o[4 + 128] = { WIRE_LOOK, (u64)compares, handle(heap), two(FIRST, n_looks) };
+    for (uint32_t k = 0; k < n_looks; k++) ((uint32_t *)(o + 4))[k] = k;
+    word(K_WIRE_GUARD, (int)(4 + (n_looks + 1) / 2), o);
+    word(K_BARRIER, 0, NULL);
 }
 static void begin(u64 target, u64 actions, uint32_t w, uint32_t h)
 {
@@ -144,25 +152,16 @@ static NSData *mask(uint32_t w, uint32_t h, int guard)
         }
         word(K_END_PASS, 0, NULL);
         word(K_BARRIER, 0, NULL);
-        static u64 o[1 << 14];
-        u64 n = 0;
-        uint32_t refs = 0;
-        for (int i = 0; i < n_wires; i++) refs += (uint32_t)wires[i].pieces;
+        if (n_looks) look(1);
+        u64 o[3 + 4 * MOST], n = 0;
         const uint32_t all = SMALL[0] * SMALL[1];
-        o[n++] = WIRE_DECIDE; o[n++] = two((uint32_t)n_wires, n_pieces); o[n++] = two(refs, all / 4); o[n++] = two(all, all); o[n++] = 0;
-        refs = 0;
+        o[n++] = WIRE_DECIDE; o[n++] = two((uint32_t)n_wires, all / 4); o[n++] = two(all, all);
         for (int i = 0; i < n_wires; i++) {
             const struct wire *const v = &wires[i];
             const uint32_t c = v->groups * 64 * 6, asked[5] = { v->kind == 3 ? v->groups : c, 1, v->kind == 3 ? 1 : 0, 0, 0 };
-            o[n++] = two(asked[0], asked[1]); o[n++] = two(asked[2], asked[3]); o[n++] = two(asked[4], refs); o[n++] = (uint32_t)v->pieces;
-            refs += (uint32_t)v->pieces;
+            o[n++] = two(asked[0], asked[1]); o[n++] = two(asked[2], asked[3]); o[n++] = two(asked[4], v->look); o[n++] = v->looks;
         }
-        memcpy(o + n, pieces, n_pieces * sizeof *pieces); n += 4 * n_pieces;
-        uint32_t *const r = (uint32_t *)(o + n);
-        refs = 0;
-        for (int i = 0; i < n_wires; i++) for (int k = 0; k < wires[i].pieces; k++) r[refs++] = wires[i].piece[k];
-        if (refs & 1) r[refs] = 0;
-        word(K_WIRE_GUARD, (int)(n + (refs + 1) / 2), o);
+        word(K_WIRE_GUARD, (int)n, o);
         word(K_BARRIER, 0, NULL);
     }
     begin(handle(to), 1, w, h);
@@ -208,6 +207,8 @@ int main(void)
     indices = [device newBufferWithLength:256 + 4 * INDICES options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     for (uint32_t k = 0; k < INDICES; k++) ((uint32_t *)indices.contents)[64 + k] = k;
     make_resident(indices);
+    heap = [device newBufferWithLength:24 * 256 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    make_resident(heap);
     small = texture(MTLPixelFormatR8Unorm, SMALL[0], SMALL[1], MTLStorageModePrivate);
     depth = texture(MTLPixelFormatDepth32Float, 640, 360, MTLStorageModePrivate);
     { u64 o[52] = { 0 }; o[40] = handle(depth); o[42] = 1; o[43] = 0; o[48] = 640; o[49] = 360; o[50] = o[51] = 1; word(K_PASS, 52, o); word(K_END_PASS, 0, NULL); go(); }     // nothing in front of the wires
@@ -255,17 +256,25 @@ int main(void)
 
     // What a wire is made of is not what it was.
     clear_wires();
-    for (int n = 0; n < 6; n++) { wire(3, 2, 0); piece(&wires[n], 0, 256); piece(&wires[n], BYTES / 2, 16); }
-    @autoreleasepool { const uint32_t was = said().other; same(mask(1280, 720, 0), mask(1280, 720, 1), "memory as it was"); if (said().other != was) { printf("a wire was left out though nothing had changed\n"); return 1; } }
+    for (int n = 0; n < 8; n++) { wire(3, 2, 0); entry(&wires[n], 0, 1024); entry(&wires[n], BYTES / 2, 64); entry(&wires[n], 2048, 8192); }
+    n_words = 0;
+    look(0);
+    go();
+    printf("%u notes: %.2f ms\n", n_looks, last_ms);
+    @autoreleasepool { const struct wire_said was = said(); same(mask(1280, 720, 0), mask(1280, 720, 1), "memory as it was"); if (said().other != was.other || said().beside != was.beside) { printf("a wire was left out though nothing had changed\n"); return 1; } }
     @autoreleasepool {
-        ((uint8_t *)wires[1].points.contents)[1020] ^= 1;
-        ((uint8_t *)wires[4].points.contents)[BYTES / 2] ^= 0x80;
-        const uint32_t was = said().other;
+        ((uint8_t *)wires[1].points.contents)[1020] ^= 1;                               // in a constant
+        ((uint8_t *)wires[4].points.contents)[BYTES / 2] ^= 0x80;                       // in another one
+        ((u64 *)heap.contents)[3 * 3 * 6] = wires[0].points.gpuAddress;                 // wire 6 has another buffer
+        ((uint8_t *)wires[2].points.contents)[2048] ^= 1;                               // at the beginning of a larger one: this alone does not count
+        const struct wire_said was = said();
         NSData *const got = mask(1280, 720, 1);
-        if (said().other != was + 2) { printf("%u of 2 wires with other memory were left out\n", said().other - was); return 1; }
-        for (int n = 4; n > 0; n -= 3) { for (int k = n; k + 1 < n_wires; k++) wires[k] = wires[k + 1]; n_wires--; }
+        if (said().other != was.other + 3 || said().beside != was.beside + 1) { printf("%u of 3 wires with other memory were left out, and %u of 1 only counted\n", said().other - was.other, said().beside - was.beside); return 1; }
+        static const int gone[3] = { 6, 4, 1 };
+        for (int n = 0; n < 3; n++) { for (int k = gone[n]; k + 1 < n_wires; k++) wires[k] = wires[k + 1]; n_wires--; }
+        n_looks = 0;
         same(mask(1280, 720, 0), got, "other memory");
-        printf("other memory: those two wires are left out and no other\n");
+        printf("other memory: those three wires are left out and no other\n");
     }
     return 0;
 }

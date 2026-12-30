@@ -585,8 +585,13 @@ of the camera fills about a tenth (calculated), and one that wide is whole in th
 small chip some 20 ms at 4K (calculated). The counting takes one more draw for each wire, about 0.05 to 0.1 ms a picture (calculated from what the nine others take on an M5 Pro). No wait and no barrier
 is gone for it. `tools/macos/tests/wire-guard.sh` and `wire-guard-chip.sh` check it.
 
-The log says at once when a wire was left out, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**
-`WINMAC_WIRE_GUARD=0` draws every wire again whatever it covers, only for finding out what stops a graphics chip.
+**And the chip looks whether a wire is still what the game drew.** Behind the game's own draws, in the same piece of work, it notes what each wire reads: the entries of its tables, and the numbers in the
+constants and buffers that they name. The game is told only when that piece of work is done. Right before the second draw the chip looks again. A wire that has another buffer by then, or other
+numbers in one of up to 4 KB, is left out of this one picture. Of a larger buffer only the beginning is looked at, which may belong to something else, so that alone is only counted. Nothing waits for it, and the
+processor reads none of it: it took no longer than before to write down the work for 88 wires (68 µs, measured without the game).
+
+The log says at once when a wire was left out and why, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**
+`WINMAC_WIRE_GUARD=0` draws every wire again whatever it covers and reads, only for finding out what stops a graphics chip.
 
 ### What a program that traces rays starts behind (`WINMAC_M4_RAY_START`, `WINMAC_M4_TRIAL`)
 

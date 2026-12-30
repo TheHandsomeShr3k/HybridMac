@@ -9425,7 +9425,7 @@ enum {
     K_WIRE_RESOLVE = 45, // WINMAC_WIRE_OVERLAY (wire-overlay.h)
     K_KEEP_WORLD = 46, // texture: frame generation keeps the shown picture ahead of the first of the title's displays on it (metal/world.rs)
     K_CLOUD_MOTION = 47, // WINMAC_CLOUD_MOTION (cloud-motion.h): where the title's clouds were, the light they let through (textures, at half the size)
-    K_WIRE_GUARD = 48, // what the wires that are drawn again may cost, and whether what they read is still theirs (wire-overlay.h): WIRE_COUNT, WIRE_DECIDE or WIRE_DRAW, then what that takes
+    K_WIRE_GUARD = 48, // what the wires that are drawn again may cost, and whether what they read is still theirs (wire-overlay.h): WIRE_COUNT, WIRE_DECIDE, WIRE_DRAW or WIRE_LOOK, then what that takes
     K_DRAIN = 42,    // WINMAC_DRAIN_BEFORE: commit the command buffer here; 1: and wait until the GPU has run it
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
@@ -16733,7 +16733,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 tlab_bytes += 128;
             } else if (k == K_SPATIAL_UPSCALE || k == K_SYNC_DEPTH || k == K_WIRE_RESOLVE) {
                 tlab_bytes += 48;
-            } else if (k == K_WIRE_GUARD && w[i + 1] == WIRE_DECIDE) {
+            } else if (k == K_WIRE_GUARD && (w[i + 1] == WIRE_DECIDE || w[i + 1] == WIRE_LOOK)) {
                 tlab_bytes += l * 8 + 64;
             } else if (k == K_TEMPORAL_UPSCALE) {
                 tlab_bytes += 192 + 48 + 32 + 32;                        // the last three for cloud-motion.h, mfx-motion.h and mfx-drops.h
@@ -17456,35 +17456,37 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     }
                     break;
                 }
-                struct wire_parts parts;
-                if (o[0] != WIRE_DECIDE || !wire_guard_parts(o + 1, len - 2, &parts)) { ok = 0; break; }
-                if (!wire_guard) break;
-                wire_guard_tell(wire_guard_said.contents, parts.ask.picture);
-                const MTLGPUAddress block = m4_tlab_push(tlab, tlab_ptr, &tlab_used, tlab_cap, o + 1, (len - 2) * 8), told = wire_guard.gpuAddress + wire_told_at(0);
-                if (!block) { ok = 0; break; }
-                const MTLGPUAddress ones = block + sizeof parts.ask, pieces = ones + parts.ask.wires * sizeof *parts.one, refs = pieces + parts.ask.pieces * sizeof *parts.piece;
+                struct wire_ask ask;
+                struct wire_looks look;
+                u64 heap_bytes = 0;
+                const MTLGPUAddress heap = o[0] == WIRE_LOOK && len > 3 ? m4_bmeta_lookup(o[2], &heap_bytes) : 0;
+                const int decides = o[0] == WIRE_DECIDE;
+                if (decides ? !wire_guard_ones(o + 1, len - 2, &ask) : o[0] != WIRE_LOOK || !heap || !wire_guard_looks(o + 1, len - 2, heap_bytes, &look)) { ok = 0; break; }
+                if (!wire_guard_made()) break;
+                m4_ensure_resident(wire_guard); m4_ensure_resident(wire_guard_said); m4_ensure_resident(wire_notes);
+                if (decides) wire_guard_tell(wire_guard_said.contents, ask.picture);
+                const MTLGPUAddress head = m4_tlab_push(tlab, tlab_ptr, &tlab_used, tlab_cap, decides ? (const void *)&ask : &look, 16);
+                const u64 skip = decides ? 3 : 4;
+                const MTLGPUAddress list = m4_tlab_push(tlab, tlab_ptr, &tlab_used, tlab_cap, o + skip, (len - 1 - skip) * 8);
+                if (!head || !list) { ok = 0; break; }
                 M4_COMPUTE;
                 M4_C_BARRIER(MTLStageDispatch);
                 M4_RESET_COMPUTE_CACHE(); m4_inval_arg_c();
-                [m4_arg_c setAddress:block atIndex:0];
-                if (parts.ask.pieces) {
-                    [ce4 setComputePipelineState:wire_guard_program(0)];
-                    [m4_arg_c setAddress:pieces atIndex:1];
-                    [m4_arg_c setAddress:told + WIRE_SAME_AT atIndex:2];
-                    [ce4 dispatchThreadgroups:MTLSizeMake((parts.ask.pieces + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-                    if (prof_slot >= 0) { prof_c_ops++; prof_c_other++; }
-                    m4_c_dirty |= MTLStageDispatch;
-                    m4_c_used |= MTLStageDispatch;
-                    M4_C_BARRIER(MTLStageDispatch);
+                [ce4 setComputePipelineState:wire_guard_program(decides)];
+                [m4_arg_c setAddress:head atIndex:0];
+                [m4_arg_c setAddress:list atIndex:1];
+                if (decides) {
+                    [m4_arg_c setAddress:wire_notes.gpuAddress + WIRE_LOOKS * WIRE_NOTE atIndex:2];
+                    [m4_arg_c setAddress:wire_seen[wire_turn].gpuAddress atIndex:3];
+                    [m4_arg_c setAddress:wire_guard.gpuAddress + wire_told_at(0) atIndex:4];
+                    [m4_arg_c setAddress:wire_guard_said.gpuAddress atIndex:5];
+                    [ce4 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                } else {
+                    [m4_arg_c setAddress:heap atIndex:2];
+                    [m4_arg_c setAddress:wire_notes.gpuAddress atIndex:3];
+                    [m4_arg_c setAddress:wire_notes.gpuAddress + WIRE_LOOKS * WIRE_NOTE atIndex:4];
+                    [ce4 dispatchThreadgroups:MTLSizeMake((look.count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
                 }
-                [ce4 setComputePipelineState:wire_guard_program(1)];
-                [m4_arg_c setAddress:ones atIndex:1];
-                [m4_arg_c setAddress:parts.ask.refs ? refs : block atIndex:2];
-                [m4_arg_c setAddress:told + WIRE_SAME_AT atIndex:3];
-                [m4_arg_c setAddress:wire_seen[wire_turn].gpuAddress atIndex:4];
-                [m4_arg_c setAddress:told atIndex:5];
-                [m4_arg_c setAddress:wire_guard_said.gpuAddress atIndex:6];
-                [ce4 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
                 if (prof_slot >= 0) { prof_c_ops++; prof_c_other++; }
                 m4_c_dirty |= MTLStageDispatch;
                 m4_c_used |= MTLStageDispatch;
@@ -18628,7 +18630,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 pass.renderTargetArrayLength = (o[51] > 1) ? o[51] : 0;
                 if (o[2] & WIRE_SEES) {
                     pass.visibilityResultBuffer = wire_guard_begins();
-                    if (pass.visibilityResultBuffer) { m4_ensure_resident(pass.visibilityResultBuffer); m4_ensure_resident(wire_guard); m4_ensure_resident(wire_guard_said); }
+                    if (pass.visibilityResultBuffer) m4_ensure_resident(pass.visibilityResultBuffer);
                     m4_rp_sees = 1;
                 } else if (m4_rp_sees) { pass.visibilityResultBuffer = nil; m4_rp_sees = 0; }
                 if (prof_slot >= 0) {
@@ -20533,7 +20535,7 @@ static NTSTATUS submit(void *p)
                 u64 need = (w[i + 3] + 255) & ~255ull;
                 rt_scratch_bytes += need;
                 if (need > rt_scratch_one) rt_scratch_one = need;
-            } else if (k == K_WIRE_GUARD && w[i + 1] == WIRE_DECIDE) {
+            } else if (k == K_WIRE_GUARD && (w[i + 1] == WIRE_DECIDE || w[i + 1] == WIRE_LOOK)) {
                 tlab_bytes += l * 8;
             } else if (k == K_DRAIN && l == 2 && w[i + 1]) {
                 gk.will_wait = i + l;
@@ -20945,33 +20947,35 @@ static NTSTATUS submit(void *p)
                                             threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(o[3], o[4], o[5])];
                     break;
                 }
-                struct wire_parts parts;
-                const u64 bytes = (len - 2) * 8, block = tlab_used;
-                if (o[0] != WIRE_DECIDE || !wire_guard_parts(o + 1, len - 2, &parts) || !tlab_ptr || block + bytes > tlab_cap) { ok = 0; break; }
-                if (!wire_guard) break;
-                memcpy(tlab_ptr + block, o + 1, bytes);
+                struct wire_ask ask;
+                struct wire_looks look;
+                const int decides = o[0] == WIRE_DECIDE;
+                __unsafe_unretained id<MTLBuffer> const heap = o[0] == WIRE_LOOK && len > 3 && o[2] ? OBJ(o[2]) : nil;
+                if (decides ? !wire_guard_ones(o + 1, len - 2, &ask) : o[0] != WIRE_LOOK || !heap || !wire_guard_looks(o + 1, len - 2, heap.length, &look)) { ok = 0; break; }
+                if (!wire_guard_made()) break;
+                const u64 skip = decides ? 3 : 4, bytes = (len - 1 - skip) * 8, block = tlab_used;
+                if (!tlab_ptr || block + bytes > tlab_cap) { ok = 0; break; }
+                memcpy(tlab_ptr + block, o + skip, bytes);
                 tlab_used += (bytes + 15) & ~15ull;
-                wire_guard_tell(wire_guard_said.contents, parts.ask.picture);
-                const u64 ones = block + sizeof parts.ask, pieces = ones + parts.ask.wires * sizeof *parts.one, refs = pieces + parts.ask.pieces * sizeof *parts.piece, told = wire_told_at(0);
+                if (decides) wire_guard_tell(wire_guard_said.contents, ask.picture);
                 COMPUTE
                 [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
-                [compute setBuffer:tlab offset:block atIndex:0];
-                if (parts.ask.pieces) {
-                    [compute setComputePipelineState:wire_guard_program(0)];
-                    [compute setBuffer:tlab offset:pieces atIndex:1];
-                    [compute setBuffer:wire_guard offset:told + WIRE_SAME_AT atIndex:2];
-                    [compute dispatchThreadgroups:MTLSizeMake((parts.ask.pieces + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-                    [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                [compute setComputePipelineState:wire_guard_program(decides)];
+                [compute setBytes:decides ? (const void *)&ask : &look length:16 atIndex:0];
+                [compute setBuffer:tlab offset:block atIndex:1];
+                if (decides) {
+                    [compute setBuffer:wire_notes offset:WIRE_LOOKS * WIRE_NOTE atIndex:2];
+                    [compute setBuffer:wire_seen[wire_turn] offset:0 atIndex:3];
+                    [compute setBuffer:wire_guard offset:wire_told_at(0) atIndex:4];
+                    [compute setBuffer:wire_guard_said offset:0 atIndex:5];
+                    [compute dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                } else {
+                    [compute setBuffer:heap offset:0 atIndex:2];
+                    [compute setBuffer:wire_notes offset:0 atIndex:3];
+                    [compute setBuffer:wire_notes offset:WIRE_LOOKS * WIRE_NOTE atIndex:4];
+                    [compute dispatchThreadgroups:MTLSizeMake((look.count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
                 }
-                [compute setComputePipelineState:wire_guard_program(1)];
-                [compute setBuffer:tlab offset:ones atIndex:1];
-                [compute setBuffer:tlab offset:parts.ask.refs ? refs : block atIndex:2];
-                [compute setBuffer:wire_guard offset:told + WIRE_SAME_AT atIndex:3];
-                [compute setBuffer:wire_seen[wire_turn] offset:0 atIndex:4];
-                [compute setBuffer:wire_guard offset:told atIndex:5];
-                [compute setBuffer:wire_guard_said offset:0 atIndex:6];
-                [compute dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
                 [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
                 compute_dirty = 1;
                 break;
