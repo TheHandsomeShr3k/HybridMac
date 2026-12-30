@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The marks of a made picture (tools/metal/bridge/fg-marks.h) are found all over the interface's plane, in 16:9 and in every other shape the picture can have, and
 # one that moves is known again. The steps that look for them run here on the processor, and what sets them up runs against stand-ins: nothing is done on the
-# graphics chip.
+# graphics chip. The same for the search (WINMAC_METALFX_FG_MARKS=2), with made-up hints: where each of their pixels stands on the made picture, and that what stands in the title stands there too.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 bridge="${1:-$root/tools/metal/bridge}"
@@ -22,13 +22,13 @@ if xcrun --find metal > /dev/null 2>&1; then
         printf '%s\n' '#include <metal_stdlib>' 'using namespace metal;' 'struct V { float4 position [[position]]; float2 uv; };' 'float4 overlay_sum(texture2d<float> plane, float2 uv);' \
             'float4 overlay_sum(texture2d<float> plane, float2 uv) { constexpr sampler s(filter::linear); return plane.sample(s, uv); }'
         cat "$tmp/marks.metal"
+        echo 'static_assert(sizeof(MkMark) == 216 && sizeof(MkMarks) == 8 + 64 * 216 && sizeof(MkGoing) == 16 + 64 * 28 && sizeof(MkAsk) == 48, "the lengths of the buffers in marks_find");'
     } > "$tmp/whole.metal"
     xcrun metal -Wno-unused-variable -c "$tmp/whole.metal" -o "$tmp/whole.air" 2> "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
 fi
 
-# Its steps and where a pixel's mark is looked up, as C++.
-{
-    cat <<'CPP'
+# What its steps need of Metal, as C++.
+cat > "$tmp/metal.h" <<'CPP'
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -44,6 +44,7 @@ fi
 #define thread
 typedef uint32_t uint;
 typedef uint8_t uchar;
+typedef uint16_t ushort;
 typedef float half;
 typedef unsigned long long ulong64;
 #define ulong ulong64
@@ -57,20 +58,26 @@ static float2 operator-(float2 a, float2 b) { return float2(a.x - b.x, a.y - b.y
 static float2 operator*(float2 a, float2 b) { return float2(a.x * b.x, a.y * b.y); }
 static float2 operator/(float2 a, float2 b) { return float2(a.x / b.x, a.y / b.y); }
 static float2 ceil(float2 a) { return float2(std::ceil(a.x), std::ceil(a.y)); }
+static float2 floor(float2 a) { return float2(std::floor(a.x), std::floor(a.y)); }
 static float2 clamp(float2 v, float2 a, float2 b) { return float2(std::min(std::max(v.x, a.x), b.x), std::min(std::max(v.y, a.y), b.y)); }
 static float length(float2 a) { return std::sqrt(a.x * a.x + a.y * a.y); }
 struct float4 { union { float x, r; }; union { float y, g; }; union { float z, b; }; union { float w, a; }; };
+typedef float4 half4;
 struct uint2 { uint x, y; uint2(uint a, uint b) : x(a), y(b) {} };
 struct int2 { int x, y; int2(int v) : x(v), y(v) {} int2(int a, int b) : x(a), y(b) {} explicit int2(float2 v) : x(int(v.x)), y(int(v.y)) {} };
+static int2 operator+(int2 a, int2 b) { return int2(a.x + b.x, a.y + b.y); }
 static int2 clamp(int2 v, int2 a, int2 b) { return int2(std::min(std::max(v.x, a.x), b.x), std::min(std::max(v.y, a.y), b.y)); }
 static int max(int a, int b) { return std::max(a, b); }
 static int min(int a, int b) { return std::min(a, b); }
 static uint min(uint a, uint b) { return std::min(a, b); }
 static float max(float a, float b) { return std::max(a, b); }
 static float min(float a, float b) { return std::min(a, b); }
+static float clamp(float v, float a, float b) { return std::min(std::max(v, a), b); }
+static float smoothstep(float a, float b, float x) { const float k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); }
 static float sign(float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : 0.0f; }
 static int ctz(ulong v) { return v ? __builtin_ctzll(v) : 64; }
 static int clz(ulong v) { return v ? __builtin_clzll(v) : 64; }
+static ulong popcount(ulong v) { return ulong(__builtin_popcountll(v)); }
 static uint atomic_fetch_add_explicit(atomic_uint *p, uint v, int) { uint was = *p; *p += v; return was; }
 static uint atomic_fetch_or_explicit(atomic_uint *p, uint v, int) { uint was = *p; *p |= v; return was; }
 namespace coord { enum { pixel }; }
@@ -79,6 +86,14 @@ namespace address { enum { clamp_to_zero }; }
 namespace access { enum { read = 1 }; }
 struct sampler { constexpr sampler(int, int, int) {} };
 template <class T, class V> static T as_type(V v) { T t; static_assert(sizeof t == sizeof v, ""); memcpy(&t, &v, sizeof t); return t; }
+CPP
+# Only the steps, and where a pixel's mark is looked up.
+sed -E 's/\[\[[^]]*\]\]//g; s/([0-9])h/\1f/g' "$tmp/marks.metal" | sed '/^static float4 mk_shown(/,$d' > "$tmp/steps.h"
+
+# The usual five, with white rectangles.
+{
+    cat <<'CPP'
+#include "metal.h"
 // A plane that has something white in these rectangles, whole pixels, and nothing outside of itself.
 struct Rect { int x0, y0, x1, y1; };
 static std::vector<Rect> drawn;
@@ -113,7 +128,7 @@ template <class T, int How = 0> struct texture2d {
     }
 };
 CPP
-    sed -E 's/\[\[[^]]*\]\]//g; s/([0-9])h/\1f/g' "$tmp/marks.metal" | sed '/^static float4 mk_shown(/,$d'
+    cat "$tmp/steps.h"
     cat <<'CPP'
 static std::vector<uchar> hint, goes;
 static std::vector<uint> bits;
@@ -127,8 +142,8 @@ static void look()
     const int down = a.down;
     hint.assign(120 * 80, 1); goes.assign(120 * 80, 9); bits.assign(4 * 80, ~0u);
     const texture2d<half> coarse; const texture2d<float> plane;
-    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_glance(coarse, a, hint.data(), goes.data(), now, going, bits.data(), uint2{x, y});
-    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_tiles(plane, a, hint.data(), bits.data(), uint2{x, y});
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_glance(coarse, coarse, a, hint.data(), goes.data(), now, going, bits.data(), uint2{x, y});
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_tiles(plane, plane, a, hint.data(), bits.data(), uint2{x, y});
     for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_marks(a, now, bits.data(), uint2{x, y});
     for (size_t i = 120 * down; i < goes.size(); i++) assert(goes[i] == 9 && hint[i] == 1);     // nothing beyond its rows
 }
@@ -147,7 +162,7 @@ static void text(int x, int y, bool anew)
     memset(told, 0, sizeof told);
     const texture2d<float> plane; const texture2d<float, access::read> motion;
     assert(now.count == 1);
-    mk_sums(plane, a, now, 0, 0, 1);
+    mk_sums(plane, plane, a, now, 0, 0, 1);
     for (uint i = 0; i < 64; i++) mk_match(motion, a, goes.data(), now, going, before, told, i);
     // Wherever it stands among the tiles, each of its pixels counts, and once. (A single row or column of them that reaches into one more tile is not looked for.)
     const MkMark &m = now.at[0];
@@ -222,7 +237,197 @@ int main(void)
 }
 CPP
 } > "$tmp/marks.cpp"
-/usr/bin/clang++ -std=c++17 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused-function -Wno-unused-variable "$tmp/marks.cpp" -o "$tmp/marks"
+/usr/bin/clang++ -std=c++17 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused-function -Wno-unused-variable -I"$tmp" "$tmp/marks.cpp" -o "$tmp/marks"
+
+# The search, with made-up hints in twelve pictures one after another: a button with words beside it that goes with the world, what touches it, what changes in it, and what stands.
+{
+    cat <<'CPP'
+#include "metal.h"
+struct Paint { int w, h; std::vector<uchar> of; float at(int x, int y, int c) const { return x < 0 || y < 0 || x >= w || y >= h ? 0.0f : float(of[(size_t(y) * w + x) * 4 + c]) / 255.0f; } };
+template <class T, int How = 0> struct texture2d {
+    const Paint *paint = nullptr; float2 motion{ 0.0f };
+    texture2d(const Paint *p) : paint(p) {}
+    texture2d(float2 m) : motion(m) {}
+    float4 sample(sampler, float2 p) const
+    {
+        const float x = p.x - 0.5f, y = p.y - 0.5f;
+        const int l = int(std::floor(x)), o = int(std::floor(y));
+        const float h = x - l, v = y - o;
+        float r[4];
+        for (int c = 0; c < 4; c++) r[c] = (paint->at(l, o, c) * (1 - h) + paint->at(l + 1, o, c) * h) * (1 - v) + (paint->at(l, o + 1, c) * (1 - h) + paint->at(l + 1, o + 1, c) * h) * v;
+        float4 f; f.r = r[0]; f.g = r[1]; f.b = r[2]; f.a = r[3];
+        return f;
+    }
+    float4 read(uint2) const { float4 f; f.x = motion.x; f.y = motion.y; f.z = f.w = 0; return f; }
+};
+CPP
+    cat "$tmp/steps.h"
+    cat <<'CPP'
+static Paint plane, under;
+static bool inside, show;
+// What is painted, by parts: where it came from, and which pixels it has.
+struct Part { const char *name; float2 way; std::vector<std::pair<int, float>> has; };
+static std::vector<Part> parts;
+struct Colour { float r, g, b; };
+static const Colour WHITE = { 1, 1, 1 }, GREEN = { 0.4f, 0.75f, 0.3f }, DARK = { 0.1f, 0.1f, 0.1f };
+static void dot(int x, int y, Colour c, float a)
+{
+    if (a <= 0 || x < 0 || y < 0 || x >= plane.w || y >= plane.h) return;
+    const int i = y * plane.w + x;
+    uchar *q = &plane.of[size_t(i) * 4];
+    const float had = q[3] / 255.0f, all = a + had * (1 - a), of[3] = { c.r, c.g, c.b };
+    for (int k = 0; k < 3; k++) q[k] = uchar((of[k] * a + q[k] / 255.0f * had * (1 - a)) / all * 255 + 0.5f);
+    q[3] = uchar(all * 255 + 0.5f);
+    parts.back().has.push_back({ i, a });
+}
+static void box(float x0, float y0, float x1, float y1, Colour c, float a = 1)
+{
+    for (int y = int(std::floor(y0)); y < y1; y++) for (int x = int(std::floor(x0)); x < x1; x++)
+        dot(x, y, c, a * std::max(0.0f, std::min(x1, x + 1.0f) - std::max(x0, float(x))) * std::max(0.0f, std::min(y1, y + 1.0f) - std::max(y0, float(y))));
+}
+// A disc, or a ring of 6 pixels that is there for `share` of its round.
+static void disc(float x, float y, float wide, Colour c, float a = 1, bool ring = false, float share = 1)
+{
+    const float r = wide / 2;
+    for (int v = int(y - r) - 2; v < y + r + 2; v++) for (int h = int(x - r) - 2; h < x + r + 2; h++) {
+        const float dx = h + 0.5f - x, dy = v + 0.5f - y, d = std::sqrt(dx * dx + dy * dy), turn = std::atan2(dx, -dy) / 6.2831853f;
+        if (ring && (turn < 0 ? turn + 1 : turn) > share) continue;
+        dot(h, v, c, a * clamp(r + 0.5f - d, 0, 1) * (ring ? clamp(d - r + 6.5f, 0, 1) : 1));
+    }
+}
+// Made-up letters, 26 pixels from one to the next: a stem, and what else `what` says for each.
+static void words(float x, float y, int n, uint what, float a = 1)
+{
+    for (int i = 0; i < n; i++, x += 26) {
+        const uint h = ((what + uint(i)) * 2654435761u) >> 20;
+        if (i % 7 == 6) continue;
+        box(x, y, x + 5, y + 34, WHITE, a);
+        if (h & 1) box(x + 14, y + (h & 2 ? 0 : 14), x + 19, y + 34, WHITE, a);
+        if (h & 4) box(x + 5, y, x + 17, y + 5, WHITE, a);
+        if (h & 8) box(x + 5, y + 15, x + 16, y + 20, WHITE, a);
+        if (h & 16 || !(h & 13)) box(x + 5, y + 29, x + 18, y + 34, WHITE, a);
+    }
+}
+static void part(const char *name, float2 way) { parts.push_back({ name, way, {} }); }
+static void hint(float2 at, float2 way, int n = 12, uint what = 3, float a = 1, bool pressed = false)
+{
+    part("hint", way);
+    disc(at.x, at.y, pressed ? 50 : 58, pressed ? WHITE : GREEN, a);
+    box(at.x - 5, at.y - 14, at.x + 5, at.y + 14, pressed ? GREEN : DARK, a);
+    words(at.x + 48, at.y - 17, n, what, a);
+}
+static std::vector<uchar> glance, goes;
+static std::vector<uint> bits;
+static std::vector<ushort> cells[2];
+static MkMarks marks[2];
+static MkGoing going;
+static MkAsk a;
+static uint told[4];
+static int turn;
+static void look(float2 world)
+{
+    turn ^= 1;
+    MkMarks &now = marks[turn]; const MkMarks &before = marks[turn ^ 1];
+    glance.assign(120 * 80, 1); bits.assign(4 * 80, ~0u); cells[turn].assign(120 * 80 * 64, 0xffff); cells[turn ^ 1].resize(120 * 80 * 64);
+    goes.assign(MK_HOLES + 120 * 80 * 8, 9);
+    memset(told, 0, sizeof told);
+    const texture2d<half> coarse(&plane), below(&under); const texture2d<float> fine(&plane), world_there(&under);
+    const texture2d<float, access::read> motion(float2(-world.x / a.motion.x, -world.y / a.motion.y));
+    const int down = a.down;
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_glance(coarse, below, a, glance.data(), goes.data(), now, going, bits.data(), uint2{x, y});
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_tiles(fine, world_there, a, glance.data(), bits.data(), uint2{x, y});
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_wide(a, now, bits.data(), uint2{x, y});
+    for (uint i = 0; i < 64; i++) mk_sums(fine, world_there, a, now, i, 0, 1);
+    for (uint i = 0; i < 64; i++) mk_match(motion, a, goes.data(), now, going, before, told, i);
+    for (uint y = 0; y < uint(down); y++) for (uint x = 0; x < 120; x++) mk_cells(fine, world_there, a, bits.data(), cells[turn].data(), uint2{x, y});
+    for (uint i = 0; i < 64; i++) mk_search(a, goes.data(), now, going, bits.data(), before, told, cells[turn].data(), cells[turn ^ 1].data(), i, 0, 1);
+    assert(going.count <= 64);
+}
+// How far beside its place the made picture in the middle has each pixel of a part.
+static double beside(const Part &p, double *worst)
+{
+    double sum = 0, all = 0;
+    for (const auto &h : p.has) {
+        const uint id = mk_goes(goes.data(), a, float2((h.first % plane.w + 0.5f) / plane.w, (h.first / plane.w + 0.5f) / plane.h));
+        float2 d(0.0f);
+        for (uint k = 0; id != 0u && k < going.count; k++) if (going.at[k].id == id) d = float2(going.at[k].dx, going.at[k].dy);
+        const double off = 0.5 * length(d - p.way);
+        sum += off * h.second; all += h.second; *worst = std::max(*worst, off);
+    }
+    return all > 0 ? sum / all : 0;
+}
+// Twelve pictures. `most`: how far beside the parts that go may be, on the mean of them all. What stands may never go.
+static void play(const char *name, double most, std::function<float2(int)> world, std::function<void(int, float2, float2)> paint)
+{
+    float2 at(0.0f);
+    double off = 0; int n = 0;
+    float2 gone(0.0f);
+    for (int i = 0; i < 12; i++) {
+        const float2 way = i ? world(i) : float2(0.0f);
+        at = at + way; gone = gone + way;
+        for (const Part &p : parts) for (const auto &h : p.has) memset(&plane.of[size_t(h.first) * 4], 0, 4);
+        parts.clear();
+        paint(i, at, way);
+        if (inside) {                                       // over a world of soft and hard patches that goes the same way
+            for (int y = 0; y < plane.h; y++) for (int x = 0; x < plane.w; x++) {
+                const float u = x - gone.x, v = y - gone.y;
+                const float c = 0.35f + 0.15f * std::sin(u * 0.031f) * std::cos(v * 0.023f) + (((int(std::floor(u / 60)) * 7 + int(std::floor(v / 45)) * 13) & 7) == 0 ? 0.2f : 0.0f);
+                uchar *p = &plane.of[(size_t(y) * plane.w + x) * 4], *b = &under.of[(size_t(y) * plane.w + x) * 4];
+                const float al = p[3] / 255.0f;
+                for (int k = 0; k < 3; k++) { b[k] = uchar(c * 255 + 0.5f); p[k] = uchar(b[k] * (1 - al) + p[k] * al + 0.5f); }
+                b[3] = p[3] = 255;
+            }
+        }
+        a.anew = i == 0;
+        look(way);
+        if (inside) std::fill(plane.of.begin(), plane.of.end(), 0);
+        if (!i) continue;
+        for (const Part &p : parts) {
+            double worst = 0;
+            const double by = beside(p, &worst);
+            if (!strcmp(p.name, "stands")) { if (worst > 0) { fprintf(stderr, "%s: what stands goes %.1f pixels in picture %d\n", name, worst, i); assert(0); } }
+            else if (strcmp(p.name, "dot")) { off += by; n++; }
+            else assert(by <= 1.5);                         // a pixel may belong to both where it is right under a letter
+        }
+    }
+    if (n && show) printf("%dx%d%s %s: %.2f pixels beside\n", plane.w, plane.h, inside ? " in the picture" : "", name, off / n);
+    if (n && off / n > most) { fprintf(stderr, "%s: %.2f pixels beside, no more than %.2f are allowed\n", name, off / n, most); assert(0); }
+}
+int main(int argc, char **argv)
+{
+    show = argc > 1 && argv[1][0];
+    assert(fread(&a, sizeof a, 1, stdin) == 1 && a.more == 1u);
+    plane.w = under.w = int(a.size.x); plane.h = under.h = int(a.size.y);
+    plane.of.assign(size_t(plane.w) * plane.h * 4, 0);
+    auto pan = [](int i) { return float2(23.4f + 9 * std::sin(i * 0.7f), -6.3f + 5 * std::cos(i * 0.9f)); };
+    auto fast = [](int i) { return float2(83.7f + 21 * std::sin(i * 0.5f), 12.2f * std::cos(i * 0.4f)); };
+    const float2 from(1300, 900);
+    for (int k = 0; k < (argc > 2 ? 2 : 1); k++) {          // the second time the displays are in the picture itself
+        inside = k == 1; a.inside = uint(k);
+        if (inside) under.of.assign(plane.of.size(), 0);
+        play("a hint alone", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way); });
+        play("fast", 0.5, fast, [&](int, float2 at, float2 way) { hint(from + at, way); });
+        play("a whole sentence", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way, 42); });
+        play("its button is pressed", 0.7, pan, [&](int i, float2 at, float2 way) { hint(from + at, way, 12, 3, 1, i % 6 > 2); });
+        play("its words change", 0.7, pan, [&](int i, float2 at, float2 way) { hint(from + at, way, 12 + i / 4 % 2 * 3, 3 + uint(i / 4) * 50); });
+        play("a ring fills", 0.7, pan, [&](int i, float2 at, float2 way) { hint(from + at, way); disc(from.x + at.x, from.y + at.y, 86, WHITE, 1, true, i / 12.0f); });
+        play("the edge cuts it", 0.7, [](int) { return float2(-31.4f, 2.1f); }, [&](int, float2 at, float2 way) { hint(float2(130, 900) + at, way); });
+        play("past a dot that stands", 1.0, pan, [&](int, float2 at, float2 way) { hint(float2(1480, 1060) + at, way); part("dot", float2(0.0f)); disc(1920, 1080, 14, WHITE); });
+        if (inside) break;
+        play("it comes in", 2.0, pan, [&](int i, float2 at, float2 way) { hint(from + at, way, 12, 3, std::min(1.0f, 0.12f + i / 6.0f)); });
+        play("two that are alike", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way, 4); hint(from + at + float2(0, 160), way, 4); });
+        // And what never goes, whatever the world does.
+        play("words in the place of others", 0, pan, [&](int i, float2, float2) { part("stands", float2(0.0f)); words(220, 180, 12 + i / 2 % 3 * 4, 9 + uint(i / 2) * 31); });
+        play("a hint that stands is pressed", 0, pan, [&](int i, float2, float2) { hint(float2(220, 300), float2(0.0f), 12, 3, 1, i % 6 > 2); parts.back().name = "stands"; });
+        play("a number that counts", 0, pan, [&](int i, float2, float2) { part("stands", float2(0.0f)); words(3300 - 26.0f * (i / 3), 180, 4 + i / 3, 77 + uint(i) * 5); });
+        play("a bar that grows as the world goes", 0, [](int) { return float2(16.0f, 0.0f); }, [&](int i, float2, float2) { part("stands", float2(0.0f)); box(600, 1900, 640 + 16.0f * i, 1918, WHITE); });
+        play("another line is chosen", 0, pan, [&](int i, float2, float2) { part("stands", float2(0.0f)); box(500, 600 + 90.0f * (i / 3), 1020, 660 + 90.0f * (i / 3), WHITE); });
+        play("strokes one stroke apart", 0, [](int) { return float2(24.0f, 0.0f); }, [&](int, float2, float2) { part("stands", float2(0.0f)); for (int s = 0; s < 12; s++) box(1500 + 24.0f * s, 1700, 1508 + 24.0f * s, 1740, WHITE); });
+    }
+}
+CPP
+} > "$tmp/hints.cpp"
+/usr/bin/clang++ -std=c++17 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused-function -Wno-unused-variable -I"$tmp" "$tmp/hints.cpp" -o "$tmp/hints"
 
 # What asks for it: how it has a plane cut into tiles, what it says of the motion and of the picture before, and whether its buffers are long enough.
 {
@@ -244,7 +449,7 @@ static void make_resident(id<MTLBuffer> b) { (void)b; }
 #include "fg-marks.h"
 static NSMutableArray *grids;
 static struct mk_ask asked;
-static id bound[8];
+static id bound[10], shown[3];
 @interface Fake : NSObject
 @property NSUInteger width, height, usage, length, maxTotalThreadsPerThreadgroup;
 @end
@@ -255,8 +460,8 @@ static id bound[8];
 - (void)waitForFence:(id)f { (void)f; }
 - (void)updateFence:(id)f { (void)f; }
 - (void)setBytes:(const void *)b length:(NSUInteger)n atIndex:(NSUInteger)i { assert(n == sizeof asked && i == 0); memcpy(&asked, b, n); }
-- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { assert(b && !o && i < 8); bound[i] = b; }
-- (void)setTexture:(id)t atIndex:(NSUInteger)i { (void)t; (void)i; }
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { assert(b && !o && i < 10); bound[i] = b; }
+- (void)setTexture:(id)t atIndex:(NSUInteger)i { assert(t && i < 3); shown[i] = t; }
 - (void)setComputePipelineState:(id)p { (void)p; }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s { (void)s; }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)g { (void)g; [grids addObject:[NSString stringWithFormat:@"%lux%lu", (unsigned long)n.width, (unsigned long)n.height]]; }
@@ -264,7 +469,8 @@ static id bound[8];
 - (void)endEncoding { }
 @end
 static id sized(NSUInteger w, NSUInteger h) { Fake *t = [Fake new]; t.width = w; t.height = h; t.usage = MTLTextureUsageShaderRead; return t; }
-// The plane, the picture the motion is of, how wide a tile is and how many rows of them there are (0: such a plane is not looked at). Writes what the steps get.
+// The plane, the picture the motion is of, how wide a tile is and how many rows of them there are (0: such a plane is not looked at). Writes what the steps get. With WINMAC_METALFX_FG_MARKS=2, or more
+// than one made picture asked for, there are two steps more.
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -275,36 +481,47 @@ int main(int argc, char **argv)
         Fake *all = [Fake new];
         all.maxTotalThreadsPerThreadgroup = 1024;
         device = (id)all;
-        for (int i = 0; i < MK_STEPS; i++) mk_run[i] = (id)all;
+        const char *asks = getenv("WINMAC_METALFX_FG_MARKS"), *many = getenv("WINMAC_FG_PICTURES");
+        const int more = (asks && !strcmp(asks, "2")) || (many && atoi(many) > 2);
+        assert(marks_more() == more);
+        for (int i = 0; i < (more ? MK_ALL : MK_STEPS); i++) mk_run[i] = (id)all;
         grids = [NSMutableArray new];
         id const motion = sized(n[2], n[3]);
         // One of the motion's units is 2 pixels across and 3 up.
-        const int found = marks_find((id)all, sized(w, h), motion, 2, -3, n[2], n[3], 7, 0);
+        id const plane = sized(w, h);
+        assert(!marks_find((id)all, plane, sized(w, h + 8), motion, 2, -3, n[2], n[3], 7, 0));                    // a world of another size is none
+        const int found = marks_find((id)all, plane, nil, motion, 2, -3, n[2], n[3], 7, 0);
         assert(found == (rows != 0));
         if (!rows) return 0;
         NSString *grid = [NSString stringWithFormat:@"120x%u", rows];
-        assert(([grids isEqual:@[ grid, grid, grid, @"64 groups", @"64x1" ]]));
+        assert([grids isEqual:(more ? @[ grid, grid, grid, @"64 groups", @"64x1", grid, @"64 groups" ] : @[ grid, grid, grid, @"64 groups", @"64x1" ])]);
+        assert(shown[0] == plane && shown[1] == motion && shown[2] == plane && asked.more == (uint32_t)more && !asked.inside);
         assert(asked.size[0] == w && asked.size[1] == h && asked.side == side && asked.down == (int)rows && asked.part == 0.5f && asked.anew);
         assert(asked.view[0] == n[2] && asked.view[1] == n[3] && asked.motion[0] == 2.0f * w / n[2] && asked.motion[1] == -3.0f * h / n[3]);
         assert(mk.hint.length >= 120 * rows && mk.bits.length >= 16 * rows);
-        for (int i = 0; i < MK_FLIGHT; i++) assert(mk.goes[i].length >= 120 * rows && mk.going[i].length >= 16 + 64 * 28);
+        for (int i = 0; i < MK_FLIGHT; i++) assert(mk.goes[i].length >= (more ? MK_HOLES + 120 * rows * 8 : 120 * rows) && mk.going[i].length >= 16 + 64 * 28);
+        assert(mk.marks[0].length >= 8 + 64 * 216 && mk.marks[1].length >= 8 + 64 * 216 && (!more || (mk.cells[0].length >= 120 * rows * 128 && mk.cells[1].length >= 120 * rows * 128)));
         assert(side * 120 >= w && side * rows >= h && side * (rows - 1) < h);
         fwrite(&asked, sizeof asked, 1, stdout);
         // The picture before is known when it was the one right before this, of a plane as large, and nothing began anew.
         const struct { unsigned w, h, frame; int fresh; unsigned anew; } next[] = { { w, h, 8, 0, 0 }, { w, h, 9, 0, 0 }, { w, h, 11, 0, 1 }, { w, h, 12, 0, 0 }, { w, h, 13, 1, 1 },
             { w, h - 8, 14, 0, 1 }, { w, h - 8, 15, 0, 0 }, { w - 8, h - 8, 16, 0, 1 } };
         for (size_t i = 0; i < sizeof next / sizeof *next; i++) {
-            assert(marks_find((id)all, sized(next[i].w, next[i].h), motion, 2, -3, n[2], n[3], next[i].frame, next[i].fresh));
+            assert(marks_find((id)all, sized(next[i].w, next[i].h), nil, motion, 2, -3, n[2], n[3], next[i].frame, next[i].fresh));
             assert(asked.anew == next[i].anew);
         }
         // What a made picture is drawn by lasts for two more pictures: over the Neural Engine it may be drawn that late. And what is of this picture is the one before's next time.
         id drawn[4], marks[4];
         for (int i = 0; i < 4; i++) {
-            assert(marks_find((id)all, sized(w, h), motion, 2, -3, n[2], n[3], 100 + (u64)i, 0));
+            assert(marks_find((id)all, sized(w, h), nil, motion, 2, -3, n[2], n[3], 100 + (u64)i, 0));
             drawn[i] = bound[2]; marks[i] = bound[3];
             assert(bound[2] == mk.goes[mk.flight] && bound[4] == mk.going[mk.flight] && (!i || bound[6] == marks[i - 1]));
         }
         assert(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2] && drawn[3] == drawn[0]);
+        // Displays in the picture itself: only with the search, and what was known of a plane of their own says nothing of these.
+        id const world = sized(w, h);
+        assert(marks_find((id)all, sized(w, h), world, motion, 2, -3, n[2], n[3], 104, 0) == more);
+        assert(!more || (shown[2] == world && asked.inside && asked.anew));
     }
 }
 OBJC
@@ -317,6 +534,14 @@ for plane in "3840 2160 1280 720 32 68" "1920 1080 960 544 16 68" "3840 2400 128
     # shellcheck disable=SC2086
     "$tmp/ask" $plane > "$tmp/asked"
     "$tmp/marks" < "$tmp/asked"
+    # shellcheck disable=SC2086
+    WINMAC_METALFX_FG_MARKS=2 "$tmp/ask" $plane > "$tmp/asked"
+    case "$plane" in
+        "3840 2160"*) "$tmp/hints" "${HINTS_SHOW:+show}" < "$tmp/asked" ;;                # HINTS_SHOW=1 says how far beside its place each hint is
+        "3840 2400"*) "$tmp/hints" "${HINTS_SHOW:+show}" inside < "$tmp/asked" ;;
+    esac
 done
+# shellcheck disable=SC2086
+WINMAC_FG_PICTURES=3 "$tmp/ask" 3840 2160 1280 720 32 68 > /dev/null
 "$tmp/ask" 3840 2440 1280 800 32 0
 echo "The marks of made pictures: tests passed"

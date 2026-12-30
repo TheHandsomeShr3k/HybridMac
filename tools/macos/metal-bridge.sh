@@ -7323,7 +7323,7 @@ static int fg_marks(id<MTLCommandBuffer> cb, const struct fg_sheet *s)
     id<MTLTexture> mk_motion = s->motion;
     const float mk_x = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sx : fg_snap_mv_sx, mk_y = s->kind == 2 ? 1 : fg_mv_scale_custom ? fg_mv_sy : fg_snap_mv_sy;
     if (mk_motion.width != s->in_w || mk_motion.height != s->in_h) mk_motion = nil;
-    return s->displays && overlay_pipeline && !hdr_now.overlay && marks_find(cb, s->displays, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh);
+    return s->displays && overlay_pipeline && !hdr_now.overlay && marks_find(cb, s->displays, nil, mk_motion, mk_x, mk_y, s->in_w, s->in_h, s->frame, s->fresh);
 }
 // Draws it as the window shows it. Under submit_lock. With HDR it returns what is to be called when that is over, or if it never comes to it.
 static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMutableArray *keep)

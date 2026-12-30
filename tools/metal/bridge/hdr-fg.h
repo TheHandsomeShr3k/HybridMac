@@ -14,7 +14,9 @@ static int hdr_fg_wanted(void) { const char *e = getenv("WINMAC_HDR_FG"); return
 
 static NSString *const HDR_FG_MARKS =
 #define FG_MARKS_LINES
+#define FG_MARKS_DRAWS
 #include "fg-marks.h"
+#undef FG_MARKS_DRAWS
 #undef FG_MARKS_LINES
     ;
 static NSString *const HDR_FG_PROGRAMS =
