@@ -1,6 +1,6 @@
 #!/bin/sh
-# What the bridge says about the ray tracing structures that a failed order was building (tools/metal/bridge/ray-builds.h): its own text with
-# made-up orders and made-up corners. No GPU is asked for anything.
+# What the bridge says about the ray tracing structures that a failed order was building (tools/metal/bridge/ray-builds.h), and how many it lets
+# the GPU build from nothing at once (WINMAC_M4_RT_SIDE): its own text with made-up orders and made-up corners. No GPU is asked for anything.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/winmac-ray-builds.XXXXXX")"
@@ -34,6 +34,38 @@ static void hf_sag(const char *form, ...)
 }
 C
     cat "$root/tools/metal/bridge/ray-builds.h"
+    # what the bridge itself does ahead of a build, with an encoder that only counts
+    cat <<'C'
+enum { MTLStageAccelerationStructure = 1, MTLStageDispatch = 2 };
+static int waited[600], n_waited, building, most_new, newly;
+static void build_all(const char *kinds, const u64 *names, int before)       // N: built from nothing, R: refitted, F: a refit that is built in full. `before`: what ran ahead of them
+{
+    int m4_as_seen_n = 0, m4_as_new_n = 0, m4_as_read_n = 0, m4_as_tlas_dirty = 0, m4_c_dirty = before, nb_g = 0;
+    u64 m4_as_seen[256], m4_as_read[256];
+    struct { int voll; } nb_l = { 0 };
+    n_waited = most_new = newly = 0;
+    for (building = 0; kinds[building]; building++) {
+        const u64 o[2] = { names ? names[building] : (u64)building + 1, kinds[building] == 'N' ? 0 : 0x100 };
+        nb_g = nb_l.voll = kinds[building] == 'F';
+#define M4_C_BARRIER(stage) (waited[n_waited++] = building, newly = 0, m4_as_seen_n = m4_as_read_n = m4_c_dirty = 0)
+#define NX_KEEP(x)
+C
+    awk '/case K_BUILD_BOTTOM: \{/ { in_it = 1 } in_it && /int as_haz = / { on = 1 } on { print } on && /m4_as_new_n \+= as_new;/ { exit }' "$root/tools/macos/metal-bridge.sh"
+    cat <<'C'
+        m4_c_dirty |= MTLStageAccelerationStructure;
+        newly += kinds[building] != 'R';
+        if (newly > most_new) most_new = newly;
+    }
+#undef M4_C_BARRIER
+}
+static void waits(const char *kinds, const u64 *names, int before, int n, const int *where)
+{
+    build_all(kinds, names, before);
+    int same = n_waited == n;
+    for (int i = 0; same && i < n; i++) same = waited[i] == where[i];
+    if (!same) { printf("%s: waits %d times, at", kinds, n_waited); for (int i = 0; i < n_waited; i++) printf(" %d", waited[i]); printf("\n"); exit(1); }
+}
+C
     cat <<'C'
 static float room[40000][9];                            // triangles
 static u64 size[200];
@@ -46,8 +78,32 @@ static void say(int place) { said[0] = 0; sb_say(place, 77, "second"); }
 #define SAYS(what) do { if (!strstr(said, what)) { printf("line %d: \"%s\" is missing in\n%s", __LINE__, what, said); exit(1); } } while (0)
 #define SAYS_NOT(what) do { if (strstr(said, what)) { printf("line %d: \"%s\" should not be in\n%s", __LINE__, what, said); exit(1); } } while (0)
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
+    // No more than eight are built from nothing at once, and the ninth waits. Refitted ones are not counted and do not wait, one that is built in full because it cannot be refitted is.
+    char many[600];
+    memset(many, 'N', 416); many[416] = 0;
+    if (argc > 1) {                                     // WINMAC_M4_RT_SIDE=0: as before, only behind 256 of any kind
+        waits(many, NULL, 0, 1, (const int[]){ 256 });
+        assert(!sb_waits);
+        return 0;
+    }
+    waits("NNNNNNNN", NULL, 0, 0, NULL);
+    waits("NNNNNNNNN", NULL, 0, 1, (const int[]){ 8 });
+    waits("NNNNNNNNNNNNNNNNNNNN", NULL, 0, 2, (const int[]){ 8, 16 });
+    waits("RRRRRRRRRRRRRRRRRRRRRRRRRNNNRRRRR", NULL, 0, 0, NULL);
+    waits("NRNRNRNRNRNRNRNRRRRNRRRR", NULL, 0, 1, (const int[]){ 19 });
+    waits("FFFFFFFFRF", NULL, 0, 1, (const int[]){ 9 });
+    build_all(many, NULL, 0);
+    assert(n_waited == 51 && most_new == 8);
+    // What waited before does so at the same place, and what follows is counted anew.
+    waits("NNNNNNNNNN", NULL, MTLStageDispatch, 2, (const int[]){ 0, 8 });
+    waits("NNNNNRNNNNNNNN", (const u64[]){ 1, 2, 3, 4, 5, 3, 6, 7, 8, 9, 10, 11, 12, 13 }, 0, 1, (const int[]){ 5 });
+    memset(many, 'R', 300); many[300] = 0;
+    waits(many, NULL, 0, 1, (const int[]){ 256 });
+    assert(sb_waits == 1 + 2 + 1 + 1 + 51 + 1);
+
     // An order without such structures says nothing, and neither does a place that is none.
     sb_close(3);
     say(3);
@@ -143,4 +199,5 @@ C
 } > "$tmp/check.c"
 
 clang -Wall -Wextra -Wno-unused-function -O2 "$tmp/check.c" -o "$tmp/check"
-"$tmp/check"
+WINMAC_M4_RT_SIDE=0 "$tmp/check" as-before
+env -u WINMAC_M4_RT_SIDE "$tmp/check"

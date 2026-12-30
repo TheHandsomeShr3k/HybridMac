@@ -12573,6 +12573,8 @@ static int nb_befehl(struct nb_lauf *l, const u64 *w, u64 words, u64 at, u64 k, 
     l->pos_ab = 0;
     return r;
 }
+static u64 sb_waits;                                // ray-builds.h
+static int sb_side(void);
 static void nb_bericht(void)
 {
     rt_ecken_melde();
@@ -12584,6 +12586,8 @@ static void nb_bericht(void)
     if (nb.zuletzt && nq_da)
         fprintf(stderr, "winmac_metal: ray structures on a second queue: %llu blocks (%llu of them on the main queue), %.3f ms of GPU time together; %llu extra cuts of the main queue, it waited %llu times; %llu numbers held back until a block had finished\n",
                 nq_z_block, nq_z_haupt, (double)atomic_load(&nq_ns) / 1e6, nq_z_teil, nq_z_warte, atomic_load(&nq_z_spaet));
+    if (nb.zuletzt && sb_waits)
+        fprintf(stderr, "winmac_metal: ray structures built from nothing: %llu times one waited for those before it, so that no more than %d are built at once (WINMAC_M4_RT_SIDE)\n", sb_waits, sb_side());
     if (nb.zuletzt) kt_bericht();
     nb.zuletzt = t;
 }
@@ -16148,6 +16152,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
         MTLStages m4_c_used = 0;
         u64 m4_as_seen[256];
         int m4_as_seen_n = 0;
+        int m4_as_new_n = 0;                        // of them, built from nothing (ray-builds.h, sb_wait)
         u64 m4_as_read[256];
         int m4_as_read_n = 0;
         u64 m4_rt_sz_buf[256], m4_rt_sz_off[256];
@@ -19539,8 +19544,10 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 M4_FLUSH_PENDING_BAR();
                 M4_RT_SCRATCH(nb_g ? nb_l.scratch : o[2]);
                 int as_haz = m4_as_tlas_dirty;
+                const int as_new = !(o[1] & 0x100) || (nb_g && nb_l.voll);
+                if (!m4_as_seen_n) m4_as_new_n = 0;
                 if (!as_haz && (m4_c_dirty & MTLStageAccelerationStructure)) {
-                    if (m4_as_seen_n >= 256) {
+                    if (m4_as_seen_n >= 256 || sb_wait(m4_as_new_n, as_new)) {
                         as_haz = 1;
                     } else {
                         for (int ai = 0; ai < m4_as_seen_n; ai++)
@@ -19549,8 +19556,9 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                             if (m4_as_read[ai] == o[0]) { as_haz = 1; break; }
                     }
                 }
-                if ((m4_c_dirty & ~MTLStageAccelerationStructure) || as_haz) M4_C_BARRIER(MTLStageAccelerationStructure);
+                if ((m4_c_dirty & ~MTLStageAccelerationStructure) || as_haz) { M4_C_BARRIER(MTLStageAccelerationStructure); m4_as_new_n = 0; }
                 if (m4_as_seen_n < 256) m4_as_seen[m4_as_seen_n++] = o[0];
+                m4_as_new_n += as_new;
                 NX_KEEP(o[0]);
                 MTL4PrimitiveAccelerationStructureDescriptor *bd = rt_bottom_m4(nb_g ? nb_g : o + 5, o[3], o[1], nb_g ? 0 : o[4], fast_submit);
                 MTL4BufferRange srange = MTL4BufferRangeMake((rt_scratch_gpu ? rt_scratch_gpu : rt_scratch.gpuAddress) + rt_at, rt_need);

@@ -13,6 +13,28 @@ struct sb_part { const uint8_t *corners; uint32_t triangles, level; };          
 struct sb_list { uint32_t levels, refits, n, all, sizes, asked; struct sb_part part[SB_PARTS]; const uint8_t *size[SB_SIZES]; };
 static struct sb_list sb_open, sb_orders[SB_ORDERS];                                // the order that is being made (submit_lock held), and the last ones by their place in m4_cb_bb
 
+// How many levels may be built from nothing side by side (WINMAC_M4_RT_SIDE, 8; 0: as many as an order has, up to 256). The next one waits until they are done.
+//
+// On an M3 Max the GPU never got done with an order that built 256 of them at once, in the first minute, where the title loads its world. Their corners were all in order, and the GPU had not written a single size:
+// it stood in the builds. The M3 Pro stood in one with 37 levels, about 17 of them new, and an M5 Pro did so twice, both times where a world begins. One order in between with 416 went through in 237 ms. What
+// Metal's builder waits for in there nobody outside of Apple can see. But the more of them run at once, the more its programs have to share the cores of the chip.
+//
+// In play an order builds 1.6 to 3.4 of them from nothing and refits the others (counted in the logs of an M4 Pro and an M4), so this makes hardly any of those wait. Refitted ones are not counted: they go once
+// through a tree that is there already. That fewer at once keep the GPU from standing is not shown. It happens far too seldom for a test.
+static int sb_side(void)
+{
+    static int most = -1;
+    if (most < 0) { const char *const e = getenv("WINMAC_M4_RT_SIDE"); const int n = e ? atoi(e) : 8; most = n < 0 ? 8 : n; }
+    return most;
+}
+static u64 sb_waits;                                                                // submit_lock held
+static int sb_wait(int before, int is_new)          // `before`: so many are being built from nothing by now
+{
+    if (!is_new || !sb_side() || before < sb_side()) return 0;
+    sb_waits++;
+    return 1;
+}
+
 static inline void sb_none(void) { memset(&sb_open, 0, offsetof(struct sb_list, part)); }
 static inline void sb_level(int refit) { sb_open.levels++; sb_open.refits += refit != 0; }
 static inline void sb_geometry(const uint8_t *corners, u64 triangles)               // of the level that was told last

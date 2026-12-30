@@ -48,7 +48,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|THREAD_FLOOR|KEYS|PAD
                        r'ECL_BARRIER|IND_ZEROS|RT_TF_SKIP|RT_COPY_SAFE|RT_FENCE_SPLIT|RT_TOP_SOUND|ONE_PAD|NATIVE_PADS|INPUT_GUIDE|HYBRID_MENU|MENU_LOOK|ANTI_LAG\w*|INPUT_FRESH|FIRST_PERSON\w*|PROMPTS\w*|SEAT|MAP_MOUSE|MOUSE_CURVE|MOUSE_UPDOWN|MOUSE_AIM|PAD_ECHO|PAD_STICKS|METAL_ATOMIC_ROOM|HDR\w*|'
                        r'RENDER_AT|TRIAL_SHAPE|PICTURE_ASPECT|FRAME_HZ\w*|M4_PROF_LOG|M4_PROF_TABLE|CONSERVATIVE_RASTER|'      # innere Groesse, Form des Bildes (heute und unter ihrem spaeteren Namen), Bildrate, und was noch einmal gezeichnet wird
                        r'M4_LODBIAS|SECOND_LODBIAS|ANISOTROPY\w*|'         # wie scharf die Texturen sind: steht in den Samplern, bis zum M4 daneben, und in keinem Shader
-                       r'M4_RT_ECKEN|M4_RT_NIE|'       # was von kaputten Ecken in die Raytracing-Strukturen kommt: eigene Programme der Bruecke, die hier nicht vorbereitet werden
+                       r'M4_RT_ECKEN|M4_RT_NIE|M4_RT_SIDE|'       # was von kaputten Ecken in die Raytracing-Strukturen kommt und wie viele zugleich gebaut werden: eigene Programme der Bruecke, die hier nicht vorbereitet werden
                        r'M4_RAY_START|M4_RAY_START_AFTER_ERROR|M4_TRIAL|M4_TRIAL_OUT|'       # was vor einem Programm mit Strahlen laeuft: ein winziges der Bruecke, auch das wird hier nicht vorbereitet
                        r'M4_GRID_LAYERS|'              # auf welche Ebene eine Zeichnung ohne Ziel kommt: gehoert zur fertigen Pipeline, nicht zu ihrem Code (lamp-grid.h)
                        r'METAL_FWD_PROGRESS|'       # was Metal vom Warten der Faeden erfaehrt: gehoert zur fertigen Pipeline, nicht zu ihrem Code (compute-tuning.sh)
