@@ -79,10 +79,11 @@ WIE_FRUEHER = {'WINMAC_MOUSE_PAD': '0', 'WINMAC_METALFX_FG': '0', 'WINMAC_METALF
 # oder die Karte wartet. Einer misst nur (`hanglog on` und `speedlog on`), und einer sagt, wie viele Texturen im Speicher bleiben (ab 48 GB mehr), und
 # einer, ob Bilder gehen, deren Speicher das Spiel zurueckgab ("trial as-before" schaltet das aus). Und einer ist die Uhr des Spiels: wie weit sie je Bild hoechstens geht. Bis
 # 2026-12-29 stand er leer da und zaehlte so mit. Hier nur, wo es den Schalter gibt:
-# Ohne Raytracing fehlen die ersten vier, und so zaehlten sie auch
+# Ohne Raytracing fehlen die ersten vier und der letzte, und so zaehlten sie auch. Der letzte zaehlt nur, wie viel sich an den Strukturen je Bild aendert, wenn ihn jemand mit --set
+# einschaltet (tools/starter/kern/gesetzt.py)
 WIE_SONST = {'WINMAC_M4_RT_QUEUE2': '1', 'WINMAC_M4_RT_NEBEN': '1', 'WINMAC_M4_RT_TOPS': '1', 'WINMAC_M4_RT_KETTE': '59', 'WINMAC_METAL_BUF_HEAP_MB': '32',
              'WINMAC_M4_PASS_PROFILE': '0', 'WINMAC_DRAIN_BEFORE': '4fb41636:cut', 'WINMAC_M4_K_DRAIN_EVENT': '0', 'WINMAC_KEPT_MIPS_AUTO_MB': '1024',
-             'WINMAC_METAL_TARGET_EVICT': '1', 'WINMAC_TIME_STEP_MAX': ''}
+             'WINMAC_METAL_TARGET_EVICT': '1', 'WINMAC_TIME_STEP_MAX': '', 'WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG': '0'}
 
 HAAR = 'WINMAC_HAIR_ATOMIC64'            # Haar, Blaetter und Zaeune mit dem Befehl der Grafikkarte
 HAAR_REIHE = 'WINMAC_HAIR_ORDER'         # und ohne ihn, auf M1 und M2, der Reihe nach statt mit Schloessern

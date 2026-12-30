@@ -12,7 +12,7 @@ import statistics as st
 import urllib.parse
 import zipfile
 
-from . import karte_voll, langsam, lesefehler, menue, mitrechner, optionen as o, privat, profile, ruckler, schirme, speicher, umgebung, verloren, wache, zeittafel
+from . import gesetzt, karte_voll, langsam, lesefehler, menue, mitrechner, optionen as o, privat, profile, ruckler, schirme, speicher, umgebung, verloren, wache, zeittafel
 from .kopie import muss
 
 QUELLE = 'https://github.com/TheHandsomeShr3k/HybridMac'
@@ -304,6 +304,7 @@ def text(s, b, szene, notiz=''):
           *['speed log: on, it costs %s, so this Mac is faster without it; %s' % (umgebung.SPEEDLOG_KOSTET, x) for x in [zeittafel.verweis(s.get('speed_log'))] if x],
           *['precautions against hangs, '+re.sub('WINMAC_(M4_)?', '', x) for x in [umgebung.stufe_text(s['guard'].get('step'), s['switches'])] if x],
           *['on trial against %s, ' % umgebung.versuch_gegen(s['guard'].get('trial'))+re.sub('WINMAC_(M4_)?', '', x) for x in [umgebung.versuch_text(s['guard'].get('trial'), s['switches'])] if x],
+          *['set by hand, for this session only: '+x.replace('WINMAC_', '') for x in [gesetzt.text(s.get('set_by_hand'))] if x],
           *['result of the trial, '+x for x in vergleich_text(s)],
           *['MetalFX worked '+x for x in [s.get('upscaler_way')] if x],
           'duration=%dm n=%d min=%s p5=%s p10=%s med=%s mean=%s >=20:%d%% >=25:%d%% >=30:%d%%' % (
@@ -537,7 +538,7 @@ def eckdaten(s):
          *['Changed    '+x for x in [menue.text(s.get('menu_changes'))] if x],
          *(['Picture    '+bild_text(s)] if s['rendered'] and s['output'] else []),
          *(n.ljust(11)+x for n, x in schirme.saetze(s.get('screens')))]
-    z += [n.ljust(11)+x for n, x in (('Precaution', umgebung.stufe_text(g.get('step'), s['switches'])), ('On trial', umgebung.versuch_text(g.get('trial'), s['switches']))) if x]
+    z += [n.ljust(11)+x for n, x in (('Precaution', umgebung.stufe_text(g.get('step'), s['switches'])), ('On trial', umgebung.versuch_text(g.get('trial'), s['switches'])), ('By hand', gesetzt.text(s.get('set_by_hand')))) if x]
     z += ['Result     '+x for x in vergleich_text(s)]
     z += [n.ljust(11)+'on, it costs '+x for n, x in (('Hang log', umgebung.HANGLOG_KOSTET*umgebung.mit_hanglog(s['switches'])), ('Speed log', umgebung.SPEEDLOG_KOSTET*bool(s.get('speed_log')))) if x]
     if p.get('average_fps'):

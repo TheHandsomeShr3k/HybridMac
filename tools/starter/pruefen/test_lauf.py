@@ -881,6 +881,23 @@ class Weiter(Basis):
         wie_immer = ('1', '1', *['on']*4)
         self.assertEqual(wahl, [wie_immer, wie_immer, ('0', '0', 'off', 'off', 'on', 'on'), wie_immer])
 
+    def test_schalter_von_hand_im_spiel(self):
+        """--set kommt beim Spiel an, das Protokoll und die Meldung nennen es, und beim naechsten Start ist es weg. Gemerkt wird davon nichts, auch nicht in der Wahl"""
+        (self.w/'hybrid/probe.exe').write_text('exe WINMAC_CLOCK_START WINMAC_M4_ERHOLUNG WINMAC_HDR WINMAC_INPUT_FRESH WINMAC_M4_WAKE WINMAC_M4_TURNS')
+        ist = []
+        for worte in (('--set', 'WINMAC_M4_WAKE=7', '--set', 'WINMAC_M4_TURNS=0'), ()):
+            code, zeilen, run = self.starten(*worte, art='weiter')
+            self.assertEqual(code, 0, zeilen)
+            e, gemerkt = (json.loads(p.read_text()) for p in (run/'env.json', self.w/'zustand/auswahl.json'))
+            z = json.loads(self.rufen('logs', 'pack', '--json')[1])
+            meldung = json.loads(self.rufen('logs', 'share', z['path'], '--json')[1])['text']
+            with zipfile.ZipFile(z['path']) as h:
+                s = json.loads(h.read(next(n for n in h.namelist() if n.endswith('summary.json'))))
+            ist.append((e.get('WINMAC_M4_WAKE') == '7', s['set_by_hand'], *(re.findall('(?m)^By hand    (.+)$', t) for t in (z['summary'], meldung)),
+                        [x for x in self.art(zeilen, 'note') if 'by hand' in x], 'WINMAC_M4' in json.dumps(gemerkt)))
+        text = 'WINMAC_M4_TURNS=0, WINMAC_M4_WAKE=7'          # in der Datei nach dem Namen
+        self.assertEqual(ist, [(True, dict(WINMAC_M4_WAKE='7', WINMAC_M4_TURNS='0'), [text], [text], ['Set by hand, for this one time only: WINMAC_M4_WAKE=7, WINMAC_M4_TURNS=0.'], False), (False, {}, [], [], [], False)])
+
     def test_drei_und_vier_bilder_im_spiel(self):
         """Was gewaehlt ist, kommt beim Spiel an und steht im Protokoll und in der Meldung bei AMD Redstone. Mit einem Versuch gilt und steht dort seines, und gespeichert bleibt die eigene Wahl"""
         bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', namen=(*NAMEN, 'WINMAC_M4_WEITER', 'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'))

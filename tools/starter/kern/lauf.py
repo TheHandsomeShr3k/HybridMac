@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import benchmark, bericht, controller, f10, haengt, karte_voll, kopie, lesefehler, loslassen, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
+from . import benchmark, bericht, controller, f10, gesetzt as von_hand, haengt, karte_voll, kopie, lesefehler, loslassen, nachher, nebenbei, optionen as o, original, profile, protokoll, rohlog, tasten, umgebung, umstieg, wache, werkstatt, zaun
 from .kopie import muss
 from .monitor import Monitor, uhr_ns
 from .orte import bauart, neural_stand
@@ -191,7 +191,7 @@ def uebersicht(lage, wahl, angaben, saetze, bench=None):
             '' if ziel == 30 else ', frame limit %d FPS' % ziel if ziel else ', no frame limit', ', HDR if the screen can show it'*(wahl['hdr'] == 'on'),
             o.experimente({n: x for n, x in wahl.items() if lage.bietet(n, wahl)})))
         wache.sagen('Hang protection is on. The screen and the Mac stay awake while the game runs.')
-        saetze = [*filter(None, lage.orte.hybrid.starter_zu_alt()), *saetze, *filter(None, [not bench and f10.satz(lage.orte)])]
+        saetze = [*filter(None, [*lage.orte.hybrid.starter_zu_alt(), von_hand.satz(angaben.get('gesetzt'))]), *saetze, *filter(None, [not bench and f10.satz(lage.orte)])]
     for satz in saetze:
         wache.sagen(satz, 'note')
     gross = nebenbei.grosse_programme()
@@ -584,9 +584,9 @@ def neural_bereiten(lage, wahl, e, angaben):
         wache.sagen('AMD Redstone stays on the graphics chip: %s.' % (warum.rstrip('.') or 'Setup could not prepare it for the Neural Engine'), 'note')
 
 
-def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False):
+def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None):
     """Rückgabe: 0 = gutes Ende, 78 = gesperrt bis zum Mac-Neustart, 79 = erst "Make native", sonst der Code des Spiels. `bench`: 'x' oder 's', der eingebaute Benchmark.
-    `ohne_native`: auch ohne "Make native" starten, für die Fehlersuche und für Prüfungen."""
+    `ohne_native`: auch ohne "Make native" starten, für die Fehlersuche und für Prüfungen. `gesetzt`: Schalter von Hand (gesetzt.py), nur für diesen Start."""
     wache.FUER_APP = melden
     stille()
     wache.zeichen_an()
@@ -609,7 +609,7 @@ def starten(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False):
         aufraeumen(orte, drin=True)
         vorbedingungen(lage, wahl, bench)
         run = orte.laeufe/('%s_%s_%d' % (dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f'), o.zeigen('version', wahl['version']), os.getpid()))
-        e, angaben = umgebung.bauen(wahl, lage, run) if eigene else (original.umgebung(orte, wahl), {})
+        e, angaben = umgebung.bauen(wahl, lage, run, gesetzt) if eigene else (original.umgebung(orte, wahl), {})
         wahl = dict(wahl, frame_multiplier=umgebung.mehrfach(e)) if eigene else wahl        # ein Versuch geht der Wahl vor, und auch das steht dann im Protokoll
         if bench and benchmark.feste_uhr(lage):
             e[benchmark.UHR] = str(benchmark.gespeichert()+3600)        # im Spiel ist es immer eine Stunde nach dem Speichern

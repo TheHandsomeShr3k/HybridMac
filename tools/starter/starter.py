@@ -8,6 +8,7 @@ Runs with Apple's own Python (/usr/bin/python3, 3.9 or newer), without extra pac
   starter.py check   [options]         check everything and show what would be started. Starts nothing
   starter.py start   [options]         start the game. After an update that needs new shaders it says so and ends with code 79, until "shaders all" has made them.
                                        --skip-native starts it all the same, to look for an error or for a test. The game then makes them while you play, and that can stutter
+                                       --set NAME=VALUE sets one switch of the game for this one time, also with check and show, and more than once (docs/tuning.md)
   starter.py game    [PATH TO .exe]    show or choose your copy of the game
   starter.py keys    [names]           which key does what, and what the keys are called here
   starter.py keys    set ACTION [KEY ...]|reset [ACTION]       put an action on other keys (no KEY: on none), or take that back
@@ -42,7 +43,7 @@ from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
-from kern import f10, karte_voll, optionen as o, popups, profile, spiel, umgebung, umstieg     # noqa: E402
+from kern import f10, gesetzt, karte_voll, optionen as o, popups, profile, spiel, umgebung, umstieg     # noqa: E402
 from kern.lage import Lage                                    # noqa: E402
 from kern.orte import Orte                                    # noqa: E402
 
@@ -145,6 +146,7 @@ def tabelle(wahl, lage):
 def zeigen(args):
     lage = Lage.lesen(args.pfade, frisch=True)
     wunsch, wahl, saetze = wuenschen(args, lage)
+    saetze = saetze+[x for x in [gesetzt.satz(gesetzt.lesen(args.set, lage, wahl))] if x]
     kopf(lage, wunsch, wahl)
     sagen(profile.fuer(lage, wahl)[1]+'\n')
     tabelle(wahl, lage)
@@ -158,12 +160,14 @@ def pruefen(args):
     from kern import lauf, original
     lage = Lage.lesen(args.pfade, frisch=True)
     wunsch, wahl, saetze = wuenschen(args, lage)
+    von_hand = gesetzt.lesen(args.set, lage, wahl)
+    saetze = saetze+[x for x in [gesetzt.satz(von_hand)] if x]
     lauf.stille()
     fehlt = lage.start_fehlt(wahl)
     if wahl['version'] == 'original':
         e, angaben, befehl = ({}, {}, []) if fehlt else (original.umgebung(lage.orte, wahl), {}, original.befehl(lage.orte))
     else:
-        e, angaben = umgebung.bauen(wahl, lage, lage.orte.laeufe/'SESSION')
+        e, angaben = umgebung.bauen(wahl, lage, lage.orte.laeufe/'SESSION', von_hand)
         befehl = [] if fehlt else umgebung.befehl(wahl, lage.orte, angaben['konsole'])
     if not fehlt:
         fehlt = lauf.erst_native(lage, wahl)[0]
@@ -194,11 +198,15 @@ def starten(args):
     from kern import benchmark, lauf, wache
     lage = Lage.lesen(args.pfade, frisch=True)
     if not args.benchmark:
-        wunsch = auswahl_merken(lage, wuenschen(args, lage)[0])
+        wunsch, wahl, _ = wuenschen(args, lage)
+        von_hand = gesetzt.lesen(args.set, lage, wahl)       # vor dem Merken: Steht dort ein Fehler, bleibt alles, wie es war
+        wunsch = auswahl_merken(lage, wunsch)
         wache.FUER_APP = args.for_app
         for satz in umstieg.saetze(lage, wunsch):       # gleich hier: Gespeichert ist der Umstieg schon, aber der Start kann noch scheitern
             wache.sagen(satz, 'note')
-        return lauf.starten(lage, *o.angepasst(wunsch, lage), melden=args.for_app, ohne_native=args.skip_native)
+        return lauf.starten(lage, *o.angepasst(wunsch, lage), melden=args.for_app, ohne_native=args.skip_native, gesetzt=von_hand)
+    if args.set:
+        raise ValueError('The benchmark runs with the same switches on every Mac, so --set does not go with it.')
     if args.profile or args.version == 'original' or any(getattr(args, n, None) is not None for n in o.NACH_ID if n not in benchmark.FREI):
         raise ValueError('The benchmark always uses its own settings. Only --controller can be added.')
     _, wahl, saetze = wuenschen(args, lage, grund=benchmark.wunsch(args.benchmark, auswahl_lesen(lage)))      # nichts davon wird gemerkt
@@ -620,6 +628,8 @@ def parser(hilfe=False):
                                     ('start', starten, 'start the game', []), ('env', umgebung_zeigen, 'only print the switches', ['umgebung'])):
         q = u.add_parser(name, parents=[wahl], help=hilfe, description=hilfe, aliases=zweit)
         q.set_defaults(los=tun)
+        if name != 'env':       # die Werkstatt fragt mit env, und sie soll nichts davon wissen
+            q.add_argument('--set', metavar='NAME=VALUE', action='append', help='one switch of the game, for this one time only and not kept. Can be there more than once (docs/tuning.md)')
         if name in ('check', 'env'):
             q.add_argument('--json', action='store_true', help='as one line of JSON')
         if name == 'check':

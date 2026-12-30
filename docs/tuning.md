@@ -17,6 +17,20 @@ Three places hold settings, and the higher one wins:
 WINMAC_METAL_PRESENT_FILTER=linear tools/macos/repro-native.sh "/path/to/<title executable>.exe"
 ```
 
+### One switch for one start of HybridMac (`--set`)
+
+HybridMac's launcher makes the game's switches anew for every start, so a variable in front of `./Start.command` does nothing. To try a single one, name it with `--set`:
+
+```bash
+./Start.command start --set WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG=1
+```
+
+This one only counts how much of the ray tracing structures stays the same from frame to frame, and writes that into the log (with ray tracing on). `--set` goes with `start`, `check` and `show`, and can be
+there more than once. It holds for that one start and is not kept. The session log and the message made from it name what you set ("By hand"), so I can see it. It is refused, with the reason, for a
+name the version in use does not know, for the hang protection, for what your settings decide (the output size, the frame rate, frame generation), for files and folders, and for anything that may change
+how shaders are made, because the prepared ones would not fit then. It does not go with the benchmark. Some switches decide what the graphics chip waits for, and a wrong value there can hang it: use the
+ones I named to you, or that are explained on this page.
+
 ---
 
 ## 1. Pick a launcher

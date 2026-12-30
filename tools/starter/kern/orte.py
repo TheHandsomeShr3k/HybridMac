@@ -47,6 +47,16 @@ def kennt(datei, *namen):
         return set()
 
 
+def kennt_genau(datei, name):
+    """Kennt das Programm genau diesen Schalter, nicht nur einen laengeren, der so anfaengt? In winmac.exe folgt der naechste Text ohne Luecke: Dort ist der Name auch zu Ende, wenn
+    dahinter ein Wort oder ein anderer Schalter beginnt."""
+    try:
+        with open(datei, 'rb') as h, mmap.mmap(h.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return bool(re.search(re.escape(name.encode())+rb'(?:(?![A-Z0-9_])|(?=[A-Z0-9][a-z]|WINMAC_))', m))
+    except (OSError, ValueError):
+        return False
+
+
 def nummer(update):
     """Die Nummer eines Updates, so dass sich zwei vergleichen lassen: '2026-12-28-4' wird ('2026-12-28', 4). None = keine"""
     m = re.fullmatch(r'(\d{4}-\d\d-\d\d)(?:-(\d{1,3}))?', str(update))

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 bobaknabe (https://github.com/TheHandsomeShr3k). Additional terms: NOTICE
 """Aus der Wahl wird die Umgebung und der Befehl, mit dem das Spiel startet. Nichts wird vom Terminal oder von der App
 uebernommen: Wine-, Metal- und Mitschnitt-Schalter von aussen koennten sonst unbemerkt mitlaufen. Nur WINMAC_M4_WEITER=0 gilt
-auch von aussen, denn damit wird der Schutz strenger.
+auch von aussen, denn damit wird der Schutz strenger, und was jemand mit --set beim Namen nennt (gesetzt.py).
 Die Grundwerte in grundschalter.json sind die der Fahrten vom 24.12.2026 (Profil "Standard")."""
 import hashlib
 import json
@@ -726,8 +726,8 @@ def knopfsymbole(wahl, lage):
     return 'keyboard' if wahl['controller'] == 'keyboard' else 'playstation' if lage.playstation_pad else 'xbox'
 
 
-def bauen(wahl, lage, lauf=None):
-    """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig."""
+def bauen(wahl, lage, lauf=None, gesetzt=None):
+    """(Umgebung, Angaben) fuer eine vollstaendige Wahl. Mit `lauf` (Ordner dieses Starts) ist sie startfertig. `gesetzt`: Schalter von Hand (gesetzt.py), sie gelten zuletzt."""
     wahl = versuch_wahl(o.fertig(wahl), lage.orte)
     konsole = 'series-s' if wahl['console'] == 's' else 'series-x'
     ich = pwd.getpwuid(os.getuid()).pw_name
@@ -825,11 +825,16 @@ def bauen(wahl, lage, lauf=None):
     e.update(lage.einmal('weiter', lambda: weiter(lage.orte.hybrid)))
     e.update(hanglog(lage, lauf))
     e.update(speedlog(lage))
+    e.update(gesetzt or {})
     pruefen(e, konsole, wahl['frame_generation'])
-    return e, dict(konsole=konsole, fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.ausgabe(wahl), skaliert=o.ausgabe(wahl, o.skaliert_auf(wahl)), ersatz=len(ersatz),
+    return e, dict(konsole=konsole, gesetzt=dict(gesetzt or {}), fassung=wahl['version'], innen=gerechnet(e, konsole), ausgabe=o.ausgabe(wahl), skaliert=o.ausgabe(wahl, o.skaliert_auf(wahl)), ersatz=len(ersatz),
                    eigene_shader='WINMAC_NATIVE_MSL' in bruecke, paket='WINMAC_DXIL_PACK' in e, titel='WINMAC_TITLE_PROFILE' in e,
                    korrekturen='WINMAC_CODE_FIXES' in e, tasten=len(tasten.eigene(tasten.lesen(lage.orte)[0])) if tasten.SCHALTER in e else 0, jeder_controller='WINMAC_NATIVE_PADS' in e, pad=controller.zusammen(controller.lesen(lage.orte)[0]) if controller.SCHALTER in e else '', versuch=versuch+('' if versuch_shader(versuch, lage.orte) else NOCH_NICHT) if anders else '', hanglog=mit_hanglog(e), speedlog=mit_speedlog(e),
                    fsr4_gemessen=messlauf.satz(lage.fsr4_gemessen()) if wahl['fsr4'] == 'on' else '')
+
+
+# was pruefen ansieht: Das folgt aus der Wahl, und niemand stellt es von Hand (gesetzt.py)
+VERLANGT = {'WINMAC_'+n for n in ('METALFX_FG', 'METALFX_FG_EXPLICIT', 'REDSTONE_FG', 'REDSTONE_ROOT', 'RENDER_AT', 'FRAME_HZ', 'FRAME_HZ_SHOWN', 'PICTURE_ASPECT', 'HDR', 'HDR_FG', 'OUTPUT', 'FSR4')}
 
 
 def pruefen(e, konsole, gewollt='off'):

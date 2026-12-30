@@ -24,7 +24,7 @@ HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent), str(HIER.parents[1]/'einrichten')]
 import starter                                              # noqa: E402
 from bausteine import redstone_legen                        # noqa: E402
-from kern import benchmark, bildformat, fenster, kopie, lage as kern_lage, lauf, messlauf, nachher, optionen as o, orte as orte_modul, popups, profile, umgebung as u, umstieg, wache, werkstatt, zaun      # noqa: E402
+from kern import benchmark, bildformat, fenster, gesetzt, kopie, lage as kern_lage, lauf, messlauf, nachher, optionen as o, orte as orte_modul, popups, profile, umgebung as u, umstieg, wache, werkstatt, zaun      # noqa: E402
 from kern.lage import M3, M5, RAM_X, Lage                   # noqa: E402
 from kern.orte import AELTER, ALT_REDSTONE, DURCHGEFALLEN_REDSTONE, OHNE_GROESSE_REDSTONE, Fassung, Orte      # noqa: E402
 from kern.orte import OHNE_REDSTONE as SATZ             # noqa: E402
@@ -1339,6 +1339,85 @@ class Regeln(unittest.TestCase):
                     self.assertEqual(o.angepasst(dict(wahl, frame_generation='on'), lage)[1], [])          # ohne AMD Redstone sagt niemand etwas davon
         self.assertEqual(Fassung({}).ohne_vielfaches(), '')
 
+    def von_hand(self, d, exe=b'', so=b''):
+        """Ein M5 Pro mit einem Programm und einer Bruecke, in denen genau diese Texte stehen"""
+        lage = mac(ordner=d)
+        f = lage.orte.hybrid = Fassung(dict(exe=d+'/probe.exe', bruecke=d+'/bruecke'))
+        f.so.parent.mkdir(parents=True, exist_ok=True)
+        f.exe.write_bytes(exe)
+        f.so.write_bytes(so)
+        return lage
+
+    def test_schalter_von_hand(self):
+        """--set: Was erlaubt ist, kommt genau so in die Umgebung und sonst nichts. Was nicht geht, sagt ein Satz. Der Schalter aus docs/tuning.md geht, im Programm wie in der Bruecke"""
+        diag, wahl = 'WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG', dict(o.STANDARD, raytracing='on')
+        text = (HIER.parents[2]/'docs/tuning.md').read_text(encoding='utf-8')
+        self.assertIn('./Start.command start --set %s\n' % gesetzt.BEISPIEL, text)
+        self.assertEqual(gesetzt.BEISPIEL, diag+'=1')
+        self.assertIn('"%s"' % diag, (HIER.parents[2]/'crates/winmac-gpu/src/mac_switches.rs').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as d:
+            for exe, so in ((diag.encode()+b'WINMAC_X', b''), (b'', diag.encode()+b'\0')):
+                lage = self.von_hand(d, exe, so)
+                ohne, mit = u.bauen(wahl, lage)[0], u.bauen(wahl, lage, gesetzt=gesetzt.lesen([gesetzt.BEISPIEL], lage, wahl))
+                self.assertEqual((mit[0], mit[1]['gesetzt']), (dict(ohne, **{diag: '1'}), {diag: '1'}))
+            alle = 'WINMAC_M4_WAKE', 'WINMAC_TIME_STEP_MAX', 'WINMAC_LOG', 'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES', 'WINMAC_M4_TRIAL'
+            # So steht es in winmac.exe: ohne Luecke zum naechsten Text
+            lage = self.von_hand(d, b'WINMAC_TIME_STEP_MAX9time stWINMAC_M4_WAKEWINMAC_LOGId\0\0WINMAC_SHADER_OPT WINMAC_M4_TRIAL_OUT\0WINMAC_M4_TRIAL\0'+b'\0'.join(n.encode() for n in sorted(
+                {*u.SCHUTZ, *u.WEITER, *u.VERLANGT, 'WINMAC_LOG_FILE', 'WINMAC_M4_DUMP_DIR', 'WINMAC_METAL_FRAME_SHOTS', 'WINMAC_SAVE_OP', 'WINMAC_KEYS', 'WINMAC_M4_ERHOLUNG_TEST', 'WINMAC_WARM_LIST'})),
+                b'WINMAC_FG_LATE\0WINMAC_FG_PICTURES\0')
+            self.assertEqual(gesetzt.lesen([n+'=1=2 a:b' for n in alle], lage, wahl), dict.fromkeys(alle, '1=2 a:b'))
+            self.assertEqual((gesetzt.lesen(None, lage, wahl), gesetzt.lesen(['WINMAC_LOG='], lage, wahl), gesetzt.satz({}), gesetzt.text(None)), ({}, {'WINMAC_LOG': ''}, '', ''))
+            for worte, soll in ((['WINMAC_LOG'], 'takes NAME=VALUE'), (['winmac_log=1'], 'takes NAME=VALUE'), (['PATH=1'], 'takes NAME=VALUE'), (['WINMAC_LOG =1'], 'takes NAME=VALUE'),
+                                (['DYLD_INSERT_LIBRARIES=x'], 'takes NAME=VALUE'), (['WINMAC_LOG=1', 'WINMAC_LOG=2'], 'WINMAC_LOG is there twice'),
+                                *((['WINMAC_LOG='+w], 'in one line of at most 200') for w in ('x'*201, 'a\nb', 'a\0', '\x1b[1m', '\udcff')),
+                                *(([n+'=1'], 'hang protection') for n in {**u.SCHUTZ, **u.WEITER}), *(([n+'=1'], 'follows from your settings') for n in sorted(u.VERLANGT)),
+                                *(([n+'=x'], 'file or a folder') for n in ('WINMAC_LOG_FILE', 'WINMAC_M4_DUMP_DIR', 'WINMAC_METAL_FRAME_SHOTS', 'WINMAC_CACHE_DIR', 'WINMAC_TITLE_PROFILE')),
+                                (['WINMAC_LOG=/tmp/x'], 'file or a folder'), (['WINMAC_LOG=Z:\\x'], 'file or a folder'),
+                                *(([n+'=1'], 'for tests and other tools') for n in ('WINMAC_SAVE_OP', 'WINMAC_KEYS', 'WINMAC_M4_ERHOLUNG_TEST', 'WINMAC_WARM_METAL', 'WINMAC_OFFSCREEN_X')),
+                                (['WINMAC_FG_LAT=1'], 'does not know WINMAC_FG_LAT.'), (['WINMAC_M4_WAK=1'], 'does not know'), (['WINMAC_ANTI_LAG=1'], 'does not know'),
+                                (['WINMAC_SHADER_OPT=1'], 'may change how shaders are made'), (['WINMAC_M4_WAKE=0', 'WINMAC_SHADER_OPT=1'], 'may change how shaders are made')):
+                with self.assertRaises(ValueError, msg=worte) as e:
+                    gesetzt.lesen(worte, lage, wahl)
+                self.assertIn(soll, str(e.exception), worte)
+            with self.assertRaisesRegex(ValueError, 'only works with HybridMac'):
+                gesetzt.lesen(['WINMAC_LOG=x'], lage, dict(wahl, version='original'))
+            lage.orte.hybrid = Fassung({})
+            with self.assertRaisesRegex(ValueError, 'not built on this Mac yet'):
+                gesetzt.lesen(['WINMAC_LOG=x'], lage, wahl)
+        # Nichts, was die letzte Pruefung ansieht, laesst sich von Hand stellen, und keiner der Orte, die der Starter eintraegt
+        quelle = (HIER.parent/'kern/umgebung.py').read_text(encoding='utf-8')
+        self.assertEqual({*re.findall(r"e(?:\.get\(|\[)'(WINMAC_\w+)'", re.search(r'(?ms)^def pruefen\(.*?^def ', quelle)[0])} | {'WINMAC_HDR'}, u.VERLANGT)
+        e = u.bauen(dict(wahl, frame_generation='redstone'), self.redstone_mac(), Path('/nirgends'))[0]
+        orte = {n for n, w in e.items() if n.startswith('WINMAC_') and (w.startswith('/') or w[1:3] == ':\\')}
+        self.assertGreater(len(orte), 4)
+        self.assertEqual({n for n in orte if not gesetzt.ORTE.fullmatch(n) and n not in u.VERLANGT}, set())
+
+    def test_schalter_von_hand_am_terminal(self):
+        """check und show sagen, was gesetzt ist, und merken sich nichts. Beim Benchmark geht es nicht, und "env" kennt es nicht: Damit fragt die Werkstatt"""
+        with tempfile.TemporaryDirectory() as d:
+            lage = self.von_hand(d, b'WINMAC_M4_WAKE\0WINMAC_M4_TURNS\0')
+
+            def ruf(*worte):
+                aus, fehler = io.StringIO(), io.StringIO()
+                with mock.patch.object(starter.Lage, 'lesen', lambda *a, **k: lage), contextlib.redirect_stdout(aus), contextlib.redirect_stderr(fehler):
+                    try:
+                        code = starter.main(['--pfade', d+'/pfade.json', *worte])
+                    except (ValueError, SystemExit) as e:
+                        code = str(e)
+                return code, aus.getvalue()+fehler.getvalue()
+            zwei = '--set', 'WINMAC_M4_WAKE=0', '--set', 'WINMAC_M4_TURNS=0'
+            satz = 'Set by hand, for this one time only: WINMAC_M4_WAKE=0, WINMAC_M4_TURNS=0.'
+            self.assertIn('\n'+satz+'\n', ruf('show', *zwei)[1])
+            self.assertNotIn('by hand', ruf('show')[1])
+            z = json.loads(ruf('check', '--json', *zwei)[1])
+            self.assertEqual(([z['env'][n] for n in ('WINMAC_M4_WAKE', 'WINMAC_M4_TURNS')], z['details']['gesetzt'], satz in z['notes']), (['0', '0'], dict(WINMAC_M4_WAKE='0', WINMAC_M4_TURNS='0'), True))
+            self.assertNotEqual(json.loads(ruf('check', '--json')[1])['env']['WINMAC_M4_WAKE'], '0')
+            self.assertIn('--set does not go with it', ruf('start', '--benchmark', 's', *zwei)[0])
+            self.assertIn('unrecognized arguments', ruf('env', *zwei)[1])
+            for tun in ('show', 'check', 'start'):
+                self.assertIn('does not know WINMAC_M4_WAK.', ruf(tun, '--traffic', '0.5', '--set', 'WINMAC_M4_WAK=0')[0], tun)
+            self.assertFalse(list(Path(d).glob('**/auswahl.json')))
+
     def test_ob_die_netze_hier_geprobt_sind(self):
         """Der Ordner fuer die Neural Engine zaehlt nur mit einer Probe auf genau diesem Chip und diesem macOS, und nur, wenn Setups Schreiber ihn noch erkennt. Alles andere heisst "offen": Dann macht
         Setup ihn vor dem Start neu"""
@@ -2335,7 +2414,8 @@ class Werkstatt(unittest.TestCase):
             grund = {**u.GRUND['grund'], **u.GRUND['umbauten'], **u.GRUND['strahlen']}
             frueher = dict(WINMAC_M4_RT_QUEUE2='0', WINMAC_M4_RT_NEBEN='0', WINMAC_M4_RT_TOPS='0', WINMAC_M4_RT_KETTE='0', WINMAC_METAL_BUF_HEAP_MB='64')
             self.assertEqual({n: werkstatt.WIE_SONST[n] for n in frueher}, {n: grund[n] for n in frueher})
-            self.assertEqual({*werkstatt.WIE_SONST} - {*frueher}, {'WINMAC_M4_PASS_PROFILE', 'WINMAC_DRAIN_BEFORE', 'WINMAC_M4_K_DRAIN_EVENT', 'WINMAC_KEPT_MIPS_AUTO_MB', 'WINMAC_METAL_TARGET_EVICT',
+            self.assertEqual(werkstatt.WIE_SONST['WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG'], grund['WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG'])       # mit --set geht er an (gesetzt.py)
+            self.assertEqual({*werkstatt.WIE_SONST} - {*frueher}, {'WINMAC_M4_PASS_PROFILE', 'WINMAC_METAL_RT_TLAS_UNCHANGED_DIAG', 'WINMAC_DRAIN_BEFORE', 'WINMAC_M4_K_DRAIN_EVENT', 'WINMAC_KEPT_MIPS_AUTO_MB', 'WINMAC_METAL_TARGET_EVICT',
                                                                        'WINMAC_TIME_STEP_MAX'})
             self.assertEqual(kennung(dict(WINMAC_GPU='metal', WINMAC_M4_PASS_PROFILE='0')), kennung(dict(WINMAC_GPU='metal', **u.HANGLOG, **{u.HANGORDNER: '/x'})))      # auch nicht `hanglog on`
             self.assertEqual(kennung(dict(WINMAC_GPU='metal', WINMAC_M4_PASS_PROFILE='0')), kennung(dict(WINMAC_GPU='metal', **u.SPEEDLOG)))     # und `speedlog on`
@@ -3019,7 +3099,7 @@ class MitAuswahl(unittest.TestCase):
         """Ein Aufruf des Starters, jeder mit frischem Blick auf den Mac. Das Spiel startet nie, `gestartet` ist die Wahl, mit der es losginge"""
         lage, self.gestartet = Lage(Orte(self.angaben, self.d), dict(geraet=geraet(self.mac), optionen={})), None
 
-        def start(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False):
+        def start(lage, wahl, saetze=(), melden=False, bench=None, ohne_native=False, gesetzt=None):
             self.gestartet = wahl
             print(*saetze, sep='\n')
             return 0

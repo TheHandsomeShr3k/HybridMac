@@ -26,7 +26,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, STARTER, mac_bauen, spiel_bauen          # noqa: E402
-from kern import bericht, haengt, langsam, lauf, menue, mitrechner, mitte, monitor, nachher, nebenbei, optionen as o, privat, protokoll, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, zeittafel      # noqa: E402
+from kern import bericht, gesetzt, haengt, langsam, lauf, menue, mitrechner, mitte, monitor, nachher, nebenbei, optionen as o, privat, protokoll, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, zeittafel      # noqa: E402
 from kern.orte import Orte                                     # noqa: E402
 
 AUSWERTER = HIER.parents[1]/'logs/analyze.py'
@@ -1620,6 +1620,17 @@ class Benchmark(MitLauf):
             self.assertEqual((re.findall('(?m)^  FSR 4 on this chip +(.*)$', protokoll.als_text(neu)), re.findall('(?m)^fsr 4 on this chip, measured by Setup: (.*)$', bericht.text(neu, zahlen, 'world'))),
                              ([satz]*bool(satz),)*2)
         self.assertNotIn('FSR 4 on this chip', protokoll.als_text({n: x for n, x in s.items() if n != 'fsr4_measured'}))      # ein Log von frueher
+
+    def test_schalter_von_hand(self):
+        """Was jemand mit --set gesetzt hat, steht in der Zusammenfassung und in beiden Berichten, sonst nichts davon. Sehr Langes nur zum Teil, denn in summary.json steht alles"""
+        s, zahlen = protokoll.lesen(Path(protokoll.packen(self.lauf(bilder=9000), self.orte)['path']))[0], bericht.zaehlen([(i, int(i*4e7), 40., 39., 1., 0, 5, 0) for i in range(7200)])
+        self.assertEqual(s['set_by_hand'], {})
+        ohne = {n: x for n, x in s.items() if n != 'set_by_hand'}          # so sieht ein Protokoll von frueher aus
+        for alt, soll in ((s, []), (ohne, []), (dict(s, set_by_hand=dict(WINMAC_M4_WAKE='0', WINMAC_LOG='a b')), ['M4_WAKE=0, LOG=a b'])):
+            t, kurz = bericht.text(alt, zahlen, 'world'), protokoll.als_text(alt)
+            self.assertEqual((re.findall('(?m)^set by hand, for this session only: (.*)$', t), re.findall('(?m)^By hand    (.*)$', kurz.replace('WINMAC_', ''))), (soll,)*2)
+            self.assertNotIn('winmac', t.lower())
+        self.assertEqual(len(gesetzt.text({'WINMAC_X%d' % i: 'x'*200 for i in range(9)})), 302)
 
     def test_mit_versuch(self):
         """Lief die Sitzung mit "trial", steht es in der Zusammenfassung und im Bericht, sonst nicht. Auch nicht, wenn der Schalter aus einem anderen Grund so stand"""
