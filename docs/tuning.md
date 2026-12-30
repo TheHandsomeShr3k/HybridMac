@@ -594,6 +594,8 @@ before to write down the work for 88 wires (68 µs, measured without the game).
 
 The log says at once when a wire was left out and why, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**
 `WINMAC_WIRE_GUARD=0` draws every wire again whatever it covers and reads, only for finding out what stops a graphics chip.
+`WINMAC_WIRE_GUARD=count` keeps the counting and leaves out the second look: for the case that the log names wires "left out because the title had written over what they are made of" all the time
+while the picture is fine. Then the game itself writes there between its draw and the second one, and those wires would look as they did before they were drawn again.
 
 **What stands in front of a wire hides only its part of it.** What is behind something is known only in pixels of the size the game renders at, and one of them is up to three pixels of the picture wide. Of
 the four around a place, one that is near used to take the wire away there altogether. So a wire ended early at every edge of a house, and in front of leaves or beside another wire it broke into pieces.

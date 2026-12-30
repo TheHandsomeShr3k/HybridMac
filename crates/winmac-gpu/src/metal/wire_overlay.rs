@@ -40,7 +40,8 @@
 //! - `WINMAC_WIRE_OVERLAY_SEEN=0`: one near depth of the four around a pixel hides a wire in all of it, as before; otherwise each hides its part.
 //! - `WINMAC_WIRE_OVERLAY_FADE=<metres>`: fades wires out toward this distance (140; 0: none; reversed
 //!   depth only).
-//! - `WINMAC_WIRE_GUARD=0`: nothing is counted or noted and every wire is drawn, whatever it covers or reads (on by default).
+//! - `WINMAC_WIRE_GUARD=0`: nothing is counted or noted and every wire is drawn, whatever it covers or reads (on by default). `count`: each wire is
+//!   counted, but what it reads is not noted, so none is left out for that. For a title that writes to what its wires read while they wait.
 //! - `WINMAC_WIRE_OVERLAY_JITTER=1|-1|0`: takes the upscaler's jitter out of the replay (1), adds it
 //!   (-1) or leaves it (0).
 
@@ -55,6 +56,8 @@ use crate::pipeline::metal::{MetalPipeline, Raster};
 struct Config {
     on: bool,
     guard: bool,
+    /// What a wire reads is noted and looked at again (only with `guard`).
+    notes: bool,
     color: [f32; 3],
     gain: f32,
     bias: f32,
@@ -130,9 +133,11 @@ fn config() -> &'static Config {
             })
             .map_or([0.05; 3], |c| c.map(|x| x.max(0.0)));
         let n = std::env::var("WINMAC_WIRE_OVERLAY_SAMPLES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(9);
+        let (guard, notes) = guard_of(std::env::var_os("WINMAC_WIRE_GUARD").as_deref());
         let c = Config {
             on: crate::switch::on("WINMAC_WIRE_OVERLAY"),
-            guard: std::env::var_os("WINMAC_WIRE_GUARD").is_none_or(|v| v != "0"),
+            guard,
+            notes,
             color,
             gain: env_f32("WINMAC_WIRE_OVERLAY_GAIN").map_or(0.85, |g| g.max(0.0)),
             bias: env_f32("WINMAC_WIRE_OVERLAY_BIAS").map_or(0.01, |b| b.clamp(0.0, 1.0)),
@@ -153,6 +158,7 @@ fn config() -> &'static Config {
                 jitter = c.jitter,
                 parts = c.parts,
                 guard = c.guard,
+                notes = c.notes,
                 "WINMAC_WIRE_OVERLAY: wires drawn again at output resolution after the upscale"
             );
         }
@@ -209,9 +215,20 @@ const SMALL: [u32; 2] = [63, 35];
 /// in the box around a real wire that is 1.6 million at 4K for each wire on average, and 0.4 million at 1080p (all by our own calculation).
 const COVERS: [u32; 2] = [SMALL[0] * SMALL[1] / 2, SMALL[0] * SMALL[1]];
 
+/// `WINMAC_WIRE_GUARD`: whether each wire is counted first, and whether what it reads is noted and looked at again.
+fn guard_of(v: Option<&OsStr>) -> (bool, bool) {
+    let counts = v.is_none_or(|v| v != "0");
+    (counts, counts && v.is_none_or(|v| v != "count"))
+}
+
 /// Whether each wire is counted first (`WINMAC_WIRE_GUARD`).
 pub(crate) fn guards() -> bool {
     config().guard
+}
+
+/// Whether what a wire reads is noted, and looked at again ahead of its second draw (`WINMAC_WIRE_GUARD`, not with `count`).
+pub(crate) fn notes() -> bool {
+    config().notes
 }
 
 /// Whether `WINMAC_WIRE_OVERLAY` is on for this run.
@@ -349,7 +366,7 @@ pub(crate) fn submitted(captures: &[Arc<Capture>]) {
 /// Notes what the wires read that were [`submitted`] since the last call. The stream belongs behind their draws, in the same submission: the
 /// title is told of that one when the GPU is done with all of it. `None`: nothing to note.
 pub(crate) fn note() -> Option<Stream> {
-    if !HAS_FRESH.swap(false, Ordering::AcqRel) || !guards() {
+    if !HAS_FRESH.swap(false, Ordering::AcqRel) || !notes() {
         return None;
     }
     let mut p = pending();
@@ -835,6 +852,12 @@ mod tests {
             let [all, level] = of(&pattern(name).unwrap());
             assert!(all < 0.01 && level < 0.01, "{name}: {all} {level}");
         }
+    }
+
+    #[test]
+    fn the_guard_can_count_without_notes_but_not_note_without_counting() {
+        let of = |v: Option<&str>| guard_of(v.map(OsStr::new));
+        assert_eq!([of(None), of(Some("1")), of(Some("")), of(Some("count")), of(Some("0"))], [(true, true), (true, true), (true, true), (true, false), (false, false)]);
     }
 
     #[test]

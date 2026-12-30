@@ -3060,7 +3060,7 @@ impl Recording {
             }
         }
         emit(&mut draw);
-        let (heap, slots) = if crate::metal::wire_overlay::guards() { self.wire_slots(p) } else { (0, Vec::new()) };
+        let (heap, slots) = if crate::metal::wire_overlay::notes() { self.wire_slots(p) } else { (0, Vec::new()) };
         self.current.wire_captures.push(Arc::new(crate::metal::wire_overlay::Capture {
             pipeline: p,
             viewports: self.viewports.clone(),
