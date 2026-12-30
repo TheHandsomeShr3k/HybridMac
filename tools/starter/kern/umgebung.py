@@ -439,14 +439,17 @@ WARTEN = ABGEBEN.partition(':')[0]
 #                auch wenn der Grafikspeicher fast voll ist (WINMAC_METAL_TIGHT)
 # METALFX_DIRECT 1: MetalFX rechnet im Auftrag des Bildes hoch, wie FSR 4, und nicht in einem eigenen daneben. Um den eigenen herum stand die Karte eines M5 Pro rund 2,5 ms je Bild still
 #                (gemessen). Auf dem A17 Pro eines iPhone, dessen Grafikkarte gebaut ist wie die von M3 und M4 (Apple9), war jedes von 240 Bildern in jeder Groesse Byte fuer Byte dasselbe, und jedes
-#                brauchte 2,0 bis 2,5 ms weniger (gemessen, ausserhalb des Spiels). Auf M1 und M2 lief es noch nie, darum bleibt es dort beim eigenen, bis jemand "Experimental faster MetalFX"
-#                einschaltet. Verliert ein M1 bis M4 einen Auftrag, in dem MetalFX steckt, geht die Bruecke bis zum Ende des Spiels auf den eigenen zurueck. Auf einem M5 ab 20 GPU-Kernen nimmt macOS
+#                brauchte 2,0 bis 2,5 ms weniger (gemessen, ausserhalb des Spiels). Auf dem M2 eines iPad ebenso, dort 1,2 ms weniger, und im Spiel auf einem M2 Max 16,8 statt 16,3 FPS (Meldung 129). Ein M1 fehlt noch, darum bleibt
+#                es dort beim eigenen, bis jemand "Experimental faster MetalFX" einschaltet. Verliert ein M1 bis M4 einen Auftrag, in dem MetalFX steckt, geht die Bruecke bis zum Ende des Spiels auf den eigenen zurueck. Auf einem M5 ab 20 GPU-Kernen nimmt macOS
 #                eine andere Art Hochrechner, und mit der laesst es die Bruecke auch (mfx-kind.h). Fehlt der Schalter, entscheidet sie nach dem Chip, genau wie hier (mfx-direct.h)
 # WIRE_AA        Leitungen zeichnet unser Programm in voller Groesse noch einmal (metal/wire_overlay.rs): bisher neunmal mit je einer Stelle im Bildpunkt, mit 3x8 dreimal mit je acht. Eine Leitung von einem
 #                Zehntel Bildpunkt fehlt so an 3 statt 29 von 100 Punkten, und auf dem M5 Pro kostet es bei 1080p gleich viel (0,46 statt 0,52 ms bei 88 Leitungen, bei 4K 0,97 statt 0,73, gemessen mit eigenen
-#                Leitungen). Auf M1 bis M4 lief es noch nie, darum gibt es das dort erst als Versuch ('wires-3x8')
+#                Leitungen). Acht Stellen je Bildpunkt haben M2 und A17 Pro nicht (gemessen auf iPad und iPhone; der A17 Pro ist gebaut wie M3 und M4), aber vier hat jeder: 5x4 zeichnet fuenfmal, und
+#                die Leitung fehlt an 6 statt 29 von 100 Punkten. Auf dem M2 geht das schneller (88 Leitungen 2,46 statt 3,42 ms bei 1080p, 2,71 statt 3,60 bei 1440p), auf dem A17 Pro kostet es 7 % mehr
+#                bei 1080p, 19 % bei 1440p und 30 % bei 4K (279 Leitungen). Mit M4_GRID_LAYERS zusammen wird es auch dort weniger (alles gemessen, ausserhalb des Spiels)
 # M4_GRID_LAYERS Welche Lampe welches Feld des Bildes erreicht, rechnen alle Kerne der Karte aus und nicht nur zwei: Jede Zeichnung kommt auf eine von 16 Ebenen (lamp-grid.h). Was herauskommt, ist Bit fuer
-#                Bit dasselbe. Auf M1 bis M4 lief es noch nie, darum gibt es das dort erst als Versuch ('lamps')
+#                Bit dasselbe, auf M5 Pro, M2 (iPad) und A17 Pro (iPhone, gebaut wie M3 und M4), und ein Durchgang braucht ein Viertel der Zeit: 0,10 statt 0,47 ms, 0,23 statt 0,92 und 0,15 statt 0,64
+#                (gemessen, ausserhalb des Spiels)
 KARTE = {
     #                                        M1, M2   M3, M4   M5, M6
     'WINMAC_METAL_DIRECT_INDIRECT_COMPUTE': ('1',     '1',     '1'),
@@ -468,8 +471,8 @@ KARTE = {
     'WINMAC_ANISOTROPY':                    ('4',     '8',     '16'),
     'WINMAC_METAL_TARGET_EVICT':            ('count', 'count', '1'),
     'WINMAC_METALFX_DIRECT':                ('0',     '1',     '1'),
-    'WINMAC_WIRE_AA':                       (None,    None,    '3x8'),
-    'WINMAC_M4_GRID_LAYERS':                (None,    None,    '16')}
+    'WINMAC_WIRE_AA':                       ('5x4',   '5x4',   '3x8'),
+    'WINMAC_M4_GRID_LAYERS':                ('16',    '16',    '16')}
 
 
 # Eine Adresse fuer jedes Byte kostet Grafikspeicher: Mit allem, was ein M4 bekommt (auch dem Platz hinter kleinen Texturen), mussten auf einem M5 Pro 0,5 GB mehr bereitliegen, das

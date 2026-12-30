@@ -2783,7 +2783,7 @@ class Werkstatt(unittest.TestCase):
                               {'compare': 'nothing while ray tracing is off'} if strahlen == 'off' else {})
                 nichts.update({} if familie and familie < M5 else {'layers': 'nothing, it is only for M1 to M4'})
                 nichts['keep-all' if familie and familie < M5 else 'let-go'] = 'nothing, this Mac does that anyway'
-                nichts.update(dict.fromkeys(('wires-3x8', 'lamps'), 'nothing, this Mac does that anyway') if familie and familie >= M5 else {})
+                nichts.update(dict.fromkeys(('wires-3x8' if familie >= M5 else 'wires-5x4', 'lamps'), 'nothing, this Mac does that anyway') if familie else {})
                 nichts['neural'] = 'nothing unless "Frame generation" is "AMD Redstone" and that option is off.'       # hier gibt es keine Zwischenbilder
                 nichts['old-pacing'] = 'nothing unless "Frame generation" is "AMD Redstone".'
                 nichts.update({} if familie and familie >= M5 else dict.fromkeys(('checks', 'single-reads'), 'nothing, it is only for M5 and later'))

@@ -180,10 +180,10 @@ OPTIONEN = (
            "the game uses its own upscaler.",
            (Beleg('WINMAC_FSR4', BRUECKE, 'static int fsr4_requested'),
             Beleg('WINMAC_FIDELITYFX_METALFX', 'crates/winmac-hle/src/modules/fidelityfx.rs', 'WINMAC_FIDELITYFX_METALFX'))),
-    # Auf M1 und M2 lief es noch nie, darum ist es dort aus, bis jemand es einschaltet. Ab dem M3 entscheidet der Chip (umgebung.py, KARTE), und den Schalter gibt es nicht
+    # Auf dem M2 eines iPad stimmt es, und im Spiel lief es auf einem M2 Max ohne Fehler (Meldung 129). Auf einem M1 lief es noch nie. Darum ist es auf beiden aus, bis jemand es einschaltet. Ab dem M3 entscheidet der Chip (umgebung.py, KARTE), und den Schalter gibt es nicht
     Option('metalfx_direct', 'Experimental faster MetalFX', 'picture', AN_AUS,
            'Only while FSR 4 is off. MetalFX then works inside each frame and not beside it, so the graphics chip waits less. On my M5 Pro that gave about 5 % more frames per '
-           'second and the same picture (measured). On an M1 or M2 nobody has tried it yet. If the graphics chip drops out or stands still with it, it turns itself off until the game ends.',
+           'second and the same picture (measured), and a player with an M2 Max measured 3 %. If the graphics chip drops out or stands still with it, it turns itself off until the game ends.',
            (Beleg('WINMAC_METALFX_DIRECT', 'tools/metal/bridge/mfx-direct.h', 'getenv("WINMAC_METALFX_DIRECT")'),)),
     Option('sharpness', 'Sharpness', 'picture', (Wert('game', "The game's choice"),),
            'Sharpening after upscaling, with FSR 4 and with MetalFX. Any value above 0 adds a pass over the whole picture. MetalFX makes softer what moves, so that is sharpened '
