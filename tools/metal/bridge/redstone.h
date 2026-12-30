@@ -61,6 +61,14 @@ int redstone_act(struct redstone_ahead *ahead, int act, id<MTLCommandBuffer> com
 int redstone_network(struct redstone_ahead *ahead, int which, char *why, size_t room);
 void redstone_let_go(struct redstone_ahead *ahead);
 
+// Pictures at other times than the middle, out of the one there (redstone-times.h, WINMAC_FG_PICTURES). 1 ready for the pictures that redstone_ready said 1 to last, if they are of this format and size,
+// 0 not yet: the first question has it made in the background, -1 never.
+int redstone_times_ready(MTLPixelFormat format, uint64_t w, uint64_t h);
+// Behind the last step of the picture in the middle, that is redstone_make, or act 2 of `ahead`, and before the next picture is begun: `out` gets the one at `t`, 0 to 1. The textures are all like `now`.
+// `fence`: waited for before it, updated behind it. 0: nothing was encoded (`why`).
+int redstone_times(id<MTLCommandBuffer> commands, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> middle, id<MTLTexture> out, id<MTLFence> fence,
+                   char *why, size_t room);
+
 // How many of the points looked at fit the camera's movement as it was found, 0 to 1, a few pictures ago.
 float redstone_camera_share(void);
 // How it computes on this Mac, for the log.
