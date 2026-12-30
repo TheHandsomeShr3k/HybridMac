@@ -633,7 +633,8 @@ int main(int argc, char **argv)
             const struct rowed after = rowed(frame - 150);
             IS(after.all > 117 && after.uneven < 0.0006, "behind all that %.1f a second, uneven by %.2f", after.all, after.uneven * 1e3);
         }
-        if (turns) IS(r.n[4] > 0.35 * (frame + 1 - since) && r.n[2] > 0.25 * (frame + 1 - since), "%d times four and %d times two", r.n[4], r.n[2]);
+        // Of these 30 seconds 10 to 20 go this way, whichever the turn is when it begins, and each time it learns anew how the screen is, for less than one.
+        if (turns) IS(r.n[4] > 0.25 * (frame + 1 - since) && r.n[2] > 0.25 * (frame + 1 - since), "%d times four and %d times two", r.n[4], r.n[2]);
         // Each texture came back.
         IS(!fl_taken && !fl_open, "%d textures are still taken, and %d pictures not over", fl_taken, fl_open);
         for (int i = 0; i < 2 * more->most + 2; i++) IS(!dispatch_semaphore_wait(fl_free, DISPATCH_TIME_NOW), "place %d is not free", i);
