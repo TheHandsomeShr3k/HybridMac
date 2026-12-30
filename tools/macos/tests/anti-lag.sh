@@ -280,6 +280,21 @@ int main(void)
     is(fgets(line, sizeof line, said) && strstr(line, "anti-lag off (measured only): 8 pictures; ") && strstr(line, "on the screen 98.0 ms, to the made one ahead of it 80.0, ")
        && strstr(line, "; the screen showed 2 pictures and 1 made ones\n") && fgetc(said) == EOF, "the line of the log says over how many pictures its times are");
     fclose(said);
+    // More than one made picture ahead of a real one: the first of them says how long it takes until something shows, whichever is told first, and one that was left out says nothing
+    const unsigned four = picture(.040, 1, 1, 0);
+    const double looks = al_titles[four % AL_RING].origin;
+    al_shown(four, 0, looks + .078);
+    al_shown(four, 0, looks + .070);
+    al_shown(four, 0, 0);
+    al_shown(four, 0, looks + .086);
+    said = tmpfile();
+    al_told = looks - 1000;
+    stderr = said;
+    al_shown(four, 1, looks + .094);
+    stderr = errors;
+    rewind(said);
+    is(fgets(line, sizeof line, said) && strstr(line, "on the screen 94.0 ms, to the made one ahead of it 70.0, ") && strstr(line, "; the screen showed 1 pictures and 3 made ones\n"), "and how many made ones there were");
+    fclose(said);
 
     near(al_clock, 1 / 30., 1e-6, "how far apart the ticks of the title's clock are is known from its looks at the controller");
 

@@ -77,7 +77,8 @@ static NSMutableArray *chip_where, *chip_what, *chip_pasts;         // the queue
 @interface ChipShown : NSObject { @public double time, wanted; int turn; } @end
 @implementation ChipShown
 @end
-@interface ChipLayer : Chip { @public MTLPixelFormat format; NSUInteger wide, high; int asked; dispatch_semaphore_t free; double shown, least; ChipDrawable *last; NSArray<ChipShown *> *gave; NSMutableArray<ChipShown *> *due; } @end
+// `least`: s that it shows each picture for. `step`: it changes at multiples of that only (0: at any time).
+@interface ChipLayer : Chip { @public MTLPixelFormat format; NSUInteger wide, high; int asked; dispatch_semaphore_t free; double shown, least, step; ChipDrawable *last; NSArray<ChipShown *> *gave; NSMutableArray<ChipShown *> *due; } @end
 @interface ChipDrawable : Chip { @public ChipTexture *picture; ChipLayer *of; NSMutableArray *after; ChipShown *shown; _Atomic int given, seen; }
 - (void)present;
 @end
@@ -455,7 +456,7 @@ static _Atomic int chip_turns;                          // so many pictures the 
             atomic_fetch_add(&chip_races, 1);
             if (chip_said++ < 12) fprintf(stderr, "race: %s is shown, and an order that it comes from was lost\n", self->name.UTF8String);
         }
-        @synchronized (l) { at = self->shown->time = l->shown = fmax(l->shown + fmax(1e-6, l->least), chip_clock(0) * 1e-9); before = l->last; l->last = self; }
+        @synchronized (l) { at = fmax(l->shown + fmax(1e-6, l->least), chip_clock(0) * 1e-9); if (l->step > 0) at = ceil(at / l->step - 1e-3) * l->step; self->shown->time = l->shown = at; before = l->last; l->last = self; }
         if (!atomic_load(&chip_set) && at > chip_clock(0) * 1e-9) usleep((useconds_t)((at - chip_clock(0) * 1e-9) * 1e6));
         [before gives];
         NSArray *all;

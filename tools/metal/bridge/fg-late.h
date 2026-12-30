@@ -12,15 +12,20 @@
 // One thing the window did beside that has to be done here: by keeping its pictures back it held up a title that keeps the graphics chip busy all the time. Without that such a title runs ahead of the screen
 // for as long as there are textures, and what the player does shows twice as late (150 ms after the call instead of 65: tools/macos/tests/late-picture.sh). See fl_lets.
 //
-// It costs one copy for each picture that shows, and memory for as many as are drawn and not copied yet.
+// It costs one copy for each picture that shows, and memory for as many as are drawn and not copied yet: 33 MB each at 3840x2160 (66 with HDR), so 199 MB for the six of one made picture ahead of each real one.
+// With more of them (WINMAC_FG_PICTURES) there are eight and ten: 265 and 332 MB (531 and 664 with HDR; all worked out).
+//
+// With more than one made picture ahead of a real one there may be no time to spare on the screen: one that is late pushes all behind it. So each of those is named with the time until which it is worth while,
+// and one that is not with the window by then is left out. The title's own never is.
 #pragma once
 #include "redstone-deadline.h"
 
-enum { FL_MOST = 6 };                               // so many textures at the most: two pairs, and one that is being copied
+enum { FL_PAIRS = 6, FL_MOST = 2 * (PLAN_MOST + 1) + 2 };          // so many textures: two pairs, and one that is being copied. And with more than one made picture ahead of each real one, at the most
 @interface WinMacLate : NSObject { @public
     id<MTLTexture> picture;                         // what it is drawn to
     int place;                                      // which of the textures that is, -1: it is copied, and somebody else's by now
     double at, after, shown;                        // when it is to show (0: at once), or for how long the one before it does at the least; and when it did (0: never)
+    double last;                                    // until when the window has to have it, or it is left out. 0: it never is
     NSMutableArray *told;                           // who wants to hear when it showed
     _Atomic int drawn;                              // 1: the order that draws it is over, -1: that was lost
     _Atomic int over;                               // the window has it, or never will
@@ -41,10 +46,12 @@ static int fl_new;                                  // a pair begins, and none o
 #define FL_HOLD 0.040                               // s of it at the most
 static struct { __strong id<MTLTexture> of; int used; } fl_places[FL_MOST];
 static dispatch_semaphore_t fl_free;                // counts the places
+static int fl_taken;                                // so many are used. Under fl_lock
+static _Atomic int fl_more;                         // so many made ones of those that may be left out have come to the window since the counter looked
 static id<MTLCommandQueue> fl_queue;
 static _Atomic int fl_ever;                         // a picture went this way
 static int fl_going;                                // the usual way is on again: whose place comes free now gives its texture back. Under fl_lock
-static struct { double since, copies, waits, longest, ways, farthest; int n, lost; } fl_told;       // for the log, under fl_lock
+static struct { double since, copies, waits, longest, ways, farthest; int n, lost, passed; } fl_told;       // for the log, under fl_lock
 
 @implementation WinMacLate
 - (instancetype)init { if ((self = [super init])) { place = -1; over = 1; } return self; }
@@ -94,7 +101,8 @@ static struct { double since, copies, waits, longest, ways, farthest; int n, los
     pthread_mutex_lock(&fl_lock);
     const int was = place;
     place = -1;
-    if (was >= 0) fl_places[was].used = 0;
+    if (was >= 0) { fl_places[was].used = 0; fl_taken--; }
+    if (was >= 0 && fg_pictures() > 2) pthread_cond_broadcast(&fl_news);        // fl_next may wait for it
     if (was >= 0 && fl_going) fl_places[was].of = nil;
     pthread_mutex_unlock(&fl_lock);
     if (was >= 0) dispatch_semaphore_signal(fl_free);
@@ -113,6 +121,7 @@ static struct { double since, copies, waits, longest, ways, farthest; int n, los
 @end
 
 static int fl_is(id d) { return d && [d isKindOfClass:WinMacLate.class]; }
+static int fl_counts(id d) { return fl_is(d) && ((WinMacLate *)d)->last > 0; }        // the counter hears of it here (fl_more), for it may be left out yet
 // `cb` is the first order of this pair, if none was before it. Before its commit.
 static void fl_first(id<MTLCommandBuffer> cb)
 {
@@ -175,11 +184,25 @@ static void fl_tells(WinMacLate *l, double time)
     l->told = nil;
     for (void (^h)(id<MTLDrawable>) in all) h((id)l);
 }
+// It came too late: the one behind it would have to wait for it.
+static int fl_passes(WinMacLate *l)
+{
+    if (!(l->last > 0) || now_ns() * 1e-9 <= l->last) return 0;
+    pthread_mutex_lock(&fl_lock);
+    fl_told.passed++;
+    pthread_mutex_unlock(&fl_lock);
+    [l leftOut];
+    return 1;
+}
+static __strong id<CAMetalDrawable> fl_kept;        // what the window gave for one that was too late by then: the next one gets it. Of the thread
 // Asks the window, copies and names it. On the thread.
 static void fl_copies(WinMacLate *l)
 {
+    if (fl_passes(l)) return;
     const double asked = now_ns() * 1e-9;
-    id<CAMetalDrawable> const d = [layer nextDrawable];
+    id<CAMetalDrawable> const d = fl_kept ?: [layer nextDrawable];
+    fl_kept = nil;
+    if (d && fl_passes(l)) { fl_kept = d; return; }
     const double got = now_ns() * 1e-9;
     id<MTLRenderPipelineState> const program = d ? fl_program(d.texture.pixelFormat) : nil;
     id<MTLCommandBuffer> const cb = program ? [fl_queue commandBuffer] : nil;
@@ -219,8 +242,10 @@ static void fl_copies(WinMacLate *l)
         typeof(fl_told) t = fl_told;
         if (say) { memset(&fl_told, 0, sizeof fl_told); fl_told.since = now; }
         pthread_mutex_unlock(&fl_lock);
-        if (say) fprintf(stderr, "winmac_metal: the window was asked late for %d pictures (%.0f s), %d lost; it gave one after %.1f ms, %.1f at most, and the copy was there %.2f ms later, %.1f at most (the copy itself %.2f)\n",
-                         t.n, now - t.since, t.lost, t.waits * 1e3 / t.n, t.longest * 1e3, t.ways * 1e3 / t.n, t.farthest * 1e3, t.copies * 1e3 / t.n);
+        char passed[64] = "";
+        if (t.passed) snprintf(passed, sizeof passed, "; %d made ones came too late and were left out", t.passed);
+        if (say) fprintf(stderr, "winmac_metal: the window was asked late for %d pictures (%.0f s), %d lost; it gave one after %.1f ms, %.1f at most, and the copy was there %.2f ms later, %.1f at most (the copy itself %.2f)%s\n",
+                         t.n, now - t.since, t.lost, t.waits * 1e3 / t.n, t.longest * 1e3, t.ways * 1e3 / t.n, t.farthest * 1e3, t.copies * 1e3 / t.n, passed);
     }];
     [cb commit];
     // What presentDrawable: does when the order is scheduled, but on this thread: so the window hears of them one after the other whatever threads macOS has for that, and nobody can come ahead of this one afterwards (fl_drain).
@@ -228,6 +253,7 @@ static void fl_copies(WinMacLate *l)
     if (l->at > 0) [d presentAtTime:l->at];
     else if (l->after > 0) [d presentAfterMinimumDuration:l->after];
     else [d present];
+    if (l->last > 0) atomic_fetch_add(&fl_more, 1);
 }
 static void *fl_thread(void *none)
 {
@@ -240,8 +266,10 @@ static void *fl_thread(void *none)
         WinMacLate *l;
         while (!(l = fl_due.firstObject) || !atomic_load(&l->drawn)) pthread_cond_wait(&fl_news, &fl_lock);
         [fl_due removeObjectAtIndex:0];
+        const int more = fl_due.count > 0;
         pthread_mutex_unlock(&fl_lock);
         if (atomic_load(&l->drawn) > 0) fl_copies(l);
+        if (!more) fl_kept = nil;                   // nobody is there to get it, so the window has it back
         [l isOver];
     }
     return NULL;
@@ -262,15 +290,16 @@ static u64 fl_lets(void)
     fl_new = 1;
     return now_ns() - began;
 }
-// In place of -[CAMetalLayer nextDrawable], on the title's thread: it waits until one of the textures is free.
-static id<CAMetalDrawable> fl_next(void)
+// In place of -[CAMetalLayer nextDrawable], on the title's thread: it waits until one of the textures is free. `row`: so many pictures this one of the title's gets, its own as well. Where there are fewer of them
+// than there could be not all textures are used either: on a screen that is a little slower than the title they fill up, and each is a picture more that the title runs ahead.
+static id<CAMetalDrawable> fl_next(int row)
 {
     static dispatch_once_t once;
     static int thread;
     dispatch_once(&once, ^{
         pthread_t th;
         fl_due = [NSMutableArray new];
-        fl_free = dispatch_semaphore_create(FL_MOST);
+        fl_free = dispatch_semaphore_create(fg_pictures() > 2 ? 2 * fg_pictures() + 2 : FL_PAIRS);
         fl_queue = [device newCommandQueueWithMaxCommandBufferCount:8];
         fl_queue.label = @"winmac.window";
         thread = fl_queue && !pthread_create(&th, NULL, fl_thread, NULL);
@@ -285,12 +314,14 @@ static id<CAMetalDrawable> fl_next(void)
     dispatch_semaphore_wait(fl_free, DISPATCH_TIME_FOREVER);
     int place = -1;
     pthread_mutex_lock(&fl_lock);
+    while (fg_pictures() > 2 && fl_taken >= MAX(FL_PAIRS, 2 * row + 2)) pthread_cond_wait(&fl_news, &fl_lock);
     for (int pass = 0; pass < 2 && place < 0; pass++)                  // one that is there already, else any
         for (int i = 0; i < FL_MOST && place < 0; i++) {
             id<MTLTexture> const t = fl_places[i].of;
             if (!fl_places[i].used && (pass || (t && t.width == w && t.height == h && t.pixelFormat == format))) place = i;
         }
     fl_places[place].used = 1;
+    fl_taken++;
     fl_going = 0;
     id<MTLTexture> t = fl_places[place].of;
     pthread_mutex_unlock(&fl_lock);
@@ -311,7 +342,7 @@ static id<CAMetalDrawable> fl_next(void)
     return (id)l;
 }
 // Until all that went this way is with the window, also what is still to be named to it. Whoever asks the window itself again comes behind them then.
-// `keeps`: it is back in a moment, so the textures stay. At 3840x2160 they are up to 200 MB.
+// `keeps`: it is back in a moment, so the textures stay. At 3840x2160 they are up to 200 MB, and 332 with three made pictures ahead of each real one.
 static void fl_drain(int keeps)
 {
     if (!atomic_exchange(&fl_ever, 0)) return;

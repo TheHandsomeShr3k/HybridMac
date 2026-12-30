@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// More than one made picture ahead of a real one (WINMAC_FG_PICTURES=3 or 4). Included by metal-bridge.sh ahead of present().
+//
+// AMD Redstone's networks make the one in the middle, as ever. The ones at other times come out of that and the two real ones, on the graphics chip (redstone-between.h), behind its last step and in the same
+// order: the third act where the Neural Engine calculates, the one order of the chip where it does not. The plan (plan_row) is made first. It says how many there are, when each shows, and with that how
+// far each is between the two real ones; one that nobody would see is not made at all.
+//
+// With three pictures for each of the title's the two are at a third and at two thirds, and the middle is calculated and not shown.
+#pragma once
+
+struct fg_row {
+    FGPair *pair;                                   // its at[] and part[] are for `made`, in that order: one that cannot be made goes from there as well
+    __unsafe_unretained NSArray<id<CAMetalDrawable>> *onto;             // something to draw to for each, and perhaps more than there are
+    __strong NSMutableArray<id<CAMetalDrawable>> *made;                 // those that are drawn
+};
+static __strong id<MTLTexture> fr_out[2];           // the ones beside the middle. Like rs_out, and only one order at a time has them
+static u64 fr_is[2][4];
+static int fr_failed;                               // so many times in a row there was nothing. Under submit_lock
+
+// What those are made in. Ahead of the commit of the list of memory. 0: the one in the middle will do.
+static int fr_ready(MTLPixelFormat format, NSUInteger w, NSUInteger h, int more, NSMutableArray *keep)
+{
+    if (fg_pictures() < 3 || !fl_on() || fg_between < 0) return 0;
+    fg_between = rb_ready(format, w, h) > 0;
+    static int said;
+    if (fg_between && !said++) fprintf(stderr, "winmac_metal: up to %d pictures for each of the title's, where the screen has room for them (WINMAC_FG_PICTURES)\n", fg_pictures());
+    if (!fg_between || !more) return 0;
+    for (int i = 0; i < 2; i++)
+        if (!mfx_ensure_private_tex(&fr_out[i], &fr_is[i][0], &fr_is[i][1], &fr_is[i][2], &fr_is[i][3], w, h, format, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, keep)) return 0;
+    return 1;
+}
+// Makes and draws them all, `sheet` being that of the one in the middle. `cb` has the last step of that one behind it. Under submit_lock. As fg_draw, for all of them.
+static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, const struct fg_sheet *sheet, struct fg_row *row, NSMutableArray *keep)
+{
+    struct fg_sheet s = *sheet;
+    FGPair *const p = row->pair;
+    if (s.marks < 0) s.marks = fg_marks(cb, &s);    // once, for they are told from the ones of the picture before
+    row->made = [NSMutableArray new];
+    hdr_after over = nil;
+    int n = 0, out = 0;
+    for (int i = 0; i < p->n; i++) {
+        s.t = (float)p->part[i];
+        s.made = sheet->made;
+        if (fabs(p->part[i] - 0.5) > 1e-6) {
+            s.made = out < 2 ? fr_out[out++] : nil;
+            const int good = s.made && rb_make(cb, way, s.t, s.before, s.now, sheet->made, s.made, s.fence);
+            fr_failed = good ? 0 : fr_failed + 1;
+            if (!good) continue;                    // nobody sees that one, and all else goes on
+        }
+        id<CAMetalDrawable> const to = row->onto[(NSUInteger)i];
+        s.target = to.texture;
+        const hdr_after one = fg_draw(cb, &s, keep), before = over;
+        over = one && before ? ^(double from, double end, NSError *e) { before(from, end, e); one(from, end, e); } : one ?: before;
+        [row->made addObject:to];
+        p->at[n] = p->at[i];
+        p->part[n++] = p->part[i];
+    }
+    p->n = n;
+    if (n) p->made = p->at[0];
+    if (fr_failed >= 6) fg_between = -1;            // three real ones in a row: that is not going to change
+    return over;
+}
+// When the window is asked to show them (`made_at`) and the real one behind them, none ahead of the one before it; and until when each made one has to be there. Returns the last of those times.
+static double fr_times(const FGPair *pair, NSArray<id<CAMetalDrawable>> *made, double *made_at, double *real_at)
+{
+    os_unfair_lock_lock(&spacing_lock);
+    const double least = fg_plan.least;
+    double lasts[PLAN_MOST + 1];
+    for (int i = 0; i < pair->n; i++) lasts[i] = plan_last(&fg_plan, i + 1 < pair->n ? pair->at[i + 1] : pair->real);
+    const double last = plan_last(&fg_plan, pair->real);
+    os_unfair_lock_unlock(&spacing_lock);
+    double at = 0;
+    for (int i = 0; i < pair->n; i++) {
+        const double ask = plan_ask(pair, pair->at[i]);
+        made_at[i] = at = i ? fmax(ask, at + 0.7 * least) : fn_after(ask, 0.7 * least);
+        if (fl_is(made[(NSUInteger)i])) ((WinMacLate *)(id)made[(NSUInteger)i])->last = lasts[i];
+    }
+    *real_at = pair->n ? fmax(plan_ask(pair, pair->real), at + 0.7 * least) : fn_after(plan_ask(pair, pair->real), 0.7 * least);
+    return last;
+}
+// For the launcher every made picture has a line of its own, and one order drew all of these: the others get one that says it took no time, at its end. Those that come too late for the window have none.
+static void fr_counts(NSArray<id<CAMetalDrawable>> *made, u64 picture, u64 sent, double from, double to)
+{
+    int in_time = 0;
+    for (id<CAMetalDrawable> d in made) in_time += fl_counts(d) && to <= ((WinMacLate *)(id)d)->last;
+    for (int i = 1; i < in_time && from > 0 && to >= from; i++)
+        fprintf(stderr, "GPUCLOCK g %llu %llu %llu %llu %llu 1\n", (unsigned long long)picture, (unsigned long long)sent, (unsigned long long)(to * 1e9), (unsigned long long)(to * 1e9), (unsigned long long)now_ns());
+}

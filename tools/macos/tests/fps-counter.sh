@@ -69,6 +69,9 @@ int main(int argc, char **argv)
     play(20, 1, 1, "50.0 FPS | 20.0 ms  total 100 ", " total 100 ");
     play(8, 1, 1, "125.0 FPS |  8.0 ms  total 250 ", " total 250 ");
     play(1250, 1, 1, " 0.8 FPS | 999.9 ms  total 1.6 ", " total 1.6 ");
+    play(100 / 3.0, 3, 1, "30.0 FPS | 33.3 ms  total 120 ", " total 120 ");       // with WINMAC_FG_PICTURES=4
+    play(25, 2, 1, "40.0 FPS | 25.0 ms  total 120 ", " total 120 ");
+    play(50 / 3.0, 3, 1, "60.0 FPS | 16.7 ms  total 240 ", " total 240 ");
     play(42.5, 0, 0, "23.5 FPS | 42.5 ms", "");             // switched off again
 
     // Pixels a glyph pixel by the height of the picture; a letter is 7 of them high.

@@ -35,7 +35,7 @@ static int al_side(double now, int *settled)
 }
 static os_unfair_lock al_lock = OS_UNFAIR_LOCK_INIT;
 static ALState al_state;                            // all of these under al_lock
-static struct al_picture { ALFrame f; int open, orders, closed; double shown_made, room, lost, cost, did, reserve; } al_ring[AL_RING];     // orders: so many of the pair's are not done yet; closed: there are no more
+static struct al_picture { ALFrame f; int open, orders, closed, made; double shown_made, room, lost, cost, did, reserve; } al_ring[AL_RING];     // orders: so many of the pair's are not done yet; closed: there are no more
 static struct al_title { unsigned nr; double asked, origin, slack, flip, ready; int side, settled; } al_titles[AL_RING];        // what the title's own threads tell of one
 static struct al_look { double asked, went; int side, settled; } al_looks[AL_LOOKS];    // when the title wanted to look at the controller, and when it did
 static unsigned al_look_n;                          // how often it has
@@ -43,7 +43,7 @@ static double al_clock;                             // how far apart the ticks o
 static int al_ahead[AL_LOOKS];                      // the number of a picture less that of its look, as the last pictures tell it
 static unsigned al_aheads;
 static unsigned al_presents_nr[AL_RING];            // which picture the present was that tm_bild counted
-static struct al_sum { int n, shown, made_n, held_n; double held, lead, lost, done, real, made, most; } al_sums[2];
+static struct al_sum { int n, shown, made_n, made_all, held_n; double held, lead, lost, done, real, made, most; } al_sums[2];
 static double al_told;                              // when the log had its last line of this, and how many it had
 static int al_lines;
 static unsigned al_presented;                       // the last picture whose present came in
@@ -231,12 +231,12 @@ static void al_shown(u64 frame, int real, double time)     // when the window re
                 (o - t->asked) * 1e3, t->slack * 1e3, (f->ready - o) * 1e3, f->flip > 0 ? (f->flip - o) * 1e3 : 0.0, (f->called - o) * 1e3, (f->got - o) * 1e3, (f->sent - o) * 1e3, (f->from - o) * 1e3, f->made > 0 ? (f->made - o) * 1e3 : 0.0,
                 (f->to - o) * 1e3, p->shown_made > 0 ? (p->shown_made - o) * 1e3 : 0.0, (time - o) * 1e3, p->did * 1e3, p->room * 1e3, p->lost * 1e3, p->cost * 1e3, p->reserve * 1e3, f->parts, f->lost ? " incomplete" : "");
     }
-    if (p && !real) p->shown_made = time;
+    if (p && !real) { p->shown_made = p->made++ ? fmin(p->shown_made, time) : time; }         // of several the first: what is told is how long it takes until the player sees something of it
     else if (p && t->nr == (unsigned)frame && t->settled && time > t->origin && time - t->origin < 1) {
         struct al_sum *s = &al_sums[t->side];
         s->shown++;
         s->real += time - t->origin;
-        if (p->shown_made > t->origin) { s->made += p->shown_made - t->origin; s->made_n++; }
+        if (p->shown_made > t->origin) { s->made += p->shown_made - t->origin; s->made_n++; s->made_all += p->made; }
     }
     if (!al_told) al_told = time;
     if (time - al_told > (al_mode() == 3 ? 2 * AL_TURN : al_lines ? 30 : 5)) {      // the first one soon: it says that it works
@@ -248,7 +248,7 @@ static void al_shown(u64 frame, int real, double time)     // when the window re
                      "to the graphics chip done with both %.1f; held %.1f ms a picture (%d of them, %.1f at most), %.1f ms ahead of the chip, which waited %.2f ms for it; reserve %.1f ms; "
                      "the screen showed %d pictures and %d made ones",      // the first two times are over these; nothing need be known of what the chip did for them
                      i ? "on" : "off (measured only)", s->n, s->real * 1e3 / s->shown, s->made_n ? s->made * 1e3 / s->made_n : 0.0, s->done * 1e3 / s->n, s->held * 1e3 / s->n, s->held_n, s->most * 1e3,
-                     s->lead * 1e3 / s->n, s->lost * 1e3 / s->n, al_state.reserve * 1e3, s->shown, s->made_n);
+                     s->lead * 1e3 / s->n, s->lost * 1e3 / s->n, al_state.reserve * 1e3, s->shown, s->made_all);
         }
         memset(al_sums, 0, sizeof al_sums);
         al_told = time;

@@ -24,9 +24,10 @@ static int fn_on(void)
     struct redstone_ahead *way;
     id<MTLCommandBuffer> acts[2];                   // the second act, and the third with the drawing
     id<MTLFence> fence;                             // between the last step and the drawing. One of its own: an update that was never handed over would hold up who waits for it later
-    id<CAMetalDrawable> made, real;                 // until the window hears of them
-    id<CAMetalDrawable> onto;                       // with fg-late.h what the made one is drawn to, until the last act is over: somebody else gets it then. nil: it is one of the window's, which wants it back whatever becomes of the acts
-    double made_at, real_at;                        // when they are to show; 0: at once
+    NSArray<id<CAMetalDrawable>> *made;             // until the window hears of them. More than one only with WINMAC_FG_PICTURES
+    id<CAMetalDrawable> real;
+    NSArray<id<CAMetalDrawable>> *onto;             // with fg-late.h what the made ones are drawn to, until the last act is over: somebody else gets it then. nil: it is one of the window's, which wants it back whatever becomes of the acts
+    double made_at[PLAN_MOST], real_at;             // when they are to show; 0: at once
     const void *before, *now;                       // the two pictures it goes between, for fn_apart
     NSMutableArray *keep;                           // and what is to be let go of when it is over
     u64 value, picture, sent[3];                    // of fn_event when the first act is done; which present it was; when each act was handed over
@@ -51,6 +52,10 @@ static u64 fn_value;
 static id<MTLTexture> fn_copies[2];
 static _Atomic int fn_lost;                         // the chip lost an order of its queue: macOS may run nothing more of that one
 static _Atomic u64 fn_shown;                        // when the last made picture went to the window, for the counter
+// fg-row.h
+struct fg_row;
+static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, const struct fg_sheet *sheet, struct fg_row *row, NSMutableArray *keep);
+static void fr_counts(NSArray<id<CAMetalDrawable>> *made, u64 picture, u64 sent, double from, double to);
 
 // How long the title takes for a picture of its own (s), without what the window held it up for longer than the chip had work (rt_paced).
 static double fn_pace = 1 / 30.0;
@@ -110,11 +115,14 @@ static void fn_gives(void *who, int act)
 static void fn_made(void *who, int shows)
 {
     WinMacAhead *const a = (__bridge WinMacAhead *)who;
-    id<CAMetalDrawable> const d = a->made;
+    NSArray<id<CAMetalDrawable>> *const made = a->made;
     a->made = nil;                                  // the window has it back with the last who knows it
-    if (!shows) { if (fl_is(d)) [(WinMacLate *)(id)d leftOut]; return; }
-    if (a->made_at > 0) [d presentAtTime:a->made_at]; else [d present];
-    atomic_store(&fn_shown, now_ns());
+    for (NSUInteger i = 0; i < made.count; i++) {
+        id<CAMetalDrawable> const d = made[i];
+        if (!shows) { if (fl_is(d)) [(WinMacLate *)(id)d leftOut]; continue; }
+        if (a->made_at[i] > 0) [d presentAtTime:a->made_at[i]]; else [d present];
+        if (!fl_counts(d)) atomic_store(&fn_shown, now_ns());
+    }
 }
 // The title's own picture is named to the window when its turn has come and when its order is with the chip, whichever is later.
 static void fn_names(WinMacAhead *a)
@@ -143,6 +151,7 @@ static void fn_part(WinMacAhead *a)
     if (act[1] > 0) tm_mfx(a->picture, a->sent[1], a->from[1], a->to[1]);
     if (act[2] > 0 && !shown) tm_mfx(a->picture, a->sent[2], a->from[2], a->to[2]);
     else if (act[2] > 0) fn_works(a->from[2], a->to[2]), fprintf(stderr, "GPUCLOCK g %llu %llu %llu %llu %llu 1\n", (unsigned long long)a->picture, (unsigned long long)a->sent[2], (unsigned long long)(a->from[2] * 1e9), (unsigned long long)(a->to[2] * 1e9), (unsigned long long)now_ns());
+    if (shown) fr_counts(a->onto, a->picture, a->sent[2], a->from[2], a->to[2]);
     if (gpu_word) atomic_fetch_add(gpu_word, (u64)((act[1] + act[2]) * 1e9));
     if (a->job.ready > 0) {
         os_unfair_lock_lock(&spacing_lock);
@@ -217,7 +226,8 @@ static int fn_free(void)
 static void fn_counted(void)
 {
     const u64 at = atomic_exchange(&fn_shown, 0);
-    if (at) fg_shown_ts[fg_shown_head++ & 63] = at;
+    if (at) fg_shown_ts[fg_shown_head++ & 127] = at;
+    for (int more = atomic_exchange(&fl_more, 0); more > 0; more--) fg_note_shown();
 }
 // A place for a picture that is written now. If the one on its way still reads what lies there, that goes to the spare place, and what lay in the spare one comes here.
 static id<MTLTexture> fn_spare;
@@ -323,8 +333,8 @@ static void fn_scaler(void)
     MTLPixelFormat *const format[2] = { &fx_ifmt, &fx_ofmt };
     for (int i = 0; i < 2; i++) { const MTLPixelFormat x = *format[i]; *format[i] = s.format[i]; s.format[i] = x; }
 }
-// Draws it behind the third act, from copies that go with the first one into `cb`.
-static void fn_draw(WinMacAhead *a, id<MTLCommandBuffer> cb, struct fg_sheet s, NSMutableArray *keep)
+// Draws it behind the third act, from copies that go with the first one into `cb`. `row`: more than one of them, NULL: the one in the middle.
+static void fn_draw(WinMacAhead *a, id<MTLCommandBuffer> cb, struct fg_sheet s, struct fg_row *row, NSMutableArray *keep)
 {
     s.marks = fg_marks(cb, &s);                     // they look at the motion, and next time at this one's: with the first act, while all of that is there
     if (!s.how.displays) s.whole = nil;             // then nothing is taken from it
@@ -344,7 +354,7 @@ static void fn_draw(WinMacAhead *a, id<MTLCommandBuffer> cb, struct fg_sheet s, 
     }
     s.fence = a->fence;
     fn_scaler();
-    a->over = fg_draw(a->acts[1], &s, keep);
+    a->over = row ? fr_draw(a->acts[1], a->way, &s, row, keep) : fg_draw(a->acts[1], &s, keep);
     fn_scaler();
 }
 // When the last picture is to show that had a time of its own (s, 0: none). The title's own had to wait for the made one ahead of it, and what comes behind it may not have to.
@@ -371,7 +381,9 @@ static void fn_paced(u64 called, u64 held)
 static int fn_plan(FGPair *pair, u64 frame, u64 called, u64 held, int fresh)
 {
     os_unfair_lock_lock(&spacing_lock);
-    const double half = 0.5 * fn_pace, room = fmax(0, half - fg_plan.least);           // the title's own shows half a picture later
+    // The title's own shows half a picture later. With more than one made picture it is the next of those, and the first is planned to be done a little ahead of its time.
+    const int row = pair->many > 1;
+    const double half = fn_pace / (row ? pair->many + 1 : 2), room = fmax(0, half - fg_plan.least) + (row ? 0.5 * PLAN_OWN : 0);
     os_unfair_lock_unlock(&spacing_lock);
     const double most = fl_on() ? 0.9 * fn_pace : half;                                 // of the time behind the first act. Where the window holds nobody up it is only to be over before the next one
     const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace };
@@ -407,26 +419,31 @@ static void fn_left(id<MTLCommandBuffer> cb, u64 called)
     fg_plan.chip_n = 0;
     os_unfair_lock_unlock(&spacing_lock);
 }
-// When the two are to show. `gap`: the least between them where there is no plan.
+static double fr_times(const FGPair *pair, NSArray<id<CAMetalDrawable>> *made, double *made_at, double *real_at);       // fg-row.h
+// When they are to show, a->made too. `gap`: the least between them where there is no plan.
 static void fn_times(WinMacAhead *a, u64 called, const FGPair *pair, double gap)
 {
     const double now = fn_now();
     fn_ever = 1;
     a->job.asked = called * 1e-9;
     a->job.given = now;
-    if (pair->planned) {
+    if (pair->planned && pair->many > 1) {
+        // The picture is worth while for as long as the last of its made ones is.
+        const double last = fr_times(pair, a->made, a->made_at, &a->real_at);
+        a->job.last = fmin(last, a->real_at - 0.001);
+    } else if (pair->planned) {
         os_unfair_lock_lock(&spacing_lock);
         const double least = fg_plan.least, way = fg_plan.way;
         os_unfair_lock_unlock(&spacing_lock);
-        a->made_at = fn_after(plan_ask(pair, pair->made), 0.7 * least);
-        a->real_at = fmax(plan_ask(pair, pair->real), a->made_at + 0.7 * least);
+        a->made_at[0] = fn_after(plan_ask(pair, pair->made), 0.7 * least);
+        a->real_at = fmax(plan_ask(pair, pair->real), a->made_at[0] + 0.7 * least);
         a->job.last = fmin(pair->real - pair->shift - least - way, a->real_at - 0.001);         // from done to the screen, and a picture of the screen's for itself
     } else {
         // Nobody knows the screen, or there is nothing to choose: the made one at once, the title's own when it is surely there and a little later. Where the window holds nobody up that is half a picture.
         const int late = fl_on();
         if (late) gap = fmax(gap, 0.5 * fn_pace);
-        a->made_at = fn_after(0, gap);
-        a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, late ? 0.9 * fn_pace : fmax(0.004, fn_pace - 2 * gap)), a->made_at) + gap;
+        a->made_at[0] = fn_after(0, gap);
+        a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, late ? 0.9 * fn_pace : fmax(0.004, fn_pace - 2 * gap)), a->made_at[0]) + gap;
         a->job.last = a->real_at - 0.5 * gap;
     }
     fn_shows = a->real_at;

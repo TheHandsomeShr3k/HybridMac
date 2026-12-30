@@ -4,13 +4,28 @@
 # itself is the real one, whole. First the usual way, all on the graphics chip: what is handed to that is the same, call for call, whether or not WINMAC_REDSTONE_NEURAL is set, as long as the
 # Neural Engine is not there; and if it is, as long as that is not set to 1, and with WINMAC_REDSTONE_CLEAN=1. Then the way over the Neural Engine (tools/metal/bridge/fg-neural.h) with a title that goes on drawing meanwhile, by a clock that goes by itself: nobody reads or writes a texture ahead of
 # who had it before, each made picture shows between the two it belongs between, and the title's own picture keeps its time whatever the Neural Engine does: late, broken or never back.
-# The clock of these goes slowly, and they all run at once: a minute or two.
+# The clock of these goes slowly, and they all run at once: a minute or two, three with WINMAC_FG_LATE=1.
 # With WINMAC_FG_LATE=1 (late-picture.sh): these again, and the window is asked only when there is something to show in it (tools/metal/bridge/fg-late.h).
+# And with WINMAC_FG_PICTURES=3 or 4 on top of that (tools/metal/bridge/fg-row.h): as many of them as the screen has room for, evenly, also where they fill it to the last picture and the title trembles.
 # WINMAC_MADE_PICTURE=<name>: that one alone, with its log.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/winmac-made-picture.XXXXXX")"
 trap 'rm -r "$work"' EXIT
+# The bridge's own maker of the pictures beside the middle, and here it can say no.
+cat > "$work/redstone-between.h" <<BETWEEN
+#pragma once
+#define rb_make rb_makes
+#include "$here/../../metal/bridge/redstone-between.h"
+#undef rb_make
+static int rb_refuses, rb_made;
+static int rb_make(id<MTLCommandBuffer> cb, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> middle, id<MTLTexture> to, id<MTLFence> between)
+{
+    if (rb_refuses > 0) { rb_refuses--; return 0; }
+    rb_made++;
+    return rb_makes(cb, ahead, t, before, now, middle, to, between);
+}
+BETWEEN
 WINMAC_BRIDGE_CHIP=none "$here/with-bridge.sh" "$work/check" <<'TEST'
 #include "fake-chip.h"
 static int bad;
@@ -87,7 +102,7 @@ static _Thread_local double cost;                       // s that the order comm
 static int no_clock;                                    // who leaves the made picture out when its time is up does not get to it
 static dispatch_source_t stopped;
 static u64 frame;
-static struct seen { ChipShown *made, *real; double called, back; } seen[4000];
+static struct seen { ChipShown *made, *real; NSArray<ChipShown *> *row; double called, back; } seen[4000];      // row: every made one that was asked for, with WINMAC_FG_PICTURES perhaps more than one. made: the first of them
 static void sizes(void)
 {
     const NSUInteger all = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, iw = broad * 2 / 3, ih = high * 2 / 3;
@@ -170,6 +185,7 @@ static void picture(double chip)
     IS((a.ok & 255) == 1 && gave.count, "picture %llu was not shown", frame);
     s->real = gave.lastObject;
     s->made = gave.count > 1 ? gave[0] : nil;
+    s->row = [gave subarrayWithRange:NSMakeRange(0, gave.count - 1)];
 }
 static void run(int pictures, double pace, double chip)
 {
@@ -191,20 +207,81 @@ static int shown(u64 from, double *late, double *held)
     int turn = 0;
     for (u64 i = from; i <= frame; i++) {
         const struct seen *s = &seen[i];
-        IS(s->real->turn > turn && !(s->made && s->made->turn && (s->made->turn < turn || s->made->turn > s->real->turn)), "the window heard of picture %llu as number %d, of the made one ahead of it as %d, after %d", i,
-           s->real->turn, s->made ? s->made->turn : 0, turn);
+        double before = last;
+        for (ChipShown *m in s->row) {
+            IS(!(m->turn && (m->turn < turn || m->turn > s->real->turn)), "the window heard of a made one ahead of picture %llu as number %d, after %d and with that picture as %d", i, m->turn, turn, s->real->turn);
+            if (m->time <= 0) continue;
+            made++;
+            IS(m->time > before && m->time < s->real->time, "a made one ahead of picture %llu shows at %.4f, between %.4f and %.4f", i, m->time, before, s->real->time);
+            before = m->time;
+        }
+        IS(s->real->turn > turn, "the window heard of picture %llu as number %d, after %d", i, s->real->turn, turn);
         turn = s->real->turn;
         IS(s->real->time > last, "picture %llu shows at %.4f, ahead of the one before it (%.4f)", i, s->real->time, last);
-        if (s->made && s->made->time > 0) {
-            made++;
-            IS(s->made->time > last && s->made->time < s->real->time, "the made one ahead of picture %llu shows at %.4f, between %.4f and %.4f", i, s->made->time, last, s->real->time);
-        }
-        if (s->real->wanted > 0) *late = fmax(*late, s->real->time - fmax(s->real->wanted, last + window->least));
+        if (s->row.count < 2) before = last;
+        if (s->real->wanted > 0) *late = fmax(*late, s->real->time - fmax(s->real->wanted, before + window->least));
         *held = fmax(*held, s->back - s->called);
         to_screen = fmax(to_screen, s->real->time - s->called);
         last = s->real->time;
     }
     return made;
+}
+
+// ---- More than one made picture ahead of each of the title's -----------------------------------------------------------------------------
+static const struct several { const char *name; int most; double rate, screen, fine; int by, hdr, lay, filter; double nets, seconds; int shows; double lag; } several[] = {
+    // so many at the most; the title's own a second; for how long the screen shows a picture, and in which steps; 1 by the Neural Engine; HDR; how the displays are kept; the scaler; s for both networks; how long it is played;
+    // how many of a second's pictures of the screen's have to be new ones; ms from the call to the screen at the most
+    { "four",       4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 24, 117, 66 },         // it fills the screen to the last picture
+    { "four-chip",  4, 30, 1 / 120.0, 1 / 120.0, 0, 0, 1, 2, 0,     24, 117, 58 },
+    { "four-hdr",   4, 30, 1 / 120.0, 1 / 240.0, 1, 1, 2, 0, 0.005, 10, 117, 66 },
+    { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 80 },         // as at 3840x2160
+    { "four-forty", 4, 40, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 12, 117, 58 },         // room for three
+    { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 58 },
+    { "three-chip", 3, 30, 1 / 120.0, 1 / 240.0, 0, 0, 2, 0, 0,     10, 88,  58 },
+    { "four-fast",  4, 60, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  116, 75 },         // two, and shown as late as with WINMAC_FG_PICTURES=2
+    { "four-sixty", 4, 30, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 10, 59,  85 },         // two
+    { "four-none",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 6,  0,   0 },          // the ones beside the middle cannot be made
+    { "four-alone", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 4,  0,   0 },          // without WINMAC_FG_LATE
+    { "four-hangs", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 7,  0,   0 },          // the Neural Engine never comes back
+    { "four-lost",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 24, 0,   75 },
+    { "four-turns", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 32, 0,   75 } };       // WINMAC_FG_LATE=2
+static const struct several *is_several(const char *name) { for (size_t i = 0; i < sizeof several / sizeof *several; i++) if (!strcmp(several[i].name, name)) return &several[i]; return NULL; }
+// The title as its clock lets it, each call up to 2 ms off.
+static void trembles(double seconds, double pace, double chip)
+{
+    double next = now_ns() * 1e-9;
+    for (const double end = next + seconds; next < end; ) { @autoreleasepool {
+        next = fmax(next + pace, now_ns() * 1e-9 - 0.003);
+        al_sleep(fmax(0, next + 0.002 * chance(-1, 1) - now_ns() * 1e-9));
+        picture(chip * chance(0.95, 1.05));
+    } }
+}
+// Of the pictures from `from` on: all the screen showed a second, how far apart two are at the most, how uneven, and ms from the call to the screen in the first third and in the last. `n`: for how many there were so many.
+struct rowed { double all, most, uneven, first, last; int n[5]; };
+static struct rowed rowed(u64 from)
+{
+    struct rowed r = { 0 };
+    int all = 0, n[2] = { 0 };
+    double last = seen[from - 1].real->time, begins = last;
+    for (u64 i = from; i <= frame; i++) {
+        const struct seen *s = &seen[i];
+        double before = last, gaps[4], off = 0;
+        int k = 0;
+        for (ChipShown *m in s->row) if (m->time > 0) { gaps[k++] = m->time - before; before = m->time; }
+        gaps[k++] = s->real->time - before;
+        for (int g = 0; g < k; g++) { r.most = fmax(r.most, gaps[g]); off += fabs(gaps[g] - (s->real->time - last) / k) / k; }
+        r.uneven += off;
+        r.n[k]++;
+        all += k;
+        last = s->real->time;
+        const int third = (int)(3 * (i - from) / (frame + 1 - from));
+        if (third != 1) { *(third ? &r.last : &r.first) += last - s->called; n[third > 1]++; }
+    }
+    r.all = all / (last - begins);
+    r.uneven /= (double)(frame + 1 - from);
+    r.first /= n[0];
+    r.last /= n[1];
+    return r;
 }
 static char *heard(void)                                // the log since the last time
 {
@@ -257,6 +334,13 @@ int main(int argc, char **argv)
     setenv("WINMAC_METALFX_FG_SPACING", "0", 1);
     if (strcmp(name, "calls")) chip_slow = 5;
     if (!strcmp(name, "pace")) setenv("WINMAC_FRAME_HZ", "max", 1);
+    const struct several *const more = is_several(name);
+    if (more) {
+        setenv("WINMAC_FG_PICTURES", more->most == 3 ? "3" : "4", 0);         // 2 from outside: how it is with one of them
+        setenv("WINMAC_FG_LATE", !strcmp(name, "four-turns") ? "2" : "1", 1);
+        if (!strcmp(name, "four-alone")) unsetenv("WINMAC_FG_LATE");
+        if (more->rate > 30) setenv("WINMAC_FRAME_HZ", more->rate > 40 ? "60" : "40", 1);
+    }
     hdr = strstr(name, "hdr") != NULL;
     if (hdr) { setenv("WINMAC_HDR", "1", 1); setenv("WINMAC_HDR_FG", "1", 1); setenv("WINMAC_HDR_SCREEN", "4:8", 1); }
     window = chip_begin();
@@ -468,6 +552,93 @@ int main(int argc, char **argv)
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);             // it takes 12 and 20 for a picture
         IS(to_screen < (fl_on() ? 0.070 : 0.050), "%.1f ms from the call to the screen", to_screen * 1e3);
         done(name, from, made, late, held);
+    } else if (more) {
+        engine = more->by;
+        lay = more->lay;
+        atomic_store(&fg_over_on, lay == 1);
+        present_filter_mode = more->filter;
+        screen(more->screen, more->fine);
+        window->step = more->fine;
+        takes[0] = 0.35 * more->nets; takes[1] = 0.65 * more->nets;
+        tested = more->nets;
+        const double pace = 1 / more->rate, chip = fmin(0.012, 0.4 * pace);
+        const int lost = !strcmp(name, "four-lost"), turns = !strcmp(name, "four-turns"), none = !strcmp(name, "four-none");
+        trembles(2, pace, chip);                        // so long it learns how the screen is with one of them
+        const u64 since = frame + 1;
+        if (none || !strcmp(name, "four-alone")) {      // then it is one made picture as ever, and the log says why, once
+            if (none) rb_refuses = 1000;
+            trembles(more->seconds - 2, pace, chip);
+            const int made = (chip_rest(), shown(from, &late, &held));
+            const struct rowed r = rowed(since + 10);
+            const char *const log = heard();
+            IS(count(log, "one made picture ahead of each real one all the same: ") == 1 && strstr(log, none ? "than the middle cannot be made here" : "that takes WINMAC_FG_LATE=1 as well"), "it says why");
+            IS(r.n[2] + 2 >= (int)(frame - since - 9) && r.all > 59, "%d of %llu times there were two, %.1f a second", r.n[2], frame - since - 9, r.all);
+            IS(rb_refuses == (none ? 994 : 0), "it was asked for %d of them", 1000 - rb_refuses);
+            done(name, from, made, late, held);
+            return bad != 0;
+        }
+        if (!strcmp(name, "four-hangs")) {              // then the graphics chip makes as many
+            trembles(1, pace, chip);
+            atomic_store(&hangs, 2);
+            trembles(3, pace, chip);
+            const int made = (chip_rest(), shown(from, &late, &held));
+            const struct rowed r = rowed(since), after = rowed(frame - 40);
+            IS(count(heard(), "for good: the Neural Engine does not come back") == 1, "it says that it gave up");
+            IS(r.n[4] > 80 && after.n[4] > 38 && by_chip > 40, "%d times there were four, and at last %d of 41; %u by the chip", r.n[4], after.n[4], by_chip);
+            IS(to_screen < 0.075 && held < 0.045, "%.1f ms from the call to the screen, and the title was held up for %.1f", to_screen * 1e3, held * 1e3);
+            atomic_store(&hangs, 0);                    // and then it does after all
+            trembles(0.5, pace, chip);
+            done(name, from, made, late, held);
+            IS(!fl_taken && !fl_open, "%d textures are still taken, and %d pictures not over", fl_taken, fl_open);
+            return bad != 0;
+        }
+        if (lost) {
+            // Every fourteen pictures or so something goes wrong: an act the chip loses, networks that take too long once, one of the pictures beside the middle that is not made.
+            for (int i = 0; i < 4; i++) { loses[i].number = begun + 14 * ((unsigned)i + 1); loses[i].act = 1 + i / 2; loses[i].how = 1 + i % 2; }
+            trembles(4, pace, chip);
+            for (int i = 0; i < 4; i++) {
+                rb_refuses = 1 + i % 3;
+                trembles(0.7, pace, chip);
+                takes[1] = 0.040;
+                trembles(pace * 0.5, pace, chip);
+                takes[1] = 0.65 * more->nets;
+                trembles(0.7, pace, chip);
+            }
+            trembles(more->seconds - 12, pace, chip);
+        } else trembles(more->seconds - 2, pace, chip);
+        chip_rest();
+        const int made = shown(from, &late, &held);
+        const struct rowed r = rowed(since);
+        const char *const log = heard();
+        const int fits = (int)fmin(more->most, floor(pace / more->screen + 0.06));
+        printf("    %.1f a second, %.1f ms between two at the most, uneven by %.2f; %.1f ms from the call to the screen at first and %.1f in the end; alone %d, 2 %d, 3 %d, 4 %d\n",
+               r.all, r.most * 1e3, r.uneven * 1e3, r.first * 1e3, r.last * 1e3, r.n[1], r.n[2], r.n[3], r.n[4]);
+        IS(r.all > more->shows, "%.1f pictures a second", r.all);
+        IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004, "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
+        IS(held < 0.045, "the title was held up for %.1f ms", held * 1e3);
+        for (int i = fits + 1; i <= 4; i++) IS(!r.n[i], "%d times there were %d, and there is room for %d", r.n[i], i, fits);
+        IS(count(log, "for each of the title's, where the screen has room for them") == 1 && !strstr(log, "all the same"), "the log says it once");
+        if (!lost && !turns) {
+            IS(r.n[fits] > 0.9 * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
+            IS(r.most < 3.1 * more->screen && (fits == 3 && more->rate < 40 ? 1 : r.uneven < 0.0006), "%.1f ms between two at the most, uneven by %.2f", r.most * 1e3, r.uneven * 1e3);
+            IS((fits > 2) == (strstr(log, " made ones ahead of a real one ") != NULL), "the line of five seconds says how many there are");
+        }
+        // What the other places say of them.
+        IS(abs(count(log, "\nGPUCLOCK g ") - made) <= made / 100 + 2, "the launcher counts %d made ones of %d", count(log, "\nGPUCLOCK g "), made);
+        IS(abs((int)fg_shown_head + atomic_load(&fl_more) - made) <= made / 100 + 2, "the counter counts %d made ones of %d", (int)fg_shown_head + atomic_load(&fl_more), made);
+        IS(rb_made > (fits > 2 ? 100 : -1), "%d at other times than the middle", rb_made);
+        if (lost) {
+            IS(!strstr(log, "graphics chip again") && !strstr(log, "for good"), "each is one picture");
+            IS(!rb_refuses && r.n[4] > 0.75 * (frame + 1 - since), "%d times there were four", r.n[4]);
+            const struct rowed after = rowed(frame - 150);
+            IS(after.all > 117 && after.uneven < 0.0006, "behind all that %.1f a second, uneven by %.2f", after.all, after.uneven * 1e3);
+        }
+        if (turns) IS(r.n[4] > 0.35 * (frame + 1 - since) && r.n[2] > 0.25 * (frame + 1 - since), "%d times four and %d times two", r.n[4], r.n[2]);
+        // Each texture came back.
+        IS(!fl_taken && !fl_open, "%d textures are still taken, and %d pictures not over", fl_taken, fl_open);
+        for (int i = 0; i < 2 * more->most + 2; i++) IS(!dispatch_semaphore_wait(fl_free, DISPATCH_TIME_NOW), "place %d is not free", i);
+        for (int i = 0; i < 2 * more->most + 2; i++) dispatch_semaphore_signal(fl_free);
+        done(name, from, made, late, held);
     } else IS(0, "no such test: %s", name);
     if (getenv("WINMAC_MADE_PICTURE")) for (const char *line = strtok(heard(), "\n"); line; line = strtok(NULL, "\n")) if (strncmp(line, "GPUCLOCK", 8)) puts(line);
     return bad != 0;
@@ -476,7 +647,7 @@ TEST
 one() { LOG="$work/$1.log" "$work/check" "$@"; }
 if [ -n "${WINMAC_MADE_PICTURE:-}" ]; then WINMAC_REDSTONE_NEURAL=1 one "$WINMAC_MADE_PICTURE" "$work/text"; exit; fi
 names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes"
-if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long"; else        # who asks the window when is nothing that comes call for call
+if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip"; else        # who asks the window when is nothing that comes call for call
 one calls "$work/without"                               # each in a shell of its own: what is set ahead of a function stays set behind it
 (WINMAC_REDSTONE_NEURAL=1 one calls "$work/with")
 "$work/check" same "$work/without" "$work/with"

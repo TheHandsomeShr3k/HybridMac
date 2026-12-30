@@ -4594,11 +4594,11 @@ static uint8_t hud_char_code(char ch)
 
 // When frame generation presented each of its last made frames, for the counter (to show how many come on top of the
 // title's own). Written and read on the presenting thread.
-static u64 fg_shown_ts[64];
+static u64 fg_shown_ts[128];         // half a second of them, with three between two real ones on a screen of 240
 static unsigned fg_shown_head;
 static void fg_note_shown(void)
 {
-    fg_shown_ts[fg_shown_head++ & 63] = now_ns();
+    fg_shown_ts[fg_shown_head++ & 127] = now_ns();
 }
 
 // The shader queue as the PE side last told it (each present): pipelines queued and not made yet, and made so far.
@@ -4653,7 +4653,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
             disp_ms = (disp_fps > 0.01) ? (1000.0 / disp_fps) : 999.9;
             // The ones frame generation made between them in the same stretch. They never count as the title's.
             int made = 0;
-            for (int i = 0; i < 64; i++) if (fg_shown_ts[i] > oldest && fg_shown_ts[i] <= now) made++;
+            for (int i = 0; i < 128; i++) if (fg_shown_ts[i] > oldest && fg_shown_ts[i] <= now) made++;
             disp_made = made ? (double)made / dt : -1.0;
             last_update = now;
         }
@@ -5153,23 +5153,50 @@ static int fl_on(void)
     if (mode < 0) { const char *e = getenv("WINMAC_FG_LATE"); mode = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "2") ? 2 : 0; }
     return mode && mfx_fg_enabled == 2 && mfx_fg_ok && (mode == 1 || now_ns() / (FL_TURN * NSEC_PER_SEC) % 2);
 }
-// Ahead of asking the window for its pictures. 1: for a made one too. 0: for the real one alone. -1: nothing is planned.
+// WINMAC_FG_PICTURES=3 or 4 (2 unless set): so many pictures the window shows for each of the title's at the most, with that one. Only by AMD Redstone, and only with WINMAC_FG_LATE: more than two at a time do
+// not fit into a window of three. How many there are is up to the plan (plan_many): each needs a picture of the screen's for itself.
+static int fg_pictures(void)
+{
+    static int most;
+    if (!most) { const char *e = getenv("WINMAC_FG_PICTURES"); most = !e ? 2 : !strcmp(e, "3") ? 3 : !strcmp(e, "4") ? 4 : 2; }
+    return most;
+}
+static int fg_between;                          // whether those at other times than the middle can be made (rb_ready, as of the last picture), -1: they cannot, for good. Presenting thread
+// So many made ones ahead of a real one at the most, just now. Where it stays at one although more were asked for the log says why, once.
+static int fg_most(int screen)
+{
+    static int said, asked;
+    if (fg_pictures() < 3) return 1;
+    if (screen && fl_on() && fg_between > 0) return fg_pictures() - 1;
+    const char *const late = getenv("WINMAC_FG_LATE"), *why = NULL;
+    if (mfx_fg_enabled == 1) why = "only AMD Redstone makes more";
+    else if (!late || (strcmp(late, "1") && strcmp(late, "2"))) why = "that takes WINMAC_FG_LATE=1 as well";
+    else if (!fg_pacing()) why = "that takes the even gaps (WINMAC_METALFX_FG_PACING)";
+    else if (fg_between < 0 || (fl_on() && ++asked == 600)) why = fg_between > 0 ? "nobody knows for how long this screen shows a picture" : "the ones at other times than the middle cannot be made here";
+    if (why && mfx_fg_enabled && !said++) fprintf(stderr, "winmac_metal: WINMAC_FG_PICTURES=%d: one made picture ahead of each real one all the same: %s\n", fg_pictures(), why);
+    return 1;
+}
+// Ahead of asking the window for its pictures: for how many made ones too. 0: for the real one alone. -1: nothing is planned.
 static int fg_plan_two(u64 now)
 {
     const double least = atomic_load(&screen_least_ns) * 1e-9, fine = atomic_load(&screen_step_ns) * 1e-9;
+    const int made = fg_most(least > 0.0005);
     if (!fg_pacing() || !(least > 0.0005)) return -1;          // or a screen nobody knows
-    static double limit = -1;
+    static double limit = -1, cap;
     if (limit < 0) {
         const char *e = getenv("WINMAC_FRAME_HZ"), *s = getenv("WINMAC_FRAME_HZ_SHOWN");
         const double most = e && e[0] ? atof(e) : 30, shown = s ? atof(s) : 0;
         limit = most > 0 ? 1 / most : 0;        // "max": none
         if (shown > 0) limit = fmax(limit, 2 / shown);          // real and made ones together: every other one is the title's
+        cap = shown > 0 ? 1 / shown : 0;        // and where the title is slower than that there are no more of them than it allows
     }
     os_unfair_lock_lock(&spacing_lock);
     const int new = fg_plan.least != least || fg_plan.fine != fine;
     if (new) fg_plan = (FGPlan){ .least = least, .fine = fine, .limit = limit, .nr = fg_plan.nr };
     fg_plan.own = fl_on();
-    const int two = plan_two(&fg_plan, now * 1e-9);
+    fg_plan.most = made;
+    fg_plan.cap = cap;
+    const int two = plan_many(&fg_plan, now * 1e-9);
     os_unfair_lock_unlock(&spacing_lock);
     if (new) fprintf(stderr, "winmac_metal: frame generation: even gaps, planned for a screen that shows a picture for %.2f ms at least, in steps of %.2f ms\n", least * 1e3, fine * 1e3);
     return two;
@@ -5209,6 +5236,7 @@ static void al_sleep(double seconds)
 static struct {
     u64 since; int made, lost, before_n, after_n, both_n; double before, after, uneven, real; int costs; double cost;
     int alone, planned, off_n, clock_n, by_chip, idle, early; double way, held, off, clock;            // with even gaps: see fg_tell_plan
+    int rows, more, wanted, row_n; double apart, farthest;                    // of real ones with more than one made picture asked for ahead of them: see fg_tell_row
 } fg_told;               // under spacing_lock
 // On how much of the picture the title's displays are (fg_displays), and whether they are told from the world there: from ten pictures in a row on that
 // look like it, until thirty in a row do not (a title that blends its world itself).
@@ -5224,6 +5252,7 @@ static void fg_tell_plan(const FGPair *p)
     fg_told.by_chip += p->planned && p->by_chip;
     fg_told.way += (p->alone ? p->shown_real : p->shown_made) - p->ready;
     if (p->alone) { fg_told.alone++; return; }
+    if (p->many > 1) { fg_told.planned++; fg_told.off += fabs(p->shown_made - p->made) + fabs(p->shown_real - p->real); return; }
     fg_told.early += p->shown_made < p->ready + PLAN_DONE;
     if (p->planned) { fg_told.planned++; fg_told.off += fabs(p->shown_made - p->made) + fabs(p->shown_real - p->real); }
     if (p->before > 0 && p->clock > 0 && p->clock < 0.25 && p->shown_made - p->before < 0.25) {
@@ -5232,7 +5261,27 @@ static void fg_tell_plan(const FGPair *p)
     }
 }
 static int marks_tell(char *to, size_t room, int pictures);
-static void fg_tell(double made, double real, int alone)
+// And of a whole row of made ones: how many of those asked for showed, and how much each gap differs from what it would be with all of them alike. Returns how many showed, one at the least.
+static int fg_tell_row(const FGPair *p)
+{
+    fg_told.rows++;
+    fg_told.wanted += p->many;
+    double times[PLAN_MOST + 2] = { fg_told.real };
+    int n = 1;
+    for (int i = 0; i < p->n; i++) if (p->was[i] > 0) times[n++] = p->was[i]; else fg_told.lost++;
+    fg_told.more += p->n - 1;
+    fg_told.made += p->n - 1;                       // fg_tell counts one
+    fg_told.row_n += n - 1;
+    times[n] = p->shown_real;
+    if (n < 2) fg_told.lost--;                      // and tells of that one as well
+    for (int i = 0; i < n && times[0] > 0 && times[n] > times[0] && times[n] - times[0] < 0.25; i++) {
+        const double off = fabs(times[i + 1] - times[i] - (times[n] - times[0]) / n);
+        fg_told.apart += off / n;
+        fg_told.farthest = fmax(fg_told.farthest, off);
+    }
+    return n > 1 ? n - 1 : 1;
+}
+static void fg_tell(double made, double real, int alone, int row)       // row: so many made ones, the first of which is `made`
 {
     const u64 now = now_ns();
     if (!fg_told.since) fg_told.since = now;
@@ -5244,13 +5293,13 @@ static void fg_tell(double made, double real, int alone)
         if (fg_told.real > 0 && made > fg_told.real && made - fg_told.real < 0.25) {
             fg_told.before += made - fg_told.real;
             fg_told.before_n++;
-            if (real > made && real - made < 0.25) { fg_told.uneven += fabs((real - made) - (made - fg_told.real)); fg_told.both_n++; }
+            if (real > made && real - made < 0.25) { fg_told.uneven += fabs((real - made) / row - (made - fg_told.real)); fg_told.both_n++; }
         }
     }
     fg_told.real = real;
 told:
     if (now - fg_told.since < 5000000000ull) return;
-    char more[600];
+    char more[900];
     int n = 0;
     more[0] = 0;
     if (fg_told.costs) n += snprintf(more + n, sizeof more - n, "; %.2f ms", fg_told.cost / fg_told.costs);         // what it cost the graphics chip
@@ -5258,7 +5307,7 @@ told:
     if (fg_over.seen) n += snprintf(more + n, sizeof more - n, "; displays on %.0f %% of it%s", fg_over.share * 100, atomic_load(&fg_over_on) ? "" : ", not told apart");
     else if (atomic_exchange(&fg_layer, 0)) n += snprintf(more + n, sizeof more - n, "; the displays are a layer of their own");
     fg_over.seen = 0;
-    n += marks_tell(more + n, sizeof more - n, fg_told.made);
+    n += marks_tell(more + n, sizeof more - n, fg_told.made - fg_told.more);
     const int followed = fg_told.off_n + fg_told.alone;
     if (followed) {
         n += snprintf(more + n, sizeof more - n, "; planned: %d of %d, off by %.1f ms, by %.1f ms from the title's clock, which takes %.1f ms and waited %.1f ms, on screen %.1f ms after it was done",
@@ -5269,6 +5318,8 @@ told:
         if (fg_plan.coarse > 0) n += snprintf(more + n, sizeof more - n, "; whole steps");
         if (fg_plan.blind) n += snprintf(more + n, sizeof more - n, "; this screen does not wait for the chip, %d were on it before that was done", fg_told.early);
     }
+    if (fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",
+                                    (double)fg_told.wanted / fg_told.rows, fg_told.rows, (double)fg_told.row_n / fg_told.rows, fg_told.apart * 1e3 / fg_told.rows, fg_told.farthest * 1e3);
     fprintf(stderr, "winmac_metal: frame generation (5 s): %d made, on screen %.1f ms after a real picture and %.1f ms before the next (uneven by %.1f ms), %d not shown%s\n",
             fg_told.made, fg_told.before_n ? fg_told.before * 1e3 / fg_told.before_n : 0.0, fg_told.after_n ? fg_told.after * 1e3 / fg_told.after_n : 0.0,
             fg_told.both_n ? fg_told.uneven * 1e3 / fg_told.both_n : 0.0, fg_told.lost, more);
@@ -5279,49 +5330,55 @@ told:
 }
 // Notes when a made picture (nil: there is none) and the real one after it are shown. `steer`: the wait to ask for, corrected by it; else 0. `plan`: what
 // they were planned for, or nothing; `cb` then says when they were done.
-// The handlers may come in any order, and none keeps a drawable. `ends`: the made one goes over the Neural Engine (fg-neural.h). Then the block that comes back is told once when the chip began
+// The handlers may come in any order, and none keeps a drawable. `made` is more than one only where the plan has a time for each. `ends`: they go over the Neural Engine (fg-neural.h). Then the block that comes back is told once when the chip began
 // with it, when it was done, and whether it was shown.
 typedef void (^fg_end)(double begun, double ready, int shown);
-static double fg_pair(id<MTLCommandBuffer> cb, id<MTLDrawable> made, id<MTLDrawable> real, u64 frame, double dt, int steer, int reset, const FGPair *plan, fg_end __strong *ends)
+static double fg_pair(id<MTLCommandBuffer> cb, NSArray<id<CAMetalDrawable>> *made, id<MTLDrawable> real, u64 frame, double dt, int steer, int reset, const FGPair *plan, fg_end __strong *ends)
 {
     const double target = fmin(0.030, fmax(0.004, dt * 0.5));
     os_unfair_lock_lock(&spacing_lock);
     const double wait = steer ? spacing_delay(&spacing, target, reset) : 0.0;
     const u64 epoch = spacing.epoch;
     os_unfair_lock_unlock(&spacing_lock);
-    const int planned = plan != NULL, alone = !made;
+    const int planned = plan != NULL, row = planned && plan->planned && plan->many > 1, alone = !made.count && !row;
     __block FGPair pair = planned ? *plan : (FGPair){ .planned = 0 };
-    __block int missing = 1 + !alone + planned, told = 0;
+    __block int missing = 1 + (int)made.count + planned, told = 0;
+    enum { FG_REAL = -1, FG_CHIP = -2 };            // else which of the made ones it is
     void (^here)(int, double) = ^(int which, double time) {
         os_unfair_lock_lock(&spacing_lock);
-        if (which == 0 && told++) { os_unfair_lock_unlock(&spacing_lock); return; }         // one that was left out: whatever the window says of it as well
-        if (which == 0) pair.shown_made = time;
-        else if (which == 1) pair.shown_real = time;
+        if (which >= 0 && (told & 1 << which)) { os_unfair_lock_unlock(&spacing_lock); return; }         // one that was left out: whatever the window says of it as well
+        if (which >= 0) {
+            told |= 1 << which;
+            if (row) pair.was[which] = time;
+            else pair.shown_made = time;
+        } else if (which == FG_REAL) pair.shown_real = time;
         else if ((pair.ready = time) > 0) plan_done(&fg_plan, &pair);
         if (--missing == 0) {
+            for (int i = pair.n - 1; row && i >= 0; i--) if (pair.was[i] > 0) { pair.shown_made = pair.was[i]; pair.made = pair.at[i]; }
             const double early = pair.shown_made, late = pair.shown_real;
             if (steer && early > 0 && late > 0) spacing_sample(&spacing, epoch, frame, target, early, late);
-            if (planned && pair.ready > 0 && late > 0 && (alone || early > 0)) {
+            if (planned && pair.ready > 0 && late > 0 && (alone || row || early > 0)) {
                 pair.before = fg_plan.seen;
                 plan_shown(&fg_plan, &pair);
-                if (!alone) fg_told.off_n++;
-                fg_tell_plan(&pair);
+                if (!alone && early > 0) fg_told.off_n++;
+                if (alone || early > 0) fg_tell_plan(&pair);
             }
-            fg_tell(early, late, alone);
+            fg_tell(early, late, alone, row ? fg_tell_row(&pair) : 1);
         }
         os_unfair_lock_unlock(&spacing_lock);
     };
-    if (made) [made addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER al_shown(frame, 0, d.presentedTime); here(0, d.presentedTime); }];
-    [real addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER here(1, d.presentedTime); }];
+    const int all = (int)made.count;
+    for (int i = 0; i < all; i++) [made[i] addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER al_shown(frame, 0, d.presentedTime); here(i, d.presentedTime); }];
+    [real addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER here(FG_REAL, d.presentedTime); }];
     if (ends) *ends = ^(double begun, double ready, int shown) {
         pair.begun = begun > 0 ? begun : pair.given;
-        if (planned) here(2, ready);
-        if (!shown) here(0, 0);
+        if (planned) here(FG_CHIP, ready);
+        for (int i = 0; i < all && !shown; i++) here(i, 0);
     };
     else if (planned) [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER
         const double begun = done.GPUStartTime;
         pair.begun = begun > 0 ? begun : pair.given;
-        here(2, done.status == MTLCommandBufferStatusCompleted ? done.GPUEndTime : 0);
+        here(FG_CHIP, done.status == MTLCommandBufferStatusCompleted ? done.GPUEndTime : 0);
     }];
     return wait;
 }
@@ -7370,6 +7427,7 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
 #include "fg-late.h"
 #include "fg-neural.h"
 #include "redstone-between.h"
+#include "fg-row.h"
 
 static NTSTATUS present(void *p)
 {
@@ -7395,14 +7453,20 @@ static NTSTATUS present(void *p)
                        && atomic_load_explicit(&fg_snap_valid, memory_order_acquire)
                        && atomic_load_explicit(&fg_prev_ready, memory_order_acquire));
         if (fn_on() && !fn_free()) want_fg = 0;                     // not while the last one is still on its way over the Neural Engine
-        const int fg_two = want_fg ? fg_plan_two(asked) : -1;       // 1 a made one too, 0 the real one alone, -1 not planned
+        const int fg_two = want_fg ? fg_plan_two(asked) : -1;       // so many made ones too, 0 the real one alone, -1 not planned
         const int late = fl_on();                                   // both are drawn to textures of the bridge's own, and the window is asked when they are (fg-late.h)
         static int was_late = -1;
         if (late != was_late && was_late >= 0) fn_anew();
         was_late = late;
         const u64 lets = late ? fl_lets() : (fl_drain(fl_turns()), 0);        // it is held up as by the window; or what went the other way comes first
-        id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next() : [layer nextDrawable];
-        id<CAMetalDrawable> drawable = late ? fl_next() : [layer nextDrawable];
+        const int fg_all = late && fg_two > 1 ? fg_two + 1 : 2;     // pictures for this one, its own with them
+        id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next(fg_all) : [layer nextDrawable];
+        NSMutableArray<id<CAMetalDrawable>> *fg_several = nil;      // more than one made one ahead of it: all of them (fg-row.h). The window itself has not that many
+        if (fg_all > 2 && fl_is(drawable_interp)) {
+            fg_several = [NSMutableArray arrayWithObject:drawable_interp];
+            while (fg_several && (int)fg_several.count < fg_two) { id<CAMetalDrawable> const d = fl_next(fg_all); if (d) [fg_several addObject:d]; else fg_several = nil; }
+        }
+        id<CAMetalDrawable> drawable = late ? fl_next(fg_all) : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
         if (fn_on()) fn_paced(asked, a->waited_ns - lets);          // that part is never longer than the chip has work for, so it says nothing of the title's own pace
         al_got(a->frame, asked, asked + a->waited_ns);
@@ -7566,6 +7630,7 @@ static NTSTATUS present(void *p)
                               : mfx_ensure_private_tex(
                                 &rs_out, &rs_out_w, &rs_out_h, &rs_out_fmt, &rs_out_usage,
                                 out_w, out_h, fmt, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, fg_retain);
+                            if (kind != 2 || !fr_ready(fmt, out_w, out_h, fg_several != nil, fg_retain)) fg_several = nil;
                             if (cur_c && out_c) {
                                 os_unfair_lock_lock(&residency_lock);
                                 drain_pending_residency();
@@ -7684,50 +7749,71 @@ static NTSTATUS present(void *p)
                                 const struct fg_sheet sheet = { .target = drawable_interp.texture, .made = out_c, .before = fg_prev_color, .now = cur_c, .whole = src, .displays = a->overlay ? OBJ(a->overlay) : nil,
                                                                 .motion = kind == 1 ? fg_motion_snap : rs_motion, .pipeline = pipeline, .fence = fence, .how = how, .kind = kind, .filter = filter, .fit = fit, .pq = pq,
                                                                 .fresh = fresh, .marks = -1, .t = 0.5f, .format = fmt, .in_w = in_w, .in_h = in_h, .frame = a->frame };
+                                FGPair pair = { .planned = 0 };
+                                struct fg_row row = { .pair = &pair, .onto = fg_several };
+                                if (fg_several) {
+                                    // With more than one the plan comes first: how far each is between the two real ones is up to when they show, and whether anybody would see it at all.
+                                    pair.many = (int)fg_several.count;
+                                    if (ahead) fn_plan(&pair, a->frame, asked, a->waited_ns, fresh);
+                                    else { fn_left(cb_interp, asked); fg_plan_pair(&pair, a->frame, asked, a->waited_ns, 0, fresh, NULL); }
+                                }
+                                const int several = pair.planned && pair.many > 1;          // else it is the one in the middle after all
                                 if (ahead) {
                                     // Only its first act goes to the chip here. What the plan counts on is when the last one will be done.
-                                    fn_draw(ahead, cb_interp, sheet, fg_retain);
+                                    fn_draw(ahead, cb_interp, sheet, several ? &row : NULL, fg_retain);
                                     fg_count(cb_interp, 0, fg_retain);
-                                    FGPair pair = { .planned = 0 };
                                     spacing_slow = 0;
-                                    if (fg_two > 0 && !fn_plan(&pair, a->frame, asked, a->waited_ns, fresh)) half_dt = atomic_load(&screen_least_ns) * 0.7e-9;
+                                    if (fg_two > 0 && !(fg_several ? pair.planned : fn_plan(&pair, a->frame, asked, a->waited_ns, fresh))) half_dt = atomic_load(&screen_least_ns) * 0.7e-9;
                                     pair.given = now_ns() * 1e-9;
-                                    fg_pair(cb_interp, drawable_interp, drawable, a->frame, fg_ema_dt, 0, 0, fg_two > 0 ? &pair : NULL, &ahead->ends);
+                                    ahead->made = several ? row.made : @[ drawable_interp ];
+                                    fg_pair(cb_interp, ahead->made, drawable, a->frame, fg_ema_dt, 0, 0, fg_two > 0 ? &pair : NULL, &ahead->ends);
                                     fn_times(ahead, asked, &pair, half_dt);
                                     fn_first(ahead, cb_interp);
-                                    ahead->made = drawable_interp;
-                                    ahead->onto = fl_is(drawable_interp) ? drawable_interp : nil;
+                                    ahead->onto = fl_is(drawable_interp) ? ahead->made : nil;
                                     fl_first(cb_interp);
-                                    fl_drawn_by(drawable_interp, ahead->acts[1]);
+                                    for (id<CAMetalDrawable> d in ahead->made) fl_drawn_by(d, ahead->acts[1]);
                                     al_sends(a->frame, 0);
                                     tm_alt(cb_interp, 'k', a->frame, fg_wait);
                                     hg_commit(cb_interp, fg_wait);
                                 } else {
-                                const hdr_after over = fg_draw(cb_interp, &sheet, fg_retain);
+                                const hdr_after over = several ? fr_draw(cb_interp, NULL, &sheet, &row, fg_retain) : fg_draw(cb_interp, &sheet, fg_retain);
+                                NSArray<id<CAMetalDrawable>> *const shown = several ? row.made : @[ drawable_interp ];
                                 if (over) [cb_interp addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER over(0, 0, nil); }];
 
                                 fg_count(cb_interp, 1, fg_retain);
-                                FGPair pair = { .planned = 0 };
-                                fn_left(cb_interp, asked);
+                                if (!fg_several) fn_left(cb_interp, asked);
                                 if (fg_two > 0) {
                                     spacing_slow = 0;
-                                    if (fg_plan_pair(&pair, a->frame, asked, a->waited_ns, 0, fresh, NULL)) fg_real_at = plan_ask(&pair, pair.real);
+                                    if (fg_several ? pair.planned : fg_plan_pair(&pair, a->frame, asked, a->waited_ns, 0, fresh, NULL)) fg_real_at = plan_ask(&pair, pair.real);
                                     else half_dt = atomic_load(&screen_least_ns) * 0.7e-9;         // at once, and the real one right behind it
                                     pair.given = now_ns() * 1e-9;
-                                    fg_pair(cb_interp, drawable_interp, drawable, a->frame, fg_ema_dt, 0, 0, &pair, NULL);
+                                    fg_pair(cb_interp, shown, drawable, a->frame, fg_ema_dt, 0, 0, &pair, NULL);
                                 } else {
                                     const int was_slow = spacing_slow;
                                     spacing_slow = spacing_wanted(was_slow && !fresh, fg_ema_dt);
-                                    const double wait = fg_pair(cb_interp, drawable_interp, drawable, a->frame, fg_ema_dt, spacing_slow, fresh || !was_slow, NULL, NULL);
+                                    const double wait = fg_pair(cb_interp, shown, drawable, a->frame, fg_ema_dt, spacing_slow, fresh || !was_slow, NULL, NULL);
                                     if (spacing_slow) half_dt = wait;
                                 }
                                 al_sends(a->frame, 0);
                                 tm_alt(cb_interp, 'g', a->frame, fg_wait);
-                                const double made_at = fn_after(pair.planned ? plan_ask(&pair, pair.made) : 0, half_dt);
-                                fl_drawn_by(drawable_interp, cb_interp);
-                                fl_show(cb_interp, drawable_interp, made_at, 0);
+                                if (several) {
+                                    double made_at[PLAN_MOST];
+                                    fr_times(&pair, shown, made_at, &fg_real_at);
+                                    for (NSUInteger i = 0; i < shown.count; i++) {
+                                        fl_drawn_by(shown[i], cb_interp);
+                                        fl_show(cb_interp, shown[i], made_at[i], 0);
+                                    }
+                                    const u64 picture = atomic_load_explicit(&tm_bild, memory_order_relaxed), sent = now_ns();
+                                    [cb_interp addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER
+                                        if (done.status == MTLCommandBufferStatusCompleted) fr_counts(shown, picture, sent, done.GPUStartTime, done.GPUEndTime);
+                                    }];
+                                } else {
+                                    const double made_at = fn_after(pair.planned ? plan_ask(&pair, pair.made) : 0, half_dt);
+                                    fl_drawn_by(drawable_interp, cb_interp);
+                                    fl_show(cb_interp, drawable_interp, made_at, 0);
+                                }
                                 hg_commit(cb_interp, fg_wait);
-                                fg_note_shown();
+                                if (!several) fg_note_shown();
                                 }
 
                                 // The kept picture is the one before the next, without another copy, and where it is the whole picture it is also
