@@ -321,19 +321,22 @@ static id<MTLRenderPipelineState> marks_program(int which, MTLPixelFormat format
     }
     return have[i].pso[0] && have[i].pso[1] ? have[i].pso[which] : nil;
 }
-// Lays the displays over a made picture, after marks_find. The encoder has to wait for `fence` before its vertices already. 0: not done, draw them as they are.
-static int marks_draw(id<MTLRenderCommandEncoder> e, id<MTLTexture> plane, MTLPixelFormat format)
+// Lays the displays over a made picture, after marks_find. `part`: how far back a mark goes, of the way it came (half in the middle). The encoder has to wait for `fence` before its vertices already.
+// 0: not done, draw them as they are.
+static int marks_draw(id<MTLRenderCommandEncoder> e, id<MTLTexture> plane, MTLPixelFormat format, float part)
 {
     // With HDR (hdr-fg.h) by programs of its own, which find its table at buffer 2.
     id<MTLRenderPipelineState> const rest = hdr_now.on ? hdr_mark(0) : marks_program(0, format), one = hdr_now.on ? hdr_mark(1) : marks_program(1, format);
     if (!rest || !one) return 0;
+    struct mk_ask ask = mk.ask;
+    ask.part = part;
     [e setFragmentTexture:plane atIndex:0];
     [e setFragmentBuffer:mk.goes offset:0 atIndex:0];
-    [e setFragmentBytes:&mk.ask length:sizeof mk.ask atIndex:1];
+    [e setFragmentBytes:&ask length:sizeof ask atIndex:1];
     [e setRenderPipelineState:rest];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e setVertexBuffer:mk.going offset:0 atIndex:0];
-    [e setVertexBytes:&mk.ask length:sizeof mk.ask atIndex:1];
+    [e setVertexBytes:&ask length:sizeof ask atIndex:1];
     [e setRenderPipelineState:one];
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:mk.going indirectBufferOffset:0];
     return 1;

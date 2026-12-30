@@ -7254,6 +7254,7 @@ struct fg_sheet {
     __unsafe_unretained id<MTLFence> fence;
     struct fg_show how;
     int kind, filter, fit, pq, fresh, marks;
+    float t;                    // when it stands between the two, 0 to 1
     MTLPixelFormat format;
     NSUInteger in_w, in_h;
     u64 frame;
@@ -7346,7 +7347,7 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
     [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     if (overlay && overlay_pipeline) {
         atomic_store_explicit(&fg_layer, 1, memory_order_relaxed);
-        if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat)) {
+        if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {
             [ienc setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
             [ienc setFragmentTexture:overlay atIndex:0];
             [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -7368,6 +7369,7 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
 }
 #include "fg-late.h"
 #include "fg-neural.h"
+#include "redstone-between.h"
 
 static NTSTATUS present(void *p)
 {
@@ -7681,7 +7683,7 @@ static NTSTATUS present(void *p)
                                 const struct fg_show how = { .linear = filter == 1, .guard = kind == 1 && !fresh && fg_guard(), .displays = apart, .white = hdr_now.scene ? hdr_white_code() : 0.0f };
                                 const struct fg_sheet sheet = { .target = drawable_interp.texture, .made = out_c, .before = fg_prev_color, .now = cur_c, .whole = src, .displays = a->overlay ? OBJ(a->overlay) : nil,
                                                                 .motion = kind == 1 ? fg_motion_snap : rs_motion, .pipeline = pipeline, .fence = fence, .how = how, .kind = kind, .filter = filter, .fit = fit, .pq = pq,
-                                                                .fresh = fresh, .marks = -1, .format = fmt, .in_w = in_w, .in_h = in_h, .frame = a->frame };
+                                                                .fresh = fresh, .marks = -1, .t = 0.5f, .format = fmt, .in_w = in_w, .in_h = in_h, .frame = a->frame };
                                 if (ahead) {
                                     // Only its first act goes to the chip here. What the plan counts on is when the last one will be done.
                                     fn_draw(ahead, cb_interp, sheet, fg_retain);
