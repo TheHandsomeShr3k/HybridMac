@@ -244,6 +244,7 @@ static void make_resident(id<MTLBuffer> b) { (void)b; }
 #include "fg-marks.h"
 static NSMutableArray *grids;
 static struct mk_ask asked;
+static id bound[8];
 @interface Fake : NSObject
 @property NSUInteger width, height, usage, length, maxTotalThreadsPerThreadgroup;
 @end
@@ -254,7 +255,7 @@ static struct mk_ask asked;
 - (void)waitForFence:(id)f { (void)f; }
 - (void)updateFence:(id)f { (void)f; }
 - (void)setBytes:(const void *)b length:(NSUInteger)n atIndex:(NSUInteger)i { assert(n == sizeof asked && i == 0); memcpy(&asked, b, n); }
-- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { (void)b; (void)o; (void)i; }
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { assert(b && !o && i < 8); bound[i] = b; }
 - (void)setTexture:(id)t atIndex:(NSUInteger)i { (void)t; (void)i; }
 - (void)setComputePipelineState:(id)p { (void)p; }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s { (void)s; }
@@ -285,7 +286,8 @@ int main(int argc, char **argv)
         assert(([grids isEqual:@[ grid, grid, grid, @"64 groups", @"64x1" ]]));
         assert(asked.size[0] == w && asked.size[1] == h && asked.side == side && asked.down == (int)rows && asked.part == 0.5f && asked.anew);
         assert(asked.view[0] == n[2] && asked.view[1] == n[3] && asked.motion[0] == 2.0f * w / n[2] && asked.motion[1] == -3.0f * h / n[3]);
-        assert(mk.hint.length >= 120 * rows && mk.goes.length >= 120 * rows && mk.bits.length >= 16 * rows);
+        assert(mk.hint.length >= 120 * rows && mk.bits.length >= 16 * rows);
+        for (int i = 0; i < MK_FLIGHT; i++) assert(mk.goes[i].length >= 120 * rows && mk.going[i].length >= 16 + 64 * 28);
         assert(side * 120 >= w && side * rows >= h && side * (rows - 1) < h);
         fwrite(&asked, sizeof asked, 1, stdout);
         // The picture before is known when it was the one right before this, of a plane as large, and nothing began anew.
@@ -295,6 +297,14 @@ int main(int argc, char **argv)
             assert(marks_find((id)all, sized(next[i].w, next[i].h), motion, 2, -3, n[2], n[3], next[i].frame, next[i].fresh));
             assert(asked.anew == next[i].anew);
         }
+        // What a made picture is drawn by lasts for two more pictures: over the Neural Engine it may be drawn that late. And what is of this picture is the one before's next time.
+        id drawn[4], marks[4];
+        for (int i = 0; i < 4; i++) {
+            assert(marks_find((id)all, sized(w, h), motion, 2, -3, n[2], n[3], 100 + (u64)i, 0));
+            drawn[i] = bound[2]; marks[i] = bound[3];
+            assert(bound[2] == mk.goes[mk.flight] && bound[4] == mk.going[mk.flight] && (!i || bound[6] == marks[i - 1]));
+        }
+        assert(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2] && drawn[3] == drawn[0]);
     }
 }
 OBJC

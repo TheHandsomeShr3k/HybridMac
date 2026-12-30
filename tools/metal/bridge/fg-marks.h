@@ -224,10 +224,11 @@
 @"}\n"
 #else
 struct mk_ask { float size[2], motion[2], view[2], side, part; uint32_t anew, bare; int32_t down, spare; };
-enum { MK_ACROSS = 120, MK_DOWN = 75 /* at most */, MK_TILES = MK_ACROSS * MK_DOWN, MK_MOST = 64, MK_PIECES = 128, MK_STEPS = 5 };
+enum { MK_ACROSS = 120, MK_DOWN = 75 /* at most */, MK_TILES = MK_ACROSS * MK_DOWN, MK_MOST = 64, MK_PIECES = 128, MK_FLIGHT = 3, MK_STEPS = 5 };
 static id<MTLComputePipelineState> mk_run[MK_STEPS];  // its steps, and what draws; there when fg_snap_made is 2
 static id<MTLFunction> mk_draws[3];                   // the rest, a mark's corners, a mark
-static struct { __strong id<MTLBuffer> hint, goes, going, bits, told, marks[2]; int turn, refused; u64 frame; struct mk_ask ask; } mk;
+// `goes` and `going` are what a made picture is drawn by. Over the Neural Engine (fg-neural.h) that may still be under way when the next one is looked for, so they take turns.
+static struct { __strong id<MTLBuffer> hint, goes[MK_FLIGHT], going[MK_FLIGHT], bits, told, marks[2]; int turn, flight, refused; u64 frame; struct mk_ask ask; } mk;
 static void marks_programs(id<MTLLibrary> lib)
 {
     static NSString *const step[MK_STEPS] = { @"mk_glance", @"mk_tiles", @"mk_marks", @"mk_sums", @"mk_match" }, *const draw[3] = { @"mk_rest_fragment", @"mk_vertex", @"mk_fragment" };
@@ -261,23 +262,29 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
     if (!mk.marks[1]) {
         const MTLResourceOptions own = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked, both = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
         mk.hint = [device newBufferWithLength:MK_TILES options:own];
-        mk.goes = [device newBufferWithLength:MK_TILES options:own];
-        mk.going = [device newBufferWithLength:16 + MK_MOST * 28 options:own];
+        int missing = 0;
+        for (int i = 0; i < MK_FLIGHT; i++) {
+            mk.goes[i] = [device newBufferWithLength:MK_TILES options:own];
+            mk.going[i] = [device newBufferWithLength:16 + MK_MOST * 28 options:own];
+            missing |= !mk.goes[i] || !mk.going[i];
+        }
         mk.bits = [device newBufferWithLength:MK_DOWN * 16 options:own];
         mk.told = [device newBufferWithLength:16 options:both];
         for (int i = 0; i < 2; i++) mk.marks[i] = [device newBufferWithLength:4 + MK_MOST * 120 options:own];
-        if (!mk.hint || !mk.goes || !mk.going || !mk.bits || !mk.told || !mk.marks[0] || !mk.marks[1]) { mk.refused = 1; return 0; }
-        make_resident(mk.hint); make_resident(mk.goes); make_resident(mk.going); make_resident(mk.bits); make_resident(mk.told); make_resident(mk.marks[0]); make_resident(mk.marks[1]);
+        if (missing || !mk.hint || !mk.bits || !mk.told || !mk.marks[0] || !mk.marks[1]) { mk.refused = 1; return 0; }
+        make_resident(mk.hint); make_resident(mk.bits); make_resident(mk.told); make_resident(mk.marks[0]); make_resident(mk.marks[1]);
+        for (int i = 0; i < MK_FLIGHT; i++) { make_resident(mk.goes[i]); make_resident(mk.going[i]); }
         memset(mk.told.contents, 0, 16);
     }
     const int known = !fresh && mk.frame && frame == mk.frame + 1 && mk.ask.size[0] == plane.width && mk.ask.size[1] == plane.height;
     mk.turn ^= 1;
+    mk.flight = (mk.flight + 1) % MK_FLIGHT;
     mk.ask = (struct mk_ask){ .size = { plane.width, plane.height }, .motion = { mx * plane.width / view_w, my * plane.height / view_h }, .view = { view_w, view_h },
                               .side = side, .part = 0.5f, .anew = !known, .down = (int32_t)down };
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e waitForFence:fence];
     [e setBytes:&mk.ask length:sizeof mk.ask atIndex:0];
-    id<MTLBuffer> const all[7] = { mk.hint, mk.goes, mk.marks[mk.turn], mk.going, mk.bits, mk.marks[mk.turn ^ 1], mk.told };
+    id<MTLBuffer> const all[7] = { mk.hint, mk.goes[mk.flight], mk.marks[mk.turn], mk.going[mk.flight], mk.bits, mk.marks[mk.turn ^ 1], mk.told };
     for (int i = 0; i < 7; i++) [e setBuffer:all[i] offset:0 atIndex:1 + i];
     [e setTexture:plane atIndex:0];
     [e setTexture:motion atIndex:1];
@@ -331,14 +338,14 @@ static int marks_draw(id<MTLRenderCommandEncoder> e, id<MTLTexture> plane, MTLPi
     struct mk_ask ask = mk.ask;
     ask.part = part;
     [e setFragmentTexture:plane atIndex:0];
-    [e setFragmentBuffer:mk.goes offset:0 atIndex:0];
+    [e setFragmentBuffer:mk.goes[mk.flight] offset:0 atIndex:0];
     [e setFragmentBytes:&ask length:sizeof ask atIndex:1];
     [e setRenderPipelineState:rest];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [e setVertexBuffer:mk.going offset:0 atIndex:0];
+    [e setVertexBuffer:mk.going[mk.flight] offset:0 atIndex:0];
     [e setVertexBytes:&ask length:sizeof ask atIndex:1];
     [e setRenderPipelineState:one];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:mk.going indirectBufferOffset:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:mk.going[mk.flight] indirectBufferOffset:0];
     return 1;
 }
 // For the line in the log, every five seconds: how many marks there were, how many of them went back half the way, and how many could not be told.
