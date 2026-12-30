@@ -447,7 +447,10 @@ WARTEN = ABGEBEN.partition(':')[0]
 #                Zehntel Bildpunkt fehlt so an 3 statt 29 von 100 Punkten, und auf dem M5 Pro kostet es bei 1080p gleich viel (0,46 statt 0,52 ms bei 88 Leitungen, bei 4K 0,97 statt 0,73, gemessen mit eigenen
 #                Leitungen). Acht Stellen je Bildpunkt haben M2 und A17 Pro nicht (gemessen auf iPad und iPhone; der A17 Pro ist gebaut wie M3 und M4), aber vier hat jeder: 5x4 zeichnet fuenfmal, und
 #                die Leitung fehlt an 6 statt 29 von 100 Punkten. Auf dem M2 geht das schneller (88 Leitungen 2,46 statt 3,42 ms bei 1080p, 2,71 statt 3,60 bei 1440p), auf dem A17 Pro kostet es 7 % mehr
-#                bei 1080p, 19 % bei 1440p und 30 % bei 4K (279 Leitungen). Mit M4_GRID_LAYERS zusammen wird es auch dort weniger (alles gemessen, ausserhalb des Spiels)
+#                bei 1080p, 19 % bei 1440p und 30 % bei 4K (279 Leitungen). Mit M4_GRID_LAYERS zusammen wird es auch dort weniger (alles gemessen, ausserhalb des Spiels).
+#                Im Spiel verloren aber ein M1 Max und ein M2 Max mit 5x4 jeden Auftrag, in dem Leitungen vorkamen, und nach Sekunden ging nichts mehr (2026-12-30-2 und -3). Das Bild dafuer liegt nur im
+#                Speicher der Kacheln, und die Karte haette den Durchgang unterbrechen muessen (wire-overlay.h, wire_tile_for). Ein M4 tat das nie, mit bis zu 1480 Zeichnungen. Darum zeichnen M1 und M2 wieder
+#                neunmal mit je einer Stelle, wie bis 2026-12-30, nur in neun Hoehen statt in dreien: gleich viel Arbeit, und was fast waagerecht liegt, fehlt an 18 statt 58 von 100 Punkten (gerechnet)
 # M4_GRID_LAYERS Welche Lampe welches Feld des Bildes erreicht, rechnen alle Kerne der Karte aus und nicht nur zwei: Jede Zeichnung kommt auf eine von 16 Ebenen (lamp-grid.h). Was herauskommt, ist Bit fuer
 #                Bit dasselbe, auf M5 Pro, M2 (iPad) und A17 Pro (iPhone, gebaut wie M3 und M4), und ein Durchgang braucht ein Viertel der Zeit: 0,10 statt 0,47 ms, 0,23 statt 0,92 und 0,15 statt 0,64
 #                (gemessen, ausserhalb des Spiels)
@@ -472,7 +475,7 @@ KARTE = {
     'WINMAC_ANISOTROPY':                    ('4',     '8',     '16'),
     'WINMAC_METAL_TARGET_EVICT':            ('count', 'count', '1'),
     'WINMAC_METALFX_DIRECT':                ('1',     '1',     '1'),
-    'WINMAC_WIRE_AA':                       ('5x4',   '5x4',   '3x8'),
+    'WINMAC_WIRE_AA':                       ('9x1',   '5x4',   '3x8'),
     'WINMAC_M4_GRID_LAYERS':                ('16',    '16',    '16')}
 
 
