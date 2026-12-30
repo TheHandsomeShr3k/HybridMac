@@ -8,6 +8,7 @@
 // arguments are the fragment root arguments (buffer 2). K_WIRE_RESOLVE then darkens the upscaled output by
 // the coverage. A target with an alpha keeps the wire's depth there (the caller blends for the nearest), and the
 // resolve can list every pixel of a wire with it: AMD Redstone gets the whole wires that way (redstone.h).
+// Ahead of all that, K_WIRE_GUARD sees to it that these draws cannot hold the graphics chip (below).
 
 #define WIRE_OVERLAY (1ull << 34)
 
@@ -33,11 +34,13 @@ static const char *WIRE_OVERLAY_SOURCE =
     "    float w = a.weight;\n"
     "    if (a.fade > 0.0f && z > 0.0f) w *= saturate((a.fade - a.near_z / z) / (0.5f * a.fade));\n"
     "    return half4(half(w), 0.0h, 0.0h, half(z));\n"
-    "}\n";
+    "}\n"
+    "fragment half4 winmac_wire_seen() { return half4(1.0h); }\n";
 
-static id<MTLFunction> wire_overlay_fragment(char *err, size_t errlen)
+// `counts`: the one for the small picture in which the guard counts (K_WIRE_GUARD).
+static id<MTLFunction> wire_overlay_fragment(int counts, char *err, size_t errlen)
 {
-    static id<MTLFunction> fn;
+    static id<MTLFunction> fns[2];
     static dispatch_once_t once;
     static char why[200];
     dispatch_once(&once, ^{
@@ -45,21 +48,22 @@ static id<MTLFunction> wire_overlay_fragment(char *err, size_t errlen)
         o.languageVersion = MTLLanguageVersion3_1;
         NSError *e = nil;
         id<MTLLibrary> lib = [device newLibraryWithSource:@(WIRE_OVERLAY_SOURCE) options:o error:&e];
-        fn = lib ? [lib newFunctionWithName:@"winmac_wire_overlay"] : nil;
-        if (!fn) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
+        fns[0] = lib ? [lib newFunctionWithName:@"winmac_wire_overlay"] : nil;
+        fns[1] = lib ? [lib newFunctionWithName:@"winmac_wire_seen"] : nil;
+        if (!fns[0] || !fns[1]) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
     });
-    if (!fn) snprintf(err, errlen, "%s", why);
-    return fn;
+    if (!fns[counts]) snprintf(err, errlen, "%s", why);
+    return fns[counts];
 }
 
 // The overlay's render pipeline: `first` (a vertex program, or a mesh program when `mesh`) with the coverage
 // fragment program, one target (the caller's colors[0] and blend[0]: R16Float, or RGBA16Float to keep the depth), no
-// depth. Built directly, never through binary archives or the Metal 4 compiler.
+// depth. R8Unorm is the target the guard counts in. Built directly, never through binary archives or the Metal 4 compiler.
 static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, int mesh, u64 topology,
                                                         const u64 threads[3], u64 color, u64 blend,
                                                         char *err, size_t errlen)
 {
-    id<MTLFunction> fragment = wire_overlay_fragment(err, errlen);
+    id<MTLFunction> fragment = wire_overlay_fragment(color == MTLPixelFormatR8Unorm, err, errlen);
     if (!fragment) return nil;
     NSError *e = nil;
     id<MTLRenderPipelineState> pipeline = nil;
@@ -234,4 +238,136 @@ static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov
             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [compute memoryBarrierWithScope:MTLBarrierScopeTextures];
     return 1;
+}
+
+// K_WIRE_GUARD: what these draws may cost, and whether what they read is still theirs.
+//
+// The title's program runs here a second time, some 35 ms behind the first, and the title may have been told by then that the GPU is done with the
+// list: it can use that memory for something else. A program that takes any numbers for the points of a cable makes triangles as large as the
+// picture of them, 128 a group, and as nobody clips or hides them the GPU paints all of them, nine times each. A session ended after 152 minutes
+// in an order that took it more than 6 s, very likely here.
+//
+// So each wire is first drawn once into a picture of 32 x 18 pixels, where the GPU counts its samples as it does for a visibility test: a real wire
+// has none or a few of them, and even the worst of these draws together take a few ms. wire_decide then writes the numbers that the real draws
+// begin with (they are indirect). A wire that has more samples than the caller allows for one gets zeros, and so does each that does not fit any
+// more with those ahead of it into what the caller allows for all. The same program looks at the title's memory: the caller says where the constants and the first bytes of the
+// buffers of each wire are, and what was in them when the title handed its own draw over (wire_pieces). If they are others by now the wire gets zeros too.
+//
+// Its operands: WIRE_COUNT, which: the samples of the draws that follow are that wire's (in a pass with WIRE_SEES). WIRE_DECIDE, struct wire_ask,
+// as many struct wire_one, struct wire_piece and numbers of pieces as it says (outside of a pass). WIRE_DRAW, which, the kind (0 a draw, 1 with
+// indices, 3 of mesh groups), then what a draw has besides its counts: the primitive (0, 1), whether the indices are wide, their buffer and the
+// offset (1), threads x y z of a mesh group (3).
+enum { WIRE_COUNT, WIRE_DECIDE, WIRE_DRAW };
+#define WIRE_SEES (1ull << 62)              // on the actions of the first target of a pass
+enum { WIRES_MOST = 4096, WIRE_SAME_AT = WIRES_MOST * 20, WIRE_GUARD_BYTES = WIRE_SAME_AT + WIRES_MOST * 4, WIRE_TURNS = 3 };         // what a picture has of wire_guard: the numbers told, then a word for each piece
+struct wire_ask { uint32_t wires, pieces, refs, one, all, picture, pad[2]; };       // one, all: the most samples of a wire and of all together; picture: how many it has
+struct wire_one { uint32_t asked[5], ref, refs, pad; };                             // asked: the draw's counts as an indirect draw reads them; ref, refs: which of the numbers behind the pieces are its
+struct wire_piece { u64 at; uint32_t words, pad, is[4]; };                          // where for the GPU, how many dwords (a multiple of 4), and what wire_sum makes of what was there
+_Static_assert(sizeof(struct wire_ask) == 32 && sizeof(struct wire_one) == 32 && sizeof(struct wire_piece) == 32, "as the caller writes them");
+struct wire_said { uint32_t large, other, one, all, pictures; };                    // left out as too large and as changed; the most samples of a wire and of all together that were drawn; how often it was asked
+
+static const char *WIRE_GUARD_SOURCE =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct Ask { uint wires, pieces, refs, one, all, picture, pad[2]; };\n"
+    "struct One { uint asked[5], ref, refs, pad; };\n"
+    "struct Piece { device const uint *at; uint words, pad; uint4 is; };\n"
+    "struct Said { uint large, other, one, all, pictures; };\n"
+    "kernel void wire_pieces(constant Ask &a [[buffer(0)]], constant Piece *pieces [[buffer(1)]], device uint *same [[buffer(2)]],\n"
+    "    uint i [[thread_position_in_grid]]) {\n"
+    "    if (i >= a.pieces) return;\n"
+    "    constant Piece &p = pieces[i];\n"
+    "    uint4 sum = uint4(1u, 2u, 3u, 4u);\n"
+    "    for (uint k = 0; k + 4u <= min(p.words, 256u); k += 4u) sum = (sum ^ uint4(p.at[k], p.at[k + 1u], p.at[k + 2u], p.at[k + 3u])) * 0x9E3779B1u;\n"
+    "    same[i] = all(sum == p.is) ? 1u : 0u;\n"
+    "}\n"
+    "kernel void wire_decide(constant Ask &a [[buffer(0)]], constant One *wires [[buffer(1)]], constant uint *refs [[buffer(2)]],\n"
+    "    device const uint *same [[buffer(3)]], device const ulong *seen [[buffer(4)]], device uint *told [[buffer(5)]], device Said &said [[buffer(6)]]) {\n"
+    "    ulong all = 0;\n"
+    "    uint one = 0;\n"
+    "    for (uint i = 0; i < a.wires; i++) {\n"
+    "        constant One &w = wires[i];\n"
+    "        bool was = true;\n"
+    "        for (uint r = 0; r < w.refs; r++) was = was && same[refs[w.ref + r]] != 0u;\n"
+    "        bool fits = seen[i] <= ulong(a.one) && all + seen[i] <= ulong(a.all);\n"
+    "        if (was && fits) { all += seen[i]; one = max(one, uint(seen[i])); }\n"
+    "        else if (was) said.large += 1u;\n"
+    "        else said.other += 1u;\n"
+    "        for (uint k = 0; k < 5u; k++) told[5u * i + k] = was && fits ? w.asked[k] : 0u;\n"
+    "    }\n"
+    "    said.one = max(said.one, one);\n"
+    "    said.all = max(said.all, uint(all));\n"
+    "    said.pictures += 1u;\n"
+    "}\n";
+
+static id<MTLBuffer> wire_seen[WIRE_TURNS], wire_guard, wire_guard_said;       // submit_lock held, for these and wire_turn. The results of a visibility test must be near the start of their buffer, so each picture has one of its own
+static uint32_t wire_turn;                                      // which of them the open picture has
+
+// The two programs: 0 wire_pieces, 1 wire_decide.
+static id<MTLComputePipelineState> wire_guard_program(int which)
+{
+    static id<MTLComputePipelineState> made[2];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        MTLCompileOptions *o = [MTLCompileOptions new];
+        o.languageVersion = MTLLanguageVersion3_1;
+        NSError *e = nil;
+        id<MTLLibrary> lib = [device newLibraryWithSource:@(WIRE_GUARD_SOURCE) options:o error:&e];
+        NSString *names[2] = { @"wire_pieces", @"wire_decide" };
+        for (int i = 0; i < 2; i++) {
+            id<MTLFunction> f = [lib newFunctionWithName:names[i]];
+            if (f) made[i] = [device newComputePipelineStateWithFunction:f error:&e];
+            if (!made[i]) fprintf(stderr, "winmac_metal: wire guard (%s): %s\n", names[i].UTF8String, e.localizedDescription.UTF8String ?: "?");
+        }
+    });
+    return made[which];
+}
+
+// A pass begins that counts: its buffer for the results. nil if there is no memory for it, or no programs. Nothing is counted then, and no wire is drawn.
+static id<MTLBuffer> wire_guard_begins(void)
+{
+    static int none;
+    if (!wire_guard && !none) {
+        const MTLResourceOptions untracked = MTLResourceHazardTrackingModeUntracked;
+        int all = 1;
+        for (int i = 0; i < WIRE_TURNS; i++) all &= (wire_seen[i] = [device newBufferWithLength:WIRES_MOST * 8 options:MTLResourceStorageModePrivate | untracked]) != nil;
+        wire_guard = [device newBufferWithLength:WIRE_GUARD_BYTES * WIRE_TURNS options:MTLResourceStorageModePrivate | untracked];
+        wire_guard_said = [device newBufferWithLength:sizeof(struct wire_said) options:MTLResourceStorageModeShared | untracked];
+        if (!all || !wire_guard || !wire_guard_said || !wire_guard_program(0) || !wire_guard_program(1)) {
+            none = 1; wire_guard = nil;
+            fprintf(stderr, "winmac_metal: the wires are not drawn again: what is to guard them cannot be made\n");
+        } else memset(wire_guard_said.contents, 0, sizeof(struct wire_said));
+    }
+    wire_turn = (wire_turn + 1) % WIRE_TURNS;
+    return wire_guard ? wire_seen[wire_turn] : nil;
+}
+static inline u64 wire_told_at(u64 which) { return (u64)wire_turn * WIRE_GUARD_BYTES + 20 * which; }
+
+// WIRE_DECIDE's operands behind the first, `words` of them: its parts, 0 if they are not as they must be.
+struct wire_parts { struct wire_ask ask; const struct wire_one *one; const struct wire_piece *piece; const uint32_t *ref; };
+static int wire_guard_parts(const u64 *o, u64 words, struct wire_parts *p)
+{
+    if (words < 4) return 0;
+    memcpy(&p->ask, o, sizeof p->ask);
+    if (!p->ask.wires || p->ask.wires > WIRES_MOST || p->ask.pieces > WIRES_MOST || p->ask.refs > 8 * WIRES_MOST) return 0;
+    if (words != 4 + 4ull * p->ask.wires + 4ull * p->ask.pieces + (p->ask.refs + 1ull) / 2) return 0;
+    p->one = (const void *)(o + 4);
+    p->piece = (const void *)(p->one + p->ask.wires);
+    p->ref = (const void *)(p->piece + p->ask.pieces);
+    for (uint32_t i = 0; i < p->ask.wires; i++) if (p->one[i].refs > p->ask.refs || p->one[i].ref > p->ask.refs - p->one[i].refs) return 0;
+    for (uint32_t i = 0; i < p->ask.refs; i++) if (p->ref[i] >= p->ask.pieces) return 0;
+    return 1;
+}
+
+// For the log, when something was left out (the first time, then each time their number has doubled) and now and then how much the wires fill at most.
+static void wire_guard_tell(const struct wire_said *said, uint32_t picture)
+{
+    static uint32_t left, due = 600;
+    const uint32_t large = said->large, other = said->other, pictures = said->pictures;
+    const int more = large + other > left;
+    if (!more && pictures < due) return;
+    if (more) left = 2 * (large + other) - 1;
+    while (due && pictures >= due) due *= 2;
+    fprintf(stderr, "winmac_metal: wires drawn again: in %u pictures %u were left out because they were too large for a wire, and %u because the title had written over what they are made of; "
+            "the largest of the others filled %.1f %% of the picture, and all of a picture together at most %.1f %%\n", pictures, large, other, 100.0 * said->one / picture, 100.0 * said->all / picture);
 }

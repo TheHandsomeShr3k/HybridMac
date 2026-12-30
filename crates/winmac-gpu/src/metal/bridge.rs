@@ -20,7 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
 // Local B.3d wire prototype. Incompatible with stock 35 and upstream 38.
-pub(crate) const ABI: u64 = 3505;
+pub(crate) const ABI: u64 = 3506;
 /// `GraphicsArgs::kind` flag: the bridge's wire coverage fragment program in place of the title's
 /// (`WINMAC_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
 #[cfg_attr(not(windows), allow(dead_code))]

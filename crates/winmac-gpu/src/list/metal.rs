@@ -3052,18 +3052,19 @@ impl Recording {
             return;
         }
         let heaps = self.heap_handles();
-        let mut s = crate::metal::Stream::default();
-        for (stage, args, fixes) in &self.stage_args[..p.stages.len()] {
+        let (mut args, mut draw) = <(crate::metal::Stream, crate::metal::Stream)>::default();
+        for (stage, bytes, fixes) in &self.stage_args[..p.stages.len()] {
             if *stage != RenderStage::Fragment {
-                s.args(*stage, heaps, args);
-                s.fix_bytes(fixes);
+                args.args(*stage, heaps, bytes);
+                args.fix_bytes(fixes);
             }
         }
-        emit(&mut s);
+        emit(&mut draw);
         self.current.wire_captures.push(Arc::new(crate::metal::wire_overlay::Capture {
             pipeline: p,
             viewports: self.viewports.clone(),
-            stream: s,
+            args,
+            draw,
         }));
     }
 

@@ -573,6 +573,21 @@ draw, and the instances of a draw without a whole triangle. More than 67,108,864
 log says the same for that one (`the most that memory told a draw of the whole submission`). It costs the graphics chip about 0.3 ns for each such draw (measured on an M5 Pro).
 `tools/macos/tests/draw-told.sh` checks all of it.
 
+### Wires that are drawn again (`WINMAC_WIRE_GUARD`)
+
+A Mac's graphics chip cannot draw a line whole that is thinner than a pixel. So the bridge draws power lines a second time, after the upscaler, at the full size of the picture. That second draw
+reads the game's memory about 35 ms after the first one, and by then the game may use that memory for something else. A cable that is made of any numbers is thousands of triangles as large as the
+picture, nine times over, and nothing hides them. That could hold the chip for seconds. One hang on an M3 Max after two and a half hours looks like it; nobody has proved it.
+
+**Every Mac has a guard against that now.** Each wire is first drawn once into a picture of 32×18 pixels, where the chip counts how much of it the wire fills, as it does for the game's own visibility tests.
+One that would fill more than a quarter of the picture is left out, and so is each that does not fit into one whole picture any more together with those before it. A cable of 3 cm half a metre in front
+of the camera fills about a tenth (calculated), and one that wide is whole in the game's own picture anyway, so nothing changes for real wires. The worst that is left is about 3 to 5 ms at 1080p, and on a
+small chip some 20 ms at 4K (calculated). The counting takes one more draw for each wire, about 0.05 to 0.1 ms a picture (calculated from what the nine others take on an M5 Pro). No wait and no barrier
+is gone for it. `tools/macos/tests/wire-guard.sh` and `wire-guard-chip.sh` check it.
+
+The log says at once when a wire was left out, and now and then how much of the picture the largest one filled (`winmac_metal: wires drawn again`). **If a number behind "left out" is not 0, please send that log.**
+`WINMAC_WIRE_GUARD=0` draws every wire again whatever it covers, only for finding out what stops a graphics chip.
+
 ### What a program that traces rays starts behind (`WINMAC_M4_RAY_START`, `WINMAC_M4_TRIAL`)
 
 On an M4 Pro somebody ran the game 22 times, 12 of them with fine time marks, until the chip had stopped often enough to say where. In all 13 cases that could be told, it stood at a program that traces rays or at

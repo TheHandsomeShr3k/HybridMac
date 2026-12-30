@@ -18,6 +18,12 @@
 //! out in pieces. With Redstone's files there and a last step of our own in it (`WINMAC_REDSTONE_CLEAN=1`; AMD's hardly gains by them) the
 //! coverage target keeps in its alpha how near each wire is, and the resolve hands the whole wires on to it ([`keeps_depth`]).
 //!
+//! What these draws read is the title's memory, some 35 ms after the title's own draw read it, and by then the title may have been told that
+//! the GPU is done with it. Whatever stands there then makes the points of the wires, and nothing hides or clips what comes of it: a picture's
+//! wires could fill the output thousands of times over and hold the GPU for seconds, which macOS ends the title for. So each wire is first
+//! counted in a picture of [`SMALL`] pixels, and one that would fill more than a quarter of it is left out (`K_WIRE_GUARD`,
+//! tools/metal/bridge/wire-overlay.h). The bridge says in the log how many.
+//!
 //! Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 //!
 //! Switches (read once):
@@ -29,6 +35,7 @@
 //! - `WINMAC_WIRE_OVERLAY_BIAS`: relative depth tolerance (0.01).
 //! - `WINMAC_WIRE_OVERLAY_FADE=<metres>`: fades wires out toward this distance (140; 0: none; reversed
 //!   depth only).
+//! - `WINMAC_WIRE_GUARD=0`: nothing is counted and every wire is drawn, whatever it covers (on by default).
 //! - `WINMAC_WIRE_OVERLAY_JITTER=1|-1|0`: takes the upscaler's jitter out of the replay (1), adds it
 //!   (-1) or leaves it (0).
 
@@ -36,12 +43,13 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::stream::{Attachment, RenderStage, Stream};
+use super::stream::{Attachment, RenderStage, Stream, WIRES_MOST, WireOne};
 use super::{Handle, Metal, Object, TextureArgs};
 use crate::pipeline::metal::{MetalPipeline, Raster};
 
 struct Config {
     on: bool,
+    guard: bool,
     color: [f32; 3],
     gain: f32,
     bias: f32,
@@ -71,6 +79,7 @@ fn config() -> &'static Config {
         let n = std::env::var("WINMAC_WIRE_OVERLAY_SAMPLES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(9);
         let c = Config {
             on: crate::switch::on("WINMAC_WIRE_OVERLAY"),
+            guard: std::env::var_os("WINMAC_WIRE_GUARD").is_none_or(|v| v != "0"),
             color,
             gain: env_f32("WINMAC_WIRE_OVERLAY_GAIN").map_or(0.85, |g| g.max(0.0)),
             bias: env_f32("WINMAC_WIRE_OVERLAY_BIAS").map_or(0.01, |b| b.clamp(0.0, 1.0)),
@@ -86,6 +95,7 @@ fn config() -> &'static Config {
                 bias = c.bias,
                 fade = c.fade,
                 jitter = c.jitter,
+                guard = c.guard,
                 "WINMAC_WIRE_OVERLAY: wires drawn again at output resolution after the upscale"
             );
         }
@@ -131,6 +141,18 @@ pub(crate) fn format() -> u64 {
     if keeps_depth() { mtl::RGBA16_FLOAT } else { mtl::R16_FLOAT }
 }
 
+/// The picture in which the samples of each wire are counted ahead of the real draws.
+const SMALL: [u32; 2] = [32, 18];
+/// How many samples of it a wire may cover, and all the wires of a picture together: a quarter of the picture, and as many as it has. A cable of 3 cm
+/// half a metre in front of the camera covers a tenth, front and back, and one that is so wide is whole without this. 500 wires of a pixel each across
+/// half the picture cover half of it. With 9 draws a wire that leaves 75 million pixels at 4K and 19 million at 1080p.
+const COVERS: [u32; 2] = [SMALL[0] * SMALL[1] / 4, SMALL[0] * SMALL[1]];
+
+/// Whether each wire is counted first (`WINMAC_WIRE_GUARD`).
+pub(crate) fn guards() -> bool {
+    config().guard
+}
+
 /// Whether `WINMAC_WIRE_OVERLAY` is on for this run.
 pub(crate) fn on() -> bool {
     config().on
@@ -140,8 +162,9 @@ pub(crate) fn on() -> bool {
 pub(crate) struct Capture {
     pub(crate) pipeline: &'static MetalPipeline,
     pub(crate) viewports: Vec<[f32; 6]>,
-    /// The title's non-fragment arguments and the draw.
-    pub(crate) stream: Stream,
+    /// The title's non-fragment arguments.
+    pub(crate) args: Stream,
+    pub(crate) draw: Stream,
 }
 
 /// The most draws kept between two upscales or presents.
@@ -159,6 +182,8 @@ static REPLAYS: AtomicU64 = AtomicU64::new(0);
 static REPLAYED: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static DISCARDED: AtomicU64 = AtomicU64::new(0);
+/// Of the draws replayed, those that the guard cannot leave out: the GPU alone knows how much they draw.
+static UNCOUNTED: AtomicU64 = AtomicU64::new(0);
 
 fn pending() -> std::sync::MutexGuard<'static, Vec<Arc<Capture>>> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
@@ -211,6 +236,28 @@ pub(crate) struct Target {
     pub(crate) near: f32,
 }
 
+/// The target the samples are counted in. Nothing is kept of it.
+fn small(m: &Metal) -> Option<Object> {
+    static TEX: Mutex<Option<Object>> = Mutex::new(None);
+    let mut t = TEX.lock().unwrap_or_else(|e| e.into_inner());
+    if t.is_none() {
+        *t = m.texture(TextureArgs {
+            kind: 2, // MTLTextureType2D
+            format: super::format::mtl::R8_UNORM,
+            width: SMALL[0].into(),
+            height: SMALL[1].into(),
+            depth: 1,
+            layers: 1,
+            levels: 1,
+            samples: 1,
+            usage: 4,   // render target
+            storage: 2, // private
+            ..Default::default()
+        });
+    }
+    *t
+}
+
 /// The coverage target for an output size.
 fn coverage(m: &Metal, w: u32, h: u32) -> Option<Object> {
     static TEX: Mutex<Option<(u32, u32, Object)>> = Mutex::new(None);
@@ -251,7 +298,8 @@ pub(crate) fn replay(caps: &[Arc<Capture>], t: &Target) -> Option<Stream> {
     let items: Vec<Item> = caps
         .iter()
         .filter_map(|c| {
-            Some(Item { pipeline: c.pipeline.wire_overlay()?, raster: c.pipeline.raster, viewports: &c.viewports, draw: &c.stream })
+            let [pipeline, counts] = c.pipeline.wire_overlay()?;
+            Some(Item { pipeline, counts, raster: c.pipeline.raster, viewports: &c.viewports, args: &c.args, draw: &c.draw })
         })
         .collect();
     DROPPED.fetch_add((caps.len() - items.len()) as u64, Ordering::Relaxed);
@@ -267,6 +315,7 @@ pub(crate) fn replay(caps: &[Arc<Capture>], t: &Target) -> Option<Stream> {
             kept = KEPT.load(Ordering::Relaxed),
             replayed,
             dropped = DROPPED.load(Ordering::Relaxed),
+            uncounted = UNCOUNTED.load(Ordering::Relaxed),
             discarded = DISCARDED.load(Ordering::Relaxed),
             "WINMAC_WIRE_OVERLAY: wires drawn again"
         );
@@ -274,13 +323,68 @@ pub(crate) fn replay(caps: &[Arc<Capture>], t: &Target) -> Option<Stream> {
     Some(s)
 }
 
-/// One wire draw to replay: its overlay pipeline, raster state, the title's viewports (render size) and
-/// its arguments and draw.
+/// One wire draw to replay: its overlay pipeline, the one that is counted with (0: none), raster state, the title's viewports (render
+/// size), its arguments and its draw.
 pub(crate) struct Item<'a> {
     pub(crate) pipeline: Handle,
+    pub(crate) counts: Handle,
     pub(crate) raster: Raster,
     pub(crate) viewports: &'a [[f32; 6]],
+    pub(crate) args: &'a Stream,
     pub(crate) draw: &'a Stream,
+}
+
+impl Item<'_> {
+    /// Its viewports, scaled and moved; the whole render picture if the title set none.
+    fn viewports(&self, input: [u32; 2], scale: [f32; 2], by: [f32; 2], out: &mut Vec<[f32; 6]>) {
+        let whole = [[0.0, 0.0, input[0] as f32, input[1] as f32, 0.0, 1.0]];
+        let src = if self.viewports.is_empty() { &whole[..] } else { self.viewports };
+        out.clear();
+        out.extend(src.iter().map(|v| [v[0] * scale[0] + by[0], v[1] * scale[1] + by[1], v[2] * scale[0], v[3] * scale[1], v[4], v[5]]));
+    }
+}
+
+/// Records how `items` are counted into `to` ([`SMALL`]) and what follows from it for each: beside each item its number for
+/// [`Stream::wire_draw`], `None` for one that cannot be left out.
+fn guard(s: &mut Stream, to: Handle, input: [u32; 2], items: &[Item]) -> Vec<Option<usize>> {
+    let mut ones: Vec<WireOne> = Vec::with_capacity(items.len());
+    let numbers: Vec<Option<usize>> = items
+        .iter()
+        .map(|it| {
+            let asked = it.draw.one_draw().filter(|_| it.counts != 0 && ones.len() < WIRES_MOST)?;
+            ones.push(WireOne { asked, refs: (0, 0) });
+            Some(ones.len() - 1)
+        })
+        .collect();
+    if ones.is_empty() {
+        return numbers;
+    }
+    let scale = [SMALL[0] as f32 / input[0] as f32, SMALL[1] as f32 / input[1] as f32];
+    // MTLLoadActionDontCare, MTLStoreActionDontCare: only the count matters.
+    let pass = s.pass(&[(Attachment { texture: to, level: 0, slice: 0, load: 2, store: 1 }, [0.0; 4])], None, None, (SMALL[0], SMALL[1]), 1, 1);
+    s.pass_sees(pass);
+    let mut current = None;
+    let mut vps = Vec::new();
+    for (it, &number) in items.iter().zip(&numbers) {
+        let Some(number) = number else { continue };
+        if current != Some(it.counts) {
+            s.render_pipeline(it.counts, 0);
+            s.scissors(&[[0, 0, SMALL[0], SMALL[1]]]);
+            current = Some(it.counts);
+        }
+        let r = it.raster;
+        s.raster(r.cull, r.winding, r.fill, [0.0; 3], r.clip);
+        it.viewports(input, scale, [0.0; 2], &mut vps);
+        s.viewports(&vps);
+        s.append(it.args);
+        s.wire_count(number);
+        s.append(it.draw);
+    }
+    s.end_pass();
+    s.barrier_own();
+    s.wire_decide(&ones, &[], &[], COVERS, SMALL[0] * SMALL[1]);
+    s.barrier_own();
+    numbers
 }
 
 /// Records the coverage pass of `items` and the resolve into the target: the draws recorded, `None` when
@@ -292,6 +396,9 @@ pub(crate) fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item]) -> O
     let cfg = config();
     let (ow, oh) = (t.output[0], t.output[1]);
     let cov = coverage(m, ow, oh)?;
+    let small = if cfg.guard { Some(small(m)?.handle) } else { None };
+    let numbers = small.map(|to| guard(s, to, t.input, items));
+    UNCOUNTED.fetch_add(numbers.iter().flatten().filter(|n| n.is_none()).count() as u64, Ordering::Relaxed);
     let sx = ow as f32 / t.input[0] as f32;
     let sy = oh as f32 / t.input[1] as f32;
     // The upscaler's output has no jitter.
@@ -314,8 +421,7 @@ pub(crate) fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item]) -> O
     let mut current = None;
     let mut draws = 0u64;
     let mut vps: Vec<[f32; 6]> = Vec::new();
-    let fallback = [[0.0, 0.0, t.input[0] as f32, t.input[1] as f32, 0.0, 1.0]];
-    for it in items {
+    for (i, it) in items.iter().enumerate() {
         if current != Some(it.pipeline) {
             s.render_pipeline(it.pipeline, 0);
             s.args(RenderStage::Fragment, (0, 0), &frag);
@@ -324,12 +430,15 @@ pub(crate) fn record(s: &mut Stream, m: &Metal, t: &Target, items: &[Item]) -> O
         }
         let r = it.raster;
         s.raster(r.cull, r.winding, r.fill, [0.0; 3], r.clip);
-        let src = if it.viewports.is_empty() { &fallback[..] } else { it.viewports };
+        s.append(it.args);
+        let told = numbers.as_ref().and_then(|n| n[i]);
         for &(ox, oy) in &cfg.samples {
-            vps.clear();
-            vps.extend(src.iter().map(|v| [v[0] * sx + shift[0] + ox, v[1] * sy + shift[1] + oy, v[2] * sx, v[3] * sy, v[4], v[5]]));
+            it.viewports(t.input, [sx, sy], [shift[0] + ox, shift[1] + oy], &mut vps);
             s.viewports(&vps);
-            s.append(it.draw);
+            match told {
+                Some(number) => s.wire_draw(number, it.draw),
+                None => s.append(it.draw),
+            }
             draws += 1;
         }
     }
@@ -354,6 +463,48 @@ mod tests {
         assert!(!keeps("", None, None) && !super::keeps(Some("1".as_ref()), None, None, None));
         // AMD's own last step, as it is without a word: no depth is kept for it
         assert!(!super::keeps(None, Some("/a".as_ref()), None, None) && !super::keeps(Some("0".as_ref()), Some("/a".as_ref()), None, None));
+    }
+
+    /// The commands of a stream: their kinds, and what each holds.
+    fn commands(s: &Stream) -> Vec<(u64, Vec<u64>)> {
+        let (w, mut at, mut out) = (s.words(), 0, Vec::new());
+        while at < w.len() {
+            let len = (w[at] >> 16 & 0xffff) as usize;
+            out.push((w[at] & 0xffff, w[at + 1..at + len].to_vec()));
+            at += len;
+        }
+        out
+    }
+
+    #[test]
+    fn each_wire_is_counted_once_in_a_small_picture_before_it_is_drawn() {
+        let (mut args, mut mesh, mut indirect) = <(Stream, Stream, Stream)>::default();
+        args.args(RenderStage::Mesh, (3, 4), &[0x11; 64]);
+        mesh.draw_mesh([5, 1, 1], [128, 1, 1]);
+        indirect.indirect(super::super::stream::Indirect::Mesh { threads: [1; 3] }, (7, 0x40), 12, 1, None, 1);
+        let view = [[0.0, 0.0, 1280.0, 720.0, 0.0, 1.0]];
+        let item = |draw| Item { pipeline: 21, counts: 22, raster: Raster { cull: 2, ..Default::default() }, viewports: &view, args: &args, draw };
+        let items = [item(&mesh), item(&indirect), item(&mesh)];
+        let mut s = Stream::default();
+        // The GPU alone knows what an indirect draw will be: it has no number, and is drawn as it was.
+        assert_eq!(guard(&mut s, 99, [1280, 720], &items), [Some(0), None, Some(1)]);
+        let c = commands(&s);
+        let kinds: Vec<u64> = c.iter().map(|c| c.0).collect();
+        let wire = [8, 9, 13, 48, 16]; // raster, viewports, arguments, which, mesh groups
+        assert_eq!(kinds, [&[5, 7, 10][..], &wire, &wire, &[6, 2, 48, 2]].concat());
+        assert_eq!((c[0].1[0], c[0].1[2] >> 62, &c[0].1[48..50]), (99, 1, &[32, 18][..]));
+        assert_eq!(c[1].1, [22, 0]);
+        let size = |v: &[u64]| [f32::from_bits(v[2] as u32), f32::from_bits((v[2] >> 32) as u32)];
+        assert_eq!(size(&c[4].1), [32.0, 18.0]);
+        assert_eq!([&c[6].1[..], &c[11].1], [[0, 0], [0, 1]]);
+        // A wire is left out above a quarter of the picture, and what does not fit in one picture with those ahead of it.
+        assert_eq!(&c[15].1[..5], &[1, 2, 144 << 32, 576 | 576 << 32, 0]);
+        assert_eq!(c[15].1.len(), 13);
+
+        // Nothing to count: no pass, and no wait for one.
+        let mut none = Stream::default();
+        assert_eq!(guard(&mut none, 99, [1280, 720], &[item(&indirect)]), [None]);
+        assert!(none.is_empty());
     }
 
     #[test]

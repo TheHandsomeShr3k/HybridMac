@@ -216,9 +216,17 @@
    "sum": "95bd02b769b9",
    "why": "the three steps for pictures at other times than the middle, written for this repository: it reads the numbers that the networks leave behind and the pictures, nothing of AMD's or the title's is in it"
   },
+  "tools/macos/tests/wire-guard.sh": {
+   "sum": "b9d6fe480a8e",
+   "why": "the lines that turn our own two programs of the guard for wires into C++, for the check without a graphics chip"
+  },
+  "tools/macos/tests/wire-guard-chip.sh": {
+   "sum": "342604269222",
+   "why": "our own programs of the check of wires that are drawn again: they put points from memory where memory says"
+  },
   "tools/metal/bridge/wire-overlay.h": {
-   "sum": "68c10470a7db e896d8c2933e",
-   "why": "drawing of thin wires, from the public WinMac v0.1.15"
+   "sum": "68c10470a7db e896d8c2933e d1ff47435d1a",
+   "why": "drawing of thin wires, from the public WinMac v0.1.15, and our own programs that guard it"
   },
   "tools/shader-werkstatt/pruefen/test_sprung.py": {
    "sum": "30ddb72a39b1",

@@ -136,7 +136,7 @@ pub(crate) struct MetalPipeline {
     /// ([`MetalPipeline::wire_overlay`]); taken when that is made.
     #[cfg_attr(not(windows), allow(dead_code))]
     overlay_src: std::sync::Mutex<Option<Box<OverlaySrc>>>,
-    overlay: std::sync::OnceLock<Option<Handle>>,
+    overlay: std::sync::OnceLock<Option<[Handle; 2]>>,
     /// `WINMAC_BIND_PLAN`: each stage's plan ([`MetalPipeline::plan`]).
     plans: std::sync::OnceLock<Box<[Option<super::plan::StagePlan>]>>,
 }
@@ -242,7 +242,7 @@ impl Drop for MetalPipeline {
     // Lists recorded or running may still use it (command buffers keep no
     // references): released frames on (`metal::memory::bury`).
     fn drop(&mut self) {
-        for h in [self.handle, self.depth].into_iter().chain(self.overlay.get().copied().flatten()) {
+        for h in [self.handle, self.depth].into_iter().chain(self.overlay.get().copied().flatten().into_iter().flatten()) {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
@@ -525,9 +525,10 @@ impl MetalPipeline {
     }
 
     /// `WINMAC_WIRE_OVERLAY`: this wire pipeline's first program with the bridge's coverage fragment program,
-    /// drawing into one `R16Float` target with additive blending; made at its first replay.
+    /// drawing into one `R16Float` target with additive blending; made at its first replay. Beside it the one whose
+    /// samples are counted ahead of that (`WINMAC_WIRE_GUARD`; 0: nothing is counted).
     #[cfg(windows)]
-    pub(crate) fn wire_overlay(&self) -> Option<Handle> {
+    pub(crate) fn wire_overlay(&self) -> Option<[Handle; 2]> {
         if let Some(h) = self.overlay.get() {
             return *h;
         }
@@ -540,7 +541,12 @@ impl MetalPipeline {
             return None;
         };
         let started = std::time::Instant::now();
-        let h = match crate::metal::metal().map(|m| m.wire_overlay_pipeline(&src.first, src.mesh, src.topology)) {
+        let both = |m: &crate::metal::Metal| {
+            let made = |counts| m.wire_overlay_pipeline(&src.first, src.mesh, src.topology, counts);
+            let counts = if crate::metal::wire_overlay::guards() { made(true)? } else { 0 };
+            Ok([made(false).inspect_err(|_| crate::metal::memory::bury(counts))?, counts])
+        };
+        let h: Option<[Handle; 2]> = match crate::metal::metal().map(both) {
             Some(Ok(h)) => {
                 tracing::info!(
                     first = %self.stages.first().map_or("", |(s, _)| s.hash.as_str()),
@@ -550,7 +556,7 @@ impl MetalPipeline {
                 );
                 Some(h)
             }
-            Some(Err(e)) => {
+            Some(Err::<_, String>(e)) => {
                 tracing::warn!(error = %e, mesh = src.mesh, "WINMAC_WIRE_OVERLAY: overlay pipeline refused");
                 None
             }

@@ -126,7 +126,7 @@ static void wm_x86_order(void)
 #endif
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 3505
+#define ABI 3506
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -2449,6 +2449,7 @@ static u64 m4_tbl_addr[5][31];
 static u64 m4_tbl_vstride[25];
 static MTL4RenderPassDescriptor *m4_rp_reuse API_AVAILABLE(macos(26.0));
 static uint32_t m4_rp_att_mask;
+static int m4_rp_sees;                          // the last pass had a buffer for the results of a visibility test (WIRE_SEES)
 static NSHashTable *m4_res_known;
 
 #include "tight-memory.h"
@@ -9424,6 +9425,7 @@ enum {
     K_WIRE_RESOLVE = 45, // WINMAC_WIRE_OVERLAY (wire-overlay.h)
     K_KEEP_WORLD = 46, // texture: frame generation keeps the shown picture ahead of the first of the title's displays on it (metal/world.rs)
     K_CLOUD_MOTION = 47, // WINMAC_CLOUD_MOTION (cloud-motion.h): where the title's clouds were, the light they let through (textures, at half the size)
+    K_WIRE_GUARD = 48, // what the wires that are drawn again may cost, and whether what they read is still theirs (wire-overlay.h): WIRE_COUNT, WIRE_DECIDE or WIRE_DRAW, then what that takes
     K_DRAIN = 42,    // WINMAC_DRAIN_BEFORE: commit the command buffer here; 1: and wait until the GPU has run it
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
@@ -14836,6 +14838,7 @@ static const char *m4_hoist_cmd_name(uint16_t cmd)
     case K_WIRE_RESOLVE: return "K_WIRE_RESOLVE";
     case K_KEEP_WORLD: return "K_KEEP_WORLD";
     case K_CLOUD_MOTION: return "K_CLOUD_MOTION";
+    case K_WIRE_GUARD: return "K_WIRE_GUARD";
     case K_DRAIN: return "K_DRAIN";
     default: return "K_OTHER";
     }
@@ -16730,6 +16733,8 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 tlab_bytes += 128;
             } else if (k == K_SPATIAL_UPSCALE || k == K_SYNC_DEPTH || k == K_WIRE_RESOLVE) {
                 tlab_bytes += 48;
+            } else if (k == K_WIRE_GUARD && w[i + 1] == WIRE_DECIDE) {
+                tlab_bytes += l * 8 + 64;
             } else if (k == K_TEMPORAL_UPSCALE) {
                 tlab_bytes += 192 + 48 + 32 + 32;                        // the last three for cloud-motion.h, mfx-motion.h and mfx-drops.h
             } else if (k == K_AMBIENT && l == 10) {
@@ -17421,6 +17426,69 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 m4_c_used |= MTLStageDispatch;
                 M4_C_BARRIER(MTLStageDispatch);
                 cloud_lies = now_ns();
+                break;
+            }
+            case K_WIRE_GUARD: {
+                // What the wires may cost, and whether what they read is still theirs (wire-overlay.h).
+                if (len < 3) { ok = 0; break; }
+                if (o[0] == WIRE_COUNT) {
+                    if (len != 3 || !re4 || o[1] >= WIRES_MOST) { ok = 0; break; }
+                    if (m4_rp_sees && wire_guard) [re4 setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8 * o[1]];
+                    break;
+                }
+                if (o[0] == WIRE_DRAW) {
+                    if (len != 7 || !re4 || o[1] >= WIRES_MOST) { ok = 0; break; }
+                    if (!wire_guard) break;
+                    render_dirty = 1; pass_had_draw = 1;
+                    FP_COUNT(fp_rp);
+                    if (prof_slot >= 0) { prof_r_ops++; prof_r_drawn++; }
+                    const MTLGPUAddress told = wire_guard.gpuAddress + wire_told_at(o[1]);
+                    if (o[2] == 0) [re4 drawPrimitives:(MTLPrimitiveType)o[3] indirectBuffer:told];
+                    else if (o[2] == 1) {
+                        u64 ib_total = 0;
+                        const u64 ib_gpu = m4_bmeta_lookup(o[4], &ib_total);
+                        [re4 drawIndexedPrimitives:(MTLPrimitiveType)(o[3] & 0xffff) indexType:o[3] >> 16 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                                       indexBuffer:ib_gpu + o[5] indexBufferLength:ib_gpu && o[5] < ib_total ? ib_total - o[5] : 0 indirectBuffer:told];
+                    } else {
+                        if (prof_slot >= 0) prof_r_meshes++;
+                        mc_draw(m4_arg_m, 1);
+                        [re4 drawMeshThreadgroupsWithIndirectBuffer:told threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(o[3], o[4], o[5])];
+                    }
+                    break;
+                }
+                struct wire_parts parts;
+                if (o[0] != WIRE_DECIDE || !wire_guard_parts(o + 1, len - 2, &parts)) { ok = 0; break; }
+                if (!wire_guard) break;
+                wire_guard_tell(wire_guard_said.contents, parts.ask.picture);
+                const MTLGPUAddress block = m4_tlab_push(tlab, tlab_ptr, &tlab_used, tlab_cap, o + 1, (len - 2) * 8), told = wire_guard.gpuAddress + wire_told_at(0);
+                if (!block) { ok = 0; break; }
+                const MTLGPUAddress ones = block + sizeof parts.ask, pieces = ones + parts.ask.wires * sizeof *parts.one, refs = pieces + parts.ask.pieces * sizeof *parts.piece;
+                M4_COMPUTE;
+                M4_C_BARRIER(MTLStageDispatch);
+                M4_RESET_COMPUTE_CACHE(); m4_inval_arg_c();
+                [m4_arg_c setAddress:block atIndex:0];
+                if (parts.ask.pieces) {
+                    [ce4 setComputePipelineState:wire_guard_program(0)];
+                    [m4_arg_c setAddress:pieces atIndex:1];
+                    [m4_arg_c setAddress:told + WIRE_SAME_AT atIndex:2];
+                    [ce4 dispatchThreadgroups:MTLSizeMake((parts.ask.pieces + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                    if (prof_slot >= 0) { prof_c_ops++; prof_c_other++; }
+                    m4_c_dirty |= MTLStageDispatch;
+                    m4_c_used |= MTLStageDispatch;
+                    M4_C_BARRIER(MTLStageDispatch);
+                }
+                [ce4 setComputePipelineState:wire_guard_program(1)];
+                [m4_arg_c setAddress:ones atIndex:1];
+                [m4_arg_c setAddress:parts.ask.refs ? refs : block atIndex:2];
+                [m4_arg_c setAddress:told + WIRE_SAME_AT atIndex:3];
+                [m4_arg_c setAddress:wire_seen[wire_turn].gpuAddress atIndex:4];
+                [m4_arg_c setAddress:told atIndex:5];
+                [m4_arg_c setAddress:wire_guard_said.gpuAddress atIndex:6];
+                [ce4 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                if (prof_slot >= 0) { prof_c_ops++; prof_c_other++; }
+                m4_c_dirty |= MTLStageDispatch;
+                m4_c_used |= MTLStageDispatch;
+                M4_C_BARRIER(MTLStageDispatch);
                 break;
             }
             case K_WIRE_RESOLVE: {
@@ -18558,6 +18626,11 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 pass.renderTargetHeight = pass_rt_h;
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
                 pass.renderTargetArrayLength = (o[51] > 1) ? o[51] : 0;
+                if (o[2] & WIRE_SEES) {
+                    pass.visibilityResultBuffer = wire_guard_begins();
+                    if (pass.visibilityResultBuffer) { m4_ensure_resident(pass.visibilityResultBuffer); m4_ensure_resident(wire_guard); m4_ensure_resident(wire_guard_said); }
+                    m4_rp_sees = 1;
+                } else if (m4_rp_sees) { pass.visibilityResultBuffer = nil; m4_rp_sees = 0; }
                 if (prof_slot >= 0) {
                     prof_r_s = m4_prof_stamp(prof_slot, m4_cb); prof_r_ops = 0; prof_r_pipe = 0;
                     prof_r_npipes = 0; prof_r_pipes_ovf = 0;
@@ -20344,6 +20417,7 @@ static NTSTATUS submit(void *p)
             default_depth = [device newDepthStencilStateWithDescriptor:dd];
         }
         u64 pass_w = 0, pass_h = 0;
+        int wire_sees = 0;                                      // the open pass has a buffer for the results of a visibility test
 #define RESET_COMPUTE_CACHE() do { cur_cpipe = 0; cur_ch0 = 0; cur_ch1 = 0; cur_ctlab = 0; } while (0)
 #define RESET_RENDER_CACHE() do { cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); memset(cur_rtlab, 0, sizeof(cur_rtlab)); cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; } while (0)
 #define END_COMPUTE if (compute) { [compute updateFence:fence]; [compute endEncoding]; compute = nil; enc_is_decode = 0; compute_dirty = 0; compute_conc = 0; compute_wrote_since_enc = 0; ind_c_saw_barrier = 0; RESET_COMPUTE_CACHE(); }
@@ -20459,6 +20533,8 @@ static NTSTATUS submit(void *p)
                 u64 need = (w[i + 3] + 255) & ~255ull;
                 rt_scratch_bytes += need;
                 if (need > rt_scratch_one) rt_scratch_one = need;
+            } else if (k == K_WIRE_GUARD && w[i + 1] == WIRE_DECIDE) {
+                tlab_bytes += l * 8;
             } else if (k == K_DRAIN && l == 2 && w[i + 1]) {
                 gk.will_wait = i + l;
             }
@@ -20849,6 +20925,57 @@ static NTSTATUS submit(void *p)
                 if (len != 2) ok = 0;
                 break;
             case K_CLOUD_MOTION: break;                                 // on this older way the upscaler gets the title's motion as it is
+            case K_WIRE_GUARD: {
+                if (len < 3) { ok = 0; break; }
+                if (o[0] == WIRE_COUNT) {
+                    if (len != 3 || !render || o[1] >= WIRES_MOST) { ok = 0; break; }
+                    if (wire_sees) [render setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8 * o[1]];
+                    break;
+                }
+                if (o[0] == WIRE_DRAW) {
+                    if (len != 7 || !render || o[1] >= WIRES_MOST) { ok = 0; break; }
+                    if (!wire_guard) break;
+                    render_dirty = 1;
+                    FP_COUNT(fp_rp);
+                    const u64 told = wire_told_at(o[1]);
+                    if (o[2] == 0) [render drawPrimitives:(MTLPrimitiveType)o[3] indirectBuffer:wire_guard indirectBufferOffset:told];
+                    else if (o[2] == 1) [render drawIndexedPrimitives:(MTLPrimitiveType)(o[3] & 0xffff) indexType:o[3] >> 16 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                                                          indexBuffer:OBJ(o[4]) indexBufferOffset:o[5] indirectBuffer:wire_guard indirectBufferOffset:told];
+                    else [render drawMeshThreadgroupsWithIndirectBuffer:wire_guard indirectBufferOffset:told
+                                            threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(o[3], o[4], o[5])];
+                    break;
+                }
+                struct wire_parts parts;
+                const u64 bytes = (len - 2) * 8, block = tlab_used;
+                if (o[0] != WIRE_DECIDE || !wire_guard_parts(o + 1, len - 2, &parts) || !tlab_ptr || block + bytes > tlab_cap) { ok = 0; break; }
+                if (!wire_guard) break;
+                memcpy(tlab_ptr + block, o + 1, bytes);
+                tlab_used += (bytes + 15) & ~15ull;
+                wire_guard_tell(wire_guard_said.contents, parts.ask.picture);
+                const u64 ones = block + sizeof parts.ask, pieces = ones + parts.ask.wires * sizeof *parts.one, refs = pieces + parts.ask.pieces * sizeof *parts.piece, told = wire_told_at(0);
+                COMPUTE
+                [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                RESET_COMPUTE_CACHE();
+                [compute setBuffer:tlab offset:block atIndex:0];
+                if (parts.ask.pieces) {
+                    [compute setComputePipelineState:wire_guard_program(0)];
+                    [compute setBuffer:tlab offset:pieces atIndex:1];
+                    [compute setBuffer:wire_guard offset:told + WIRE_SAME_AT atIndex:2];
+                    [compute dispatchThreadgroups:MTLSizeMake((parts.ask.pieces + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                    [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                }
+                [compute setComputePipelineState:wire_guard_program(1)];
+                [compute setBuffer:tlab offset:ones atIndex:1];
+                [compute setBuffer:tlab offset:parts.ask.refs ? refs : block atIndex:2];
+                [compute setBuffer:wire_guard offset:told + WIRE_SAME_AT atIndex:3];
+                [compute setBuffer:wire_seen[wire_turn] offset:0 atIndex:4];
+                [compute setBuffer:wire_guard offset:told atIndex:5];
+                [compute setBuffer:wire_guard_said offset:0 atIndex:6];
+                [compute dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                compute_dirty = 1;
+                break;
+            }
             case K_WIRE_RESOLVE: {
                 if (len != 7) { ok = 0; break; }
                 COMPUTE
@@ -21550,6 +21677,7 @@ static NTSTATUS submit(void *p)
                 pass.renderTargetHeight = o[49];
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
                 if (o[51] > 1) pass.renderTargetArrayLength = o[51];
+                wire_sees = (o[2] & WIRE_SEES) && (pass.visibilityResultBuffer = wire_guard_begins());
                 if (gt_sb && gt_n < GT_MAX) {
                     pass.sampleBufferAttachments[0].sampleBuffer = gt_sb;
                     pass.sampleBufferAttachments[0].startOfVertexSampleIndex = 2 * gt_n;

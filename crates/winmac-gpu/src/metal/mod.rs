@@ -535,13 +535,14 @@ impl Metal {
     /// `WINMAC_WIRE_OVERLAY`: a vertex (or, with `mesh`, a mesh) program (a DXIL container carrying its
     /// root signature) with the bridge's wire coverage fragment program (kind flag [`bridge::WIRE_OVERLAY`]):
     /// one target ([`wire_overlay::format`]) with additive blending, in its alpha the nearest depth, no depth buffer.
+    /// `counts`: the one whose samples `WINMAC_WIRE_GUARD` counts, into R8Unorm and without a test of its own.
     #[cfg(windows)]
-    pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64) -> Result<Handle, String> {
+    pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64, counts: bool) -> Result<Handle, String> {
         let one = 1; // MTLBlendFactorOne
         let mut colors = [0; 8];
-        colors[0] = wire_overlay::format();
+        colors[0] = if counts { format::mtl::R8_UNORM } else { wire_overlay::format() };
         let mut blend = [0; 8];
-        blend[0] = blend_word(true, [one, one, 0], [one, one, 4], 15); // MTLBlendOperationAdd, MTLBlendOperationMax
+        blend[0] = blend_word(!counts, [one, one, 0], [one, one, 4], 15); // MTLBlendOperationAdd, MTLBlendOperationMax
         let mut a = bridge::GraphicsArgs {
             kind: (if mesh { 2 } else { 1 }) | bridge::WIRE_OVERLAY,
             first: first.as_ptr() as u64,

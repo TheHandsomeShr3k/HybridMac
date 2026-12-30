@@ -110,6 +110,28 @@ pub(crate) enum Kind {
     KeepWorld = 46,
     /// `WINMAC_CLOUD_MOTION`: keeps where the title's clouds were for the upscale that follows ([`Stream::cloud_motion`]).
     CloudMotion = 47,
+    /// `WINMAC_WIRE_GUARD`: what the wires that are drawn again may cost, and whether what they read is still theirs
+    /// ([`Stream::wire_count`], [`Stream::wire_decide`], [`Stream::wire_draw`]).
+    WireGuard = 48,
+}
+
+/// The most wires that [`Stream::wire_decide`] takes, and as many pieces of memory (`WIRES_MOST`, tools/metal/bridge/wire-overlay.h).
+pub(crate) const WIRES_MOST: usize = 4096;
+
+/// What [`Stream::wire_decide`] is told of a wire: the counts of its draw as an indirect draw reads them ([`Stream::one_draw`]), and which
+/// of the pieces of memory are what it is made of (a range of the list beside them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WireOne {
+    pub(crate) asked: [u32; 5],
+    pub(crate) refs: (u32, u32),
+}
+
+/// A piece of the title's memory: where for the GPU, how many dwords (a multiple of 4, 256 at most), and what `wire_sum` made of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WirePiece {
+    pub(crate) gpu: u64,
+    pub(crate) words: u32,
+    pub(crate) is: [u32; 4],
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -1171,6 +1193,79 @@ impl Stream {
         );
     }
 
+    /// The render pass that began last ([`Stream::pass`] gave `pass`) counts samples for [`Stream::wire_count`].
+    pub(crate) fn pass_sees(&mut self, pass: usize) {
+        self.words[pass + 2] |= 1 << 62; // WIRE_SEES
+    }
+
+    /// `WINMAC_WIRE_GUARD`: the draws that follow in this pass are wire `which`'s, and their samples are counted.
+    pub(crate) fn wire_count(&mut self, which: usize) {
+        self.push(Kind::WireGuard, &[0, which as u64]);
+        self.alone();
+    }
+
+    /// Outside of a render pass, behind the one that counted: says how much of each of `wires` is drawn by [`Stream::wire_draw`], all of
+    /// it or nothing. Nothing if it covered more than `most[0]` samples, or all up to it more than `most[1]`, of `picture` samples that
+    /// there are, or if one of its `pieces` is not what it was. It reads those from the title's memory.
+    pub(crate) fn wire_decide(&mut self, wires: &[WireOne], pieces: &[WirePiece], refs: &[u32], most: [u32; 2], picture: u32) {
+        let two = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
+        let mut o = Vec::with_capacity(5 + 4 * (wires.len() + pieces.len()) + refs.len().div_ceil(2));
+        o.extend([1, two(wires.len() as u32, pieces.len() as u32), two(refs.len() as u32, most[0]), two(most[1], picture), 0]);
+        for w in wires {
+            let a = w.asked;
+            o.extend([two(a[0], a[1]), two(a[2], a[3]), two(a[4], w.refs.0), two(w.refs.1, 0)]);
+        }
+        for p in pieces {
+            o.extend([p.gpu, two(p.words, 0), two(p.is[0], p.is[1]), two(p.is[2], p.is[3])]);
+        }
+        o.extend(refs.chunks(2).map(|r| two(r[0], r.get(1).copied().unwrap_or(0))));
+        self.push(Kind::WireGuard, &o);
+        if pieces.is_empty() {
+            self.alone();
+        }
+    }
+
+    /// The draw that `draw` is ([`Stream::one_draw`]), with the counts that [`Stream::wire_decide`] wrote for wire `which`.
+    pub(crate) fn wire_draw(&mut self, which: usize, draw: &Stream) {
+        let w = &draw.words;
+        let o = match w[0] & 0xffff {
+            k if k == Kind::Draw as u64 => [2, which as u64, 0, w[1], 0, 0],
+            k if k == Kind::DrawIndexed as u64 => [2, which as u64, 1, w[1] | w[3] << 16, w[4], w[5]],
+            _ => [2, which as u64, 3, w[4], w[5], w[6]],
+        };
+        self.push(Kind::WireGuard, &o);
+        self.alone();
+        let at = self.last_op;
+        self.fixups.extend(draw.fixups.iter().filter(|f| f.fix == Fix::Place { handle: 4, offset: 5 }).map(|f| Fixup {
+            fix: Fix::Place { handle: at + 4, offset: at + 5 },
+            ..*f
+        }));
+    }
+
+    /// The counts of the draw that is all this stream holds, as an indirect draw reads them; `None` for anything else, an indirect one
+    /// too: the GPU alone knows its counts.
+    pub(crate) fn one_draw(&self) -> Option<[u32; 5]> {
+        let w = &self.words;
+        if self.commands != 1 || !self.patches.is_empty() {
+            return None;
+        }
+        let n = |i: usize| w[i] as u32;
+        match w[0] & 0xffff {
+            k if k == Kind::Draw as u64 => Some([n(3), n(4), n(2), n(5), 0]),
+            k if k == Kind::DrawIndexed as u64 => Some([n(2), n(6), 0, n(7), n(8)]),
+            k if k == Kind::DrawMesh as u64 => Some([n(1), n(2), n(3), 0, 0]),
+            _ => None,
+        }
+    }
+
+    /// The last command names nothing but memory of this library's ([`Self::NEAR`]).
+    fn alone(&mut self) {
+        if given::on() {
+            let near = self.near(given::changed());
+            self.words[self.last_op - 1] |= near;
+        }
+    }
+
     /// `WINMAC_CLOUD_MOTION`: `motion` holds where each point of the title's clouds was in the picture before (parts of the
     /// picture across and down, distance) and `light` what they let through, both at half the size of the picture. They are
     /// copied here, for the next [`Stream::temporal_upscale`]. Outside a render pass.
@@ -1743,6 +1838,76 @@ mod tests {
         assert_eq!(&w[w.len()-8..], &[45|(7u64 << 16), 22, 33, 2560|(1440u64 << 32),
             pair(0.85, 0.0), pair(0.05, 0.05), pair(0.05, 0.0), Stream::BARRIER_WORD]);
         assert_eq!(bytes.len(), 4);
+    }
+
+    /// The words of `K_WIRE_GUARD` as the library reads them; tools/macos/tests/wire-guard.sh takes the same ones apart.
+    #[test]
+    fn what_wires_may_cost_goes_to_the_library() {
+        let mut mesh = Stream::default();
+        mesh.draw_mesh([7, 1, 2], [128, 1, 1]);
+        let mut indexed = Stream::default();
+        indexed.draw_indexed(3, 600, true, (12, 64), 2, -5, 9);
+        indexed.fix_place(3, 4, 0x5000, 2400);
+        let mut plain = Stream::default();
+        plain.draw(4, 8, 30, 1, 3);
+        let mut indirect = Stream::default();
+        indirect.indirect(Indirect::Mesh { threads: [1; 3] }, (7, 0x40), 12, 1, None, 1);
+        assert_eq!(mesh.one_draw(), Some([7, 1, 2, 0, 0]));
+        assert_eq!(indexed.one_draw(), Some([600, 2, 0, -5i32 as u32, 9]));
+        assert_eq!(plain.one_draw(), Some([30, 1, 8, 3, 0]));
+        assert_eq!(indirect.one_draw(), None);
+        let mut two = Stream::default();
+        two.append(&mesh);
+        two.append(&mesh);
+        assert_eq!((two.one_draw(), Stream::default().one_draw()), (None, None));
+
+        let mut s = Stream::default();
+        let pass = s.pass(&[(Attachment { texture: 5, level: 0, slice: 0, load: 2, store: 1 }, [0.0; 4])], None, None, (32, 18), 1, 1);
+        s.pass_sees(pass);
+        assert_eq!(s.words()[pass + 2], 1 << 62 | 1 << 8 | 2);
+        let head = 48 | 7 << 16;
+        let mut s = Stream::default();
+        s.wire_count(1);
+        s.wire_draw(0, &mesh);
+        s.wire_draw(1, &indexed);
+        s.wire_draw(2, &plain);
+        assert_eq!(s.words(), [
+            48 | 3 << 16, 0, 1,
+            head, 2, 0, 3, 128, 1, 1,
+            head, 2, 1, 1, 3 | 1 << 16, 12, 64,
+            head, 2, 2, 0, 4, 0, 0,
+        ]);
+        // The index buffer is looked up again where the title's memory is by then, as for the title's own draw.
+        let (words, _) = s.resolved(|va, len, _| { assert_eq!((va, len), (0x5000, 2400)); (13, 128, 0, 0, None) }).expect("elsewhere");
+        assert_eq!(words[15..17], [13, 128]);
+
+        let mut s = Stream::default();
+        let one = |asked: Option<[u32; 5]>, refs| WireOne { asked: asked.unwrap(), refs };
+        s.wire_decide(
+            &[one(mesh.one_draw(), (0, 2)), one(indexed.one_draw(), (2, 1))],
+            &[WirePiece { gpu: 0x1000, words: 8, is: [1, 2, 3, 4] }, WirePiece { gpu: 0x2000, words: 4, is: [5, 6, 7, 8] }],
+            &[0, 1, 1],
+            [576, 1152],
+            576,
+        );
+        assert_eq!(s.words(), [
+            48 | 24 << 16, 1,
+            2 | 2 << 32, 3 | 576 << 32, 1152 | 576 << 32, 0,
+            7 | 1 << 32, 2, 0, 2,
+            600 | 2 << 32, 0xffff_fffb << 32, 9 | 2 << 32, 1,
+            0x1000, 8, 1 | 2 << 32, 3 | 4 << 32,
+            0x2000, 4, 5 | 6 << 32, 7 | 8 << 32,
+            1 << 32, 1,
+        ]);
+    }
+
+    /// The longest of them still fits the 16 bits that a command has for its length.
+    #[test]
+    fn a_command_holds_the_most_wires_there_can_be() {
+        let mut s = Stream::default();
+        s.wire_decide(&vec![WireOne::default(); WIRES_MOST], &vec![WirePiece { gpu: 0, words: 4, is: [0; 4] }; WIRES_MOST], &vec![0; 8 * WIRES_MOST], [0; 2], 1);
+        assert_eq!((s.words()[0] >> 16) as usize, s.words().len());
+        assert!(s.words().len() < 1 << 16);
     }
 
     /// The library reads the kind, three words and two textures (`K_CLOUD_MOTION`).
