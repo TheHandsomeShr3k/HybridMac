@@ -163,13 +163,14 @@ enum { PLAN_KNOWN = 20, PLAN_MISSES = 10 };      // so many pairs with one made 
 // As plan_two, with more than one made picture ahead of the real one where the title leaves room for them: how many. A title that stays about there would go to and fro, and each time would be seen; so
 // there are fewer at once, and more only after a while, twice as long each time it went back within half a minute.
 static double plan_pace(const FGPlan *s) { return s->took < 0.8 * s->mean ? s->took : fmax(s->mean, s->limit); }
+// Whether the title leaves room on the screen for so many made pictures and its own, each standing for `stands` at the least (and for a picture of the screen's anyway), all but `less` of one.
+static int plan_fits(const FGPlan *s, int made, double less, double stands) { return plan_pace(s) >= (made + 1 - less) * fmax(s->least, stands); }
 static int plan_many(FGPlan *s, double now)
 {
     const int two = plan_two(s, now);
     if (s->most < 2 || !s->own) { s->many = s->known = 0; return two; }
-    const double stands = fmax(s->least, s->cap), pace = plan_pace(s);
     int many = two;
-    if (two && s->known >= PLAN_KNOWN) while (many < s->most && many < PLAN_MOST && pace >= (many + 2 - (many < s->many ? PLAN_STAYS : PLAN_JOINS)) * stands) many++;
+    if (two && s->known >= PLAN_KNOWN) while (many < s->most && many < PLAN_MOST && plan_fits(s, many + 1, many < s->many ? PLAN_STAYS : PLAN_JOINS, s->cap)) many++;
     if (many < s->many) {
         s->stay = s->rose && now - s->rose < 30 ? fmin(fmax(2 * s->stay, 2), 60) : 2;       // the first time as well: twice nothing is nothing
         s->more = now + s->stay;
@@ -178,6 +179,16 @@ static int plan_many(FGPlan *s, double now)
         else s->rose = now;
     }
     return s->many = many;
+}
+
+// Why there is one made picture ahead of each real one where more were asked for, for the log. NULL: there are more or none, or nobody asked.
+static const char *plan_why(const FGPlan *s, double now)
+{
+    if (s->most < 2 || !s->own || s->many != 1) return NULL;
+    if (s->known < PLAN_KNOWN) return "the plan is not sure of this screen yet";
+    if (!plan_fits(s, 2, PLAN_JOINS, 0)) return "the title is too fast for more on this screen";
+    if (!plan_fits(s, 2, PLAN_JOINS, s->cap)) return "the player's limit of pictures shown has no room for more";
+    return now < s->more ? "there were fewer a moment ago, and each change is seen" : NULL;
 }
 
 // The graphics chip had nothing left to do when it was given this pair, and it was the window that kept that back.

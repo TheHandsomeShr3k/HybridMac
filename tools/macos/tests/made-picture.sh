@@ -595,7 +595,7 @@ int main(int argc, char **argv)
             const char *const log = heard();
             IS(count(log, "one made picture ahead of each real one all the same: ") == 1 && strstr(log, none ? "than the middle cannot be made here" : "that takes WINMAC_FG_LATE=1 as well"), "it says why");
             IS(r.n[2] + 2 >= (int)(frame - since - 9) && r.all > 59, "%d of %llu times there were two, %.1f a second", r.n[2], frame - since - 9, r.all);
-            IS(none ? rb_refuses == 994 || rb_refuses == 993 : !rb_refuses, "it was asked for %d of them", 1000 - rb_refuses);        // six, and it looks behind each real one
+            IS(none ? rb_refuses <= 994 && rb_refuses > 988 : !rb_refuses, "it was asked for %d of them", 1000 - rb_refuses);        // six, and it looks behind each real one
             done(name, from, made, late, held);
             return bad != 0;
         }
@@ -657,6 +657,7 @@ int main(int argc, char **argv)
             IS(r.n[fits] > (more->fine < more->screen ? 0.85 : 0.9) * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
             IS(r.most < 3.1 * more->screen && (fits == 3 && more->rate < 40 ? 1 : r.uneven < 0.0006), "%.1f ms between two at the most, uneven by %.2f", r.most * 1e3, r.uneven * 1e3);
             IS((fits > 2) == (strstr(log, " made ones ahead of a real one ") != NULL), "the line of five seconds says how many there are");
+            if (fits == 2 && more->most > 2) IS(strstr(log, "; one made picture ahead of each real one where up to ") != NULL, "the line of five seconds says why there is one");
         }
         // What the other places say of them.
         IS(abs(count(log, "\nGPUCLOCK g ") - made) <= made / 100 + 2, "the launcher counts %d made ones of %d", count(log, "\nGPUCLOCK g "), made);

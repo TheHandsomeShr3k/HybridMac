@@ -5325,6 +5325,7 @@ told:
     }
     if (fg_told.wanted > fg_told.rows) n += snprintf(more + n, sizeof more - n, "; up to %.1f made ones ahead of a real one %d times, %.2f of them on screen, %.1f ms from evenly apart, %.1f at most",
                                     (double)fg_told.wanted / fg_told.rows, fg_told.rows, (double)fg_told.row_n / fg_told.rows, fg_told.apart * 1e3 / fg_told.rows, fg_told.farthest * 1e3);
+    else if (plan_why(&fg_plan, now * 1e-9)) n += snprintf(more + n, sizeof more - n, "; one made picture ahead of each real one where up to %d were asked for: %s", fg_plan.most, plan_why(&fg_plan, now * 1e-9));
     fprintf(stderr, "winmac_metal: frame generation (5 s): %d made, on screen %.1f ms after a real picture and %.1f ms before the next (uneven by %.1f ms), %d not shown%s\n",
             fg_told.made, fg_told.before_n ? fg_told.before * 1e3 / fg_told.before_n : 0.0, fg_told.after_n ? fg_told.after * 1e3 / fg_told.after_n : 0.0,
             fg_told.both_n ? fg_told.uneven * 1e3 / fg_told.both_n : 0.0, fg_told.lost, more);
