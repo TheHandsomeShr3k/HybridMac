@@ -52,8 +52,10 @@ static u64 fn_value;
 static id<MTLTexture> fn_copies[2];
 static _Atomic int fn_lost;                         // the chip lost an order of its queue: macOS may run nothing more of that one
 static _Atomic u64 fn_shown;                        // when the last made picture went to the window, for the counter
+static double fn_front;                             // what the first act takes of late, with the picture drawn behind it (s). Under spacing_lock
 // fg-row.h
 struct fg_row;
+static int fr_first(id<MTLCommandBuffer> cb, struct redstone_ahead *way, const struct fg_sheet *sheet, struct fg_row *row, NSMutableArray *keep, hdr_after *over);
 static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, const struct fg_sheet *sheet, struct fg_row *row, NSMutableArray *keep);
 static void fr_counts(NSArray<id<CAMetalDrawable>> *made, u64 picture, u64 sent, double from, double to);
 
@@ -153,6 +155,11 @@ static void fn_part(WinMacAhead *a)
     else if (act[2] > 0) fn_works(a->from[2], a->to[2]), fprintf(stderr, "GPUCLOCK g %llu %llu %llu %llu %llu 1\n", (unsigned long long)a->picture, (unsigned long long)a->sent[2], (unsigned long long)(a->from[2] * 1e9), (unsigned long long)(a->to[2] * 1e9), (unsigned long long)now_ns());
     if (shown) fr_counts(a->onto, a->picture, a->sent[2], a->from[2], a->to[2]);
     if (gpu_word) atomic_fetch_add(gpu_word, (u64)((act[1] + act[2]) * 1e9));
+    if (act[0] > 0 && act[0] < 0.05) {
+        os_unfair_lock_lock(&spacing_lock);
+        fn_front += fn_front > 0 ? 0.1 * (act[0] - fn_front) : act[0] + 0.001;      // the first time that was without a picture behind it
+        os_unfair_lock_unlock(&spacing_lock);
+    }
     if (a->job.ready > 0) {
         os_unfair_lock_lock(&spacing_lock);
         fg_told.costs++;
@@ -334,9 +341,11 @@ static void fn_scaler(void)
     for (int i = 0; i < 2; i++) { const MTLPixelFormat x = *format[i]; *format[i] = s.format[i]; s.format[i] = x; }
 }
 // Draws it behind the third act, from copies that go with the first one into `cb`. `row`: more than one of them, NULL: the one in the middle.
-static void fn_draw(WinMacAhead *a, id<MTLCommandBuffer> cb, struct fg_sheet s, struct fg_row *row, NSMutableArray *keep)
+static void fn_draw(WinMacAhead *a, id<MTLCommandBuffer> cb, struct fg_sheet s, struct fg_row *row, int quick, NSMutableArray *keep)
 {
     s.marks = fg_marks(cb, &s);                     // they look at the motion, and next time at this one's: with the first act, while all of that is there
+    hdr_after over = nil;
+    if (quick && fr_first(cb, a->way, &s, row, keep, &over) && over) [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER (void)done; over(0, 0, nil); }];
     if (!s.how.displays) s.whole = nil;             // then nothing is taken from it
     if (s.displays || s.whole) {
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
@@ -386,7 +395,7 @@ static int fn_plan(FGPair *pair, u64 frame, u64 called, u64 held, int fresh)
     const double half = fn_pace / (row ? pair->many + 1 : 2), room = fmax(0, half - fg_plan.least) + (row ? 0.5 * PLAN_OWN : 0);
     os_unfair_lock_unlock(&spacing_lock);
     const double most = fl_on() ? 0.9 * fn_pace : half;                                 // of the time behind the first act. Where the window holds nobody up it is only to be over before the next one
-    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace };
+    const struct fg_elsewhere by = { rt_behind(&fn_turn, room, most), rt_done(&fn_turn, called * 1e-9, fn_now(), room, most), rt_front(&fn_turn), fn_pace, row ? fn_front : 0 };
     return fg_plan_pair(pair, frame, called, held, 0, fresh, &by);
 }
 // From here on the pictures come to the window in another way (fg-late.h): what is known of the times, and of late ones, is that of the one before.

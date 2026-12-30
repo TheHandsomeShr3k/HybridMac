@@ -16,9 +16,17 @@ trap 'rm -r "$work"' EXIT
 cat > "$work/redstone-between.h" <<BETWEEN
 #pragma once
 #define rb_make rb_makes
+#define rb_first rb_makes_first
 #include "$here/../../metal/bridge/redstone-between.h"
 #undef rb_make
-static int rb_refuses, rb_made;
+#undef rb_first
+static int rb_refuses, rb_made, rb_quick;        // rb_quick: without the networks
+static int rb_first(id<MTLCommandBuffer> cb, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> to, id<MTLFence> between)
+{
+    if (rb_refuses > 0) { rb_refuses--; return 0; }
+    rb_quick++;
+    return rb_makes_first(cb, ahead, t, before, now, to, between);
+}
 static int rb_make(id<MTLCommandBuffer> cb, struct redstone_ahead *ahead, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> middle, id<MTLTexture> to, id<MTLFence> between)
 {
     if (rb_refuses > 0) { rb_refuses--; return 0; }
@@ -75,6 +83,13 @@ int redstone_act(struct redstone_ahead *a, int act, id<MTLCommandBuffer> cb, id<
     for (int i = 0; i < 4; i++) if (loses[i].how && loses[i].number == a->number && loses[i].act == act) ((ChipOrder *)(id)cb)->loses = loses[i].how;
     if (act == 1) chip_step(cb, @"act 2", nil, @[ act_now, act_before, numbers ], @[ numbers ]);
     else chip_step(cb, @"act 3", f, @[ act_now, act_before, numbers ], @[ numbers, act_out ]);
+    return 1;
+}
+int redstone_times_ready(MTLPixelFormat format, uint64_t w, uint64_t h) { return 1; }
+int redstone_times(id<MTLCommandBuffer> cb, struct redstone_ahead *a, float t, id<MTLTexture> before, id<MTLTexture> now, id<MTLTexture> middle, id<MTLTexture> out, id<MTLFence> f, char *why, size_t room)
+{
+    IS((!a || a->number == begun) && t > 0.05f && t < 0.95f && out != middle && out != before && out != now, "a picture at %.2f", t);
+    chip_step(cb, middle ? @"beside the middle" : @"without the networks", f, middle ? @[ before, now, middle, numbers ] : @[ before, now, numbers ], @[ out ]);
     return 1;
 }
 int redstone_network(struct redstone_ahead *a, int which, char *why, size_t room)
@@ -237,7 +252,7 @@ static const struct several { const char *name; int most; double rate, screen, f
     { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 80 },         // as at 3840x2160
     { "four-forty", 4, 40, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 12, 117, 58 },         // room for three
     { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 58 },
-    { "three-chip", 3, 30, 1 / 120.0, 1 / 240.0, 0, 0, 2, 0, 0,     10, 88,  58 },
+    { "three-chip", 3, 30, 1 / 120.0, 1 / 240.0, 0, 0, 2, 0, 0,     10, 85,  58 },         // and a real one may show a step of the screen's later or sooner
     { "four-fast",  4, 60, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  116, 75 },         // two, and shown as late as with WINMAC_FG_PICTURES=2
     { "four-sixty", 4, 30, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 10, 59,  85 },         // two
     { "four-none",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 6,  0,   0 },          // the ones beside the middle cannot be made
@@ -614,19 +629,19 @@ int main(int argc, char **argv)
         printf("    %.1f a second, %.1f ms between two at the most, uneven by %.2f; %.1f ms from the call to the screen at first and %.1f in the end; alone %d, 2 %d, 3 %d, 4 %d\n",
                r.all, r.most * 1e3, r.uneven * 1e3, r.first * 1e3, r.last * 1e3, r.n[1], r.n[2], r.n[3], r.n[4]);
         IS(r.all > more->shows, "%.1f pictures a second", r.all);
-        IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004, "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
+        IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004 + (more->fine < more->screen ? more->fine : 0), "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
         IS(held < 0.045, "the title was held up for %.1f ms", held * 1e3);
         for (int i = fits + 1; i <= 4; i++) IS(!r.n[i], "%d times there were %d, and there is room for %d", r.n[i], i, fits);
         IS(count(log, "for each of the title's, where the screen has room for them") == 1 && !strstr(log, "all the same"), "the log says it once");
         if (!lost && !turns) {
-            IS(r.n[fits] > 0.9 * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
+            IS(r.n[fits] > (more->fine < more->screen ? 0.85 : 0.9) * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
             IS(r.most < 3.1 * more->screen && (fits == 3 && more->rate < 40 ? 1 : r.uneven < 0.0006), "%.1f ms between two at the most, uneven by %.2f", r.most * 1e3, r.uneven * 1e3);
             IS((fits > 2) == (strstr(log, " made ones ahead of a real one ") != NULL), "the line of five seconds says how many there are");
         }
         // What the other places say of them.
         IS(abs(count(log, "\nGPUCLOCK g ") - made) <= made / 100 + 2, "the launcher counts %d made ones of %d", count(log, "\nGPUCLOCK g "), made);
         IS(abs((int)fg_shown_head + atomic_load(&fl_more) - made) <= made / 100 + 2, "the counter counts %d made ones of %d", (int)fg_shown_head + atomic_load(&fl_more), made);
-        IS(rb_made > (fits > 2 ? 100 : -1), "%d at other times than the middle", rb_made);
+        IS(rb_made + rb_quick > (fits > 2 ? 100 : -1), "%d at other times than the middle", rb_made + rb_quick);
         if (lost) {
             IS(!strstr(log, "graphics chip again") && !strstr(log, "for good"), "each is one picture");
             IS(!rb_refuses && r.n[4] > 0.75 * (frame + 1 - since), "%d times there were four", r.n[4]);

@@ -5205,10 +5205,12 @@ static double al_forecast(u64 frame, u64 now, double *took);        // anti-lag-
 static void al_shown(u64 frame, int real, double time);
 // What is told of a made picture that is calculated elsewhere, on the Neural Engine (s): it is done so long after its order on the old queue (`behind`), or at `done` if nobody knows about that order.
 // From the title's call until the chip is through with the title's own takes `front`, and one picture of the title's `took`: the plan would count the other one's time as the title's.
-struct fg_elsewhere { double behind, done, front, took; };
+// `first`: a picture that waits for no network is done so long after the chip began with that order (0: there is none).
+struct fg_elsewhere { double behind, done, front, took, first; };
 static int fg_plan_pair(FGPair *pair, u64 frame, u64 called, u64 held, int alone, int fresh, const struct fg_elsewhere *by)
 {
     double took = 0, sure = alone ? 0 : al_forecast(frame, called + held, &took);
+    if (by && by->first > 0) pair->early = (sure > 0 ? sure : called * 1e-9 + by->front) + by->first;
     if (by && sure > 0) sure += by->behind;
     os_unfair_lock_lock(&spacing_lock);
     if (by) {
@@ -5340,10 +5342,10 @@ static double fg_pair(id<MTLCommandBuffer> cb, NSArray<id<CAMetalDrawable>> *mad
     const double wait = steer ? spacing_delay(&spacing, target, reset) : 0.0;
     const u64 epoch = spacing.epoch;
     os_unfair_lock_unlock(&spacing_lock);
-    const int planned = plan != NULL, row = planned && plan->planned && plan->many > 1, alone = !made.count && !row;
+    const int planned = plan != NULL, row = planned && plan->planned && plan->many > 1, alone = !made.count && !row, quick = row && plan->quick;       // quick: the first one is done with `cb`, whatever `ends` says
     __block FGPair pair = planned ? *plan : (FGPair){ .planned = 0 };
-    __block int missing = 1 + (int)made.count + planned, told = 0;
-    enum { FG_REAL = -1, FG_CHIP = -2 };            // else which of the made ones it is
+    __block int missing = 1 + (int)made.count + planned + quick, told = 0;
+    enum { FG_REAL = -1, FG_CHIP = -2, FG_SOON = -3 };          // else which of the made ones it is
     void (^here)(int, double) = ^(int which, double time) {
         os_unfair_lock_lock(&spacing_lock);
         if (which >= 0 && (told & 1 << which)) { os_unfair_lock_unlock(&spacing_lock); return; }         // one that was left out: whatever the window says of it as well
@@ -5352,6 +5354,7 @@ static double fg_pair(id<MTLCommandBuffer> cb, NSArray<id<CAMetalDrawable>> *mad
             if (row) pair.was[which] = time;
             else pair.shown_made = time;
         } else if (which == FG_REAL) pair.shown_real = time;
+        else if (which == FG_SOON) pair.soon = time;
         else if ((pair.ready = time) > 0) plan_done(&fg_plan, &pair);
         if (--missing == 0) {
             for (int i = pair.n - 1; row && i >= 0; i--) if (pair.was[i] > 0) { pair.shown_made = pair.was[i]; pair.made = pair.at[i]; }
@@ -5370,10 +5373,11 @@ static double fg_pair(id<MTLCommandBuffer> cb, NSArray<id<CAMetalDrawable>> *mad
     const int all = (int)made.count;
     for (int i = 0; i < all; i++) [made[i] addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER al_shown(frame, 0, d.presentedTime); here(i, d.presentedTime); }];
     [real addPresentedHandler:^(id<MTLDrawable> d) { WM_X86_ORDER here(FG_REAL, d.presentedTime); }];
+    if (quick) [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER here(FG_SOON, done.status == MTLCommandBufferStatusCompleted ? done.GPUEndTime : 0); }];
     if (ends) *ends = ^(double begun, double ready, int shown) {
         pair.begun = begun > 0 ? begun : pair.given;
         if (planned) here(FG_CHIP, ready);
-        for (int i = 0; i < all && !shown; i++) here(i, 0);
+        for (int i = quick; i < all && !shown; i++) here(i, 0);
     };
     else if (planned) [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER
         const double begun = done.GPUStartTime;
@@ -7768,7 +7772,7 @@ static NTSTATUS present(void *p)
                                 const int several = pair.planned && pair.many > 1;          // else it is the one in the middle after all
                                 if (ahead) {
                                     // Only its first act goes to the chip here. What the plan counts on is when the last one will be done.
-                                    fn_draw(ahead, cb_interp, sheet, several ? &row : NULL, fg_retain);
+                                    fn_draw(ahead, cb_interp, sheet, several ? &row : NULL, several && pair.quick, fg_retain);
                                     fg_count(cb_interp, 0, fg_retain);
                                     spacing_slow = 0;
                                     if (fg_two > 0 && !(fg_several ? pair.planned : fn_plan(&pair, a->frame, asked, a->waited_ns, fresh))) half_dt = atomic_load(&screen_least_ns) * 0.7e-9;
@@ -7777,6 +7781,11 @@ static NTSTATUS present(void *p)
                                     fg_pair(cb_interp, ahead->made, drawable, a->frame, fg_ema_dt, 0, 0, fg_two > 0 ? &pair : NULL, &ahead->ends);
                                     fn_times(ahead, asked, &pair, half_dt);
                                     fn_first(ahead, cb_interp);
+                                    if (several && pair.quick) {
+                                        fr_goes(cb_interp, ahead->made[0], ahead->made_at[0], ahead->picture);
+                                        ahead->made = [ahead->made subarrayWithRange:NSMakeRange(1, ahead->made.count - 1)];
+                                        memmove(ahead->made_at, ahead->made_at + 1, sizeof ahead->made_at - sizeof *ahead->made_at);
+                                    }
                                     ahead->onto = fl_is(drawable_interp) ? ahead->made : nil;
                                     fl_first(cb_interp);
                                     for (id<CAMetalDrawable> d in ahead->made) fl_drawn_by(d, ahead->acts[1]);

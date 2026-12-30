@@ -126,9 +126,11 @@ typedef struct {
     int hitch, lost;            // every so many pictures it stops for 40 ms; every so many the made ones never come
     double missed;              // so much of all pictures the screen shows one of its own later
     double shown;               // the player wants no more pictures a second than that, real and made (0: any)
+    double first;               // the first of a row is made without the networks, so long behind the title's own work (0: it waits for them like the others)
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
-typedef struct { double rate, all, first, last, most, uneven, left; int changes; } Row;
+// how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average; and how often the first one did without the networks
+typedef struct { double rate, all, first, last, most, uneven, left; int changes; double soon, beside; int quick; } Row;
 static int blindfold;                   // the rule is told that every picture showed when it was to
 static double even(void) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 8388608.0 - 1; }
 static Row row(Title t, Screen s, int most, double seconds)
@@ -138,7 +140,8 @@ static Row row(Title t, Screen s, int most, double seconds)
     static double pics[ALL * 4], free_at[ALL * 4];
     FGPlan plan = { .least = s.least, .fine = s.step, .limit = t.limit, .most = most, .own = 1, .cap = t.shown > 0 ? 1 / t.shown : 0 };
     double tick = 1, returned = 1, chip = 1, began = 0, pace = 0, thread = 0, engine = 0, before = 0, real = 0, from = 0, to = 0, sum[2] = { 0 }, longest = 0, uneven = 0;
-    int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0;
+    int taken = 0, copied = 0, known = 0, told = 0, all = 0, reals = 0, n[2] = { 0 }, left = 0, changes = 0, had = 0, quicks = 0, firsts = 0, seen = 0;
+    double soon = 0, beside = 0;
     seed = 7;
     for (int i = 0; i < ALL && tick < 1 + seconds; i++) {
         tick += 1 / (t.then > 0 && fmod(tick, 2 * t.turn) > t.turn ? t.then : t.rate) + (t.hitch && i % t.hitch == t.hitch - 1 ? .040 : 0);
@@ -157,29 +160,37 @@ static Row row(Title t, Screen s, int most, double seconds)
         if (began > 0 && begun - began < .5) pace = pace > 0 ? pace + .2 * (begun - began - pace) : begun - began;
         began = begun;
         const double act = begun + .0005, done = t.nets > 0 ? fmax(act, engine) + t.nets * (1.05 + .15 * even()) + .0015 : begun + .002;
-        const double own = chip = t.nets > 0 ? act + .0003 : done + .0003;      // the chip is done with the title's own picture
         engine = done;
         plan.sure = t.nets > 0 ? act + t.nets * 1.05 + .0025 : 0;
+        p->early = t.nets > 0 && t.first > 0 ? act + t.first : 0;
         plan.sure_took = plan.took > 0 ? plan.took : 1 / 30.0;
         const int planned = plan_pair(&plan, p, called, returned - called, !many, !i), row = planned && p->many > 1, made = !many ? 0 : row ? p->n : 1, lost = t.lost && i % t.lost == t.lost - 1;
         p->given = given;
         p->begun = begun;
         p->ready = done;
+        p->soon = p->quick ? act + t.first * (1.05 + .1 * even()) : 0;
+        const double own = chip = t.nets > 0 ? fmax(act, p->soon) + .0003 : done + .0003;      // the chip is done with the title's own picture
+        if (p->quick && called > BEGINS) quicks++;
         const double named = t.nets > 0 ? fmin(done, planned ? plan_last(&plan, p->real) : 1e9) : given;
         double had_real = real, last = real, off = 0;
         int shown = 0;
         double gaps[4];
         for (int k = 0; k <= made; k++) {
             const int is_made = k < made;
-            const double until = is_made && row ? plan_last(&plan, k + 1 < made ? p->at[k + 1] : p->real) : 1e9, drawn = fmax(fmax(thread, named), is_made ? done : own);
+            const int quick = p->quick && !k;       // it goes to the window with an order of its own
+            const double until = is_made && row ? plan_last(&plan, k + 1 < made ? p->at[k + 1] : p->real) : 1e9, drawn = fmax(fmax(thread, quick ? 0 : named), quick ? p->soon : is_made ? done : own);
             const double got = fmax(drawn, copied > 1 ? pics[copied - 2] - fmax(0, s.back) : 0);
             thread = got + .0002;
             free_at[taken++] = got + .0004;
-            if (is_made && (lost || got > until)) { left++; continue; }
+            if (is_made && ((lost && !quick) || got > until)) { left++; continue; }
             const double ask = !planned ? 0 : plan_ask(p, !is_made ? p->real : row ? p->at[k] : p->made) + (s.later ? s.least : 0);
             double shows = at(fmax(fmax(got + .0004 + s.way, ask), before + s.least - 1e-5), s);
             if (t.missed > 0 && fabs(even()) < t.missed) shows += s.least;
             pics[copied++] = before = shows;
+            if (is_made && called > BEGINS) {
+                if (!k) { soon += shows - called; firsts++; }
+                if (row && had_real) { beside += fabs(shows - (had_real + p->part[k] * (fmax(p->real, had_real + .001) - had_real))); seen++; }
+            }
             if (!is_made) p->shown_real = real = shows; else { if (!p->shown_made) p->shown_made = shows; if (row) p->was[k] = shows; }
             gaps[shown++] = shows - last;
             last = shows;
@@ -197,7 +208,7 @@ static Row row(Title t, Screen s, int most, double seconds)
         const int third = (int)((called - BEGINS) * 3 / (seconds + 1 - BEGINS));
         if (third != 1) { sum[third > 1] += real - called; n[third > 1]++; }
     }
-    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes };
+    return (Row){ reals / (to - from), all / (to - from), sum[0] / n[0] * 1e3, sum[1] / n[1] * 1e3, longest * 1e3, uneven / reals * 1e3, left / (to - from), changes, soon / fmax(1, firsts) * 1e3, beside / fmax(1, seen) * 1e3, quicks };
 }
 
 static int bad;
@@ -243,6 +254,22 @@ static void rows(void)
             // Where they fill the screen every picture of it is a new one, but for one now and then.
             if (fits == most && most == 3 && !t.hitch && !t.lost && s < 3) holds(r.most < (t.missed > 0 ? 4.1e3 : 3.1e3) * least && r.uneven < .4, "uneven", of[k].name, fast[s].name, most, r, one);
         }
+    }
+    // Where the first one does without the networks, all of them show sooner, by what the networks would have had to be ahead of it, and no more often late. And where these are quick enough nothing changes.
+    for (int s = 0; s < 4; s++) for (int most = 2; most <= PLAN_MOST; most++) for (int nets = 0; nets < 3; nets++) {
+        Title t = of[1].t;
+        t.nets = (const double[3]){ .0025, .008, .020 }[nets];
+        const Row waits = row(t, fast[s], most, 40);
+        t.first = .0015;
+        const Row r = row(t, fast[s], most, 40);
+        const char *const name = (const char *const[3]){ "30 a second, networks of 2.5 ms", "30 a second, networks of 8 ms", "30 a second, networks of 20 ms" }[nets];
+        if (getenv("SHOW")) printf("%-42s %-32s %d: %5.1f, first made %5.1f ms (%5.1f), real %5.1f (%5.1f), %4.1f at the most, uneven %.1f (%.1f), beside its time %.2f (%.2f), %.1f left out (%.1f), %d of them without\n", fast[s].name, name, most + 1, r.all, r.soon, waits.soon,
+                                   r.last, waits.last, r.most, r.uneven, waits.uneven, r.beside, waits.beside, r.left, waits.left, r.quick);
+        const double gap = 1e3 / 30 / (most + 1);
+        if (nets) holds(r.quick > 800 && r.last < waits.last - fmin(.6 * gap, .6e3 * t.nets) + (s < 3 && nets == 1 ? 1100 * fast[s].step : 0), "it shows no sooner without the networks", name, fast[s].name, most, r, waits);
+        holds(r.last < waits.last + .3 && r.soon < waits.soon + .3, "it shows later without the networks", name, fast[s].name, most, r, waits);
+        holds(r.all > waits.all * .985 && r.left < waits.left + 1 && r.uneven < waits.uneven + .5, "more are late", name, fast[s].name, most, r, waits);
+        holds(r.beside < .9 && waits.beside < .9, "what is seen is beside its time", name, fast[s].name, most, r, waits);
     }
     // Every picture the screen misses stays missing where they fill it, unless a made one is left out for it.
     blindfold = 1;

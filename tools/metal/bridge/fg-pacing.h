@@ -95,6 +95,9 @@ typedef struct {
     // With more than one made picture ahead of the real one: how many were asked for (told ahead of plan_pair; 0, 1: one, and none of this counts), how many of them are to show, when, how far each is
     // between the two real ones (0 to 1), and when it showed (0: never). `made` is the first one's time then.
     int many, n; double at[PLAN_MOST], part[PLAN_MOST], was[PLAN_MOST];
+    // The first of them may be made without the networks (redstone-times.h), and then it is there long before the others: at `early`, told ahead of plan_pair (0: it waits like them). Where that is of use
+    // the plan says so (quick), and `soon` is when it was done.
+    double early, soon; int quick;
 } FGPair;
 enum { PLAN_COARSE = 90 };
 #define PLAN_DONE 0.0005        // sooner after the chip is done than this a screen that waits for it shows nothing: 0.96 ms was the least of 16,000 on an M5 Pro
@@ -191,13 +194,16 @@ static void plan_done(FGPlan *s, const FGPair *p)
 // `end` is when the real one is due: a picture of the title's after the last one. It goes after how much ahead of its time the first made one is lately, a quarter of the way with each pair, so a title that
 // only trembles leaves it where it is. What is late by more than a made picture moves it at once, and so does what is far too early, behind something that took long. On the screen's raster it takes the next
 // picture, not the nearest: with the nearest the first made one would be too late for half of all titles. And there it stays for as long as that is about right, for each change is seen.
+//
+// How far each is between the two real ones goes by when it shows, not by its number: where the screen's raster moves it, what is seen moves with it.
 static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
 {
+    const double first = p->early > 0 ? fmin(p->early + s->way, soonest) : soonest;
     // Where they fill the screen the real one goes by whole pictures of it: moved by half of one, a made one would have to go.
     const double gap = took / (p->many + 1), least = s->least, fine = p->step, step = p->step = fine > 0 && gap < 1.2 * least ? least : fine;
     if (!(s->spare > 0)) s->spare = 0.002;
     double end = s->end && s->due ? s->end + took : 0;
-    const double slack = end - p->many * gap - soonest;
+    const double slack = fmin(end - p->many * gap - first, end - (p->many - 1) * gap - soonest);
     const int anew = !end || s->before != p->many;
     if (anew) end += s->spare - slack;
     else if (slack < -gap) end -= slack + gap;
@@ -222,14 +228,18 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
     if (fit < 1) { fit = 1; if (real < from + 2 * least) { s->off += from + 2 * least - real; real = from + 2 * least; } }
     double last = from;
     int late = 0;
-    p->n = 0;
+    p->n = p->quick = 0;
     for (int i = 1; i <= fit; i++) {
-        const double part = i / (fit + 1.0), even = (real - from) * part;
+        const double even = (real - from) * i / (fit + 1.0), early = fmax(0.1 * step, 0.0003);
         const double at = fmin(fmax(from + (step > 0 ? round(even / step) * step : even), last + least), real - (fit + 1 - i) * least);
         last = at;
-        if (at < soonest - fmax(0.1 * step, 0.0003) && i < fit) { late++; continue; }
+        // One that does without the networks is a little less sharp, and one that comes too late is not there at all: so it waits for them only where there is time to spare.
+        const int quick = i == 1 && first < soonest && at < soonest + s->spare;
+        if (at < (quick ? first : soonest) - early && i < fit) { late++; continue; }
+        const double part = (at - from) / (real - from);
+        if (quick) p->quick = 1;
         p->at[p->n] = at;
-        p->part[p->n++] = part;
+        p->part[p->n++] = fabs(part - 0.5) < 0.03 ? 0.5 : fmin(fmax(part, 0.08), 0.92);         // the one in the middle is there already, and so near to it nobody sees a difference
     }
     s->spare = late ? fmin(PLAN_OWN, s->spare + 0.0005) : fmax(0.001, s->spare - 0.00002);
     s->before = p->many;
@@ -327,22 +337,31 @@ static double plan_last(const FGPlan *s, double next) { return next - s->least -
 // What to ask the window for: a little before, so that it is not the one after.
 static double plan_ask(const FGPair *p, double at) { return at - p->shift - 0.25 * p->step; }
 
+// How long made picture `i` was done with before it showed. 1: nobody knows.
+static double plan_gap(const FGPair *p, int i)
+{
+    const double done = p->quick && !i ? p->soon : p->ready;
+    return p->was[i] > 0 && done > 0 ? p->was[i] - done : 1;
+}
 // A row of made pictures and the real one behind them were on the screen.
 static void plan_row_shown(FGPlan *s, const FGPair *p)
 {
     const double half = fmax(0.0005, 0.6 * (p->step > 0 && s->coarse <= 0 && s->fine < s->least * 0.9 ? s->fine : p->step)), later = p->shown_real - p->real, behind = s->behind;
     int first = -1, shown = 0;
     for (int i = p->n - 1; i >= 0; i--) if (p->was[i] > 0) { first = i; shown++; }
-    if (first) {                                    // it came too late for the window (fg-late.h), or the way was taken to be longer than it is: nothing else would say so
+    // With one ahead that did without the networks there are two that may have too little time: that one, and the first that waited for them.
+    const int second = p->quick && !first && p->n > 1;
+    if (first || (second && !(p->was[1] > 0))) {    // it came too late for the window (fg-late.h), or the way was taken to be longer than it is: nothing else would say so
         s->spare = fmin(PLAN_OWN, s->spare + 0.0005);
         s->way = fmax(0, s->way - 0.0001);
     }
     s->behind = later;
-    // Late by itself, for the real one ahead of it had its time: it was done later than the plan took it to be, or the way is longer.
-    if (first >= 0 && behind < half && p->was[first] - p->at[first] > half) {
+    // Late by itself, for the one ahead of it had its time: it was done later than the plan took it to be, or the way is longer.
+    const int late = first >= 0 && behind < half && p->was[first] - p->at[first] > half ? first : second && p->was[0] - p->at[0] < half && p->was[1] - p->at[1] > half ? 1 : -1;
+    if (late >= 0) {
         s->spare = fmin(PLAN_OWN, s->spare + 0.0005);
         // Twice within ten pairs: once is the screen's doing.
-        if (s->late > 0) s->way += 0.5 * fmax(0, fmin(3 * s->least, p->was[first] - p->ready - half) - s->way);
+        if (s->late > 0) s->way += 0.5 * fmax(0, fmin(3 * s->least, plan_gap(p, late) - half) - s->way);
         s->late = 10;
     } else if (s->late > 0) s->late--;
     if (p->step > 0 && p->step < s->least * 0.9) {                       // half a picture of the screen's off: it does whole ones only for now
@@ -362,7 +381,8 @@ static void plan_row_shown(FGPlan *s, const FGPair *p)
         return;
     }
     if (s->missed > 0) s->missed--;
-    const double gap = p->was[first] - p->ready;
+    double gap = plan_gap(p, first);
+    if (p->quick && !first) for (int i = 1; i < p->n; i++) if (p->was[i] > 0) { gap = fmin(gap, plan_gap(p, i)); break; }      // the first of those that waited for the networks
     if (gap > PLAN_DONE) s->way = fmax(s->blind ? PLAN_SPARE : 0, fmin(s->way, gap) - 0.000005);
 }
 // All of it was on the screen.
