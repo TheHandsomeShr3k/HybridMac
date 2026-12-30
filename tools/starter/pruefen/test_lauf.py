@@ -622,18 +622,16 @@ class Lauf(Basis):
             run.mkdir()
             (run/'env.json').write_text(json.dumps(e))
             datei.write_text(json.dumps(dict(redstone_neural='on')))
-            for versuch in 'four', 'three', 'late', 'neural':           # "trial neural" ist dasselbe: Auch das stuende sonst beim naechsten Start wieder an, und mit den anderen hat sie mehr zu tun
-                (run/'m5_aus').unlink(missing_ok=True)
-                umgebung.versuch_merken(versuch, self.lage.orte)
-                self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), json.loads(datei.read_text())['redstone_neural']), (satz, danach))
-                self.assertEqual(umgebung.versuch_gewaehlt(self.lage.orte), versuch*(not satz))
+            umgebung.versuch_merken('neural', self.lage.orte)           # "trial neural" ist dasselbe: Auch das stuende sonst beim naechsten Start wieder an
+            self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), json.loads(datei.read_text())['redstone_neural']), (satz, danach))
+            self.assertEqual(umgebung.versuch_gewaehlt(self.lage.orte), 'neural'*(not satz))
             umgebung.versuch_merken('wait', self.lage.orte)             # ein anderer Versuch bleibt
             (run/'m5_aus').unlink(missing_ok=True)
             self.assertEqual((wache.zurueck(self.lage.orte, run).strip(), umgebung.versuch_gewaehlt(self.lage.orte)), (satz, 'wait'))
             umgebung.versuch_datei(self.lage.orte).unlink()
 
     def test_drei_und_vier_bilder_nach_einem_haenger(self):
-        """3× und 4× gehen dann auf 2× zurueck, auch wenn ein Versuch sie einschaltete: Sonst stuenden sie beim naechsten Start wieder da. Ging der ganze Mac aus, tut es der naechste Start"""
+        """3× und 4× gehen dann auf 2× zurueck. Ein Versuch bleibt, wie er war. Ging der ganze Mac aus, tut es der naechste Start"""
         datei, beide = self.w/'zustand/auswahl.json', '"Redstone on the Neural Engine (experimental)" and "Frame multiplier 3×" were on. They are off again now.'
         datei.parent.mkdir(exist_ok=True)
         for i, (e, satz, danach) in enumerate((({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}, '"Frame multiplier 4×" was on. It is off again now.', ('on', '2')),
@@ -642,10 +640,10 @@ class Lauf(Basis):
             run.mkdir()
             (run/'env.json').write_text(json.dumps(e))
             datei.write_text(json.dumps(dict(redstone_neural='on', frame_multiplier='4')))
-            umgebung.versuch_merken('three', self.lage.orte)
+            umgebung.versuch_merken('wait', self.lage.orte)
             self.assertEqual([wache.zurueck(self.lage.orte, run).strip() for _ in 'ab'], [satz, ''])
             gemerkt = json.loads(datei.read_text())
-            self.assertEqual(((gemerkt['redstone_neural'], gemerkt['frame_multiplier']), umgebung.versuch_gewaehlt(self.lage.orte)), (danach, 'three'*(not satz)))
+            self.assertEqual(((gemerkt['redstone_neural'], gemerkt['frame_multiplier']), umgebung.versuch_gewaehlt(self.lage.orte)), (danach, 'wait'))
             self.assertEqual(o.ohne_experimente(wache.experimente(run)), {n: w for n, w, alt in zip(('redstone_neural', 'frame_multiplier'), danach, ('on', '4')) if w != alt})
         umgebung.versuch_datei(self.lage.orte).unlink()
 
@@ -671,7 +669,7 @@ class Lauf(Basis):
         self.assertFalse(stand.called)
         self.assertTrue(lauf.EINRICHTEN.is_file())
         quelle = Path(lauf.__file__).read_text(encoding='utf-8')
-        self.assertLess(quelle.index('umgebung.bauen(wahl, lage, run)'), quelle.index('        neural_bereiten(lage, wahl, e, angaben)\n'))
+        self.assertLess(quelle.index('umgebung.bauen(wahl, lage, run, gesetzt)'), quelle.index('        neural_bereiten(lage, wahl, e, angaben)\n'))
         self.assertLess(quelle.index('        neural_bereiten(lage, wahl, e, angaben)\n'), quelle.index('        run.mkdir(mode=0o700, parents=True)\n'))
 
     def test_setup_macht_die_netze_fuer_jede_neue_groesse(self):
@@ -903,7 +901,7 @@ class Weiter(Basis):
         bruecke_bauen(self.w/'hybrid/bruecke/aarch64-unix/winmac_metal.so', namen=(*NAMEN, 'WINMAC_M4_WEITER', 'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'))
         redstone_legen(self.w/'zustand')
         ist = []
-        for versuch, mal in (('off', '3'), ('off', '2'), ('late', '4'), ('four', '3')):
+        for versuch, mal in (('off', '3'), ('off', '2'), ('old-pacing', '4')):
             self.assertEqual(self.rufen('trial', versuch)[0], 0)
             code, zeilen, run = self.starten('--frame-generation', 'redstone', '--frame-multiplier', mal, art='weiter')
             self.assertEqual(code, 0, zeilen)
@@ -912,7 +910,7 @@ class Weiter(Basis):
             meldung = json.loads(self.rufen('logs', 'share', z['path'], '--json')[1])['text']
             ist.append((e.get('WINMAC_FG_LATE'), e.get('WINMAC_FG_PICTURES'), gemerkt['frame_multiplier'], re.search('(?m)^  Frame generation +(.+)$', z['summary'])[1],
                         re.search('Frame generation ([^,\n]+)', meldung)[1], 'multiplier' in meldung or '  Frame multiplier' in z['summary']))
-        self.assertEqual(ist, [('1', '3', '3', *['AMD Redstone 3×']*2, False), (None, None, '2', *['AMD Redstone']*2, False), ('1', None, '4', *['AMD Redstone']*2, False), ('1', '4', '3', *['AMD Redstone 4×']*2, False)])
+        self.assertEqual(ist, [('1', '3', '3', *['AMD Redstone 3×']*2, False), ('1', None, '2', *['AMD Redstone']*2, False), ('0', None, '4', *['AMD Redstone']*2, False)])
 
     def test_versuch_endet_mit_dem_update(self):
         """Der erste Start nach einem Update sagt einmal, dass er zu Ende ist, und spielt ohne ihn"""

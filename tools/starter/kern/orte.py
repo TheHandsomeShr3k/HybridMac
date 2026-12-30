@@ -254,6 +254,10 @@ class Fassung:
         """3× und 4× von AMD Redstone: Eine Bruecke von frueher machte weiter ein Bild je echtem, ohne ein Wort"""
         return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FG_PICTURES') else AELTER
 
+    def ohne_spaet(self):
+        """Fragt die Bruecke das Fenster erst, wenn es etwas zu zeigen gibt (WINMAC_FG_LATE)? Eine von frueher tut es immer schon vorher"""
+        return '' if self.bruecke is None or kennt(self.so, 'WINMAC_FG_LATE') else AELTER
+
     def ohne_hdr(self):
         """Dazu gehoeren unser Programm und die Bruecke. Kennt es eines der beiden nicht, bliebe das Bild ohne ein Wort, wie es war."""
         alt = self.exe and not kennt(self.exe, 'WINMAC_HDR') or self.bruecke and not kennt(self.so, 'WINMAC_HDR_SCREEN')

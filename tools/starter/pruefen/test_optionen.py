@@ -1204,7 +1204,7 @@ class Regeln(unittest.TestCase):
                 e = u.bauen(wahl, voll)[0]
                 self.assertEqual({n: w for n, w in e.items() if ('_FG' in n or 'REDSTONE' in n) and n != 'WINMAC_HDR_FG'},
                                  dict(WINMAC_METALFX_FG=metalfx, WINMAC_METALFX_FG_EXPLICIT='1', WINMAC_METALFX_FG_CLEAN='1', WINMAC_METALFX_FG_CLEAN_EXPLICIT='1',
-                                      WINMAC_REDSTONE_FG=redstone, WINMAC_REDSTONE_ROOT=ort, **{'WINMAC_REDSTONE_NEURAL': '1'} if redstone == '1' else {}), art)
+                                      WINMAC_REDSTONE_FG=redstone, WINMAC_REDSTONE_ROOT=ort, **{'WINMAC_REDSTONE_NEURAL': '1', 'WINMAC_FG_LATE': '1'} if redstone == '1' else {}), art)
                 if redstone == '1':
                     with self.assertRaises(ValueError):
                         u.bauen(wahl, leer)
@@ -1242,13 +1242,7 @@ class Regeln(unittest.TestCase):
             e, a = u.bauen(dict(an, frame_generation=art, redstone_neural=option), lage)
             self.assertEqual((a['versuch'], e.get('WINMAC_REDSTONE_NEURAL')), ('neural'*geht, '1' if steht else None), (art, option))
             self.assertIn('its two networks run on the Neural Engine' if geht else 'it changes nothing unless "Frame generation" is "AMD Redstone" and that option is off.', u.versuch_satz(lage, a))
-        for wort, bilder in ('late', None), ('three', '3'), ('four', '4'):              # auch ohne die Neural Engine: Die Karte darf dann ebenso lange brauchen
-            u.versuch_merken(wort, lage.orte)
-            for art, option, geht in (('redstone', 'on', True), ('redstone', 'off', True), ('on', 'on', False), ('off', 'on', False)):
-                e, a = u.bauen(dict(an, frame_generation=art, redstone_neural=option), lage)
-                self.assertEqual((a['versuch'], e.get('WINMAC_FG_LATE'), e.get('WINMAC_FG_PICTURES')), (wort*geht, '1' if geht else None, bilder if geht else None), (wort, art, option))
         u.versuch_datei(lage.orte).unlink()
-        self.assertFalse({'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'} & {*u.bauen(an, lage)[0]})
         # Eine Bruecke, die es nicht kann, etwa nach "Go back to previous version": Dann steht es nirgends, und weil es von sich aus an ist, haelt es niemanden auf und aendert keine Einstellung
         with tempfile.TemporaryDirectory() as d:
             so = Path(d)/'aarch64-unix/winmac_metal.so'
@@ -1268,10 +1262,36 @@ class Regeln(unittest.TestCase):
                 self.assertEqual(o.angepasst(an, lage), (an, []))
         self.assertEqual(Fassung({}).ohne_neural(), '')
 
+    def test_das_fenster_wird_erst_gefragt_wenn_es_etwas_zu_zeigen_gibt(self):
+        """Mit AMD Redstone auf jedem Chip und bei jeder Groesse, auch bei 2×, ob die Neural Engine die Bilder macht oder die Karte. Sonst steht der Schalter nirgends. "trial old-pacing" nimmt es zurueck, und mit
+        einer Bruecke von frueher bleibt es, wie es dort war"""
+        for name, art, mal, neural in itertools.product(('M1 16', 'M4 Max 48', 'M5 Pro 24', 'M6 Max 64'), ('off', 'on', 'redstone'), '24', ('on', 'off')):
+            lage = self.redstone_mac(name)
+            wahl = dict(o.STANDARD, console='s', raytracing='off', frame_generation=art, frame_multiplier=mal, redstone_neural=neural)
+            self.assertEqual(u.bauen(wahl, lage)[0].get('WINMAC_FG_LATE'), '1' if art == 'redstone' else None, (name, art, mal))
+            u.versuch_merken('old-pacing', lage.orte)
+            e, a = u.bauen(wahl, lage)
+            self.assertEqual((a['versuch'], e.get('WINMAC_FG_LATE'), e.get('WINMAC_FG_PICTURES')), ('old-pacing', '0', None) if art == 'redstone' else ('', None, None), (name, art, mal))
+            self.assertIn('against controls that feel slower with AMD Redstone: '+('with AMD Redstone as frame' if art == 'redstone' else 'it changes nothing unless "Frame generation" is "AMD Redstone".'), u.versuch_satz(lage, a))
+        with tempfile.TemporaryDirectory() as d:
+            so = Path(d)/'aarch64-unix/winmac_metal.so'
+            so.parent.mkdir()
+            (Path(d)/'winmac.exe').touch()
+            for text, soll in ((b'WINMAC_REDSTONE_FG', AELTER), (b'WINMAC_FG_LATE WINMAC_FG_PICTURES', '')):
+                so.write_bytes(text)
+                self.assertEqual(Fassung(dict(bruecke=d)).ohne_spaet(), soll)
+                lage = self.redstone_mac()
+                lage.merker.update(ohne_spaet=soll, ohne_vielfaches=soll)
+                e = u.bauen(dict(o.STANDARD, frame_generation='redstone', frame_multiplier='4'), lage)[0]
+                self.assertEqual((e.get('WINMAC_FG_LATE'), e.get('WINMAC_FG_PICTURES')), (None, None) if soll else ('1', '4'))
+                neu = Lage(Orte(dict(hybrid=dict(exe=d+'/winmac.exe', bruecke=d)), lage.orte.ordner), dict(geraet=lage.geraet, optionen={}))
+                self.assertEqual(u.versuch_geht_nicht('old-pacing', neu), ', the version in use cannot do it on this Mac'*bool(soll))
+        self.assertEqual(Fassung({}).ohne_spaet(), '')
+
     def test_drei_und_vier_bilder_je_echtem(self):
-        """"Frame multiplier": von sich aus 2×, und dann ist die Umgebung Zeichen fuer Zeichen die ohne diese Option. 3× und 4× stellen genau zwei Schalter, und nur mit AMD Redstone. Sonst ist nichts davon
+        """"Frame multiplier": von sich aus 2×, und dann ist die Umgebung Zeichen fuer Zeichen die ohne diese Option. 3× und 4× stellen genau einen Schalter dazu, und nur mit AMD Redstone. Sonst ist nichts davon
         zu sehen. Kein Profil und kein Benchmark stellt es um"""
-        x, zwei = o.NACH_ID['frame_multiplier'], {'WINMAC_FG_LATE', 'WINMAC_FG_PICTURES'}
+        x = o.NACH_ID['frame_multiplier']
         self.assertEqual((o.STANDARD['frame_multiplier'], benchmark.FEST['frame_multiplier'], [(w.id, w.name) for w in x.werte]), ('2', '2', [('2', '2×'), ('3', '3×'), ('4', '4×')]))
         self.assertFalse([k for k, p in profile.PROFILE.items() if 'frame_multiplier' in p['settings']])
         self.assertEqual([o.wert_lesen('frame_multiplier', w) for w in ('3', '3x', '4×')], ['3', '3', '4'])
@@ -1280,8 +1300,8 @@ class Regeln(unittest.TestCase):
             wahl = dict(o.STANDARD, console='s', raytracing='off', frame_generation=art, frame_multiplier=mal)
             self.assertEqual(o.angepasst(wahl, lage), (wahl, []), (name, art, mal))
             ohne, mit = (u.bauen(w, lage)[0] for w in ({n: w for n, w in wahl.items() if n != 'frame_multiplier'}, wahl))
-            self.assertFalse(zwei & {*ohne})
-            self.assertEqual(mit, dict(ohne, **(dict(WINMAC_FG_LATE='1', WINMAC_FG_PICTURES=mal) if (art, mal > '2') == ('redstone', True) else {})), (name, art, mal))
+            self.assertNotIn('WINMAC_FG_PICTURES', ohne)
+            self.assertEqual(mit, dict(ohne, **(dict(WINMAC_FG_PICTURES=mal) if (art, mal > '2') == ('redstone', True) else {})), (name, art, mal))
             self.assertEqual([(z['value'], z['applies']) for z in fenster.aufbauen(lage, wahl)['options'] if z['id'] == 'frame_multiplier'], [(mal, art == 'redstone')])
         self.assertEqual(self.gelesen(lage, dict(frame_generation='redstone', console='s')), dict(o.STANDARD, frame_generation='redstone', console='s'))          # gespeichert, bevor es die Option gab
 
@@ -1311,15 +1331,15 @@ class Regeln(unittest.TestCase):
                          [(True, 'AMD Redstone', 'AMD Redstone'), (False, 'AMD Redstone 3×', 'AMD Redstone'), (False, 'AMD Redstone 4×', 'AMD Redstone')])       # neben dem Titel ist kein Platz fuer mehr
 
     def test_ein_versuch_geht_dem_vielfachen_vor(self):
-        """late, three und four stellen dieselben Schalter. Dann gilt, was der Versuch verspricht, und die Sitzung sagt auch das: mit "late" eines je echtem, gleich was gewaehlt ist"""
+        """Mit "old-pacing" passt nur eines je echtem ins Fenster, gleich was gewaehlt ist, und die Sitzung sagt auch das. Und wer den Schalter von Hand abstellt, liest dort nicht 4×"""
         lage = self.redstone_mac('M4 Max 48')
-        for versuch, option in itertools.product(('late', 'three', 'four', 'wait'), '234'):
+        for versuch, option in itertools.product(('old-pacing', 'wait'), '234'):
             u.versuch_merken(versuch, lage.orte)
-            e, a = u.bauen(dict(o.STANDARD, console='s', frame_generation='redstone', frame_multiplier=option), lage)
-            bilder = dict(late=None, three='3', four='4').get(versuch, option if option > '2' else None)
-            self.assertEqual((e.get('WINMAC_FG_PICTURES'), e.get('WINMAC_FG_LATE'), u.mehrfach(e)), (bilder, '1' if versuch == 'late' or bilder else None, bilder or '2'), (versuch, option))
-            if versuch != 'wait':
-                self.assertEqual(a['versuch'], versuch)
+            wahl = dict(o.STANDARD, console='s', frame_generation='redstone', frame_multiplier=option)
+            bilder = option if versuch == 'wait' and option > '2' else None
+            e = u.bauen(wahl, lage)[0]
+            self.assertEqual((e.get('WINMAC_FG_PICTURES'), e.get('WINMAC_FG_LATE'), u.mehrfach(e)), (bilder, str(int(versuch == 'wait')), bilder or '2'), (versuch, option))
+            self.assertEqual(u.mehrfach(u.bauen(wahl, lage, None, dict(WINMAC_FG_LATE='0'))[0]), '2')
 
     def test_eine_bruecke_ohne_vielfaches(self):
         """Nach "Go back to previous version": Es bleibt bei 2×, die Option ist nicht mehr zu sehen, ein Satz sagt warum, und was gewaehlt war, bleibt gespeichert. Wer es dort verlangt, bekommt den Grund"""
@@ -2706,8 +2726,7 @@ class Werkstatt(unittest.TestCase):
                           'locks': {'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_HAIR_ORDER': '0'}, 'atomic64': {'WINMAC_HAIR_ATOMIC64': '1'}, 'soft': {'WINMAC_SECOND_LODBIAS': '0', 'WINMAC_ANISOTROPY': '0'},
                           'let-go': {'WINMAC_METAL_TARGET_EVICT': '1'}, 'keep-all': {'WINMAC_METAL_TARGET_EVICT': 'count'},
                           'checks': {'WINMAC_METAL_BOUNDS': '1'}, 'single-reads': {'WINMAC_M5_WIDE_WINDOW': '0', 'WINMAC_M5_ADDR_WIDE_V2': '0', 'WINMAC_M5_RAW_COALESCE_V2': '0', 'WINMAC_M5_GATHER_OPT': '6'},
-                          'neural': {'WINMAC_REDSTONE_NEURAL': '1'}, 'late': {'WINMAC_FG_LATE': '1'}, 'lamps': {'WINMAC_M4_GRID_LAYERS': '16'},
-                          'three': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '3'}, 'four': {'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': '4'}, **{'wires-'+w: {'WINMAC_WIRE_AA': w} for w in ('9x1', '5x4', '3x8', '5x8')}})
+                          'neural': {'WINMAC_REDSTONE_NEURAL': '1'}, 'old-pacing': {'WINMAC_FG_LATE': '0'}, 'lamps': {'WINMAC_M4_GRID_LAYERS': '16'}, **{'wires-'+w: {'WINMAC_WIRE_AA': w} for w in ('9x1', '5x4', '3x8', '5x8')}})
         rust = (HIER.parents[2]/'crates/winmac-gpu/src/metal/wire_overlay.rs').read_text(encoding='utf-8')
         self.assertEqual({'wires-'+w for w in re.findall(r'(?m)^        "(\d+x\d+)" => \(', rust)}, {n for n in u.VERSUCHE if n.startswith('wires-')})      # winmac.exe kennt genau diese
         self.assertEqual({n for n in u.LESEN if n != 'WINMAC_METAL_BOUNDS'}, {*u.VERSUCHE['single-reads'][0]})
@@ -2724,7 +2743,7 @@ class Werkstatt(unittest.TestCase):
                     e, a = u.bauen(wahl, lage)
                     return list(e.items()), a['versuch'], [s for s in u.unterschiede(lage, a) if 'trial' in s], [s for s in benchmark.dazu(lage, a) if 'trial' in s], aus.getvalue()
                 *vorher, text = stelle()
-                self.assertEqual((vorher[1:], text.startswith('Nothing is on trial.\n'), [n+' ' in text for n in u.VERSUCHE]), (['', [], []], True, [True]*36), name)
+                self.assertEqual((vorher[1:], text.startswith('Nothing is on trial.\n'), [n+' ' in text for n in u.VERSUCHE]), (['', [], []], True, [True]*34), name)
                 self.assertEqual({z.split()[2]: x[1] for z in text.split('\n') for x in [re.search(r' Only for ([^.]*)\.', z)] if x}, {n: x[1] for n, x in u.NUR_FUER.items() if x[1]})
                 self.assertEqual([dict(vorher[0]).get(n) for n in ('WINMAC_M4_K_DRAIN_EVENT', 'WINMAC_M4_RT_QUEUE2')], ['0', '1' if strahlen == 'on' else None])
                 # Was ein Mac ohnehin hat, was es ohne Raytracing nicht gibt und was nur fuer andere Chips ist, aendert nichts, und der Satz sagt es
@@ -2742,7 +2761,7 @@ class Werkstatt(unittest.TestCase):
                 nichts['keep-all' if familie and familie < M5 else 'let-go'] = 'nothing, this Mac does that anyway'
                 nichts.update(dict.fromkeys(('wires-3x8', 'lamps'), 'nothing, this Mac does that anyway') if familie and familie >= M5 else {})
                 nichts['neural'] = 'nothing unless "Frame generation" is "AMD Redstone" and that option is off.'       # hier gibt es keine Zwischenbilder
-                nichts.update(dict.fromkeys(('late', 'three', 'four'), 'nothing unless "Frame generation" is "AMD Redstone".'))
+                nichts['old-pacing'] = 'nothing unless "Frame generation" is "AMD Redstone".'
                 nichts.update({} if familie and familie >= M5 else dict.fromkeys(('checks', 'single-reads'), 'nothing, it is only for M5 and later'))
                 ohne = {'WINMAC_HAIR_ATOMIC64', 'WINMAC_HAIR_ORDER', 'WINMAC_ANISOTROPY', 'WINMAC_M4_LODBIAS', 'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_M4_RAY_START_AFTER_ERROR', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_M4_GRID_LAYERS'}
                 for versuch, (schalter, was, _) in u.VERSUCHE.items():
@@ -2760,8 +2779,8 @@ class Werkstatt(unittest.TestCase):
                     self.assertEqual(dict(e), {**sonst, **(eigene if versuch not in nichts else {})}, (name, versuch))
                     self.assertEqual((gilt, benchmarksatz), ('', []) if versuch in nichts else (voll, ['"%s" on trial' % voll]))
                     self.assertEqual([nichts.get(versuch, was) in s and ('Click "Make native" once' in s) == (voll != versuch) for s in fenstersatz], [True])
-                    self.assertIn('against '+{'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for', 'lamps': 'what lamps cost the graphics chip',
-                                                **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'), 'checks': 'dark rooms that suddenly turn bright red',
+                    self.assertIn('against '+{'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'old-pacing': 'controls that feel slower with AMD Redstone', 'lamps': 'what lamps cost the graphics chip',
+                                                'checks': 'dark rooms that suddenly turn bright red',
                                                  'single-reads': 'dark rooms that suddenly turn bright red', **{n: 'power lines that break into pieces' for n in u.VERSUCHE if n.startswith('wires-')}}.get(versuch, 'dropouts of the graphics chip')+': ', fenstersatz[0])
                     self.assertEqual(text, fenstersatz[0]+'\nThis counts from the next start of the game.\n')
                     self.assertTrue(stelle()[-1].startswith(fenstersatz[0]+'\n\n'))

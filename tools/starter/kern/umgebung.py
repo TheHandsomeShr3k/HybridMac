@@ -105,15 +105,18 @@ def zwischenbilder(wahl, lage):
         e.update(WINMAC_REDSTONE_FG=str(int(art == 'redstone')), WINMAC_REDSTONE_ROOT=str(lage.redstone))
         if (art, wahl['redstone_neural']) == ('redstone', 'on') and lage.bietet('redstone_neural', wahl):        # sonst steht der Schalter nirgends: Dann geht in der Bruecke alles seinen gewohnten Weg
             e['WINMAC_REDSTONE_NEURAL'] = '1'
-        # 3× und 4×. Ein Versuch, der dieselben Schalter stellt (late, three, four), geht vor: Er soll zeigen, was er verspricht
-        if o.vielfaches(wahl) > 2 and lage.bietet('frame_multiplier', wahl) and 'WINMAC_FG_LATE' not in versuch_schalter(versuch_gewaehlt(lage.orte), lage):
-            e.update(WINMAC_FG_LATE='1', WINMAC_FG_PICTURES=wahl['frame_multiplier'])
+        # Das Fenster wird erst gefragt, wenn es etwas zu zeigen gibt: So kommen die Bilder in gleichmaessigeren Abstaenden, auch bei 2×. Es kostet eine Kopie je Bild, und ein echtes ist ein paar ms spaeter
+        # zu sehen. "trial old-pacing" nimmt es zurueck und damit auch 3× und 4×: Mehr als zwei auf einmal passen sonst nicht ins Fenster
+        if art == 'redstone' and not lage.einmal('ohne_spaet', lage.orte.hybrid.ohne_spaet):
+            e['WINMAC_FG_LATE'] = '1'
+            if o.vielfaches(wahl) > 2 and lage.bietet('frame_multiplier', wahl) and 'WINMAC_FG_LATE' not in versuch_schalter(versuch_gewaehlt(lage.orte), lage):
+                e['WINMAC_FG_PICTURES'] = wahl['frame_multiplier']
     return e
 
 
 def mehrfach(schalter):
-    """Welches Vielfache AMD Redstone in einer Sitzung hatte, aus ihren Schaltern: Ein Versuch kann es anders gestellt haben als die Wahl. '2' = wie immer"""
-    return schalter.get('WINMAC_FG_PICTURES', '2') if schalter.get('WINMAC_FG_PICTURES') in ('3', '4') and schalter.get('WINMAC_FG_LATE') else '2'
+    """Welches Vielfache AMD Redstone in einer Sitzung hatte, aus ihren Schaltern: Ein Versuch oder jemand von Hand (gesetzt.py) kann es anders gestellt haben als die Wahl. '2' = wie immer"""
+    return schalter['WINMAC_FG_PICTURES'] if schalter.get('WINMAC_FG_PICTURES') in ('3', '4') and schalter.get('WINMAC_FG_LATE', '0') != '0' else '2'
 
 
 def gerechnet(e, konsole):
@@ -560,11 +563,8 @@ VERSUCHE = {
                      'shaders read numbers one by one that they otherwise read in one go, as with "checks", but nothing looks for the end of the data', None),
     'neural': ({'WINMAC_REDSTONE_NEURAL': '1'}, 'with AMD Redstone as frame generation, its two networks run on the Neural Engine, as with "Redstone on the Neural Engine (experimental)" in the window. A made picture that comes '
                'too late is left out, and the first start with it takes up to a minute longer', 'nothing, it saves 1.2 ms for each made picture at 1080p (measured in the game on an M5 Pro)'),
-    'late': ({'WINMAC_FG_LATE': '1'}, 'with AMD Redstone as frame generation, the window is asked for a picture only when there is one to show in it. So a made picture may take most of the time between two real '
-             'ones, and the Neural Engine can make them at 4K too, and with an M3 or M4', '0.2 to 0.5 ms for each picture that shows (measured in the game on an M5 Pro)'),
-    **{n: ({'WINMAC_FG_LATE': '1', 'WINMAC_FG_PICTURES': str(k)}, 'with AMD Redstone as frame generation, up to %s made pictures show ahead of each real one, as many as your screen has room for: at 120 Hz %s. The window is asked for '
-           'them as with "late"' % (was, wie), '0.6 to 1.7 ms of the graphics chip for each made picture more (measured on an M5 Pro, 1080p to 4K), and a real picture shows a few ms later')
-       for n, k, was, wie in (('three', 3, 'two', 'that is 120 a second from 40'), ('four', 4, 'three', 'that is 120 a second from 30'))},
+    'old-pacing': ({'WINMAC_FG_LATE': '0'}, 'with AMD Redstone as frame generation, the window is asked for its pictures long before they are drawn, as up to version 2026-12-30. What you do shows 4 to 6 ms sooner '
+                   'then (measured at 120 Hz with 2×), but the pictures come less evenly, the Neural Engine has less time for them, and 3× and 4× are 2×', 'nothing, it saves 0.2 to 0.5 ms for each picture that shows (measured in the game on an M5 Pro)'),
     'lamps': ({'WINMAC_M4_GRID_LAYERS': '16'}, 'all cores of the graphics chip work out which lamp lights which part of the picture, not only two of them', 'nothing, it saves time (docs/tuning.md)'),
     # Wie genau die Bruecke Leitungen in voller Groesse nachzeichnet (WINMAC_WIRE_AA, metal/wire_overlay.rs): Zeichnungen je Leitung x Stellen je Bildpunkt
     'wires-9x1': ({'WINMAC_WIRE_AA': '9x1'}, 'power lines are drawn as often as always, but at nine heights in a pixel instead of three, so level ones have fewer gaps', 'nothing'),
@@ -572,8 +572,7 @@ VERSUCHE = {
     'wires-3x8': ({'WINMAC_WIRE_AA': '3x8'}, 'power lines are drawn three times instead of nine, and the graphics chip looks at eight places of each pixel at once', 'nothing at 1080p and 0.2 ms a frame at 4K'),
     'wires-5x8': ({'WINMAC_WIRE_AA': '5x8'}, 'power lines are drawn five times instead of nine, and the graphics chip looks at eight places of each pixel at once', '0.3 ms a frame at 1080p and 1 ms at 4K')}
 # Wogegen ein Versuch ist, wenn nicht gegen Aussetzer
-GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'late': 'made pictures the Neural Engine has no time for', 'lamps': 'what lamps cost the graphics chip',
-         **dict.fromkeys(('three', 'four'), 'movement that is not smooth enough on a fast screen'),
+GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns that flicker', 'let-go': 'memory that grows the longer you play', 'neural': 'what frame generation costs the graphics chip', 'old-pacing': 'controls that feel slower with AMD Redstone', 'lamps': 'what lamps cost the graphics chip',
          **dict.fromkeys(('checks', 'single-reads'), 'dark rooms that suddenly turn bright red'), **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), 'power lines that break into pieces')}
 # Manche sind nur fuer manche Chips, und die Fassung muss es koennen: Familien, fuer wen, und woran man es winmac.exe oder der Bruecke ansieht (hair_atomic.rs sagt, wem es das nicht gibt)
 # Zaehlen kann ein winmac.exe erst, seit es dieses Wort kennt (ended.rs): Davor hiesse 'count' dasselbe wie 1, und bis 2026-12-29 tat auch die 1 nichts
@@ -584,12 +583,11 @@ NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start8')),
             'atomic64': ((1008,), 'M2', lambda f: not kennt(f.exe, 'the GPU family is below Apple9')),
             'layers': ((1007, 1008, 1009), 'M1 to M4', None),
             'neural': ((*range(1007, 1100), None), '', lambda f: not f.ohne_neural()),
-            'late': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_LATE')),
+            'old-pacing': ((*range(1007, 1100), None), '', lambda f: not f.ohne_spaet()),
             'lamps': ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_M4_GRID_LAYERS')),
-            **dict.fromkeys(('three', 'four'), ((*range(1007, 1100), None), '', lambda f: kennt(f.so, 'WINMAC_FG_PICTURES'))),
             **dict.fromkeys((n for n in VERSUCHE if n.startswith('wires-')), ((*range(1007, 1100), None), '', lambda f: kennt(f.exe, 'WINMAC_WIRE_AA'))),
             'let-go': ZAEHLT, 'keep-all': ZAEHLT, **dict.fromkeys(('checks', 'single-reads'), (range(1010, 1100), 'M5 and later', None))}
-VON_DER_BRUECKE = 'compare', 'neural', 'late', 'three', 'four', 'lamps'          # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
+VON_DER_BRUECKE = 'compare', 'neural', 'old-pacing', 'lamps'          # die kann die Bruecke oder kann sie nicht, die anderen winmac.exe
 # Was Bruecke, Programm und Werkstatt von selbst tun, wenn einer der Schalter aus VERSUCHE nicht in der Umgebung steht. None: Das haengt am Chip, und den kennt der Starter dann nicht. So stellt ihn
 # ein Versuch auf jeden Fall um
 VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES': '0', 'WINMAC_HAIR_ATOMIC64': '0', 'WINMAC_M4_ROW_WAIT': '1', 'WINMAC_M4_COUNTS_CLEAR': '1', 'WINMAC_M4_GROUP_CHECK': '2', 'WINMAC_M4_ALTE_LUECKEN': '1', 'WINMAC_RT_FENCE_SPLIT': '1', 'WINMAC_M4_MARKS_AFTER_ERROR': '10', 'WINMAC_M4_SLOW_PASSES': '3',
@@ -600,7 +598,7 @@ VON_SELBST = {SCHRITTE: '', 'WINMAC_METAL_BOUNDS': '0', 'WINMAC_M4_MESH_PASSES':
 NUR_MIT_STRAHLEN = {'WINMAC_M4_RT_ECKEN': '0', 'WINMAC_M4_TRIAL': '', 'WINMAC_M4_TRIAL_OUT': '3'}
 # Und nur ohne: das Ersatzlicht und wie viel Himmel es im Schatten draussen bekommt (ambient_estimate_set.rs)
 NUR_OHNE_STRAHLEN = {'WINMAC_AMBIENT_OPEN': '0.55'}
-NUR_MIT_REDSTONE = {'WINMAC_REDSTONE_NEURAL': '0', 'WINMAC_FG_LATE': '0', 'WINMAC_FG_PICTURES': '2'}      # und nur, wenn AMD Redstone die Zwischenbilder macht
+NUR_MIT_REDSTONE = {'WINMAC_REDSTONE_NEURAL': '0', 'WINMAC_FG_LATE': '0'}      # und nur, wenn AMD Redstone die Zwischenbilder macht
 
 
 def versuch_datei(orte):
