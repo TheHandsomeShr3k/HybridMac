@@ -516,8 +516,8 @@ static id bound[10], shown[3];
 - (void)endEncoding { }
 @end
 static id sized(NSUInteger w, NSUInteger h) { Fake *t = [Fake new]; t.width = w; t.height = h; t.usage = MTLTextureUsageShaderRead; return t; }
-// The plane, the picture the motion is of, how wide a tile is and how many rows of them there are (0: such a plane is not looked at). Writes what the steps get. With WINMAC_METALFX_FG_MARKS=2, or more
-// than one made picture asked for, there are two steps more.
+// The plane, the picture the motion is of, how wide a tile is and how many rows of them there are (0: such a plane is not looked at). Writes what the steps get. The search is two steps more, and
+// WINMAC_METALFX_FG_MARKS=1 is without it.
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -528,8 +528,8 @@ int main(int argc, char **argv)
         Fake *all = [Fake new];
         all.maxTotalThreadsPerThreadgroup = 1024;
         device = (id)all;
-        const char *asks = getenv("WINMAC_METALFX_FG_MARKS"), *many = getenv("WINMAC_FG_PICTURES");
-        const int more = asks && *asks ? !strcmp(asks, "2") : many && atoi(many) > 2;                             // 1 is without the search, however many pictures there are
+        const char *asks = getenv("WINMAC_METALFX_FG_MARKS");
+        const int more = !asks || !*asks || !strcmp(asks, "2");                                                   // 1 is without the search, however many pictures there are
         assert(marks_more() == more);
         for (int i = 0; i < (more ? MK_ALL : MK_STEPS); i++) mk_run[i] = (id)all;
         grids = [NSMutableArray new];
@@ -583,19 +583,23 @@ OBJC
 # then those of 16:10 and 21:9 (crates/winmac-loader/src/shape.rs). The last is too high.
 for plane in "3840 2160 1280 720 32 68" "1920 1080 960 544 16 68" "3840 2400 1280 800 32 75" "5120 2160 1712 720 44 50" "5160 2160 1488 624 44 50" "5184 2160 1296 544 44 50"; do
     # shellcheck disable=SC2086
-    "$tmp/ask" $plane > "$tmp/asked"
+    WINMAC_METALFX_FG_MARKS=1 "$tmp/ask" $plane > "$tmp/asked"
     "$tmp/marks" < "$tmp/asked"
     # shellcheck disable=SC2086
-    WINMAC_METALFX_FG_MARKS=2 "$tmp/ask" $plane > "$tmp/asked"
+    "$tmp/ask" $plane > "$tmp/asked"
     case "$plane" in
         "3840 2160"*) "$tmp/hints" "${HINTS_SHOW:+show}" < "$tmp/asked" ;;                # HINTS_SHOW=1 says how far beside its place each hint is
         "3840 2400"*) "$tmp/hints" "${HINTS_SHOW:+show}" inside < "$tmp/asked" ;;
     esac
 done
 # shellcheck disable=SC2086
-WINMAC_FG_PICTURES=3 "$tmp/ask" 3840 2160 1280 720 32 68 > /dev/null
-# With 1 the search is left out although more pictures are made: the steps get what they get with neither.
 "$tmp/ask" 3840 2160 1280 720 32 68 > "$tmp/usual"
-WINMAC_METALFX_FG_MARKS=1 WINMAC_FG_PICTURES=4 "$tmp/ask" 3840 2160 1280 720 32 68 | cmp -s - "$tmp/usual" || { echo "WINMAC_METALFX_FG_MARKS=1 does not leave the search out" >&2; exit 1; }
+for with in WINMAC_FG_PICTURES=3 WINMAC_METALFX_FG_MARKS=2 WINMAC_METALFX_FG_MARKS=; do
+    env "$with" "$tmp/ask" 3840 2160 1280 720 32 68 | cmp -s - "$tmp/usual" || { echo "$with is not what there is by itself" >&2; exit 1; }
+done
+# With 1 the search is left out, however many pictures are made.
+WINMAC_METALFX_FG_MARKS=1 "$tmp/ask" 3840 2160 1280 720 32 68 > "$tmp/without"
+WINMAC_METALFX_FG_MARKS=1 WINMAC_FG_PICTURES=4 "$tmp/ask" 3840 2160 1280 720 32 68 | cmp -s - "$tmp/without" || { echo "WINMAC_METALFX_FG_MARKS=1 does not leave the search out" >&2; exit 1; }
+! cmp -s "$tmp/usual" "$tmp/without" || { echo "the search is off by itself" >&2; exit 1; }
 "$tmp/ask" 3840 2440 1280 800 32 0
 echo "The marks of made pictures: tests passed"

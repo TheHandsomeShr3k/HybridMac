@@ -558,14 +558,12 @@ static id<MTLComputePipelineState> mk_run[MK_ALL];    // its steps, then those o
 static id<MTLFunction> mk_draws[6];                   // the rest, a mark's corners, a mark; then the same for displays that are in the picture itself
 // `goes` and `going` are what a made picture is drawn by. Over the Neural Engine (fg-neural.h) that may still be under way when the next one is looked for, so they take turns.
 static struct { __strong id<MTLBuffer> hint, goes[MK_FLIGHT], going[MK_FLIGHT], bits, told, marks[2], cells[2]; int turn, flight, refused; u64 frame; struct mk_ask ask; } mk;
-// The search for what is left (6 and 7), wider marks (mk_wide), and marks among displays that the title draws into its picture. Off until it has been measured in the title: MK_SEARCHES is all that
-// has to change then. WINMAC_METALFX_FG_MARKS=2 has it on, and so has WINMAC_FG_PICTURES=3 or 4: with more made pictures a mark that is not told is wrong in most of what is shown.
-// WINMAC_METALFX_FG_MARKS=1 has it off wherever it would be on: what the search costs is what a run with 1 and a run without it differ by, with three or four pictures as well.
-enum { MK_SEARCHES = 0 };
+// The search for what is left (6 and 7), wider marks (mk_wide), and marks among displays that the title draws into its picture. On by itself.
+// WINMAC_METALFX_FG_MARKS=1 has it off: what the search costs is what a run with 1 and a run without it differ by, with three or four pictures as well.
 static int marks_more(void)
 {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("WINMAC_METALFX_FG_MARKS"), *n = getenv("WINMAC_FG_PICTURES"); on = e && *e ? !strcmp(e, "2") : MK_SEARCHES || (n && atoi(n) > 2); }
+    if (on < 0) { const char *e = getenv("WINMAC_METALFX_FG_MARKS"); on = !e || !*e || !strcmp(e, "2"); }
     return on;
 }
 static void marks_programs(id<MTLLibrary> lib)
