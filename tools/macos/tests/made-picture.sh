@@ -259,6 +259,7 @@ static const struct several { const char *name; int most; double rate, screen, f
     { "two-over",   2, 61, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  114, 42 },         // a little too fast for two of each: now and then one has no made picture, and none is held up
     { "two-chip",   2, 61, 1 / 120.0, 1 / 120.0, 0, 0, 1, 0, 0,     8,  114, 42 },
     { "two-sixty",  2, 30.5, 1 / 60.0, 1 / 60.0, 1, 0, 2, 0, 0.005, 10, 58,  70 },
+    { "two-below",  2, 28, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 26, 52,  80 },         // a little too slow for a plan on a screen of 60, and every three seconds some pictures take the title much longer
     { "four-none",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 6,  0,   0 },          // the ones beside the middle cannot be made
     { "four-alone", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 4,  0,   0 },          // without WINMAC_FG_LATE
     { "four-hangs", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 7,  0,   0 },          // the Neural Engine never comes back
@@ -583,7 +584,7 @@ int main(int argc, char **argv)
         takes[0] = 0.35 * more->nets; takes[1] = 0.65 * more->nets;
         tested = more->nets;
         const double pace = 1 / more->rate, chip = fmin(0.012, 0.4 * pace);
-        const int lost = !strcmp(name, "four-lost"), turns = !strcmp(name, "four-turns"), none = !strcmp(name, "four-none");
+        const int lost = !strcmp(name, "four-lost"), turns = !strcmp(name, "four-turns"), none = !strcmp(name, "four-none"), stumbles = !strcmp(name, "two-below");
         trembles(2, pace, chip);                        // so long it learns how the screen is with one of them
         const u64 since = frame + 1;
         if (none || !strcmp(name, "four-alone")) {      // then it is one made picture as ever, and the log says why, once
@@ -626,6 +627,13 @@ int main(int argc, char **argv)
                 trembles(0.7, pace, chip);
             }
             trembles(more->seconds - 12, pace, chip);
+        } else if (stumbles) {
+            for (int i = 0; i < (more->seconds - 5) / 3; i++) {
+                trembles(2.8, pace, chip);
+                for (int k = 1; k < 7; k++) trembles(0.5 * pace, pace, chip + 0.005 * k);       // each later than the plan knows of
+                trembles(0.5 * pace, pace, 0.080);
+            }
+            trembles(3, pace, chip);
         } else trembles(more->seconds - 2, pace, chip);
         chip_rest();
         const int made = shown(from, &late, &held);
@@ -635,11 +643,17 @@ int main(int argc, char **argv)
         printf("    %.1f a second, %.1f ms between two at the most, uneven by %.2f; %.1f ms from the call to the screen at first and %.1f in the end; alone %d, 2 %d, 3 %d, 4 %d\n",
                r.all, r.most * 1e3, r.uneven * 1e3, r.first * 1e3, r.last * 1e3, r.n[1], r.n[2], r.n[3], r.n[4]);
         IS(r.all > more->shows, "%.1f pictures a second", r.all);
-        IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004 + (more->fine < more->screen ? more->fine : 0), "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
-        IS(held < 0.045, "the title was held up for %.1f ms", held * 1e3);
+        IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004 + (stumbles ? 0.008 : more->fine < more->screen ? more->fine : 0), "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
+        IS(held < (stumbles ? 0.100 : 0.045), "the title was held up for %.1f ms", held * 1e3);
         for (int i = fits + 1; i <= 4; i++) IS(!r.n[i], "%d times there were %d, and there is room for %d", r.n[i], i, fits);
         IS(count(log, "for each of the title's, where the screen has room for them") == (more->most > 2) && !strstr(log, "all the same"), "the log says it once");
-        if (!lost && !turns) {
+        if (stumbles) {
+            // It was no fault of the Neural Engine's, so that keeps the pictures. And what such pictures cost is over with them: it does not stay as time from the call to the screen.
+            IS(!by_chip && !strstr(log, "graphics chip again"), "%u by the chip", by_chip);
+            const struct rowed after = rowed(frame - 50);
+            IS(after.last * 1e3 < 76, "%.1f ms from the call to the screen two seconds behind the last of them", after.last * 1e3);
+        }
+        if (!lost && !turns && !stumbles) {
             IS(r.n[fits] > (more->fine < more->screen ? 0.85 : 0.9) * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
             IS(r.most < 3.1 * more->screen && (fits == 3 && more->rate < 40 ? 1 : r.uneven < 0.0006), "%.1f ms between two at the most, uneven by %.2f", r.most * 1e3, r.uneven * 1e3);
             IS((fits > 2) == (strstr(log, " made ones ahead of a real one ") != NULL), "the line of five seconds says how many there are");
@@ -668,8 +682,8 @@ int main(int argc, char **argv)
 TEST
 one() { LOG="$work/$1.log" "$work/check" "$@"; }
 if [ -n "${WINMAC_MADE_PICTURE:-}" ]; then WINMAC_REDSTONE_NEURAL=1 one "$WINMAC_MADE_PICTURE" "$work/text"; exit; fi
-names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes"
-if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip two-over two-chip two-sixty"; else        # who asks the window when is nothing that comes call for call
+names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes" more=""
+if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long" more="four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip two-over two-chip two-sixty two-below"; else        # who asks the window when is nothing that comes call for call
 one calls "$work/without"                               # each in a shell of its own: what is set ahead of a function stays set behind it
 (WINMAC_REDSTONE_NEURAL=1 one calls "$work/with")
 "$work/check" same "$work/without" "$work/with"
@@ -683,7 +697,9 @@ one calls "$work/there" there                           # nobody asked for the N
 fi
 export WINMAC_REDSTONE_NEURAL=1
 wrong=0
-for name in $names; do { one $name > "$work/$name.says" || : > "$work/$name.wrong"; } & done
-wait
-for name in $names; do cat "$work/$name.says"; [ ! -e "$work/$name.wrong" ] || wrong=1; done
+for some in "$names" "$more"; do                    # not all of them at once: each has threads that have to be in time
+    for name in $some; do { one $name > "$work/$name.says" || : > "$work/$name.wrong"; } & done
+    wait
+done
+for name in $names $more; do cat "$work/$name.says"; [ ! -e "$work/$name.wrong" ] || wrong=1; done
 [ $wrong = 0 ] && echo "made-picture: right"

@@ -8007,7 +8007,7 @@ static NTSTATUS present(void *p)
         if (!fg_paced_real) spacing_slow = 0;
         fl_drawn_by(drawable, commands);
         if (ahead) fn_goes(ahead, commands, drawable);
-        else fl_show(commands, drawable, fn_after(fg_real_at, fg_paced_real ? fg_pace_dt : 0.004), fg_paced_real ? fg_pace_dt : 0);
+        else fl_show(commands, drawable, fg_paced_real ? fn_after(fg_real_at, fg_pace_dt) : fn_alone(0.004), fg_paced_real ? fg_pace_dt : 0);
 #if defined(__MAC_26_0)
         if (metal4_active()) m4_finish_m3_handoff(commands);
 #endif

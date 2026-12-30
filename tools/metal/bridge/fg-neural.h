@@ -377,6 +377,13 @@ static double fn_after(double at, double gap)
     if (fn_ever && at < fn_shows + (at > 0 ? 0.002 : 0) && fn_now() < fn_shows) at = fn_shows + gap;
     return fn_shows = at;
 }
+// One of the title's without a made one ahead of it, as when the Neural Engine is still at the one before. Where the window holds nobody up those around it wait for theirs: at once it would show long before
+// its time, and the next one long after it. So it goes a little sooner than a picture of the title's behind the one before, and nobody waits who has nothing ahead of him.
+static double fn_alone(double gap)
+{
+    if (!fl_on() || !fn_ever || fn_shows < fn_now()) return fn_after(0, gap);
+    return fn_shows += 0.85 * fn_pace;
+}
 // Every order the chip is done with, the title's and the bridge's own (tm_zeit, tm_mfx): from when to when it was at it.
 static struct rt_work fn_work = { .lock = OS_UNFAIR_LOCK_INIT };
 static void fn_works(double from, double to) { if (fn_on()) rt_works(&fn_work, from, to); }
@@ -450,10 +457,19 @@ static void fn_times(WinMacAhead *a, u64 called, const FGPair *pair, double gap)
         a->job.last = fmin(pair->real - pair->shift - least - way, a->real_at - 0.001);         // from done to the screen, and a picture of the screen's for itself
     } else {
         // Nobody knows the screen, or there is nothing to choose: the made one at once, the title's own when it is surely there and a little later. Where the window holds nobody up that is half a picture.
-        const int late = fl_on();
-        if (late) gap = fmax(gap, 0.5 * fn_pace);
-        a->made_at[0] = fn_after(0, gap);
-        a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, late ? 0.9 * fn_pace : fmax(0.004, fn_pace - 2 * gap)), a->made_at[0]) + gap;
+        if (fl_on()) {
+            // And there nothing brings them back to their time by itself: with each half a picture behind the one before, all that one long picture of the title's cost would stay for good, and the next one's come on
+            // top (85 ms from the call to the screen instead of 60, with 28 a second on a screen of 60). So after such a one they follow each other a little faster than the title makes them.
+            gap = fmax(gap, 0.5 * fn_pace);
+            const double done = pair->guess_chip > 0 ? pair->guess_chip : rt_done(&fn_turn, a->job.asked, now, 0, 0.9 * fn_pace);
+            const double before = fn_ever && fn_shows > now - 0.1 ? fn_shows : 0;
+            a->real_at = fmax(done + gap, before > 0 ? before + 1.7 * gap : 0);
+            const double middle = before > 0 ? 0.5 * (before + a->real_at) : 0;
+            a->made_at[0] = done < middle ? middle : 0;
+        } else {
+            a->made_at[0] = fn_after(0, gap);
+            a->real_at = fmax(rt_done(&fn_turn, a->job.asked, now, 0, fmax(0.004, fn_pace - 2 * gap)), a->made_at[0]) + gap;
+        }
         a->job.last = a->real_at - 0.5 * gap;
     }
     fn_shows = a->real_at;
