@@ -70,6 +70,9 @@ static float2 ceil(float2 a) { return float2(std::ceil(a.x), std::ceil(a.y)); }
 static float2 floor(float2 a) { return float2(std::floor(a.x), std::floor(a.y)); }
 static float2 clamp(float2 v, float2 a, float2 b) { return float2(std::min(std::max(v.x, a.x), b.x), std::min(std::max(v.y, a.y), b.y)); }
 static float length(float2 a) { return std::sqrt(a.x * a.x + a.y * a.y); }
+struct float3 { float x, y, z; float3() {} float3(float a) : x(a), y(a), z(a) {} float3(float a, float b, float c) : x(a), y(b), z(c) {} };
+static float3 operator+(float3 a, float3 b) { return float3(a.x + b.x, a.y + b.y, a.z + b.z); }
+static float3 operator*(float3 a, float b) { return float3(a.x * b, a.y * b, a.z * b); }
 struct float4 { union { float x, r; }; union { float y, g; }; union { float z, b; }; union { float w, a; }; };
 typedef float4 half4;
 struct uint2 { uint x, y; uint2(uint a, uint b) : x(a), y(b) {} };
@@ -274,11 +277,12 @@ CPP
     cat <<'CPP'
 static Paint plane, under;
 static bool inside, night, show;
+static float even;
 // What is painted, by parts: where it came from, and which pixels it has.
 struct Part { const char *name; float2 way; std::vector<std::pair<int, float>> has; };
 static std::vector<Part> parts;
 struct Colour { float r, g, b; };
-static const Colour WHITE = { 1, 1, 1 }, GREEN = { 0.4f, 0.75f, 0.3f }, DARK = { 0.1f, 0.1f, 0.1f };
+static const Colour WHITE = { 1, 1, 1 }, GREEN = { 0.4f, 0.75f, 0.3f }, YELLOW = { 1, 0.9f, 0.25f }, DARK = { 0.1f, 0.1f, 0.1f };
 static void dot(int x, int y, Colour c, float a)
 {
     if (a <= 0 || x < 0 || y < 0 || x >= plane.w || y >= plane.h) return;
@@ -305,16 +309,16 @@ static void disc(float x, float y, float wide, Colour c, float a = 1, bool ring 
     }
 }
 // Made-up letters, 26 pixels from one to the next: a stem, and what else `what` says for each.
-static void words(float x, float y, int n, uint what, float a = 1)
+static void words(float x, float y, int n, uint what, float a = 1, Colour c = WHITE)
 {
     for (int i = 0; i < n; i++, x += 26) {
         const uint h = ((what + uint(i)) * 2654435761u) >> 20;
         if (i % 7 == 6) continue;
-        box(x, y, x + 5, y + 34, WHITE, a);
-        if (h & 1) box(x + 14, y + (h & 2 ? 0 : 14), x + 19, y + 34, WHITE, a);
-        if (h & 4) box(x + 5, y, x + 17, y + 5, WHITE, a);
-        if (h & 8) box(x + 5, y + 15, x + 16, y + 20, WHITE, a);
-        if (h & 16 || !(h & 13)) box(x + 5, y + 29, x + 18, y + 34, WHITE, a);
+        box(x, y, x + 5, y + 34, c, a);
+        if (h & 1) box(x + 14, y + (h & 2 ? 0 : 14), x + 19, y + 34, c, a);
+        if (h & 4) box(x + 5, y, x + 17, y + 5, c, a);
+        if (h & 8) box(x + 5, y + 15, x + 16, y + 20, c, a);
+        if (h & 16 || !(h & 13)) box(x + 5, y + 29, x + 18, y + 34, c, a);
     }
 }
 static void part(const char *name, float2 way) { parts.push_back({ name, way, {} }); }
@@ -337,7 +341,7 @@ static void look(float2 world)
 {
     turn ^= 1;
     MkMarks &now = marks[turn]; const MkMarks &before = marks[turn ^ 1];
-    glance.assign(120 * 80, 1); bits.assign(4 * 80, ~0u); cells[turn].assign(120 * 80 * 128, 0xffff); cells[turn ^ 1].resize(120 * 80 * 128);
+    glance.assign(120 * 80, 1); bits.assign(4 * 80, ~0u); cells[turn].assign(120 * 80 * 256, 0xffff); cells[turn ^ 1].resize(120 * 80 * 256);
     goes.assign(MK_HOLES + 120 * 80 * 8, 9);
     memset(told, 0, sizeof told);
     const texture2d<half> coarse(&plane), below(&under); const texture2d<float> fine(&plane), world_there(&under);
@@ -365,9 +369,10 @@ static double beside(const Part &p, double *worst)
     }
     return all > 0 ? sum / all : 0;
 }
-// The world under displays that are in the picture itself: soft and hard patches, or at night a lamp in each field and next to nothing around it.
+// The world under displays that are in the picture itself: soft and hard patches, nearly `even` ones, or at night a lamp in each field and next to nothing around it.
 static float ground(float u, float v)
 {
+    if (even > 0) return even + 0.03f * std::sin(u * 0.031f) * std::cos(v * 0.023f);
     if (!night) return 0.35f + 0.15f * std::sin(u * 0.031f) * std::cos(v * 0.023f) + (((int(std::floor(u / 60)) * 7 + int(std::floor(v / 45)) * 13) & 7) == 0 ? 0.2f : 0.0f);
     const int k = int(std::floor(u / 170)), l = int(std::floor(v / 110));
     const uint h = (uint(k) * 73856093u ^ uint(l) * 19349663u) * 2654435761u;
@@ -431,6 +436,16 @@ int main(int argc, char **argv)
         play("the edge cuts it", 0.7, [](int) { return float2(-31.4f, 2.1f); }, [&](int, float2 at, float2 way) { hint(float2(130, 900) + at, way); });
         play("past a dot that stands", 1.0, pan, [&](int, float2 at, float2 way) { hint(float2(1480, 1060) + at, way); part("dot", float2(0.0f)); disc(1920, 1080, 14, WHITE); });
         if (inside) {
+            // Two of a button's three colours, or of a word's, are nearly those of the world behind it.
+            even = 0.36f;
+            play("a green button before grey", 0.7, pan, [&](int i, float2 at, float2 way) {
+                const bool on = i % 4 > 1;
+                part("hint", way); disc(from.x + at.x, from.y + at.y, 120, on ? WHITE : GREEN); box(from.x + at.x - 8, from.y + at.y - 22, from.x + at.x + 8, from.y + at.y + 22, on ? GREEN : DARK);
+                words(from.x + at.x + 80, from.y + at.y - 17, 5, 3);
+            });
+            even = 0.94f;
+            play("words before snow that turn yellow", 0.7, pan, [&](int i, float2 at, float2 way) { part("hint", way); disc(from.x + at.x, from.y + at.y, 58, DARK); words(from.x + at.x + 48, from.y + at.y - 17, 12, 3, 1, i % 4 > 1 ? YELLOW : DARK); });
+            even = 0;
             // At night, with lamps in the world: they shine through a dark panel as they go past behind it, and it does not go with them.
             night = true;
             play("at night", 0.5, pan, [&](int, float2 at, float2 way) { hint(from + at, way); });
@@ -532,7 +547,7 @@ int main(int argc, char **argv)
         assert(asked.view[0] == n[2] && asked.view[1] == n[3] && asked.motion[0] == 2.0f * w / n[2] && asked.motion[1] == -3.0f * h / n[3]);
         assert(mk.hint.length >= 120 * rows && mk.bits.length >= 16 * rows);
         for (int i = 0; i < MK_FLIGHT; i++) assert(mk.goes[i].length >= (more ? MK_HOLES + 120 * rows * 8 : 120 * rows) && mk.going[i].length >= 16 + 64 * 28);
-        assert(mk.marks[0].length >= 8 + 64 * 216 && mk.marks[1].length >= 8 + 64 * 216 && (!more || (mk.cells[0].length >= 120 * rows * 256 && mk.cells[1].length >= 120 * rows * 256)));
+        assert(mk.marks[0].length >= 8 + 64 * 216 && mk.marks[1].length >= 8 + 64 * 216 && (!more || (mk.cells[0].length >= 120 * rows * 512 && mk.cells[1].length >= 120 * rows * 512)));
         assert(side * 120 >= w && side * rows >= h && side * (rows - 1) < h);
         fwrite(&asked, sizeof asked, 1, stdout);
         // The picture before is known when it was the one right before this, of a plane as large, and nothing began anew.

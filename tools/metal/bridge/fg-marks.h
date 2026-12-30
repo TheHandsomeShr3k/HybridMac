@@ -290,7 +290,10 @@
 // 6: the cells of each tile that has something, nothing for the others. Four looks for each, which is every pixel once where a tile is 32 wide; nine where it
 // is 44, for a cell is five and a half then.
 // Displays in the picture itself may let the world through, and that goes: the lamps behind a dark panel would say that the panel goes with them. So a cell of those is the picture there and the
-// world under it, red and blue of each, in twice the room. A tile with no display is the world alone, seen at four places.
+// world under it, 10 bits for each colour, in four times the room. All three colours: in any two of them some display is not to be told from the world behind it, a green button from grey or yellow
+// words from snow, and what is not seen there does not stand there. A tile with no display is the world alone, seen at four places.
+@"static uint mk_packed(float3 c) { return uint(clamp(c.x, 0.0f, 1.0f) * 1023 + 0.5f) | uint(clamp(c.y, 0.0f, 1.0f) * 1023 + 0.5f) << 10 | uint(clamp(c.z, 0.0f, 1.0f) * 1023 + 0.5f) << 20; }\n"
+@"static float3 mk_unpacked(uint v) { return float3(float(v & 1023u), float(v >> 10 & 1023u), float(v >> 20)) * (1.0f / 1023.0f); }\n"
 @"kernel void mk_cells(texture2d<float> plane [[texture(0)]], texture2d<float> under [[texture(2)]], constant MkAsk &a [[buffer(0)]], device const uint *bits [[buffer(5)]],\n"
 @"    device ushort *cells [[buffer(8)]], uint2 at [[thread_position_in_grid]]) {\n"
 @"    constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_zero);\n"
@@ -300,20 +303,19 @@
 @"    float cell = a.side / 8.0f;\n"
 @"    int looks = a.side > 32.0f ? 3 : 2;\n"
 @"    if (a.inside != 0u) {\n"
-@"        device uint *both = (device uint *)cells + (y * MK_ACROSS + x) * 64;\n"
+@"        device uint *both = (device uint *)cells + (y * MK_ACROSS + x) * 128;\n"
 @"        float4 bare[4];\n"
 @"        for (int k = 0; k < 4 && !any; k++) bare[k] = under.sample(s, (float2(at) + float2(float(k & 1), float(k >> 1)) * 0.5f + 0.25f) * a.side);\n"
 @"        for (int i = 0; i < 64; i++) {\n"
-@"            float2 is = float2(0.0f), below = float2(0.0f);\n"
+@"            float3 is = float3(0.0f), below = float3(0.0f);\n"
 @"            for (int k = 0; k < looks * looks && any; k++) {\n"
 @"                float2 p = float2(at) * a.side + (float2(float(i & 7), float(i >> 3)) + float2(float(k % looks) + 0.5f, float(k / looks) + 0.5f) * (1.0f / float(looks))) * cell;\n"
 @"                float4 c = plane.sample(s, p), u = under.sample(s, p);\n"
-@"                is = is + float2(c.r, c.b); below = below + float2(u.r, u.b);\n"
+@"                is = is + float3(c.r, c.g, c.b); below = below + float3(u.r, u.g, u.b);\n"
 @"            }\n"
-@"            float by = 255.0f / float(looks * looks);\n"
-@"            if (!any) { float4 u = bare[(i >> 5) * 2 + (i >> 2 & 1)]; is = float2(u.r, u.b); below = is; by = 255.0f; }\n"
-@"            is = clamp(is * by, float2(0.0f), float2(255.0f)); below = clamp(below * by, float2(0.0f), float2(255.0f));\n"
-@"            both[i] = uint(is.x + 0.5f) | uint(is.y + 0.5f) << 8 | uint(below.x + 0.5f) << 16 | uint(below.y + 0.5f) << 24;\n"
+@"            float by = 1.0f / float(looks * looks);\n"
+@"            if (!any) { float4 u = bare[(i >> 5) * 2 + (i >> 2 & 1)]; is = float3(u.r, u.g, u.b); below = is; by = 1.0f; }\n"
+@"            both[i * 2] = mk_packed(is * by); both[i * 2 + 1] = mk_packed(below * by);\n"
 @"        }\n"
 @"        return;\n"
 @"    }\n"
@@ -333,14 +335,14 @@
 @"    uint v = of[((y >> 3) * MK_ACROSS + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)];\n"
 @"    return float2(float(v & 255u), float(v >> 8)) * (1.0f / 255.0f);\n"
 @"}\n"
-@"struct MkBoth { float2 is, under; };\n"
+@"struct MkBoth { float3 is, under; };\n"
 @"static MkBoth operator*(MkBoth c, float k) { MkBoth r = { c.is * k, c.under * k }; return r; }\n"
 @"static MkBoth operator+(MkBoth p, MkBoth q) { MkBoth r = { p.is + q.is, p.under + q.under }; return r; }\n"
 @"static MkBoth mk_cell(device const uint *of, int x, int y, int down) {\n"
-@"    MkBoth c = { float2(0.0f), float2(0.0f) };\n"
+@"    MkBoth c = { float3(0.0f), float3(0.0f) };\n"
 @"    if (x < 0 || y < 0 || x >= MK_ACROSS * 8 || y >= down * 8) return c;\n"
-@"    uint v = of[((y >> 3) * MK_ACROSS + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)];\n"
-@"    c.is = float2(float(v & 255u), float(v >> 8 & 255u)) * (1.0f / 255.0f); c.under = float2(float(v >> 16 & 255u), float(v >> 24)) * (1.0f / 255.0f);\n"
+@"    int at = (((y >> 3) * MK_ACROSS + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)) * 2;\n"
+@"    c.is = mk_unpacked(of[at]); c.under = mk_unpacked(of[at + 1]);\n"
 @"    return c;\n"
 @"}\n"
 @"template <typename T> static auto mk_between(device const T *of, int x, int y, float2 f, int down) {\n"
@@ -351,9 +353,9 @@
 // The same for displays in the picture itself. What is seen through one changes by a part of what the world changes by there: all between nothing and that is no difference. Where there is one, it
 // counts as well whether there is a display at all.
 @"static float mk_past(float d, float world) { return abs(d - clamp(d, min(world, 0.0f), max(world, 0.0f))); }\n"
-@"static float mk_apart(MkBoth c) { return max(abs(c.is.x - c.under.x), abs(c.is.y - c.under.y)); }\n"
+@"static float mk_apart(MkBoth c) { return max(abs(c.is.x - c.under.x), max(abs(c.is.y - c.under.y), abs(c.is.z - c.under.z))); }\n"
 @"static float mk_off(MkBoth p, MkBoth q) {\n"
-@"    float o = max(mk_past(p.is.x - q.is.x, p.under.x - q.under.x), mk_past(p.is.y - q.is.y, p.under.y - q.under.y));\n"
+@"    float o = max(mk_past(p.is.x - q.is.x, p.under.x - q.under.x), max(mk_past(p.is.y - q.is.y, p.under.y - q.under.y), mk_past(p.is.z - q.is.z, p.under.z - q.under.z)));\n"
 @"    return o < 0.04f ? 0.0f : o + smoothstep(0.04f, 0.1f, o) * abs(smoothstep(0.05f, 0.15f, mk_apart(p)) - smoothstep(0.05f, 0.15f, mk_apart(q)));\n"
 @"}\n"
 @"static float mk_over(MkBoth p, MkBoth q) {\n"
@@ -611,7 +613,7 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
         mk.told = [device newBufferWithLength:16 options:both];
         for (int i = 0; i < 2; i++) {
             mk.marks[i] = [device newBufferWithLength:8 + MK_MOST * 216 options:own];
-            if (more) mk.cells[i] = [device newBufferWithLength:MK_TILES * 256 options:own];
+            if (more) mk.cells[i] = [device newBufferWithLength:MK_TILES * 512 options:own];
             missing |= !mk.marks[i] || (more && !mk.cells[i]);
         }
         if (missing || !mk.hint || !mk.bits || !mk.told) { mk.refused = 1; return 0; }
