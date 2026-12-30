@@ -280,7 +280,7 @@ static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov
 // picture of them, 128 a group, and as nobody clips or hides them the GPU paints all of them, nine times each. A session ended after 152 minutes
 // in an order that took it more than 6 s, very likely here.
 //
-// So each wire is first drawn once into a picture of 32 x 18 pixels, where the GPU counts its samples as it does for a visibility test: a real wire
+// So each wire is first drawn once into a picture of 63 x 35 pixels, where the GPU counts its samples as it does for a visibility test: a real wire
 // has none or a few of them, and even the worst of these draws together take a few ms. wire_decide then writes the numbers that the real draws
 // begin with (they are indirect). A wire that has more samples than the caller allows for one gets zeros, and so does each that does not fit any
 // more with those ahead of it into what the caller allows for all.

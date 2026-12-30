@@ -77,7 +77,9 @@ OBJC
     cat <<'CPP'
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 typedef uint32_t uint;
@@ -95,6 +97,8 @@ using std::max; using std::min;
 #define device
 CPP
     sed -e '/^#include/d' -e '/^using namespace metal/d' -e 's/ \[\[[a-z_]*([0-9]*)\]\]//g' -e 's/ \[\[thread_position_in_grid\]\]//' "$programs"
+    # The size of the small picture and what a wire may cover of it, as the caller has them.
+    sed -n -E 's/^const (SMALL|COVERS): \[u32; 2\] = \[(.*)\];$/static const uint \1[2] = { \2 };/p' crates/winmac-gpu/src/metal/wire_overlay.rs
     cat <<'CPP'
 struct Guard {
     Ask ask{};
@@ -124,8 +128,42 @@ struct Guard {
         return s;
     }
 };
+// How much of the picture the triangles of one draw fill, which is from -1 to 1 both ways: in samples of the small picture, as the chip counts them, and in whole pictures.
+struct Fill {
+    struct P { double x, y; };
+    gpu_ulong samples = 0;
+    double pictures = 0;
+    void triangle(P a, P b, P c) {
+        const double twice = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (twice == 0) return;
+        if (twice < 0) std::swap(b, c);
+        pictures += std::abs(twice) / 8;
+        const auto [x0, x1] = std::minmax({ a.x, b.x, c.x });
+        const auto [y0, y1] = std::minmax({ a.y, b.y, c.y });
+        const auto first = [](double from, uint n) { return int(std::max(0.0, std::ceil((from + 1) / 2 * n - 0.5))); };
+        const auto inside = [](P u, P v, P p) { return (v.x - u.x) * (p.y - u.y) - (v.y - u.y) * (p.x - u.x) >= 0; };
+        for (int y = first(y0, SMALL[1]); y < int(SMALL[1]); y++) for (int x = first(x0, SMALL[0]); x < int(SMALL[0]); x++) {
+            const P p{ (2.0 * x + 1) / SMALL[0] - 1, (2.0 * y + 1) / SMALL[1] - 1 };
+            if (p.x > x1 || p.y > y1) break;
+            samples += inside(a, b, p) && inside(b, c, p) && inside(c, a, p);
+        }
+    }
+    bool drawn() const { Guard g; g.ask.one = COVERS[0]; g.ask.all = COVERS[1]; g.ask.picture = SMALL[0] * SMALL[1]; g.wire(samples); return g.run() == "1"; }
+};
+static double real(double from, double to) { static uint32_t dice = 5; dice = dice * 1664525 + 1013904223; return from + (to - from) * (dice >> 8) / 0xffffff; }
 int main()
 {
+    // Any numbers in place of a wire, 2816 triangles, as 22 full mesh groups make them. Whatever is drawn of them fills no more than twice what one wire may: numbers that lie close together around the middle, or
+    // along the lines through it, as they do where all are divided by a much larger one, must not slip through between the samples. The same anywhere else.
+    for (int place = 0; place < 60; place++) for (double wide : { 1.0, 0.3, 0.1, 0.05, 0.03, 0.01, 0.001 }) for (double high : { 1.0, 0.3, 0.1, 0.05, 0.03, 0.01, 0.001 }) {
+        if (place && wide != high) continue;
+        const Fill::P at{ place ? real(-1, 1) * (1 - wide) : 0, place ? real(-1, 1) * (1 - high) : 0 };
+        Fill f;
+        for (int i = 0; i < 22 * 128; i++) { const auto corner = [&] { return Fill::P{ at.x + real(-wide, wide), at.y + real(-high, high) }; }; const Fill::P a = corner(), b = corner(), c = corner(); f.triangle(a, b, c); }
+        if (!f.drawn() || f.pictures * SMALL[0] * SMALL[1] <= 2.0 * COVERS[0]) continue;
+        printf("numbers up to %g and %g around %g, %g: %llu samples of %u, so they are drawn, and fill the picture %.1f times\n", wide, high, at.x, at.y, (unsigned long long)f.samples, SMALL[0] * SMALL[1], f.pictures);
+        return 1;
+    }
     { Guard g; for (int i = 0; i < 40; i++) g.wire(i % 7); assert(g.run() == std::string(40, '1') && g.said.large == 0 && g.said.other == 0 && g.said.one == 6 && g.said.all == 115 && g.said.pictures == 1); }
     // One that would fill more than the picture goes, and does not count against the others. Counts beyond 32 bits do not wrap round.
     { Guard g; g.wire(3); g.wire(577); g.wire(576); g.wire(5'000'000'000ull); g.wire(~0ull); g.wire(4); assert(g.run() == "101001" && g.said.large == 3 && g.said.one == 576 && g.said.all == 583); }

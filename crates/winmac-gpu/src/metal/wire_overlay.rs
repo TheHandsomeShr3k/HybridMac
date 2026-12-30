@@ -198,11 +198,14 @@ pub(crate) fn format() -> u64 {
     if keeps_depth() { mtl::RGBA16_FLOAT } else { mtl::R16_FLOAT }
 }
 
-/// The picture in which the samples of each wire are counted ahead of the real draws.
-const SMALL: [u32; 2] = [32, 18];
+/// The picture in which the samples of each wire are counted ahead of the real draws. Both numbers are odd, so that there are samples in the middle and on
+/// the lines through it: any numbers in place of a wire often end up there, because what they are all divided by is much larger, and what lies between the
+/// samples is not counted. With 32 x 18, which has none there, such a wire filled up to 12 whole pictures a draw and counted as nothing (by our own calculation).
+const SMALL: [u32; 2] = [63, 35];
 /// How many samples of it a wire may cover, and all the wires of a picture together: a quarter of the picture, and as many as it has. A cable of 3 cm
 /// half a metre in front of the camera covers a tenth, front and back, and one that is so wide is whole without this. 500 wires of a pixel each across
-/// half the picture cover half of it. With 9 draws a wire that leaves 75 million pixels at 4K and 19 million at 1080p.
+/// half the picture cover half of it. With 9 draws a wire that leaves 75 million pixels at 4K and 19 million at 1080p. What falls between the samples comes
+/// on top: for corners anywhere in the box around a real wire that is 1.6 million at 4K for each wire on average, and 0.4 million at 1080p.
 const COVERS: [u32; 2] = [SMALL[0] * SMALL[1] / 4, SMALL[0] * SMALL[1]];
 
 /// Whether each wire is counted first (`WINMAC_WIRE_GUARD`).
@@ -694,14 +697,14 @@ mod tests {
         let kinds: Vec<u64> = c.iter().map(|c| c.0).collect();
         let wire = [8, 9, 13, 48, 16]; // raster, viewports, arguments, which, mesh groups
         assert_eq!(kinds, [&[5, 7, 10][..], &wire, &wire, &[6, 2, 48, 48, 2]].concat());
-        assert_eq!((c[0].1[0], c[0].1[2] >> 62, &c[0].1[48..50]), (99, 1, &[32, 18][..]));
+        assert_eq!((c[0].1[0], c[0].1[2] >> 62, &c[0].1[48..50]), (99, 1, &[63, 35][..]));
         assert_eq!(c[1].1, [22, 0]);
         let size = |v: &[u64]| [f32::from_bits(v[2] as u32), f32::from_bits((v[2] >> 32) as u32)];
-        assert_eq!(size(&c[4].1), [32.0, 18.0]);
+        assert_eq!(size(&c[4].1), [63.0, 35.0]);
         assert_eq!([&c[6].1[..], &c[11].1], [[0, 0], [0, 1]]);
         // A wire is left out above a quarter of the picture, and what does not fit in one picture with those ahead of it.
         assert_eq!(c[15].1, [3, 1, 77, 40 | 3 << 32, 8 | 6 << 32, 7]);
-        assert_eq!(c[16].1, [1, 2 | 144 << 32, 576 | 576 << 32, 5 | 1 << 32, 1, 40 << 32, 3, 5 | 1 << 32, 1, 40 << 32, 3]);
+        assert_eq!(c[16].1, [1, 2 | 551 << 32, 2205 | 2205 << 32, 5 | 1 << 32, 1, 40 << 32, 3, 5 | 1 << 32, 1, 40 << 32, 3]);
 
         // Nothing to count: no pass, and no wait for one.
         let mut none = Stream::default();

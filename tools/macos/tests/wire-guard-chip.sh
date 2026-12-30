@@ -41,7 +41,7 @@ vertex V points(constant A &a [[buffer(2)]], uint i [[vertex_id]]) {
 vertex V nowhere() { return { float4(-2, -2, 0, 1) }; }
 )MSL";
 enum { MOST = 80, GROUPS = 22, BYTES = GROUPS * 64 * 4 * 12 };
-static const uint32_t SMALL[2] = { 32, 18 };
+static const uint32_t SMALL[2] = { 63, 35 };                 // as wire_overlay.rs has it
 struct args { u64 points, more[7]; };                         // 64 bytes, as the title's are
 struct wire { int kind; uint32_t groups; id<MTLBuffer> points; struct args args; uint32_t look, looks; };       // kind: 0 a plain draw, 1 with indices, 3 mesh groups
 static struct wire wires[MOST];
@@ -230,7 +230,7 @@ int main(void)
             same(without, with, "wires");
             if (!lit(with) || q.large || q.other) { printf("wires: %llu pixels, %u and %u left out\n", lit(with), q.large, q.other); return 1; }
             printf("24 wires, %s, %ux%u: the same %llu pixels; %.2f ms without the guard, %.2f ms with it; the largest filled %.1f %% of the picture\n", kind == 0 ? "plain draws" : kind == 1 ? "with indices" : "mesh groups",
-                   sizes[s][0], sizes[s][1], lit(with), ms, last_ms, 100.0 * q.one / 576);
+                   sizes[s][0], sizes[s][1], lit(with), ms, last_ms, 100.0 * q.one / (SMALL[0] * SMALL[1]));
         }
     }
 
