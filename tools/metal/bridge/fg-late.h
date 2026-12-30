@@ -26,6 +26,7 @@ enum { FL_PAIRS = 6, FL_MOST = 2 * (PLAN_MOST + 1) + 2 };          // so many te
     int place;                                      // which of the textures that is, -1: it is copied, and somebody else's by now
     double at, after, shown;                        // when it is to show (0: at once), or for how long the one before it does at the least; and when it did (0: never)
     double last;                                    // until when the window has to have it, or it is left out. 0: it never is
+    double got;                                     // when the window had something to copy it to (0: it has not been asked)
     NSMutableArray *told;                           // who wants to hear when it showed
     _Atomic int drawn;                              // 1: the order that draws it is over, -1: that was lost
     _Atomic int over;                               // the window has it, or never will
@@ -121,7 +122,9 @@ static struct { double since, copies, waits, longest, ways, farthest; int n, los
 @end
 
 static int fl_is(id d) { return d && [d isKindOfClass:WinMacLate.class]; }
+static double fl_got(id d) { return fl_is(d) ? ((WinMacLate *)d)->got : 0; }
 static int fl_counts(id d) { return fl_is(d) && ((WinMacLate *)d)->last > 0; }        // the counter hears of it here (fl_more), for it may be left out yet
+static int fl_in_time(id d, double done) { return !fl_counts(d) || done <= ((WinMacLate *)d)->last; }
 // `cb` is the first order of this pair, if none was before it. Before its commit.
 static void fl_first(id<MTLCommandBuffer> cb)
 {
@@ -195,6 +198,7 @@ static int fl_passes(WinMacLate *l)
     return 1;
 }
 static __strong id<CAMetalDrawable> fl_kept;        // what the window gave for one that was too late by then: the next one gets it. Of the thread
+static double fl_named;                             // the time the last one was named for. Of the thread
 // Asks the window, copies and names it. On the thread.
 static void fl_copies(WinMacLate *l)
 {
@@ -203,7 +207,7 @@ static void fl_copies(WinMacLate *l)
     id<CAMetalDrawable> const d = fl_kept ?: [layer nextDrawable];
     fl_kept = nil;
     if (d && fl_passes(l)) { fl_kept = d; return; }
-    const double got = now_ns() * 1e-9;
+    const double got = l->got = now_ns() * 1e-9;
     id<MTLRenderPipelineState> const program = d ? fl_program(d.texture.pixelFormat) : nil;
     id<MTLCommandBuffer> const cb = program ? [fl_queue commandBuffer] : nil;
     if (!cb) return;                                // it is let go of, and says itself that it was not shown
@@ -250,7 +254,11 @@ static void fl_copies(WinMacLate *l)
     [cb commit];
     // What presentDrawable: does when the order is scheduled, but on this thread: so the window hears of them one after the other whatever threads macOS has for that, and nobody can come ahead of this one afterwards (fl_drain).
     [cb waitUntilScheduled];
-    if (l->at > 0) [d presentAtTime:l->at];
+    // And none for a time ahead of the one before it: that would be seen the wrong way round. Where a plan begins behind pictures that had none it can come to that. The way over the Neural Engine sees to it (fn_after).
+    double at = l->at;
+    if (!(l->after > 0) && got < fl_named && at < fl_named + 0.002) at = fl_named + 0.002;
+    fl_named = at;
+    if (at > 0) [d presentAtTime:at];
     else if (l->after > 0) [d presentAfterMinimumDuration:l->after];
     else [d present];
     if (l->last > 0) atomic_fetch_add(&fl_more, 1);

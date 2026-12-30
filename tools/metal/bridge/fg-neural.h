@@ -146,12 +146,12 @@ static const struct rt_hands fn_hands = { fn_now, fn_reached, fn_calculates, fn_
 static void fn_part(WinMacAhead *a)
 {
     if (atomic_fetch_sub(&a->parts, 1) > 1) return;
-    const int shown = atomic_load(&a->job.is) == RT_SHOWN;
+    const int shown = atomic_load(&a->job.is) == RT_SHOWN, seen = shown && (!a->onto || a->onto.count);          // a row may have had none to show, or only one that went ahead of this
     double act[3], all = 0;
     for (int i = 0; i < 3; i++) all += act[i] = a->to[i] > a->from[i] ? a->to[i] - a->from[i] : 0;
     // For the launcher the third act is the made picture, if it was shown, and all else is work like MetalFX's.
     if (act[1] > 0) tm_mfx(a->picture, a->sent[1], a->from[1], a->to[1]);
-    if (act[2] > 0 && !shown) tm_mfx(a->picture, a->sent[2], a->from[2], a->to[2]);
+    if (act[2] > 0 && !seen) tm_mfx(a->picture, a->sent[2], a->from[2], a->to[2]);
     else if (act[2] > 0) fn_works(a->from[2], a->to[2]), fprintf(stderr, "GPUCLOCK g %llu %llu %llu %llu %llu 1\n", (unsigned long long)a->picture, (unsigned long long)a->sent[2], (unsigned long long)(a->from[2] * 1e9), (unsigned long long)(a->to[2] * 1e9), (unsigned long long)now_ns());
     if (shown) fr_counts(a->onto, a->picture, a->sent[2], a->from[2], a->to[2]);
     if (gpu_word) atomic_fetch_add(gpu_word, (u64)((act[1] + act[2]) * 1e9));
@@ -436,7 +436,7 @@ static void fn_times(WinMacAhead *a, u64 called, const FGPair *pair, double gap)
     fn_ever = 1;
     a->job.asked = called * 1e-9;
     a->job.given = now;
-    if (pair->planned && pair->many > 1) {
+    if (pair->planned && pair->row) {
         // The picture is worth while for as long as the last of its made ones is.
         const double last = fr_times(pair, a->made, a->made_at, &a->real_at);
         a->job.last = fmin(last, a->real_at - 0.001);

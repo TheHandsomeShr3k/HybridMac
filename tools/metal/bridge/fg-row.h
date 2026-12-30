@@ -9,6 +9,8 @@
 //
 // Where the Neural Engine calculates, the first of them does without the networks (rb_first, FGPair.quick): it is made and drawn right behind the first act, in the title's own queue, and is on the screen while
 // they run. All the others follow sooner with it, for the plan need not leave room for the networks ahead of the first one. The chip's own way has all of it in one order, so there it would be no sooner.
+//
+// Where two pictures fill the screen a row can be of one, or of none (FGPlan.any): the one in the middle, wherever the plan has it. A row of none is calculated all the same, for the networks go on from it.
 #pragma once
 
 struct fg_row {
@@ -20,14 +22,14 @@ static __strong id<MTLTexture> fr_out[2];           // the ones beside the middl
 static u64 fr_is[2][4];
 static int fr_failed;                               // so many times in a row there was nothing. Under submit_lock
 
-// What those are made in. Ahead of the commit of the list of memory. 0: the one in the middle will do.
+// What those are made in. Ahead of the commit of the list of memory. `more`: for so many of them there is something to draw to. 0: there is no row.
 static int fr_ready(MTLPixelFormat format, NSUInteger w, NSUInteger h, int more, NSMutableArray *keep)
 {
-    if (fg_pictures() < 3 || !fl_on() || fg_between < 0) return 0;
+    if (fg_pictures() < 3 || !fl_on() || fg_between < 0) return more == 1;
     fg_between = rb_ready(format, w, h) > 0;
     static int said;
     if (fg_between && !said++) fprintf(stderr, "winmac_metal: up to %d pictures for each of the title's, where the screen has room for them (WINMAC_FG_PICTURES)\n", fg_pictures());
-    if (!fg_between || !more) return 0;
+    if (!fg_between || more < 2) return more == 1;
     for (int i = 0; i < 2; i++)
         if (!mfx_ensure_private_tex(&fr_out[i], &fr_is[i][0], &fr_is[i][1], &fr_is[i][2], &fr_is[i][3], w, h, format, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, keep)) return 0;
     return 1;
@@ -65,7 +67,7 @@ static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, co
     for (int i = n; i < p->n; i++) {
         s.t = (float)p->part[i];
         s.made = sheet->made;
-        if (fabs(p->part[i] - 0.5) > 1e-6 && out > 1 && fabs(p->part[i] - 0.5) < 0.2) s.t = 0.5f;       // both places are taken: then the one in the middle, a little beside its time
+        if (p->many < 2 || (fabs(p->part[i] - 0.5) > 1e-6 && out > 1 && fabs(p->part[i] - 0.5) < 0.2)) s.t = 0.5f;      // both places are taken: then the one in the middle, a little beside its time
         else if (fabs(p->part[i] - 0.5) > 1e-6) {
             s.made = out < 2 ? fr_out[out++] : nil;
             const int good = s.made && rb_make(cb, way, s.t, s.before, s.now, sheet->made, s.made, s.fence);
@@ -81,7 +83,7 @@ static hdr_after fr_draw(id<MTLCommandBuffer> cb, struct redstone_ahead *way, co
         p->part[n++] = s.t;
     }
     p->n = n;
-    if (n) p->made = p->at[0];
+    p->made = n ? p->at[0] : p->real;
     if (fr_failed >= 6) fg_between = -1;            // three real ones in a row: that is not going to change
     return over;
 }

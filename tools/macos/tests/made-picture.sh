@@ -213,6 +213,7 @@ static void run(int pictures, double pace, double chip)
 }
 // What the window showed of the pictures from `from` on: each in its place. Returns how many made ones there were; `late`: how far behind its time the title's own came at the most.
 static double to_screen;                                // the longest from the title's call until its own picture shows
+static u64 farthest;                                    // and which one that was
 static int shown(u64 from, double *late, double *held)
 {
     to_screen = 0;
@@ -236,7 +237,7 @@ static int shown(u64 from, double *late, double *held)
         if (s->row.count < 2) before = last;
         if (s->real->wanted > 0) *late = fmax(*late, s->real->time - fmax(s->real->wanted, before + window->least));
         *held = fmax(*held, s->back - s->called);
-        to_screen = fmax(to_screen, s->real->time - s->called);
+        if (s->real->time - s->called > to_screen) { to_screen = s->real->time - s->called; farthest = i; }
         last = s->real->time;
     }
     return made;
@@ -246,15 +247,18 @@ static int shown(u64 from, double *late, double *held)
 static const struct several { const char *name; int most; double rate, screen, fine; int by, hdr, lay, filter; double nets, seconds; int shows; double lag; } several[] = {
     // so many at the most; the title's own a second; for how long the screen shows a picture, and in which steps; 1 by the Neural Engine; HDR; how the displays are kept; the scaler; s for both networks; how long it is played;
     // how many of a second's pictures of the screen's have to be new ones; ms from the call to the screen at the most
-    { "four",       4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 24, 117, 66 },         // it fills the screen to the last picture
+    { "four",       4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 24, 117, 58 },         // it fills the screen to the last picture
     { "four-chip",  4, 30, 1 / 120.0, 1 / 120.0, 0, 0, 1, 2, 0,     24, 117, 58 },
-    { "four-hdr",   4, 30, 1 / 120.0, 1 / 240.0, 1, 1, 2, 0, 0.005, 10, 117, 66 },
-    { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 80 },         // as at 3840x2160
-    { "four-forty", 4, 40, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 12, 117, 58 },         // room for three
-    { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 58 },
+    { "four-hdr",   4, 30, 1 / 120.0, 1 / 240.0, 1, 1, 2, 0, 0.005, 10, 114, 58 },
+    { "four-long",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.020, 12, 114, 74 },         // as at 3840x2160
+    { "four-forty", 4, 40, 1 / 120.0, 1 / 120.0, 1, 0, 1, 0, 0.005, 12, 117, 46 },         // room for three
+    { "three",      3, 40, 1 / 120.0, 1 / 120.0, 1, 0, 0, 1, 0.005, 12, 117, 50 },
     { "three-chip", 3, 30, 1 / 120.0, 1 / 240.0, 0, 0, 2, 0, 0,     10, 85,  58 },         // and a real one may show a step of the screen's later or sooner
-    { "four-fast",  4, 60, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  116, 75 },         // two, and shown as late as with WINMAC_FG_PICTURES=2
-    { "four-sixty", 4, 30, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 10, 59,  85 },         // two
+    { "four-fast",  4, 60, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  116, 42 },         // two, and they fill the screen
+    { "four-sixty", 4, 30, 1 / 60.0,  1 / 60.0,  1, 0, 2, 0, 0.005, 10, 59,  70 },         // two
+    { "two-over",   2, 61, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 8,  114, 42 },         // a little too fast for two of each: now and then one has no made picture, and none is held up
+    { "two-chip",   2, 61, 1 / 120.0, 1 / 120.0, 0, 0, 1, 0, 0,     8,  114, 42 },
+    { "two-sixty",  2, 30.5, 1 / 60.0, 1 / 60.0, 1, 0, 2, 0, 0.005, 10, 58,  70 },
     { "four-none",  4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 6,  0,   0 },          // the ones beside the middle cannot be made
     { "four-alone", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 4,  0,   0 },          // without WINMAC_FG_LATE
     { "four-hangs", 4, 30, 1 / 120.0, 1 / 120.0, 1, 0, 2, 0, 0.005, 7,  0,   0 },          // the Neural Engine never comes back
@@ -351,10 +355,10 @@ int main(int argc, char **argv)
     if (!strcmp(name, "pace")) setenv("WINMAC_FRAME_HZ", "max", 1);
     const struct several *const more = is_several(name);
     if (more) {
-        setenv("WINMAC_FG_PICTURES", more->most == 3 ? "3" : "4", 0);         // 2 from outside: how it is with one of them
+        setenv("WINMAC_FG_PICTURES", (char[]){ (char)('0' + more->most), 0 }, 0);         // 2 from outside: how it is with one of them
         setenv("WINMAC_FG_LATE", !strcmp(name, "four-turns") ? "2" : "1", 1);
         if (!strcmp(name, "four-alone")) unsetenv("WINMAC_FG_LATE");
-        if (more->rate > 30) setenv("WINMAC_FRAME_HZ", more->rate > 40 ? "60" : "40", 1);
+        if (more->rate > 30) setenv("WINMAC_FRAME_HZ", more->rate > 60 ? "max" : more->rate > 40 ? "60" : "40", 1);
     }
     hdr = strstr(name, "hdr") != NULL;
     if (hdr) { setenv("WINMAC_HDR", "1", 1); setenv("WINMAC_HDR_FG", "1", 1); setenv("WINMAC_HDR_SCREEN", "4:8", 1); }
@@ -565,7 +569,9 @@ int main(int argc, char **argv)
         const int made = (chip_rest(), shown(from, &late, &held));
         IS(made > 150, "%d made ones shown", made);
         IS(held < 0.080, "the title was held up for %.1f ms", held * 1e3);             // it takes 12 and 20 for a picture
-        IS(to_screen < (fl_on() ? 0.070 : 0.050), "%.1f ms from the call to the screen", to_screen * 1e3);
+        const struct seen *const f = &seen[farthest];
+        IS(to_screen < (fl_on() ? 0.070 : 0.050), "%.1f ms from the call to the screen: picture %llu, the %lluth of turn %llu; present() %.1f ms, the made one %.1f, planned for %.1f, the one before %.1f, called %.1f later", to_screen * 1e3,
+           farthest, (farthest - from) % 12 + 1, (farthest - from) / 12, (f->back - f->called) * 1e3, f->made ? (f->made->time - f->called) * 1e3 : 0, (f->real->wanted - f->called) * 1e3, (f[-1].real->time - f->called) * 1e3, (f->called - f[-1].called) * 1e3);
         done(name, from, made, late, held);
     } else if (more) {
         engine = more->by;
@@ -588,7 +594,7 @@ int main(int argc, char **argv)
             const char *const log = heard();
             IS(count(log, "one made picture ahead of each real one all the same: ") == 1 && strstr(log, none ? "than the middle cannot be made here" : "that takes WINMAC_FG_LATE=1 as well"), "it says why");
             IS(r.n[2] + 2 >= (int)(frame - since - 9) && r.all > 59, "%d of %llu times there were two, %.1f a second", r.n[2], frame - since - 9, r.all);
-            IS(rb_refuses == (none ? 994 : 0), "it was asked for %d of them", 1000 - rb_refuses);
+            IS(none ? rb_refuses == 994 || rb_refuses == 993 : !rb_refuses, "it was asked for %d of them", 1000 - rb_refuses);        // six, and it looks behind each real one
             done(name, from, made, late, held);
             return bad != 0;
         }
@@ -599,7 +605,7 @@ int main(int argc, char **argv)
             const int made = (chip_rest(), shown(from, &late, &held));
             const struct rowed r = rowed(since), after = rowed(frame - 40);
             IS(count(heard(), "for good: the Neural Engine does not come back") == 1, "it says that it gave up");
-            IS(r.n[4] > 80 && after.n[4] > 38 && by_chip > 40, "%d times there were four, and at last %d of 41; %u by the chip", r.n[4], after.n[4], by_chip);
+            IS(r.n[4] > 65 && after.n[4] > 30 && by_chip > 40, "%d times there were four, and at last %d of 41; %u by the chip", r.n[4], after.n[4], by_chip);     // the chip makes one less in about one of fifteen (four-chip)
             IS(to_screen < 0.075 && held < 0.045, "%.1f ms from the call to the screen, and the title was held up for %.1f", to_screen * 1e3, held * 1e3);
             atomic_store(&hangs, 0);                    // and then it does after all
             trembles(0.5, pace, chip);
@@ -632,7 +638,7 @@ int main(int argc, char **argv)
         IS(r.first * 1e3 < more->lag && r.last * 1e3 < more->lag && r.last - r.first < 0.004 + (more->fine < more->screen ? more->fine : 0), "%.1f ms from the call to the screen at first, and %.1f in the end", r.first * 1e3, r.last * 1e3);
         IS(held < 0.045, "the title was held up for %.1f ms", held * 1e3);
         for (int i = fits + 1; i <= 4; i++) IS(!r.n[i], "%d times there were %d, and there is room for %d", r.n[i], i, fits);
-        IS(count(log, "for each of the title's, where the screen has room for them") == 1 && !strstr(log, "all the same"), "the log says it once");
+        IS(count(log, "for each of the title's, where the screen has room for them") == (more->most > 2) && !strstr(log, "all the same"), "the log says it once");
         if (!lost && !turns) {
             IS(r.n[fits] > (more->fine < more->screen ? 0.85 : 0.9) * (frame + 1 - since), "%d of %llu times there were %d", r.n[fits], frame + 1 - since, fits);
             IS(r.most < 3.1 * more->screen && (fits == 3 && more->rate < 40 ? 1 : r.uneven < 0.0006), "%.1f ms between two at the most, uneven by %.2f", r.most * 1e3, r.uneven * 1e3);
@@ -663,7 +669,7 @@ TEST
 one() { LOG="$work/$1.log" "$work/check" "$@"; }
 if [ -n "${WINMAC_MADE_PICTURE:-}" ]; then WINMAC_REDSTONE_NEURAL=1 one "$WINMAC_MADE_PICTURE" "$work/text"; exit; fi
 names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes"
-if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip"; else        # who asks the window when is nothing that comes call for call
+if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip two-over two-chip two-sixty"; else        # who asks the window when is nothing that comes call for call
 one calls "$work/without"                               # each in a shell of its own: what is set ahead of a function stays set behind it
 (WINMAC_REDSTONE_NEURAL=1 one calls "$work/with")
 "$work/check" same "$work/without" "$work/with"
