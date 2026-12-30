@@ -1,11 +1,13 @@
 #!/bin/sh
-# A handful of time marks in every order (WINMAC_M4_FEW_MARKS, tools/metal/bridge/few-marks.h): where they are set, and what they say about an order that the GPU lost.
+# A handful of time marks in every order (WINMAC_M4_FEW_MARKS, tools/metal/bridge/few-marks.h): where they are set, and what they say about an order that the GPU lost or never gets done with.
 # The bridge's own text with made-up orders, a made-up command buffer and made-up marks. No GPU is asked for anything.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 bridge="$root/tools/macos/metal-bridge.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/winmac-few-marks.XXXXXX")"
 trap 'rm -f "$tmp/check.m" "$tmp/check"; rmdir "$tmp"' EXIT
+# The emergency brake ends the game while the order is still open, so the flight recorder has to ask for its marks, unless every pass has some.
+grep -q '^#define HF_MEHR(bb, ring, schlange) do .* if (m4_cb_bb\[bb\].marken == M4_PROF_OFF + 1) { if (@available(macOS 26.0, \*)) fm_say(bb, a->serie, zt_schlange(schlange), 0, 0);' "$bridge" || { echo "the flight recorder does not ask for the few marks"; exit 1; }
 
 {
     cat <<'OBJC'
@@ -23,6 +25,7 @@ static uint32_t m4_ph_marks(u64 h);
 OBJC
     cat "$root/tools/metal/bridge/program-marks.h" "$root/tools/metal/bridge/order-programs.h"
     grep '^static inline int m4_marke_da(' "$bridge"
+    echo 'enum {'; grep '^ *K_WIRE_RESOLVE = ' "$bridge"; echo '};'
     cat <<'OBJC'
 static uint32_t m4_ph_marks(u64 h) { return PM_KNOWN | (h >= 0x900000 ? PM_RAYS : 0); }         // made-up programs: the high ones trace rays
 @interface Heap : NSObject { @public u64 t[4096]; NSUInteger count, cleared; } @end
@@ -106,7 +109,7 @@ int main(void)
     ms_of[0] = 3.12; ms_of[1] = 7.905;
     lost(2, 92.6);
     SAYS("[winmac-hang] order of submission 8907 (main queue): of its few time marks 2 of 5 were written: the GPU had not ended pass 17 of 34 (compute, with rays)\n");
-    SAYS("behind how many passes each mark is, and its ms from the begin of the order (R: behind a pass with rays, F: behind FSR 4, X: behind MetalFX, -: not written): 8 3.120, 16 7.905, 17R -, 24 -, 32 -\n");
+    SAYS("behind how many passes each mark is, and its ms from the begin of the order (R: behind a pass with rays, F: behind FSR 4, X: behind MetalFX, W: behind the wires that are drawn again, -: not written): 8 3.120, 16 7.905, 17R -, 24 -, 32 -\n");
 
     // The same place again, with other marks in it from before: nothing of them is left. The GPU stood ahead of the first.
     order(3);
@@ -169,6 +172,29 @@ int main(void)
         SAYS(by == 1 ? ": 8 1.000, 9 2.000, 9F -\n" : ": 8 1.000, 9 2.000, 9X -\n");
     }
 
+    // The wires that are drawn again behind FSR 4 have a mark behind them, also where every eighth pass has one. The GPU stands in them and never gets done: nobody reports that order.
+    for (uint32_t between = 0; between < 2; between++) {
+        order(8);
+        plain(4); draws(); plain(1);
+        fm_set((id)cb, place, (struct fm_mark){ .behind = (uint16_t)pl_open.all });
+        fm_set((id)cb, place, (struct fm_mark){ .behind = (uint16_t)pl_open.all, .scaled = 1 });
+        plain(between); draws();
+        computes(K_WIRE_RESOLVE, (u64[]){ PLAIN, 0 });
+        plain(10);
+        assert(cb->n == 4 + !between);
+        op_close((int)place);
+        fm_close((int)place);
+        for (int i = 0; i < 2; i++) ((Heap *)fm_heap)->t[cb->at[i]] = (u64)((2000 + i / 1e3) * 24e6);
+        fm_say((int)place, 8908, "main", 0, 0);
+        SAYS(between ? "order of submission 8908 (main queue): of its few time marks 2 of 4 were written: the GPU had not ended one of the passes 7 to 8 of 19, and the last of these draws the wires again\n" :
+                       "order of submission 8908 (main queue): of its few time marks 2 of 5 were written: the GPU had not ended pass 7 of 18 (draw 1280x720, the wires again)\n");
+        SAYS(between ? "ms from the first mark (" : "-: not written): 6 0.000, 6F 1.000, 7W -, 8 -, 16 -\n");
+        for (uint32_t i = 2; i < cb->n; i++) ((Heap *)fm_heap)->t[cb->at[i]] = (u64)((2000 + i / 1e3) * 24e6);
+        said[0] = 0;                                            // all of them are there and it is still open, so it stands behind the last
+        fm_say((int)place, 8908, "main", 0, 0);
+        SAYS(between ? "4 of 4 were written: the GPU had not ended one of the passes 17 to 19 of 19\n" : "5 of 5 were written: the GPU had not ended one of the passes 17 to 18 of 18\n");
+    }
+
     order(7);
     plain(3);
     lost(0, 90);
@@ -200,6 +226,9 @@ int main(void)
     uint32_t lines = 0;
     for (const char *s = said; (s = strchr(s, '\n')); s++) lines++;
     assert(lines <= 16);                                        // said often enough
+    said[0] = 0;
+    fm_say(8, 8908, "main", 0, 0);                              // but not for the one that ends the game
+    SAYS("order of submission 8908 (main queue): of its few time marks");
     puts("ok");
     return 0;
 }

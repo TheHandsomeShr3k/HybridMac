@@ -401,8 +401,8 @@ there are marks. The log says so in a line with `it stood in pass`, and the next
 session. That is more waiting, and a stop that stays away from then on says something as well.
 
 **A handful of marks for the first loss:** most sessions lose one order and end with it, so nobody learns where in it the chip stood. `WINMAC_M4_FEW_MARKS=1` sets
-at most 16 marks in an order from the start on: one on each side of every pass that traces rays, and one at every eighth pass. The log then names the pass, if it
-traces rays, or eight passes at most that it must have been one of. Off without it, because nobody has measured in the game yet what they cost. While every pass has marks,
+at most 16 marks in an order from the start on: one on each side of every pass that traces rays, one behind the wires that are drawn again, and one at every eighth pass. The log then names the pass, if it
+traces rays or draws these wires, or eight passes at most that it must have been one of. It says so too if the chip never gets done and the emergency brake ends the game. Off without it, because nobody has measured in the game yet what they cost. While every pass has marks,
 these are left out.
 
 **Suddenly a few frames a second, and nothing fails:** if five frames in a row take the chip at least 100 ms each and three times as long as the ones before, the

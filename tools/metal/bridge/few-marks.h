@@ -3,11 +3,14 @@
 // Marks at every pass say it to the pass, but there are some hundred in a picture and they cost time, so they come on only when an order was lost (marks-after-error.h). Most sessions that hang lose one
 // order and end with it, and the one thing nobody knew afterwards was the place. These marks are few: one ahead of and one behind each pass that traces rays, for that is where nearly all the hangs of an
 // M4 were, and besides them one at every eighth pass, which is none in a small order and about four in a large one. An upscaler that works inside the order has one on each side, too: FSR 4, and MetalFX where it is not an order of its own (mfx-direct.h).
+// The wires that are drawn again behind it (wire-overlay.h) have one behind them.
+//
+// An order that never ends is lost as well, only that nobody reports it: the emergency brake ends the game first. So the flight recorder asks for its marks while it is open (HF_MEHR).
 //
 // WINMAC_M4_FEW_MARKS=1, 0 (off) without it: what they cost has to be measured in the game first. While every pass has marks anyway, these are left out.
 // The GPU writes a mark when all work ahead of it is done, and what comes behind does not wait for it. So a mark that is missing says that a pass ahead of it had not ended.
 enum { FM_ORDERS = 64, FM_MOST = 16, FM_EVERY = 8, FM_FIRST = 8, FM_KNOWN = 256 };
-struct fm_mark { uint16_t behind; uint8_t rays, scaled; };      // how many passes of the order are ahead of it; whether the last of them traces rays; whether an upscaler came behind them, too (1: FSR 4, 2: MetalFX)
+struct fm_mark { uint16_t behind; uint8_t rays, scaled, wires; };       // how many passes of the order are ahead of it; whether the last of them traces rays; whether an upscaler came behind them, too (1: FSR 4, 2: MetalFX); whether the last of them drew the wires again
 struct fm_order { uint32_t n; struct fm_mark mark[FM_MOST]; };
 static struct fm_order fm_open, fm_orders[FM_ORDERS];           // the order that is being made (submit_lock held), and the last ones by their place in m4_cb_bb
 static id fm_heap;                                              // FM_MOST marks for each of these places
@@ -54,11 +57,12 @@ static void fm_set(id<MTL4CommandBuffer> cb, uint32_t place, struct fm_mark m) A
 static void fm_ahead(id<MTL4CommandBuffer> cb, uint32_t place, u64 first) API_AVAILABLE(macos(26.0))
 {
     const uint32_t behind = pl_open.all;
-    int here = behind && behind % FM_EVERY == 0;
+    const int wires = first == K_WIRE_RESOLVE;                  // the pass ahead of it has just drawn them
+    int here = behind && (behind % FM_EVERY == 0 || wires);
     if (first > 0xffff && !here) here = fm_rays(first);
     for (uint32_t i = 0; i < fm_first_n && !here; i++) here = fm_first[i] == first;
     fm_from = op_open[OP_COMPUTE].n;
-    if (here) fm_set(cb, place, (struct fm_mark){ .behind = (uint16_t)behind });
+    if (here) fm_set(cb, place, (struct fm_mark){ .behind = (uint16_t)behind, .wires = (uint8_t)wires });
     fm_begins = first;
 }
 // A pass that computes has ended.
@@ -81,19 +85,21 @@ static int fm_place(char *s, size_t n, const struct pl_list *l, const struct fm_
     const uint32_t a = from < 0 ? 0 : o->mark[from].behind, b = to < (int)o->n ? o->mark[to].behind : l->all;
     if (to < (int)o->n && o->mark[to].scaled) return snprintf(s, n, "the upscaling by %s behind pass %u of %u", o->mark[to].scaled == 2 ? "MetalFX" : "FSR 4", b, l->all);
     if (a >= b) return snprintf(s, n, "what came behind pass %u of %u", a, l->all);
-    if (b > a + 1) return snprintf(s, n, "one of the passes %u to %u of %u", a + 1, b, l->all);
+    const int wires = to < (int)o->n && o->mark[to].wires;
+    if (b > a + 1) return snprintf(s, n, "one of the passes %u to %u of %u%s", a + 1, b, l->all, wires ? ", and the last of these draws the wires again" : "");
     const struct pl_pass *const p = a < l->n && a < PL_MOST ? &l->pass[a] : NULL;
     const int k = snprintf(s, n, "pass %u of %u (", b, l->all);
-    return k + (p && p->kind == OP_DRAW ? snprintf(s + k, n - (size_t)k, "draw %ux%u)", p->w, p->h) : snprintf(s + k, n - (size_t)k, "compute%s)", to < (int)o->n && o->mark[to].rays ? ", with rays" : ""));
+    return k + (p && p->kind == OP_DRAW ? snprintf(s + k, n - (size_t)k, "draw %ux%u%s)", p->w, p->h, wires ? ", the wires again" : "") : snprintf(s + k, n - (size_t)k, "compute%s)", to < (int)o->n && o->mark[to].rays ? ", with rays" : ""));
 }
-// Where the marks of a lost order stop, or if all of them are there, between which two the most time went by. from_s, to_s: when it ran.
+// Where the marks of a lost order stop, or if all of them are there, between which two the most time went by. from_s, to_s: when it ran. Both 0: it has not ended, and then it stands behind the last mark that is there.
 static void fm_say(int place, u64 submission, const char *queue, double from_s, double to_s) API_AVAILABLE(macos(26.0))
 {
     const struct fm_order *const o = &fm_orders[place];
     const struct pl_list *const l = &pl_orders[place];
     const int n = (int)(o->n < FM_MOST ? o->n : FM_MOST);
-    static _Atomic int often;
-    if (!fm_heap || atomic_fetch_add(&often, 1) >= 16) return;
+    const int open = to_s <= 0;
+    static _Atomic int often;                                   // an open one does not count: the flight recorder asks a few times in a session
+    if (!fm_heap || (!open && atomic_fetch_add(&often, 1) >= 16)) return;
     char head[120], where[160];
     snprintf(head, sizeof head, "[winmac-hang] order of submission %llu (%s queue)", (unsigned long long)submission, queue);
     if (!n) { hf_sag("%s: it is too small for a time mark, it has %u passes\n", head, l->all); return; }
@@ -106,7 +112,7 @@ static void fm_say(int place, u64 submission, const char *queue, double from_s, 
     // Both clocks count from the start of the Mac. If they do not, the time ahead of the first mark and behind the last one is not known.
     const double from = from_s * 24e6, to = to_s * 24e6;
     const int same = from_s > 0 && last >= 0 && t[last] > from - 1.2e6 && t[last] < to + 1.2e6;
-    if (last + 1 < n) {
+    if (last + 1 < n || open) {
         fm_place(where, sizeof where, l, o, last, last + 1);
         hf_sag("%s: of its few time marks %d of %d were written: the GPU had not ended %s%s\n", head, there, n, where, last < 0 ? ", or had not begun" : "");
     } else {
@@ -124,8 +130,8 @@ static void fm_say(int place, u64 submission, const char *queue, double from_s, 
     int k = 0;
     const double zero = same ? from : last >= 0 ? (double)t[0] : 0;
     for (int i = 0; i < n; i++) {
-        k += snprintf(s + k, sizeof s - (size_t)k, "%s %u%s%s", i ? "," : "", o->mark[i].behind, o->mark[i].rays ? "R" : "", o->mark[i].scaled == 2 ? "X" : o->mark[i].scaled ? "F" : "");
+        k += snprintf(s + k, sizeof s - (size_t)k, "%s %u%s%s", i ? "," : "", o->mark[i].behind, o->mark[i].rays ? "R" : "", o->mark[i].wires ? "W" : o->mark[i].scaled == 2 ? "X" : o->mark[i].scaled ? "F" : "");
         k += m4_marke_da(t[i]) ? snprintf(s + k, sizeof s - (size_t)k, " %.3f", ((double)t[i] - zero) / 24e3) : snprintf(s + k, sizeof s - (size_t)k, " -");
     }
-    hf_sag("[winmac-hang]   behind how many passes each mark is, and its ms from %s (R: behind a pass with rays, F: behind FSR 4, X: behind MetalFX, -: not written):%s\n", same ? "the begin of the order" : "the first mark", s);
+    hf_sag("[winmac-hang]   behind how many passes each mark is, and its ms from %s (R: behind a pass with rays, F: behind FSR 4, X: behind MetalFX, W: behind the wires that are drawn again, -: not written):%s\n", same ? "the begin of the order" : "the first mark", s);
 }

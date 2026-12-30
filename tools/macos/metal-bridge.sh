@@ -14946,7 +14946,7 @@ static int gk_resident(u64 buffer)
     return is;
 }
 #include "group-check.h"
-#define HF_MEHR(bb, ring, schlange) do { rl_say(bb, a->serie, zt_schlange(schlange)); gc_say(bb, a->serie, zt_schlange(schlange)); sb_say(bb, a->serie, zt_schlange(schlange)); gl_say(bb, a->serie, zt_schlange(schlange)); m4_marken_offen(m4_cb_bb[bb].marken - 1, bb, a->nr, a->serie, schlange); } while (0)
+#define HF_MEHR(bb, ring, schlange) do { rl_say(bb, a->serie, zt_schlange(schlange)); gc_say(bb, a->serie, zt_schlange(schlange)); sb_say(bb, a->serie, zt_schlange(schlange)); gl_say(bb, a->serie, zt_schlange(schlange)); if (m4_cb_bb[bb].marken == M4_PROF_OFF + 1) { if (@available(macOS 26.0, *)) fm_say(bb, a->serie, zt_schlange(schlange), 0, 0); } m4_marken_offen(m4_cb_bb[bb].marken - 1, bb, a->nr, a->serie, schlange); } while (0)
 static int hd_is;                                    // hang-dump.h, which comes behind this
 static void hd_finish(void);
 #define HF_SCHLUSS() do { zt_bremse(); hd_finish(); } while (0)
@@ -16275,7 +16275,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                     prof_c_ind_recs = 0; \
                     prof_c_res_disp = 0; prof_c_res_ind_disp = 0; prof_c_res_ind_recs = 0; \
                 } \
-                FM(fm_ahead, kind == K_DISPATCH ? o[0] : kind == K_INDIRECT && o[0] == 2 ? o[8] : kind == K_BUILD_TOP || kind == K_BUILD_BOTTOM ? kind : 0); \
+                FM(fm_ahead, kind == K_DISPATCH ? o[0] : kind == K_INDIRECT && o[0] == 2 ? o[8] : kind == K_BUILD_TOP || kind == K_BUILD_BOTTOM || kind == K_WIRE_RESOLVE ? kind : 0); \
                 ce4 = [m4_cb computeCommandEncoder]; \
                 atomic_fetch_add(&enc_compute, 1); \
                 bb.n_comp_enc++; \
