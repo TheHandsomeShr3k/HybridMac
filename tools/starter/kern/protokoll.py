@@ -690,7 +690,8 @@ def als_text(s):
             k['peak_GB'], k['device_GB'], k['swap_GB'], k['seconds_under_pressure']), 'Heat level of macOS: %d at most (0 = normal)' % s['thermal_max']]
     else:
         z.append('Memory: graphics chip up to %.1f GB. %s' % (k['device_GB'], bericht.nicht_gemessen(s)))
-    z += ['Memory of the '+t for t in ['Mac '+speicher.knapp_text(k.get('short'))]*bool(k.get('short'))+['game '+t for t in [speicher.text(k.get('growth'))] if t]]
+    z += ['Memory of the '+t for t in ['Mac '+speicher.knapp_text(k.get('short'))]*bool(k.get('short'))+['Mac: '+t for t in [speicher.halter_text((s.get('other_programs') or {}).get('memory'))] if t]
+          + ['game '+t for t in [speicher.text(k.get('growth'))] if t]]
     z += ['Power: '+t for t in [bericht.strom_text(s)] if t]
     if s.get('chip_shared'):
         z.append('Others on the graphics chip: '+(mitrechner.text(s['chip_shared']) or 'nobody with more than %d %% of its time' % mitrechner.AB))

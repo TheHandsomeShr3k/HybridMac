@@ -64,6 +64,15 @@ def merken(orte, kennung):
         gefragt(orte).write_text(kennung, encoding='utf-8')
 
 
+def vorher(belegt):
+    """Wer den Speicher vor dem Start fuellte, soweit es jemand gemessen hat (nebenbei.belegt_kurz)"""
+    gb = {n: a['GB'] for n, a in ((belegt or {}).get('kinds') or {}).items() if n != 'macOS'}
+    if sum(gb.values()) < 1:
+        return 'Other apps had filled it before the game started. Quit them first, above all the browser.'
+    teile = [(n, x) for n, x in (('the browser', gb.get('browsers', 0)), ('a Windows program that was still running', gb.get('Windows programs', 0))) if x >= 1]
+    return 'Other programs held %.1f GB before the game started%s. Quit them first.' % (sum(gb.values()), ''.join(', %s %.1f GB of it' % x for x in teile))
+
+
 def fenster(orte, wahl):
     """None oder das Fenster nach einer Sitzung, in der es geschah. Es zaehlt nur die letzte. Wer seitdem selbst umgestellt hat, was am meisten bringt, braucht es nicht mehr.
     `wahl`: womit das Spiel hier startet (optionen.angepasst), nicht was gewuenscht ist: Mit 16 GB laeuft auch eine Series X als Series S mit 1080p, und da gibt es nichts umzustellen"""
@@ -80,7 +89,7 @@ def fenster(orte, wahl):
     except Exception:       # keines da, halb geschrieben, oder ein anderer Starter loescht es gerade
         return None
     knopf = lambda kennung, titel, main: dict(id=kennung, title=titel, main=main, go='')
-    andere = ('Other apps had filled it before the game started. Quit them first, above all the browser.' if knapp.get('full_at_start') else
+    andere = (vorher((s.get('other_programs') or {}).get('memory')) if knapp.get('full_at_start') else
               'Other apps use the same memory. Close the ones you do not need%s.' % (', above all the browser'*bool(knapp)))
     return dict(id=kennung, title='Your Mac ran short of memory' if knapp else 'The graphics memory was full', advice=None, wait=0,
                 text='In your last session macOS had to make room in memory for %s. The game ran at %.1f frames per second then, and at %.1f in the rest of the time.' % (

@@ -641,6 +641,11 @@ class KarteVoll(tp.MitLauf):
                                            'Output 1080p, rendered at 1280 × 720, needs about 1 GB less.', 'Ray tracing off needs less too.'])
         self.assertEqual(sum('apps' in x for x in z['points']), 1)
         self.assertNotRegex(' '.join([z['title'], z['text'], *z['points']]), r"(?i)\b(we|us|our|ours|let's)\b")
+        # Hat der Start gemessen, wer es war, steht es da
+        for gb, satz in (({'browsers': 4.1, 'apps': 5., 'macOS': 3.}, 'Other programs held 9.1 GB before the game started, the browser 4.1 GB of it. Quit them first.'),
+                         ({'Windows programs': 7.9, 'browsers': .4}, 'Other programs held 8.3 GB before the game started, a Windows program that was still running 7.9 GB of it. Quit them first.'),
+                         ({'apps': 2.}, 'Other programs held 2.0 GB before the game started. Quit them first.'), ({'macOS': 6.}, z['points'][0])):
+            self.assertEqual(karte_voll.vorher(dict(kinds={n: dict(GB=x) for n, x in gb.items()}, macos={})), satz)
         klein = dict(self.GROSS, output='1080p', inner='960x544', raytracing='off')
         self.assertIsNone(karte_voll.fenster(self.orte, klein))                 # hat es schon selbst umgestellt
         zustand(self.lage, '--popup', z['id'], '--button', 'no')

@@ -20,14 +20,47 @@ def ausgabe(*befehl, zeit=8):
         return ''
 
 
+BROWSER = re.compile(r'(?i)safari|webkit|chrom|firefox|edge|brave|opera|vivaldi|^(arc|orion|zen)$')
+MACOS = '/System/', '/usr/', '/sbin/', '/bin/', '/Library/Apple/'
+
+
+def wessen(pid, weg):
+    """(Art, Name) eines laufenden Programms. Art: apps, browsers, macOS, Windows programs (auch ein frueheres Spiel), others"""
+    m = re.match(r'/(?:System/)?(?:Applications|Users/[^/]+/Applications)/(?:[^/]+/)*?([^/]+)\.app/', weg)
+    name = m[1] if m else weg.rsplit('/', 1)[-1] or ('kernel_task' if pid == '0' else '')
+    if re.search(r'(?i)wine|\.exe$', name) or '/wine' in weg:
+        return 'Windows programs', name
+    if BROWSER.search(name):
+        return 'browsers', 'Safari' if 'WebKit' in name else name
+    return 'macOS' if pid == '0' or weg.startswith(MACOS) else 'apps' if m else 'others', name
+
+
+def belegt():
+    """Wer wie viel vom Speicher des Macs belegt, auch gepresst oder ausgelagert: {(Art, Name): [GB, davon gepresst]}. {} = macOS sagt es nicht. `ps` zeigt nur, was gerade offen daliegt, und auf einem
+    vollen Mac ist das der kleinere Teil: Auf einem mit 16 GB lagen schon vor dem Spiel 5,9 GB gepresst da, und niemand wusste, von wem"""
+    wege = dict(re.findall(r'(?m)^\s*(\d+)\s+(\S.*)$', ausgabe('/bin/ps', '-Ao', 'pid=,comm=')))
+    summe = {}
+    for pid, *zahlen in re.findall(r'(?m)^(\d+)\*?\s+(\d+[BKMGT])[+-]?\s+(\d+[BKMGT])[+-]?\s*$', ausgabe('/usr/bin/top', '-l', '1', '-stats', 'pid,mem,cmprs')):
+        s = summe.setdefault(wessen(pid, wege.get(pid, '')), [0., 0.])
+        for i, z in enumerate(zahlen):
+            s[i] += int(z[:-1])*1024.**('BKMGT'.index(z[-1])-3)
+    return summe
+
+
+def belegt_kurz(summe, ab=.5):
+    """Dasselbe fuer das Protokoll. Dort steht mit Namen nur, was zu macOS gehoert: Was sonst jemand offen hat, geht niemanden etwas an"""
+    arten, macos = {}, {}
+    for (art, name), (gb, gepresst) in summe.items():
+        a = arten.setdefault(art, dict(GB=0., compressed_GB=0., largest_GB=0.))
+        a['GB'], a['compressed_GB'], a['largest_GB'] = a['GB']+gb, a['compressed_GB']+gepresst, max(a['largest_GB'], gb)
+        if art == 'macOS' and gb >= ab:
+            macos[name] = round(gb, 1)
+    return dict(kinds={n: {k: round(x, 1) for k, x in a.items()} for n, a in sorted(arten.items(), key=lambda x: -x[1]['GB'])}, macos=macos) if arten else {}
+
+
 def grosse_programme(ab=1.5):
     """Offene Apps, die zusammen viel Arbeitsspeicher belegen: [(GB, Name)]"""
-    summe = {}
-    for z in ausgabe('/bin/ps', '-Ao', 'rss=,comm=').splitlines():
-        m = re.match(r'\s*(\d+)\s+/(?:Applications|Users/[^/]+/Applications)/(?:[^/]+/)*?([^/]+)\.app/', z)
-        if m:
-            summe[m[2]] = summe.get(m[2], 0)+int(m[1])/2**20
-    return sorted(((round(v, 1), n) for n, v in summe.items() if v >= ab), reverse=True)
+    return sorted(((round(gb, 1), name) for (art, name), (gb, _) in belegt().items() if art in ('apps', 'browsers') and gb >= ab), reverse=True)
 
 
 def speicher_knapp():
@@ -83,6 +116,9 @@ class Fremdlast:
         self.vorher, self.t0, self.plan = programme(), time.monotonic(), {}
         self.holen = threading.Thread(target=self.pruefung_holen, daemon=True)
         self.holen.start()
+        self.speicher = {}
+        self.wer = threading.Thread(target=lambda: self.speicher.update(belegt_kurz(belegt())), daemon=True)
+        self.wer.start()
 
     def pruefung_holen(self):
         # liest nur das vorhandene Systemprotokoll, rund 8 s auf einem Kern mit niedrigem Vorrang
@@ -110,7 +146,8 @@ class Fremdlast:
         if viel:
             wache.sagen('Busy next to the game right now: '+', '.join('%s (%s cores)' % (n, v) for v, n in viel), 'note')
         self.holen.join(4)
-        return dict(summe_kerne=round(sum(k.values()), 2), programme={n: v for v, n in viel},
+        self.wer.join(4)
+        return dict(summe_kerne=round(sum(k.values()), 2), programme={n: v for v, n in viel}, memory=dict(self.speicher),
                     pruefung_in_s={} if self.holen.is_alive() else dict(self.plan))
 
 

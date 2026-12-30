@@ -2443,6 +2443,57 @@ class LangeSitzung(MitLauf):
             self.assertIn('\nMemory of the Mac '+satz+'\n', text)
             self.assertIn('           of the Mac '+satz, protokoll.bericht.eckdaten(s))
 
+    def test_wer_den_speicher_beim_start_belegte(self):
+        """Das Protokoll sagt, wie viel davon Browser, andere Apps, macOS und Windows-Programme hatten, auch gepresst. Mit Namen steht dort nur, was zu macOS gehoert"""
+        ps = '''    1 /sbin/launchd
+  424 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+  701 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+  702 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+  703 /Users/someone/Applications/Secret Diary.app/Contents/MacOS/Secret Diary
+  704 /Users/someone/bin/private-tool
+  705 /Users/someone/WinMac-Hybrid/target/wine-cx/bin/wine
+'''
+        top = '''Processes: 700 total, 3 running, 697 sleeping, 4000 threads
+PhysMem: 15G used (3G wired, 5G compressor), 100M unused.
+
+PID    MEM    CMPRS
+0      1024M  0B
+1      16M    8192K
+424    1536M  512M+
+700    1024M  512M
+701    3G     2048M-
+702    512M   512M
+703    2048M  1024M
+704    256M   0B
+705*   8G     6G
+999    64M    0B
+'''
+        sagt = lambda *b, zeit=8: ps if b[0] == '/bin/ps' else top if b[0] == '/usr/bin/top' else ''
+        with mock.patch.object(nebenbei, 'ausgabe', sagt), mock.patch.object(nebenbei.Fremdlast, 'pruefung_holen'), mock.patch.object(nebenbei.wache, 'sagen'):
+            self.assertEqual(nebenbei.grosse_programme(), [(4., 'Google Chrome'), (2., 'Secret Diary')])         # mit dem, was gepresst ist, und alle Teile einer App zusammen
+            hat = nebenbei.belegt()
+            self.assertEqual(hat['Windows programs', 'wine'], [8, 6])
+            fremd = nebenbei.Fremdlast().ergebnis()
+        kurz = fremd['memory']
+        self.assertEqual(kurz, dict(kinds={
+            'Windows programs': dict(GB=8., compressed_GB=6., largest_GB=8.), 'browsers': dict(GB=4.5, compressed_GB=3., largest_GB=4.), 'macOS': dict(GB=2.5, compressed_GB=.5, largest_GB=1.5),
+            'apps': dict(GB=2., compressed_GB=1., largest_GB=2.), 'others': dict(GB=.3, compressed_GB=0., largest_GB=.2)}, macos=dict(WindowServer=1.5, kernel_task=1.)))
+        with mock.patch.object(nebenbei, 'ausgabe', lambda *b, zeit=8: ''):
+            self.assertEqual((nebenbei.belegt(), nebenbei.belegt_kurz({}), nebenbei.grosse_programme(), speicher.halter_text({}), speicher.halter_text(None)), ({}, {}, [], '', ''))
+        run = self.lauf(bilder=900)
+        start = json.loads((run/'Start.json').read_text(encoding='utf-8'))
+        (run/'Start.json').write_text(json.dumps(dict(start, fremdlast=dict(fremd, programme={'Secret Diary': 2.}))), encoding='utf-8')
+        ziel = Path(protokoll.packen(run, self.orte)['path'])
+        s, text = protokoll.lesen(ziel)[:2]
+        self.assertEqual(s['other_programs']['memory'], kurz)
+        self.assertIn('\nMemory of the Mac: at the start other programs held 17.3 GB, 10.5 GB of it compressed or on the disk: Windows programs 8.0 GB, browsers 4.5 GB (the largest 4.0), '
+                      'macOS 2.5 GB (WindowServer 1.5, kernel_task 1.0), apps 2.0 GB, others 0.3 GB (the largest 0.2)\n', text)
+        with zipfile.ZipFile(ziel) as z:
+            alles = b''.join(map(z.read, z.namelist()))
+        for name in (b'Diary', b'private-tool', b'Chrome'):
+            self.assertNotIn(name, alles)
+
     def test_die_zahlen_bleiben_richtig(self):
         run = self.lauf(bilder=20000)
         self.assertTrue(rohlog.kuerzen(run/'Spiel.log'))

@@ -106,6 +106,14 @@ def knapp(ram, bilder):
                 full_at_start=ram[0].get('pressure') not in ('1', '-1'), compressed_at_start_GB=gb('compressor_B'), swap_at_start_GB=gb('swap_B'))
 
 
+def halter_text(h):
+    """Wer beim Start wie viel belegte (nebenbei.belegt_kurz), '' = macOS sagte es nicht"""
+    arten = [(n, a) for n, a in ((h or {}).get('kinds') or {}).items() if a['GB'] >= .1]
+    macos = ', '.join('%s %.1f' % x for x in sorted(((h or {}).get('macos') or {}).items(), key=lambda x: -x[1])[:4])
+    return 'at the start other programs held %.1f GB, %.1f GB of it compressed or on the disk: %s' % (sum(a['GB'] for _, a in arten), sum(a['compressed_GB'] for _, a in arten), ', '.join(
+        '%s %.1f GB%s' % (n, a['GB'], ' (%s)' % macos if n == 'macOS' and macos else ' (the largest %.1f)' % a['largest_GB'] if a['largest_GB'] < a['GB']-.05 else '') for n, a in arten)) if arten else ''
+
+
 def knapp_dauer(w):
     return '%d of %d minutes' % (max(round(w['seconds']/60), 1), max(round(w['world_seconds']/60), 1))
 
