@@ -8,13 +8,14 @@
 // The passes are for the question in which part of the order a program ran, and what that part did: each has its kind, its size, the formats of its targets and what it waits for. How many calls it had and
 // which programs, the lists above say. A pass costs one record of 48 bytes, and an order has 10 to 60.
 enum { OP_COMPUTE, OP_DRAW, OP_KINDS, OP_ORDERS = 64, OP_MOST = 2048, OP_LAST = 128, PL_MOST = 192 };
-enum { PL_ALL = 1, PL_PARTS = 2, PL_VERTICES = 4, PL_BLOCK = 8, PL_PARTED = 16, PL_SECOND = 32 };       // what a pass waits for (pl_waits)
+enum { PL_ALL = 1, PL_PARTS = 2, PL_VERTICES = 4, PL_BLOCK = 8, PL_PARTED = 16, PL_SECOND = 32, PL_LONG = 64 };       // what a pass waits for (pl_waits); PL_LONG: its end is a program that only takes its time (WINMAC_M4_RAY_START=8)
 struct op_list { uint32_t n, all, before[OP_MOST], told[OP_MOST], cut, cut_told; u64 program[OP_MOST]; };          // `all` can be more than `n`, if there was no room. cut: the calls ahead of the first one without
 struct pl_counts { uint32_t calls, told, builds, copies; };                         // of the order so far. told: calls whose groups or vertices are read from memory. builds: of ray tracing structures
 struct pl_pass { uint8_t kind, waits, samples, layers; uint16_t w, h, format[9]; struct pl_counts so_far; };        // format: MTLPixelFormat of the colours and of the depth
 struct pl_list { uint32_t n, all; int is_cut[OP_KINDS]; struct pl_counts cut[OP_KINDS]; struct pl_pass pass[PL_MOST]; };      // cut: what the order had made of each kind when the first pass of it without room began
 static struct op_list op_open[OP_KINDS], op_orders[OP_ORDERS][OP_KINDS];           // the order that is being made (submit_lock held), and the last ones by their place in m4_cb_bb
 static struct pl_list pl_open, pl_orders[OP_ORDERS];
+static u64 pl_ever;                                                                // passes that have begun since the start, of all orders: the number of the open one
 struct op_program { u64 program; uint32_t calls, told; };
 
 static inline void op_note(int kind, u64 program, uint32_t before, uint32_t told)   // `before`: the calls of this kind so far, `told`: those of them that memory told how much to do
@@ -32,12 +33,14 @@ static inline struct pl_pass *pl_begin(int kind, struct pl_counts so_far)       
 {
     static struct pl_pass none;                                                     // for those there is no room for
     const int room = pl_open.all++ < PL_MOST;
+    pl_ever++;
     if (pl_open.all == 1) memset(pl_open.is_cut, 0, sizeof pl_open.is_cut);
     if (!room && !pl_open.is_cut[kind]) { pl_open.is_cut[kind] = 1; pl_open.cut[kind] = so_far; }
     struct pl_pass *const p = room ? &pl_open.pass[pl_open.n++] : &none;
     *p = (struct pl_pass){ .kind = (uint8_t)kind, .waits = PL_ALL, .so_far = so_far };
     return p;
 }
+static inline void pl_long(void) { if (pl_open.n && pl_open.n == pl_open.all) pl_open.pass[pl_open.n - 1].waits |= PL_LONG; }
 static void op_forget(int place);
 static void op_close(int place)                                                     // the open order gets its place among the last ones
 {
@@ -245,7 +248,7 @@ static void pl_say(int place, const struct pl_counts all[OP_KINDS])
         }
         if (each && known < to.calls) k += snprintf(s + k, sizeof s - (size_t)k, ", and %u call%s of programs that are not known", to.calls - known, pl_end(to.calls - known));
         else if (known < to.calls) k += snprintf(s + k, sizeof s - (size_t)k, ", of programs that are not known");
-        fprintf(stderr, "  [slow-cb-pass %u] %s%s\n", i + 1, s, pl_waits(a->waits));
+        fprintf(stderr, "  [slow-cb-pass %u] %s%s%s\n", i + 1, s, pl_waits(a->waits), a->waits & PL_LONG ? "; at its end a program that only takes its time" : "");
     }
     if (l->all > n) fprintf(stderr, "  [slow-cb-pass] no room for the last %u of them\n", l->all - n);
 }

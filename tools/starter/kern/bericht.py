@@ -472,7 +472,7 @@ def nicht_gemessen(s):
 def vergleich_text(s):
     """Was "trial compare" ergab, je Art eine Zeile. Die erste Sekunde nach jedem Wechsel zaehlt mit und steht noch einmal fuer sich: Da rechnet die Karte oft noch an Arbeit der anderen Art.
     Vergleichen laesst sich nur, was auf gleich viele Bilder kommt, darum steht es auch je 1.000 da, ab so vielen."""
-    aus, namen = [], {'asis': 'asis (the usual way)', 'start5': 'start5 (as in version 2026-12-28-6)', 'start7': 'start7 (between the two)', 'noturns': 'noturns (less waiting)', 'calm+turns': 'calm+turns (every extra wait)'}
+    aus, namen = [], {'asis': 'asis (the usual way)', 'start5': 'start5 (as in version 2026-12-28-6)', 'start7': 'start7 (between the two)', 'start8': 'start8 (rays never right behind something short)', 'noturns': 'noturns (less waiting)', 'calm+turns': 'calm+turns (every extra wait)'}
     for w in (s.get('trial_result') or {}).get('ways') or ():
         frueh = w['first_seconds']
         n, ohne, bilder = (w[x]+frueh[x] for x in ('dropouts', 'without_error', 'pictures'))

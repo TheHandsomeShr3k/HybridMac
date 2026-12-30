@@ -588,8 +588,9 @@ yet**: we have no M3 or M4 here.
 | `5` | As `1`, and also where such a program would be the first of its pass behind a barrier without the option |
 | `6` | As `5`, and a pass that began with other work is parted ahead of the first such program |
 | `7` | As `5`, and of these passes only those for the shadows on hair and for reflections are parted. For comparing: no chip has it by itself |
+| `8` | As `6`, and what runs right ahead of a pass with rays traces rays itself or takes about 0.1 ms. For comparing: no chip has it by itself yet |
 
-None of them leaves out a barrier that the game asks for, they only add waiting. `6` begins the new pass ahead of the barriers of that program, though. So a wait that nobody asked for, because it only came about beside
+None of them leaves out a barrier that the game asks for, they only add waiting. `6` and `8` begin the new pass ahead of the barriers of that program, though. So a wait that nobody asked for, because it only came about beside
 another one, can be missing further back: that was so in at most 4 of 1,000 made-up submissions. `7` parts behind the barriers and keeps those, too.
 
 **Why there is a `7`.** With `5` the chip of an M4 Pro stood still mostly ahead in the picture, in the shadows on hair and in reflections, and seldom further back. With `6` a session of another M4 Pro had most of its
@@ -597,8 +598,14 @@ dropouts further back. That may be chance: many of them came while rays hit noth
 tells them apart by what stands in the pass: reflections have several programs that trace rays, the shadows on hair have one and hardly any call behind it whose size stands in memory, and the passes further back have
 one and many such calls behind it (`tools/metal/bridge/ray-front.h`). Nothing waits less than with `5`: `tools/macos/tests/group-check-order.sh` compares both in 60,000 made-up submissions, command by command.
 
+**Why there is an `8`.** A small program of mine without the game (`raytest`) made an M4 Pro stand still, and 23 times it could tell what had run right ahead of the rays. In 16 of them that was a pass of a few
+microseconds, in 3 two small passes that draw, in 3 a program with very few threads, and never another pass with rays, although a quarter of all starts were like that (counted; chance does that about once in 750, worked
+out). In logs of the game it was a pass of 5 to 7 µs each of the 11 times that could be seen, and at the longest stops a pass that draws nothing. Some of these short passes are what `6` parts off. With `8`
+a program with one thread takes its time at the end of what is parted off, beside the game's work in there. Where rays begin right behind a pass that draws, or behind other work, it gets a pass of its own between the two.
+**Whether that ends the dropouts nobody knows yet.** `trial compare` below finds out.
+
 `WINMAC_M4_TRIAL=<seconds>:<way>,<way>,…` finds out in one run what helps. The ways take turns of so many seconds, and the log says for each how long it ran and how often the chip lost an order meanwhile, in
-lines with `[winmac-trial]`. A way is one of these words, or several with `+` between them: `asis` (whatever the other switches say), `start0` to `start7` (the table above), `option` (every barrier has the option, as with `WINMAC_M4_VIS_ALIAS=1`), `nooption` (no barrier has the
+lines with `[winmac-trial]`. A way is one of these words, or several with `+` between them: `asis` (whatever the other switches say), `start0` to `start8` (the table above), `option` (every barrier has the option, as with `WINMAC_M4_VIS_ALIAS=1`), `nooption` (no barrier has the
 option, so things may flicker or lack their shadow), `onequeue` and `oneencoder` (structures for ray tracing are built on the main queue), `cut` (there too, but as a piece of work of its own: it begins when all before it is done, and
 all behind it waits for its end), `nochain` (in more and smaller blocks), `strict` (every program behind a build waits for it), `rebuild` (anew instead of refitted), `nobatch` (every copy for them is a
 program of its own), `nolazy` (a barrier goes to the chip where the game has it, not only when something comes behind it), `turns` and `noturns` (`WINMAC_M4_TURNS=1` and `0`; `asis` keeps the value it has) and `calm`, which is
@@ -688,7 +695,7 @@ see whether it matters.
 
 | Name | The switch | What it does | Why this one | What it costs on an M5 Pro |
 |---|---|---|---|---|
-| `compare` | `WINMAC_M4_TRIAL=30:asis,start5,start7`, `WINMAC_M4_TRIAL_OUT=0` | **M3 and M4 with ray tracing only.** Every 30 seconds the game changes between three ways to trace rays: the usual one, the one of version 2026-12-28-6, and a new one between the two (`7`, above). The summary of the session log says how many dropouts each had in 1,000 pictures | It compares them in one session, at the same place and on the same Mac. The speed may change every 30 seconds, and **a dropout can still end the game, so save more often**. 30 minutes or more in the city help me most (below), then send me the log | Not measured |
+| `compare` | `WINMAC_M4_TRIAL=30:asis,start8`, `WINMAC_M4_TRIAL_OUT=0` | **M3 and M4 with ray tracing only.** Every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short (`8`, above). The summary of the session log says how many dropouts each had in 1,000 pictures | It compares them in one session, at the same place and on the same Mac. The speed may change every 30 seconds, and **a dropout can still end the game, so save more often**. 30 minutes or more in the city help me most (below), then send me the log | Not measured |
 | `whole-passes` | `WINMAC_M4_RAY_START=5` | **M3 and M4 with ray tracing only.** A pass that began with other work goes on when it comes to programs that trace rays, as in version 2026-12-28-6. By itself it is parted there now (above) | If your Mac has more dropouts since that version, or if it is slower, this says whether parting the passes is why | Not measured |
 | `overlap` | `WINMAC_M4_TURNS=0` | The chip gets the work with ray tracing before it is done with what comes before it, as up to version 2026-12-28-4 | For an M3 or M4: what does it cost there to wait, and are there more dropouts without it? The others do that anyway | Nothing, it saves 0.8 to 1.3 ms a frame (row `WINMAC_M4_TURNS` in section 6) |
 | `no-wait` | `WINMAC_DRAIN_BEFORE` with `:cut` | The processor no longer waits at the place above | If the dropouts are gone since your Mac waits there, this shows whether the wait has done it: then they come back | Nothing, it saves what `wait` costs |
@@ -738,14 +745,14 @@ at once. The summary of the session log, the report and the benchmark say when s
 comparison of 77. With as many pictures for each way, a difference is more than chance (less than one time in 20) from 6 against 0, 8 against 1, 10 against 2, 12 against 3 or 15 against 5 dropouts on. To see a
 difference that is really there four times out of five, it takes this many pictures (worked out, not tried):
 
-| Dropouts in 1,000 pictures | Pictures for each way | Minutes of the game with three ways, at 30 pictures a second |
+| Dropouts in 1,000 pictures | Pictures for each way | Minutes of the game with two ways, at 30 pictures a second |
 |---|---|---|
-| 1.13 against 0.19, as in that session | 12,200 | 20 |
-| 1.13 against 0.57, half as many | 44,100 | 74 |
-| 0.19 against none | 42,400 | 71 |
-| 0.19 against 0.09, half as many | 267,700 | 446 |
+| 1.13 against 0.19, as in that session | 12,200 | 14 |
+| 1.13 against 0.57, half as many | 44,100 | 49 |
+| 0.19 against none | 42,400 | 47 |
+| 0.19 against 0.09, half as many | 267,700 | 297 |
 
-So a single session can say whether the new way is better than the one of version 2026-12-28-6. Whether it is better than the usual one takes several, and the numbers of all of them can be added up.
+So a session of 50 minutes can say whether the new way ends the dropouts on a Mac that has them about that often. The numbers of several sessions can be added up.
 
 **How long is long enough for the others?** That depends on how often it happened before, so play 20 minutes without `trial` first, then 20 minutes with it, in the same part of the city and
 with the same settings. The line `Dropouts` in the summary of the session log has the number. Where it happened every three minutes, 10 minutes without one are still chance one

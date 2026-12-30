@@ -2537,7 +2537,7 @@ class Werkstatt(unittest.TestCase):
                                                    'M4_MESH_OWN_COUNT', 'METAL_WHOLE_PRIMITIVES', 'METAL_ATOMIC_LAYERS', 'M4_LODBIAS', 'SECOND_LODBIAS', 'ANISOTROPY', 'METAL_ALIAS_OWN', 'M4_RT_ECKEN', 'M4_RT_NIE',
                                                    'M4_RAY_START', 'METAL_FWD_PROGRESS', 'M4_TURNS', 'M4_FSR4_BLAME', 'HAIR_ORDER', 'METAL_TARGET_EVICT', 'METAL_TIGHT', 'METAL_VIEW_AGE', 'AMBIENT_OPEN')})
         self.assertEqual({n: schalter for n, (schalter, _, _) in u.VERSUCHE.items()},
-                         {'compare': {'WINMAC_M4_TRIAL': '30:asis,start5,start7', 'WINMAC_M4_TRIAL_OUT': '0'}, 'overlap': {'WINMAC_M4_TURNS': '0'}, 'whole-passes': {'WINMAC_M4_RAY_START': '5'}, 'layers': {'WINMAC_METAL_ATOMIC_LAYERS': '0'},
+                         {'compare': {'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'}, 'overlap': {'WINMAC_M4_TURNS': '0'}, 'whole-passes': {'WINMAC_M4_RAY_START': '5'}, 'layers': {'WINMAC_METAL_ATOMIC_LAYERS': '0'},
                           'wait': warten, 'no-wait': weiter, 'wait-gpu': dict(weiter, WINMAC_M4_K_DRAIN_EVENT='1'), 'one-queue': {'WINMAC_M4_RT_QUEUE2': '0'},
                           'counts': gruppen, 'clean': dict(gruppen, **warten, WINMAC_M4_VIS_ALIAS='0', WINMAC_METAL_BUF_HEAP_MB='256', WINMAC_M4_RT_ECKEN='1'),
                           'as-before': davor, 'alias': schranken, 'one-address': {'WINMAC_M4_VIS_ALIAS': '3', 'WINMAC_METAL_ALIAS_OWN': '1'}, 'tables': tafeln, 'rules': {'WINMAC_SHADER_STEPS_OFF': 'grenze,licht,maske,raute'},
@@ -2676,13 +2676,13 @@ class Werkstatt(unittest.TestCase):
 
     def test_versuch_mit_alter_bruecke(self):
         """Eine Bruecke, die eine der Arten noch nicht kennt, liesse den ganzen Vergleich weg. Dann sagt es der Satz"""
-        self.assertIn('{ "start7", TR_START | 7 }', (HIER.parents[2]/'tools/metal/bridge/ray-start.h').read_text(encoding='utf-8'))
+        self.assertIn('{ "start8", TR_START | 8 }', (HIER.parents[2]/'tools/metal/bridge/ray-start.h').read_text(encoding='utf-8'))
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d/'winmac.exe').write_text('MZ')
             so = d/'aarch64-unix/winmac_metal.so'
             so.parent.mkdir()
-            for name, text, soll in (('compare', '[winmac-trial] %s: lost', False), ('compare', '[winmac-trial] table %d (%s)\0start6', False), ('compare', '[winmac-trial] table %d (%s)\0start7', True),
+            for name, text, soll in (('compare', '[winmac-trial] %s: lost', False), ('compare', '[winmac-trial] table %d (%s)\0start7', False), ('compare', '[winmac-trial] table %d (%s)\0start8', True),
                                      ('compare', None, True)):       # None: Sie fehlt noch, dann weiss es niemand
                 so.unlink(missing_ok=True)
                 if text:

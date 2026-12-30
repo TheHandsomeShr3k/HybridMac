@@ -490,10 +490,10 @@ DAVOR = {'WINMAC_M4_VIS_ALIAS': '2', 'WINMAC_DRAIN_BEFORE': ABGEBEN, 'WINMAC_MET
                           'WINMAC_METAL_ALIAS_OWN', 'WINMAC_M4_RT_ECKEN', 'WINMAC_M4_RT_NIE', 'WINMAC_M4_RAY_START', 'WINMAC_METAL_FWD_PROGRESS', 'WINMAC_M4_TURNS', 'WINMAC_M4_FSR4_BLAME', 'WINMAC_HAIR_ORDER',
                           'WINMAC_METAL_TARGET_EVICT', 'WINMAC_METAL_TIGHT', 'WINMAC_METAL_VIEW_AGE', 'WINMAC_AMBIENT_OPEN'), '0')}
 VERSUCHE = {
-    'compare': ({'WINMAC_M4_TRIAL': '30:asis,start5,start7', 'WINMAC_M4_TRIAL_OUT': '0'},
-                'every 30 seconds the game changes between three ways to trace rays: the usual one, the one of version 2026-12-28-6, and a new one between the two. The session log says how many dropouts each has '
-                'in 1,000 pictures. The speed may change every 30 seconds, and a dropout can still end the game: save more often. If ray tracing goes off after a dropout, start the game again, the comparison has '
-                'ended then. 30 minutes or more in the city help me most, then send me the log', None),
+    'compare': ({'WINMAC_M4_TRIAL': '30:asis,start8', 'WINMAC_M4_TRIAL_OUT': '0'},
+                'every 30 seconds the game changes between two ways to trace rays: the usual one, and a new one in which rays never begin right behind something very short, which most hangs in a small test of mine '
+                'had in common. The session log says how many dropouts each has in 1,000 pictures. The speed may change every 30 seconds, and a dropout can still end the game: save more often. If ray tracing goes '
+                'off after a dropout, start the game again, the comparison has ended then. 30 minutes or more in the city help me most, then send me the log', None),
     'whole-passes': ({'WINMAC_M4_RAY_START': '5'}, 'a pass that began with other work goes on when it comes to ray tracing, as in version 2026-12-28-6', None),
     'overlap': ({'WINMAC_M4_TURNS': '0'}, 'the graphics chip gets the work with ray tracing before it is done with what comes before it, as up to version 2026-12-28-4',
                 'nothing, it saves about 1 ms a frame'),
@@ -544,7 +544,7 @@ GEGEN = {'layers': 'long black rectangles in the sky', 'soft': 'fine patterns th
 # Manche sind nur fuer manche Chips, und die Fassung muss es koennen: Familien, fuer wen, und woran man es winmac.exe oder der Bruecke ansieht (hair_atomic.rs sagt, wem es das nicht gibt)
 # Zaehlen kann ein winmac.exe erst, seit es dieses Wort kennt (ended.rs): Davor hiesse 'count' dasselbe wie 1, und bis 2026-12-29 tat auch die 1 nichts
 ZAEHLT = (1007, 1008, 1009, 1010, None), '', lambda f: kennt(f.exe, 'WINMAC_METAL_TARGET_EVICT=count')
-NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start7')),
+NUR_FUER = {'compare': ((1009,), 'M3 and M4', lambda f: kennt(f.so, 'start8')),
             'whole-passes': ((1009,), 'M3 and M4', None),
             'mesh-passes': ((1007, 1008), 'M1 and M2', lambda f: kennt(f.exe, 'WINMAC_M4_MESH_PASSES')),
             'atomic64': ((1008,), 'M2', lambda f: not kennt(f.exe, 'the GPU family is below Apple9')),

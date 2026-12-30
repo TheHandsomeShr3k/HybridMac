@@ -16,12 +16,16 @@
 //      still 99 times in 116 minutes. For 16 of those the marks say where: 18 lost orders, all in encoders that began with something else and traced rays later on, none in one that began with them, and 15 in
 //      the one that works out the shadows on hair. There a program with many waits between its threads goes ahead of the rays. What stops the GPU in there is not known: this parts the two
 //   7  as 5, and only the encoders for the shadows on hair and for reflections are parted (ray-front.h). For comparing only, no chip has it by itself
+//   8  as 6, and what runs right ahead of an encoder that traces rays either traces rays itself or takes some 100 us: at the end of what 6 parts off a program of one thread takes its time, beside the title's
+//      work in there, and where rays begin right behind a pass that draws or another encoder, it gets an encoder of its own between the two. A program without a game (raytest) made an M4 Pro stand still 23
+//      times: in 16 of them an encoder of a few microseconds had run right ahead of the rays, in 3 two small passes that draw, and never one that traced rays, though a quarter of all starts were like that. In
+//      logs of the game it was an encoder of 5 to 7 us each time that could be seen, or a pass that draws nothing, and some of the short ones are those that 6 parts off. Not proven yet, so no chip has it by itself
 // No barrier is ever left out, there is only more waiting.
 //
 // WINMAC_M4_TRIAL=SECONDS:WAY,WAY,... for a chip that loses orders: the ways take turns of so many seconds within one run, and the log counts for each how often the GPU stood still. So all of them see the
 // same place, the same picture and the same state of the Mac. A way is one word, or several with "+" between them:
 //   asis         as the other switches have it
-//   start0 to 7  WINMAC_M4_RAY_START for this turn
+//   start0 to 8  WINMAC_M4_RAY_START for this turn
 //   option       every barrier has the option, as with WINMAC_M4_VIS_ALIAS=1. For a run with 3, where hardly any has it
 //   nooption     every barrier stays where it is, but none has the option. Memory with two addresses may then show old bytes, so pictures can be wrong
 //   onequeue     ray tracing structures are built on the main queue, in an encoder of their own
@@ -43,8 +47,8 @@
 // A dropout counts for the way of the order that the GPU stood in, by the number of its submission, however late macOS reports it. An order that came back without an error, but TR_STOOD or more after it had
 // begun, counts as well: on an M4 Max one was reported ten seconds late, and only those behind it had an error. All that comes within two seconds is one dropout, and it is that of an order with the reason
 // "hang" or "timeout", or else of the oldest. The first second of each turn has a count of its own: there, orders of the way before may still be on the GPU.
-enum { RS_BITS = 7, RS_MOST = 7, TR_NO_OPTION = 8, TR_ONE_QUEUE = 16, TR_ONE_ENCODER = 32, TR_START = 64, TR_NO_CHAIN = 128, TR_REBUILD = 256, TR_OPTION = 512, TR_CUT = 1024, TR_STRICT = 2048,
-       TR_NO_BATCH = 4096, TR_NO_LAZY = 8192, TR_TURNS = 16384, TR_NO_TURNS = 32768, TR_WAYS = 12 };
+enum { RS_BITS = 15, RS_MOST = 8, TR_NO_OPTION = 16, TR_ONE_QUEUE = 32, TR_ONE_ENCODER = 64, TR_START = 128, TR_NO_CHAIN = 256, TR_REBUILD = 512, TR_OPTION = 1024, TR_CUT = 2048, TR_STRICT = 4096,
+       TR_NO_BATCH = 8192, TR_NO_LAZY = 16384, TR_TURNS = 32768, TR_NO_TURNS = 65536, TR_WAYS = 12 };
 #define TR_STOOD .25                                 // s
 #define TR_EVERY 60000000000ull                      // ns from one table to the next. The game often ends without a last one: then no more than this is missing
 
@@ -56,6 +60,7 @@ static int rs_set(void)
         const int n = e ? atoi(e) : 0;
         set = n < 0 || n > RS_MOST ? 0 : n;
         if (set) fprintf(stderr, "winmac_metal: WINMAC_M4_RAY_START=%d: a program that traces rays does not start right behind a barrier with ResourceAlias%s\n", set,
+                         set == 8 ? ", nor as the first work of an encoder, an encoder that began with something else is parted ahead of it, and what runs right ahead of it is never short" :
                          set == 7 ? ", nor as the first work of an encoder, and an encoder that began with something else is parted ahead of it for hair and reflections only" :
                          set == 6 ? ", nor as the first work of an encoder, and an encoder that began with something else is parted ahead of it" : set == 5 ? ", nor as the first work of an encoder" : "");
     }
@@ -114,7 +119,7 @@ static void tr_read(void)
     done = 1;
     static const struct { const char *name; unsigned bits; } words[] = {
         { "asis", 0 }, { "start0", TR_START }, { "start1", TR_START | 1 }, { "start2", TR_START | 2 }, { "start3", TR_START | 3 }, { "start4", TR_START | 4 },
-        { "start5", TR_START | 5 }, { "start6", TR_START | 6 }, { "start7", TR_START | 7 }, { "option", TR_OPTION }, { "nooption", TR_NO_OPTION }, { "onequeue", TR_ONE_QUEUE }, { "oneencoder", TR_ONE_QUEUE | TR_ONE_ENCODER },
+        { "start5", TR_START | 5 }, { "start6", TR_START | 6 }, { "start7", TR_START | 7 }, { "start8", TR_START | 8 }, { "option", TR_OPTION }, { "nooption", TR_NO_OPTION }, { "onequeue", TR_ONE_QUEUE }, { "oneencoder", TR_ONE_QUEUE | TR_ONE_ENCODER },
         { "cut", TR_ONE_QUEUE | TR_CUT }, { "nochain", TR_NO_CHAIN }, { "rebuild", TR_REBUILD }, { "strict", TR_STRICT }, { "nobatch", TR_NO_BATCH }, { "nolazy", TR_NO_LAZY },
         { "turns", TR_TURNS }, { "noturns", TR_NO_TURNS }, { "calm", TR_ONE_QUEUE | TR_CUT | TR_STRICT | TR_NO_CHAIN | TR_NO_BATCH | TR_NO_LAZY | TR_REBUILD },
     };
@@ -288,9 +293,10 @@ static void tr_brake(u64 submission)
 enum { RL_ORDERS = 64, RL_MOST = 32, RL_STEP = 16, RL_SPARE = RL_ORDERS * RL_MOST * RL_STEP };
 static uint8_t *rl_words;
 static u64 rl_next(void);
-static int rs_step(id<MTL4ComputeCommandEncoder> encoder, id<MTL4ArgumentTable> usual, int large) API_AVAILABLE(macos(26.0))      // submit_lock held. 0: there is none
+static u64 rs_good;                                 // 8: the last pass that rays may begin right behind, by pl_ever: it traces rays itself, or it takes its time
+static int rs_step(id<MTL4ComputeCommandEncoder> encoder, id<MTL4ArgumentTable> usual, int large) API_AVAILABLE(macos(26.0))      // submit_lock held. large: 1 some 50 us, 2 some 100 (on an M5 Pro). 0: there is none
 {
-    static id<MTLComputePipelineState> pipeline, longer;
+    static id<MTLComputePipelineState> pipeline, longer, longest;
     static id<MTL4ArgumentTable> table;
     static id<MTLBuffer> word;
     static int asked;
@@ -298,15 +304,18 @@ static int rs_step(id<MTL4ComputeCommandEncoder> encoder, id<MTL4ArgumentTable> 
         asked = 1;
         NSError *e = nil;
         id<MTLLibrary> library = [device newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\nkernel void ray_start(device uint *word [[buffer(0)]]) { word[0] = 1; }\n"
-            "kernel void ray_start_longer(device uint *word [[buffer(0)]]) { uint x = word[1] | 1; for (uint i = 0; i < 4096; i++) x = (x * 1664525u + 1013904223u) ^ (x >> 7); word[1] = x; }" options:nil error:&e];
-        id<MTLFunction> function = [library newFunctionWithName:@"ray_start"], second = [library newFunctionWithName:@"ray_start_longer"];
+            "static void take_time(device uint *word, uint steps) { uint x = word[1] | 1; for (uint i = 0; i < steps; i++) x = (x * 1664525u + 1013904223u) ^ (x >> 7); word[1] = x; }\n"
+            "kernel void ray_start_longer(device uint *word [[buffer(0)]]) { take_time(word, 4096); }\n"
+            "kernel void ray_start_longest(device uint *word [[buffer(0)]]) { take_time(word, 8192); }" options:nil error:&e];
+        id<MTLFunction> function = [library newFunctionWithName:@"ray_start"], second = [library newFunctionWithName:@"ray_start_longer"], third = [library newFunctionWithName:@"ray_start_longest"];
         pipeline = function ? [device newComputePipelineStateWithFunction:function error:&e] : nil;
         longer = second ? [device newComputePipelineStateWithFunction:second error:&e] : nil;
+        longest = third ? [device newComputePipelineStateWithFunction:third error:&e] : nil;
         word = [device newBufferWithLength:RL_SPARE + RL_STEP options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
         d.maxBufferBindCount = 1;
         table = [device newArgumentTableWithDescriptor:d error:&e];
-        if (!pipeline || !longer || !word || !table) {
+        if (!pipeline || !longer || !longest || !word || !table) {
             fprintf(stderr, "winmac_metal: WINMAC_M4_RAY_START: the small program did not build, so programs that trace rays start as before: %s\n", e.localizedDescription.UTF8String ?: "?");
             pipeline = nil;
         } else {
@@ -316,7 +325,7 @@ static int rs_step(id<MTL4ComputeCommandEncoder> encoder, id<MTL4ArgumentTable> 
     }
     if (!pipeline) return 0;
     [table setAddress:word.gpuAddress + (large ? RL_SPARE : rl_next()) atIndex:0];
-    [encoder setComputePipelineState:large ? longer : pipeline];
+    [encoder setComputePipelineState:large == 2 ? longest : large ? longer : pipeline];
     [encoder setArgumentTable:table];
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
     [encoder setArgumentTable:usual];

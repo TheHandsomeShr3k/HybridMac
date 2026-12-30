@@ -5,6 +5,7 @@
 #   Garbage among them: whoever came before a call still does, a program that looks at a number comes behind all that the call had waited for, the call takes it from there in an encoder that began behind that,
 #   and every program has its own pipeline, tables and constants, also behind a pass that was parted for this.
 # And with WINMAC_M4_RAY_START=6 and 7 (ray-start.h) nothing waits for less than with 5, the way of version 2026-12-28-6: every command still comes behind all that it came behind, and sees what it saw.
+# With 6 and 8 that is so for all that the title asks for.
 # No GPU is asked for anything.
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -256,7 +257,9 @@ struct m4_prof_hcache_entry { int none; };
 #define m4_bb_note_cs(bb, p) ((void)(p))
 #define m4_bb_counts(b, kind) 0
 static struct { int waits; } pl_none;
-#define pl_begin(kind, so_far) (&pl_none)
+static u64 pl_ever, rs_good;                                         // passes so far; the last one that rays may begin right behind (ray-start.h)
+#define pl_begin(kind, so_far) (pl_ever++, &pl_none)
+#define pl_long() ((void)0)
 #define sb_close(place) ((void)(place))
 #define op_close(place) ((void)(place))
 #define fm_close(place) ((void)(place))
@@ -279,7 +282,13 @@ OBJC
     cat <<'OBJC'
 static int hg_rays;
 #define tr_ray(behind_option, first) ((void)(first))
-static int rs_step(Encoder *e, Table *table, int large) { (void)e; (void)table; (void)large; return 1; }
+// The one that takes its time is alone in its encoder at times. It comes behind all that this one waited for, and who waits for programs waits for it: so it hands that on, like any other.
+static int rs_step(Encoder *e, Table *table, int large)
+{
+    (void)table;
+    if (large == 2) { e->done[0] |= e->before[0] | cpu_before; e->saw[0] |= e->seen[0] | cpu_before; all_before[0] |= e->done[0]; }
+    return 1;
+}
 static uint32_t m4_cb_bb_ring;
 struct bb { u64 pres_val, pres_done_val, q4_pres_waited, words; int is_split; unsigned n_disp, n_ind_c, n_blas, n_tlas, n_rt_dec, n_rt_pos, n_as_cp, n_blit, n_comp_enc, n_ind_split, n_render; };
 static struct bb m4_cb_bb[64];
@@ -330,6 +339,7 @@ static int hg_drained(id event, u64 value, u64 limit) { (void)event; (void)value
 static void submit_new(void)
 {
     struct { u64 words; } args = { words }, *const a = &args;
+    rs_good = pl_ever + 9;                                           // nobody knows what ran ahead of the order
     const int ind_limit = 0, direct_ind_c = set.direct, m4_alias = set.alias, use_qbar = set.queue, tbdr_ov = set.narrow && !use_qbar, lazy_bar = set.lazy, serial_compute = set.serial, early_comp_opt = set.early,
         fast_submit = set.fast, root_tlab_dedup = 0, clamp_hoist = set.hoist, rs_way = set.rays, rs_on = 1, rs_marks = 1, stats_on = 1, prof_mode = 0, tbdr_r2r = 0, merge_pass = 0, nb_aktiv = 0, nq_hier = 0;
     const u64 clamp_head = 16;
@@ -378,7 +388,7 @@ OBJC
     part '            case K_DRAIN: {' '            case K_RT_SIZE: {' 1
     cat <<'OBJC'
             case K_COPY: M4_COMPUTE; M4_FLUSH_PENDING_BAR(); M4_C_BARRIER(MTLStageBlit); [ce4 copies]; m4_c_dirty |= MTLStageBlit; m4_c_used |= MTLStageBlit; bb.n_blit++; break;
-            case K_PASS: M4_END_COMPUTE; M4_END_RENDER; re4 = [m4_cb computeCommandEncoder]; if (!use_qbar) { [re4 waitForFence:m4_fence]; if (tbdr_ov) [re4 waitForFence:m4_fence_comp]; } break;      // one that draws
+            case K_PASS: M4_END_COMPUTE; M4_END_RENDER; pl_ever++; re4 = [m4_cb computeCommandEncoder]; if (!use_qbar) { [re4 waitForFence:m4_fence]; if (tbdr_ov) [re4 waitForFence:m4_fence_comp]; } break;      // one that draws
             default: ok = 0;
         }
         at += len;
@@ -555,12 +565,12 @@ static struct result a, b;
 static int round_is, older_is;
 #define HOLDS(what) do { if (!(what)) { printf("line %d: %s does not hold: %s, submission %d, command %d\n", __LINE__, #what, older_is ? "Metal 3" : "Metal 4", round_is, c); if (getenv("BOOK")) printf("without:\n%swith:\n%s", a.book, b.book); return 1; } } while (0)
 
-// Every submission three times: with 5, 7 and 6. All that a command came behind with 5 it still comes behind with 7, whatever stands between the two and whether the title has asked for it or not, and what it saw
-// with the option it still sees. 6 begins an encoder ahead of the barriers of its first program with rays, so one that nobody asked for can be gone further back: there only what the title asks for has to hold.
+// Every submission four times: with 5, 7, 6 and 8. All that a command came behind with 5 it still comes behind with 7, whatever stands between the two and whether the title has asked for it or not, and what it saw
+// with the option it still sees. 6 begins an encoder ahead of the barriers of its first program with rays, so one that nobody asked for can be gone further back: there only what the title asks for has to hold. 8 parts at more places, and there it is the same.
 static int ways(void)
 {
     u64 pairs = 0, saw = 0, more = 0;
-    int parted = 0, fewer = 0;
+    int parted = 0, fewer = 0, longer = 0;
     for (round_is = 0; round_is < 60000; round_is++) {
         int c = -1;
         // Every other one as an M3 or M4 has it in the game, the rest with anything that a switch can say
@@ -585,22 +595,29 @@ static int ways(void)
             HOLDS(!(was->seen & ~is->seen));
             pairs += (u64)__builtin_popcountll(was->before); saw += (u64)__builtin_popcountll(was->seen); more += (u64)__builtin_popcountll(is->before & ~was->before);
         }
-        set.rays = 6; run(&b, 0, check, before);
-        fewer += with_7 < b.count.encoders;
-        for (c = 0; c < cmds; c++) {
-            const struct work *const was = of(&a, c), *const is = of(&b, c);
-            HOLDS(!was == !is);
-            if (!was) continue;
-            u64 row = 0;
-            for (int i = c - 1; i >= 0 && title[i].kind < 2; i--) row |= 1ull << i;
-            HOLDS(!(was->before & ~row & ~is->before));
-            HOLDS(!(was->seen & ~row & needed(c) & ~is->seen));
+        u64 with[2];
+        for (int more_ways = 0; more_ways < 2; more_ways++) {
+            set.rays = 6 + 2 * more_ways; run(&b, 0, check, before);
+            with[more_ways] = b.count.encoders;
+            for (c = 0; c < cmds; c++) {
+                const struct work *const was = of(&a, c), *const is = of(&b, c);
+                HOLDS(!was == !is);
+                if (!was) continue;
+                u64 row = 0;
+                for (int i = c - 1; i >= 0 && title[i].kind < 2; i--) row |= 1ull << i;
+                HOLDS(!(was->before & ~row & ~is->before));
+                HOLDS(!(was->seen & ~row & needed(c) & ~is->seen));
+            }
         }
+        HOLDS(with[1] >= with[0]);
+        fewer += with_7 < with[0];
+        longer += with[1] > with[0];
     }
     const int c = 0;
-    HOLDS(pairs > 100000 && more > 5000 && parted > 10000 && fewer > 1000);
+    HOLDS(pairs > 100000 && more > 5000 && parted > 10000 && fewer > 1000 && longer > 1000);
     printf("ok, WINMAC_M4_RAY_START=7: %llu pairs of commands that had waited for each other with 5 still do, and so do %llu with the option. %llu more wait. It parts something in %d submissions of 60000, and less than 6 in %d\n", pairs, saw,
            more, parted, fewer);
+    printf("ok, WINMAC_M4_RAY_START=8: all that the title asks for with 5 still waits, as with 6. In %d of the submissions it has more passes than 6\n", longer);
     return 0;
 }
 
@@ -622,7 +639,7 @@ int main(int parts, char **part)
             int c = -1;
             plain = round_is % 3 == 0;
             garbage_too = zero_too = !plain;
-            set = (typeof(set)){ .alias = (int)any(4), .queue = !any(6), .fence = !!any(6), .narrow = (int)any(2), .lazy = (int)any(2), .serial = (int)any(4), .direct = 1 + !any(4), .rays = any(2) ? (int)any(8) : 0, .early = (int)any(2), .fast = (int)any(2),
+            set = (typeof(set)){ .alias = (int)any(4), .queue = !any(6), .fence = !!any(6), .narrow = (int)any(2), .lazy = (int)any(2), .serial = (int)any(4), .direct = 1 + !any(4), .rays = any(2) ? (int)any(9) : 0, .early = (int)any(2), .fast = (int)any(2),
                                  .hoist = (int)any(2), .through = any(8) ? 1 : 2 * (int)any(2) };
             set.needs = set.alias != 3 || any(2);
             uint32_t before[NUMBERS][3];

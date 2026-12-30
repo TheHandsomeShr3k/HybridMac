@@ -16232,8 +16232,17 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
 #define RS_WORK() ((u64)bb.n_disp + bb.n_ind_c + bb.n_blas + bb.n_tlas + bb.n_rt_dec + bb.n_rt_pos + bb.n_as_cp + bb.n_blit)
 #define RS_FRESH() do { rs_last = 0; rs_empty = RS_WORK(); rs_own = 0; } while (0)
 #define RS_RAYS(pipe) ((pipe) == rs_pipe ? rs_rays : (rs_rays = !nb_ohne_strahlen(rs_pipe = (pipe))))
-        // WINMAC_M4_RAY_START=6: this program traces rays, and the open encoder began with something else
-#define RS_PARTS(pipe) (rs_way == 6 && ce4 && !rs_own && RS_WORK() != rs_empty && RS_RAYS(pipe))
+        // WINMAC_M4_RAY_START=6: this program traces rays, and the open encoder began with something else. 8: or it is still empty, and what ran right ahead of it traces none and may be short. What is parted
+        // off then ends with a program that takes its time, with no barrier ahead of that one: it may run beside the title's work.
+#define RS_PARTS(pipe) ((rs_way == 6 || rs_way == 8) && ce4 && !rs_own && (RS_WORK() != rs_empty || (rs_way == 8 && rs_good + 1 != pl_ever)) && RS_RAYS(pipe) && (rs_way == 6 || RS_LONG()))
+#define RS_LONG() (!rs_step(ce4, m4_arg_c, 2) ? RS_WORK() != rs_empty : (m4_c_used |= MTLStageDispatch, rs_good = pl_ever, pl_long(), prof_slot >= 0 ? (prof_c_ops++, prof_c_other++) : 0, 1))
+        // The same with a mark at the start and the end of every encoder
+#define RS_ANEW() do { \
+            const u64 _ra_o = prof_c_orig_pipe; const uint8_t _ra_a = prof_c_anchor_seen, _ra_l = prof_c_last_tgt; \
+            M4_END_COMPUTE; \
+            prof_c_orig_pipe = _ra_o; prof_c_anchor_seen = _ra_a; prof_c_last_tgt = _ra_l; \
+            M4_COMPUTE; \
+        } while (0)
         // A barrier with the option has gone out behind all of compute's work; the pixels of a pass this encoder did not wait for (so_offen) are not in it.
 #define VA_ERLEDIGT() do { if (m4_alias >= 2) { va_ohne = 0; va_c = so_offen != 0; } } while (0)
         // For 3: one more, for work that has only met barriers without the option. What the others go by (what is unfinished, which places were written) stays as it is.
@@ -16389,7 +16398,7 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                 hg_rays = 1;                                                /* handoff-gate.h, WINMAC_M4_TURNS=2 */ \
                 const int _rs_new = RS_FRONT(pipe); \
                 if (_rs_new) RS_PART(); \
-                if (RS_WORK() == rs_empty) rs_own = 1; \
+                if (RS_WORK() == rs_empty) { rs_own = 1; rs_good = pl_ever; } \
                 if (rs_on) tr_ray(rs_last == 1, RS_WORK() == rs_empty); \
                 if (rs_way && (rs_last == 1 || (rs_way >= 5 && !rs_last && RS_WORK() == rs_empty)) && ((m4_c_dirty && rs_way != 4 && !_rs_new) || rs_step(ce4, m4_arg_c, rs_way == 4))) { \
                     if (rs_way != 3 || use_qbar || !m4_ind_fence || nb_enc || nq_im) { \
@@ -16807,12 +16816,9 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                             want_split = (ce4 && ((prof_c_pipe && prof_c_pipe != o[8] && (prof_c_is_target || prof_ind_nxt_tgt)) ||
                                                   (!prof_c_pipe && prof_ind_nxt_tgt && (prof_c_ops > 0 || m4_c_used != 0))));
                         }
-                        if (want_split || RS_PARTS(o[8])) {
-                            u64 _sv_orig = prof_c_orig_pipe; uint8_t _sv_anc = prof_c_anchor_seen, _sv_lt = prof_c_last_tgt;
-                            M4_END_COMPUTE;
-                            prof_c_orig_pipe = _sv_orig; prof_c_anchor_seen = _sv_anc; prof_c_last_tgt = _sv_lt;
-                        }
-                        M4_COMPUTE;
+                        if (RS_PARTS(o[8]) || want_split) RS_ANEW();
+                        else M4_COMPUTE;
+                        if (RS_PARTS(o[8])) RS_ANEW();                   // 8, behind a pass that draws
                     } else {
                         M4_COMPUTE;
                         if (RS_PARTS(o[8])) M4_IND_SPLIT();
@@ -17094,12 +17100,9 @@ static NTSTATUS submit_metal4_impl(struct submit_args *a) API_AVAILABLE(macos(26
                         want_split = (ce4 && ((prof_c_pipe && prof_c_pipe != o[0] && (prof_c_is_target || nxt_tgt)) ||
                                               (!prof_c_pipe && nxt_tgt && (prof_c_ops > 0 || m4_c_used != 0))));
                     }
-                    if (want_split || RS_PARTS(o[0])) {
-                        u64 _sv_orig = prof_c_orig_pipe; uint8_t _sv_anc = prof_c_anchor_seen, _sv_lt = prof_c_last_tgt;
-                        M4_END_COMPUTE;
-                        prof_c_orig_pipe = _sv_orig; prof_c_anchor_seen = _sv_anc; prof_c_last_tgt = _sv_lt;
-                    }
-                    M4_COMPUTE;
+                    if (RS_PARTS(o[0]) || want_split) RS_ANEW();
+                    else M4_COMPUTE;
+                    if (RS_PARTS(o[0])) RS_ANEW();                   // 8, behind a pass that draws
                     u64 _ddx = m4_prof_dx_cached(o[0], prof_hcache, &prof_cache_hits, &prof_cache_misses);
                     uint8_t _dtidx = m4_prof_target_idx(_ddx);
                     if (!prof_c_orig_pipe) prof_c_orig_pipe = o[0];

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Which barriers get MTL4VisibilityOptionResourceAlias with WINMAC_M4_VIS_ALIAS=3, and what a program that traces rays starts behind with WINMAC_M4_RAY_START=5. Needs a GPU with Metal 4, no game.
+# Which barriers get MTL4VisibilityOptionResourceAlias with WINMAC_M4_VIS_ALIAS=3, and what a program that traces rays starts behind with WINMAC_M4_RAY_START=5, 6 and 8. Needs a GPU with Metal 4, no game.
 #
 # Command words go through the real submit of metal-bridge.sh, and every call to Metal's encoders is looked at as it is made. A test program writes memory with two addresses
 # through the one and reads it through the other: between the two there must be a barrier with the option that is behind the writing. resource-alias.sh sees what is missing
@@ -405,7 +405,7 @@ int main(int argc, char **argv)
 {
     const int rounds = argc > 1 ? atoi(argv[1]) : 400;
     trace = getenv("OPTION_TRACE") != NULL;
-    checking = rs_set() == 5;
+    checking = rs_set() == 5 || rs_set() == 6 || rs_set() == 8;
     struct init_args i = { ABI, 0, (u64)(uintptr_t)&completion, (u64)(uintptr_t)&errors, (u64)(uintptr_t)&gpu_ns };
     memcpy(&i.max_samplers, "answers?", 8);             // as winmac.exe: it says which barrier lets the title read an answer
     init(&i);
@@ -530,7 +530,9 @@ with() {        # what is different
     if [ "$r" = 77 ]; then exit 0; fi
     if [ "$r" != 0 ]; then echo "FAILED ($r)"; exit 1; fi
 }
-with WINMAC_M4_RAY_START=5 WINMAC_METAL4_TBDR_OVERLAP=0      # an M3 or M4
+with WINMAC_M4_RAY_START=6 WINMAC_METAL4_TBDR_OVERLAP=0      # an M3 or M4
+with WINMAC_M4_RAY_START=5 WINMAC_METAL4_TBDR_OVERLAP=0
+with WINMAC_M4_RAY_START=8 WINMAC_METAL4_TBDR_OVERLAP=0
 with WINMAC_M4_RAY_START=0 WINMAC_METAL4_TBDR_OVERLAP=0      # an M1 or M2
 with WINMAC_M4_RAY_START=5 WINMAC_METAL4_TBDR_OVERLAP=1
 with WINMAC_M4_RAY_START=5 WINMAC_METAL4_TBDR_OVERLAP=0 WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=2
