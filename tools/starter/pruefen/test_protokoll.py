@@ -644,8 +644,10 @@ class Paket(MitLauf):
         nein = 'winmac_metal: WINMAC_FG_PICTURES=%s: one made picture ahead of each real one all the same: %s\n'
         self.assertIn('"'+(nein % ('%d', '%s')).replace('\n', '\\n')+'", fg_pictures(), why', (wurzel/'tools/macos/metal-bridge.sh').read_text(encoding='utf-8'))
         erstes, mehrere = 'GPUCLOCK g 2 1 1 1 1 1\n'+nachher.REDSTONE.decode()+'picture made\n', 'winmac_metal: up to 4'+nachher.MEHRERE.decode()+'\n'
-        grund = 'the ones at other times than the middle cannot be made here'
-        for log, soll, warum in ((erstes+mehrere, True, ''), (erstes, False, ''), (erstes+nein % (4, grund), False, grund)):
+        grund, apple = 'the ones at other times than the middle cannot be made here', 'only AMD Redstone makes more'
+        self.assertIn('if (mfx_fg_enabled == 1) why = "%s";' % apple, (wurzel/'tools/macos/metal-bridge.sh').read_text(encoding='utf-8'))
+        # Das letzte: Jemand waehlt mit F10 MetalFX, oder es springt fuer Redstone ein. Was davor lief, war trotzdem mehr als eines
+        for log, soll, warum in ((erstes+mehrere, True, ''), (erstes, False, ''), (erstes+nein % (4, grund), False, grund), (erstes+mehrere+nein % (4, apple), True, '')):
             p.write_text('davor\n'+log)
             ja, mehr = nachher.belege(p, amd)
             self.assertEqual((ja['frame_generation'], ja['frame_multiplier'], mehr['nur_eines']), (True, soll, warum), log)
@@ -653,6 +655,7 @@ class Paket(MitLauf):
             with mock.patch.object(lauf.wache, 'sagen', lambda text, art=None: gesagt.append(text)):
                 lauf.abschluss(self.w, amd, dict(wache=dict(bilder=1), belege=ja, protokoll=mehr))
             self.assertEqual([x for x in gesagt if 'not more. The log says' in x], ['AMD Redstone made one picture for each real one, not more. The log says: '+warum]*bool(warum))
+            self.assertEqual(any('does not show' in x and 'Frame multiplier' in x for x in gesagt), not soll)
             for anders in (dict(amd, frame_multiplier='2'), dict(amd, frame_generation='on'), {n: w for n, w in amd.items() if n != 'frame_multiplier'}):       # das letzte ist ein Log von frueher
                 ja, mehr = nachher.belege(p, anders)
                 self.assertFalse('frame_multiplier' in ja or 'nur_eines' in mehr)

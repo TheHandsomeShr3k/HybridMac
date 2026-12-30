@@ -25,9 +25,10 @@ REDSTONE = b'winmac_metal: first Redstone '       # so beginnt die Zeile der Bru
 NEURAL = b', both networks on the Neural Engine)'
 GEFRAGT = b"winmac_metal: AMD Redstone's networks for "       # diese Zeile schreibt sie immer, wenn der Schalter an ist. Fehlt sie, hat schon der Start gesagt, warum (lauf.py, neural_bereiten)
 KEIN_NEURAL = re.compile(rb'(?m)^winmac_metal: (?:AMD Redstone\'s networks for \d+x\d+ stay on the graphics chip|AMD Redstone computes on the graphics chip again, for good): (.+)$')
-# 3× und 4×: Diese Zeile kommt mit dem ersten Bild, neben dem mehr gehen (fg-row.h). Die andere sagt, warum es fuer die ganze Sitzung bei einem bleibt (metal-bridge.sh, fg_most)
+# 3× und 4×: Diese Zeile kommt mit dem ersten Bild, neben dem mehr gehen (fg-row.h). Die andere sagt, warum es fuer die ganze Sitzung bei einem bleibt (metal-bridge.sh, fg_most). Einen
+# ihrer Gruende sagt sie auch, sobald MetalFX die Bilder macht: weil es jemand mit F10 waehlte oder weil es einspringt (STATT). Das ist kein Fehler von Redstone und zaehlt hier nicht
 MEHRERE = b" pictures for each of the title's, where the screen has room for them (WINMAC_FG_PICTURES)"
-NUR_EINES = re.compile(rb'(?m)^winmac_metal: WINMAC_FG_PICTURES=\d: one made picture ahead of each real one all the same: (.+)$')
+NUR_EINES = re.compile(rb'(?m)^winmac_metal: WINMAC_FG_PICTURES=\d: one made picture ahead of each real one all the same: (?!only AMD Redstone makes more$)(.+)$')
 KEINES = re.compile(rb'(?m)^winmac_metal: frame generation makes no frame: (.+)$')
 STATT = re.compile(rb'(?m)^winmac_metal: frame generation by MetalFX in place of AMD Redstone: (.+)$')      # fg-instead.h
 # Warum ein anderes Bildformat als 16:9 nicht ging (resolution.rs, left_out). Dann laeuft alles in 16:9 weiter, in den Groessen derselben Stufe
