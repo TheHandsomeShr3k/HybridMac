@@ -148,6 +148,7 @@ typedef struct {
     int ramp;                   // it goes from the one rate to the other little by little, and back
     double less;                // the plan is told a pace that is short of the title's by so much of it
     double behind, lasts, again;                // every `again` s, for `lasts` s, each picture is copied to the window up to `behind` s late
+    double copy;                // and in that time the copy itself is over up to so much later, which nobody tells the plan: it looks as if the way to the screen were longer
 } Title;
 // real ones a second, and all; ms from the call to the screen, in the first third of the time and in the last; ms between two pictures at the most, and how uneven; made ones left out a second; how often their number changed
 // how long after the call the first made one shows; how far what is seen on a made one is from where it belongs at that time, on average (nothing, where fewer than half were in a row); and how often the first one did
@@ -233,7 +234,8 @@ static Row row(Title t, Screen s, int most, double seconds)
             free_at[taken++] = got + .0004;
             if (is_made && ((lost && !quick) || got > until)) { left++; continue; }
             const double ask = !planned ? (unknown[i] ? real + .85 / t.rate : 0) : plan_ask(p, !is_made ? p->real : row ? p->at[k] : p->made) + (s.later ? s.least : 0);
-            double shows = at(fmax(fmax(got + .0004 + s.way, ask), before + s.least - 1e-5), s);
+            const double held = t.again > 0 && t.copy > 0 && fmod(called, t.again) < t.lasts ? t.copy * (.6 + .4 * even()) : 0;
+            double shows = at(fmax(fmax(got + .0004 + held + s.way, ask), before + s.least - 1e-5), s);
             if (t.missed > 0 && fabs(even()) < t.missed) shows += s.least;
             pics[copied++] = before = shows;
             if (is_made && called > BEGINS) {
@@ -591,6 +593,24 @@ static void rows(void)
         holds(r.uneven < .25 && r.last < as_ever.last + 13, "it does not find back", between[what], on.name, most, r, as_ever);
     }
 }
+// 25 a second on a screen of 40 to 60 (issue 141). Every 15 s the copies to the window are late for 0.3 s, after the window gave something to copy to. The way is taken to be that long then, and every picture waits for it
+// long after they are in time again. The plan is not given up here: the ten seconds without one, which the game had with it, do not come in this stand-in.
+static void copies_late(void)
+{
+    static const double copies[] = { .025, .035, .045 }, chips[] = { .020, .034 };
+    for (int c = 0; c < 2; c++) for (int k = 0; k < 3; k++) {
+        const Title calm = { .rate = 25, .shake = .002, .chip = chips[c], .limit = 1 / 25.0, .any = 1 };
+        Title t = calm;
+        t.copy = copies[k];
+        t.lasts = .3;
+        t.again = 15;
+        const Row as_ever = row(calm, variable, 1, 60), r = row(t, variable, 1, 60);
+        char title[80];
+        snprintf(title, sizeof title, "25 a second, %.0f ms of work, copies up to %.0f ms late at times", t.chip * 1e3, t.copy * 1e3);
+        if (getenv("SHOW")) printf("%-28s %s: real %.1f and %.1f ms behind the call, uneven %.2f, %.0f at the most, %.2f left out (never late %.1f, %.2f)\n", variable.name, title, r.first, r.last, r.uneven, r.most, r.left, as_ever.last, as_ever.uneven);
+        holds(r.last < as_ever.last + 13, "the real ones stay late after the copies are in time again", title, variable.name, 1, r, as_ever);
+    }
+}
 // Where the time from done to the screen comes from (plan_parts). Worked out by hand: done at 100 ms, the plan guessed 103 and took the way for 7, so 110 at the soonest. The real one ahead kept the screen until 115,
 // it was planned for 121 and showed at 125.
 static void parts(void)
@@ -763,6 +783,7 @@ int main(void)
         check(waits.early == 0, "the stand-in shows a picture that is not done on a screen that waits", whole.name, rates[i], waits, r);
     }
     rows();
+    copies_late();
     parts();
     if (unlike > 1e-9 || split < 1000) { printf("the parts are %.3f ms from the whole, of %d pairs\n", unlike * 1e3, split); bad = 1; }
     // The pictures of a title at 30 a second are 16.7 ms apart with one made one ahead of each, on a screen of 120 as well, and at 25 a second 20 ms on one of 100. That is the title's step and not the screen's. Taken for
