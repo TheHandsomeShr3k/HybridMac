@@ -5261,6 +5261,7 @@ static struct {
     u64 since; int made, lost, before_n, after_n, both_n; double before, after, uneven, real; int costs; double cost;
     int alone, planned, off_n, clock_n, by_chip, idle, early; double way, held, off, clock;            // with even gaps: see fg_tell_plan
     int rows, more, wanted, drawn, row_n; double apart, farthest;             // of real ones with more than one made picture asked for ahead of them: see fg_tell_row
+    int parts; double guess, way_part, screen, slack, late, way_most, slack_most, screen_most;          // of plan_parts
 } fg_told;               // under spacing_lock
 // On how much of the picture the title's displays are (fg_displays), and whether they are told from the world there: from ten pictures in a row on that
 // look like it, until thirty in a row do not (a title that blends its world itself).
@@ -5275,6 +5276,18 @@ static void fg_tell_plan(const FGPair *p)
     fg_told.idle += plan_idle(p);
     fg_told.by_chip += p->planned && p->by_chip;
     fg_told.way += (p->alone ? p->shown_real : p->shown_made) - p->ready;
+    const PlanParts of = plan_parts(p);
+    if (of.known) {
+        fg_told.parts++;
+        fg_told.guess += of.guess;
+        fg_told.way_part += of.way;
+        fg_told.screen += of.screen;
+        fg_told.slack += of.slack;
+        fg_told.late += of.off;
+        fg_told.way_most = fmax(fg_told.way_most, of.way);
+        fg_told.screen_most = fmax(fg_told.screen_most, of.screen);
+        fg_told.slack_most = fmax(fg_told.slack_most, of.slack);
+    }
     if (p->alone) { fg_told.alone++; return; }
     if (p->row) { fg_told.planned++; fg_told.off += fabs(p->shown_made - p->made) + fabs(p->shown_real - p->real); return; }
     fg_told.early += p->shown_made < p->ready + PLAN_DONE;
@@ -5353,6 +5366,14 @@ told:
     fprintf(stderr, "winmac_metal: frame generation (5 s): %d made, on screen %.1f ms after a real picture and %.1f ms before the next (uneven by %.1f ms), %d not shown%s\n",
             fg_told.made, fg_told.before_n ? fg_told.before * 1e3 / fg_told.before_n : 0.0, fg_told.after_n ? fg_told.after * 1e3 / fg_told.after_n : 0.0,
             fg_told.both_n ? fg_told.uneven * 1e3 / fg_told.both_n : 0.0, fg_told.lost, more);
+    if (fg_told.parts) {
+        const double each = 1e3 / fg_told.parts;
+        fprintf(stderr, "winmac_metal: plan in parts (5 s): of %d pairs, ms from done to the screen: guess %.1f, way %.1f (%.1f at most), screen %.1f (%.1f at most), slack %.1f (%.1f at most), off %.1f; the way grew %d times by %.1f for one, %d times by %.1f for ten; now way %.1f, spare %.1f, shift %.1f, missed %d\n",
+                fg_told.parts, fg_told.guess * each, fg_told.way_part * each, fg_told.way_most * 1e3, fg_told.screen * each, fg_told.screen_most * 1e3, fg_told.slack * each, fg_told.slack_most * 1e3, fg_told.late * each,
+                fg_plan.longer_n[0], fg_plan.longer[0] * 1e3, fg_plan.longer_n[1], fg_plan.longer[1] * 1e3, fg_plan.way * 1e3, fg_plan.spare * 1e3, fg_plan.shift * 1e3, fg_plan.missed);
+    }
+    memset(fg_plan.longer, 0, sizeof fg_plan.longer);
+    memset(fg_plan.longer_n, 0, sizeof fg_plan.longer_n);
     const double last = fg_told.real;
     memset(&fg_told, 0, sizeof fg_told);
     fg_told.since = now;

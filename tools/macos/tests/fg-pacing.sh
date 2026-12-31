@@ -156,6 +156,7 @@ typedef struct { double rate, all, first, last, most, uneven, left; int changes;
 // `jerk`: from one picture to the next the world goes on by the title's clock and the screen by its own. How far these are apart, on average, ms; `leap`: the same from one real one to the next, at the most. `wide`: how many pictures a
 // second stand for more than one and a half of the screen's.
 static int blindfold;                   // the rule is told that every picture showed when it was to
+static double unlike; static int split;    // how far the parts of plan_parts are from the whole at the most, and of how many pairs
 static int nobody_holds;                // a title that fills the screen by itself runs ahead for as long as there are textures
 // When no more than `keep` of the places taken so far are taken. They do not come free in the order they were taken in: one that was not needed does at once.
 static double frees(const double *at, int n, int keep)
@@ -253,6 +254,8 @@ static Row row(Title t, Screen s, int most, double seconds)
             to = shows;
         }
         for (int k = made; k < many; k++) free_at[taken++] = given;
+        const PlanParts of = plan_parts(p);
+        if (of.known) unlike = fmax(unlike, fabs(of.guess + of.way + of.screen + of.slack + of.off - (p->was[0] - p->ready))), split++;
         if (blindfold && row) { p->shown_real = p->real; for (int k = 0; k < made; k++) p->was[k] = p->at[k]; }
         if (called < BEGINS) continue;
         for (int k = 0; k < shown; k++) off += fabs(gaps[k] - (real - had_real) / shown) / shown;
@@ -588,6 +591,18 @@ static void rows(void)
         holds(r.uneven < .25 && r.last < as_ever.last + 13, "it does not find back", between[what], on.name, most, r, as_ever);
     }
 }
+// Where the time from done to the screen comes from (plan_parts). Worked out by hand: done at 100 ms, the plan guessed 103 and took the way for 7, so 110 at the soonest. The real one ahead kept the screen until 115,
+// it was planned for 121 and showed at 125.
+static void parts(void)
+{
+    const FGPair p = { .row = 1, .n = 1, .ready = .100, .soonest = .110, .way = .007, .room = .115, .at = { .121 }, .was = { .125 } };
+    const PlanParts of = plan_parts(&p);
+    if (fabs(of.guess - .003) + fabs(of.way - .007) + fabs(of.screen - .005) + fabs(of.slack - .006) + fabs(of.off - .004) > 1e-9) {
+        printf("the time from done to the screen in parts: %.1f, %.1f, %.1f, %.1f, %.1f ms, and not 3, 7, 5, 6, 4\n", of.guess * 1e3, of.way * 1e3, of.screen * 1e3, of.slack * 1e3, of.off * 1e3);
+        bad = 1;
+    }
+    if (!of.known || plan_parts(&(FGPair){ .row = 1 }).known) { printf("parts of a pair without a made picture, or none of one with it\n"); bad = 1; }
+}
 static void check(int good, const char *what, const char *screen, double rate, Result r, Result other)
 {
     if (good) return;
@@ -748,6 +763,8 @@ int main(void)
         check(waits.early == 0, "the stand-in shows a picture that is not done on a screen that waits", whole.name, rates[i], waits, r);
     }
     rows();
+    parts();
+    if (unlike > 1e-9 || split < 1000) { printf("the parts are %.3f ms from the whole, of %d pairs\n", unlike * 1e3, split); bad = 1; }
     // The pictures of a title at 30 a second are 16.7 ms apart with one made one ahead of each, on a screen of 120 as well, and at 25 a second 20 ms on one of 100. That is the title's step and not the screen's. Taken for
     // the screen's it cost the plan, and both showed at once for ten seconds.
     if (learnt || learnt_row) { printf("the steps of a screen were taken for longer than they are: %d plans with the window's own pictures, %d with the bridge's\n", learnt, learnt_row); bad = 1; }

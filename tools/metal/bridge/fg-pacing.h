@@ -85,6 +85,7 @@ typedef struct {
     double comes; int brief;    // how far apart its pictures come over as long, whatever they waited for; and how many of them in a row came much sooner
     int known;                  // how many pairs with one made picture showed when they were to: the screen is learned with those, where there is room to tell what is whose doing
     int missed, push; unsigned freed;           // how often of late a real one showed after its time; whether the next pair leaves out one made picture for that, and the last one that did
+    double longer[2]; int longer_n[2];          // since the log last said so: by how much the way was taken to be longer, and how often. For one that was late by itself, and for ten that were late after all
     int anew, at_once;          // and how often that was too often since the log last said so: the row began anew, or all showed at once for ten seconds
     double rose, stay, more;    // since when there are more of them, how long they stayed fewer the last time, and when there may be more again
     double end, real;           // when the last real one was due, and on which picture of the screen that was
@@ -119,6 +120,7 @@ typedef struct {
     double early, soon; int quick;
     // When the window had something to draw to for each of them, and behind those for the real one (fg-late.h; 0: nobody says). While pictures queue up that is later than when they were done, and it is no part of the way.
     double got[PLAN_MOST + 1];
+    double soonest, way, room;  // of a row, for the log: when the plan took the first one that waits for the networks to show at the soonest, the way in that, and from when on the screen had room behind the real one ahead
 } FGPair;
 enum { PLAN_COARSE = 90, PLAN_AGAIN = 12, PLAN_UNSURE = 60, PLAN_FINER = 8 };
 // It does not do fine steps after all, for now. Tried again after a while, and each time in vain costs a few late pictures: so after twice as long the next time, up to 15 to 30 seconds.
@@ -334,6 +336,9 @@ static int plan_row(FGPlan *s, FGPair *p, double took, double soonest)
         p->part[p->n++] = fabs(part - 0.5) < 0.03 ? 0.5 : fmin(fmax(part, 0.08), 0.92);         // the one in the middle is there already, and so near to it nobody sees a difference
     }
     s->spare = late ? fmin(PLAN_OWN, s->spare + 0.0005) : fmax(0.001, s->spare - (p->many < 2 ? 0.000005 : 0.00002));       // one that is late is all a row of one has
+    p->soonest = soonest;
+    p->way = s->way;
+    p->room = from + least;
     s->before = p->many;
     s->end = end;
     s->due = end - 0.5 * took;                  // for a plan of one made picture after this one
@@ -446,6 +451,15 @@ static double plan_gap(const FGPair *p, int i)
     const double done = p->quick && !i ? p->soon : p->ready, was = i < PLAN_MOST ? p->was[i] : p->shown_real;
     return was > 0 && done > 0 ? was - fmax(done, p->got[i]) : 1;
 }
+// Where the time from when the made picture of a row was done to when it showed comes from, s, for the log. Together they are all of it: `guess`: it was done sooner than the plan thought; `way`: what the plan took
+// for the way to the screen; `screen`: the real one ahead of it was planned so late that there was no room sooner; `slack`: the plan let it wait although there was; `off`: it showed later than planned.
+typedef struct { int known; double guess, way, screen, slack, off; } PlanParts;
+static PlanParts plan_parts(const FGPair *p)
+{
+    if (!p->row || p->n < 1 || p->quick || !(p->was[0] > 0) || !(p->ready > 0)) return (PlanParts){ .known = 0 };
+    const double screen = fmax(0, fmin(p->at[0], p->room) - p->soonest);
+    return (PlanParts){ 1, p->soonest - p->way - p->ready, p->way, screen, p->at[0] - p->soonest - screen, p->was[0] - p->at[0] };
+}
 // A row of made pictures and the real one behind them were on the screen.
 static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
 {
@@ -472,6 +486,7 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
         if (!odds && s->late > (p->many < 2 ? 0 : 10) && !(s->rough && s->coarse <= 0 && s->coarse > -PLAN_AGAIN)) {
             const double more = fmax(0, fmin(3 * s->least, had + fmin(own, p->step > 0 ? p->step : s->least) - half) - s->way);
             s->way += 0.5 * more;
+            if (more > 0) { s->longer[0] += 0.5 * more; s->longer_n[0]++; }
             if (p->many < 2 && more > 0.002) s->missed = 0;         // those were with a way that was too short
             if (more < half) s->firm = p->called + 60;          // not where it was much more: something else was on the way as well
         }
@@ -523,7 +538,7 @@ static void plan_row_shown(FGPlan *s, const FGPair *p, double before)
             s->missed = s->known = s->push = s->fits = 0;
             s->unsure = PLAN_UNSURE;                    // the screen may do other than macOS says: it is looked into at once
             // One less did not help: it is not behind, it takes that long. Is the way as long as that already it does as it likes: at once for a while.
-            if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) s->way = s->low - half;
+            if (p->many < 2 && s->low - half > s->way + 0.001 && s->low < 4 * s->least) { s->longer[1] += s->low - half - s->way; s->longer_n[1]++; s->way = s->low - half; }
             // Not so where two are more than the screen shows: at once they would queue up, a picture of it later each second. There the row begins anew.
             // On a screen without steps nothing ever makes up for what is late, so there it needs a little to spare: with 30 on one of 40 to 60 the ten seconds were spent 60 ms late. sashalikesplanes
             // worked that out from this code, and that the row should begin anew here as well (issue 141).
