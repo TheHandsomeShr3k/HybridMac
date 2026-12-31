@@ -1667,7 +1667,7 @@ class Benchmark(MitLauf):
         self.assertEqual(s['trial_result'], dict(when='a dropout', ways=[
             dict(way='asis', dropouts=2, without_error=1, seconds=231.9, pictures=14496, first_seconds=dict(dropouts=1, without_error=0, seconds=8.1, pictures=504), out=False),
             dict(way='calm', dropouts=0, without_error=0, seconds=291.9, pictures=12746, first_seconds=dict(dropouts=0, without_error=0, seconds=8.1, pictures=504), out=True)]))
-        soll = ['asis (the usual way): 3 dropouts (1 without an error, 1 in the first second of a turn) in 4.0 min and 15000 pictures, 0.20 in 1,000 pictures', 'calm: 0 dropouts in 5.0 min and 13250 pictures, 0.00 in 1,000 pictures, then it was left out']
+        soll = ['asis (the usual way): 3 dropouts (1 without an error, 1 in the first second of a turn) in 4.0 min and 15000 pictures, 0.20 in 1,000 pictures, 62.5 FPS', 'calm: 0 dropouts in 5.0 min and 13250 pictures, 0.00 in 1,000 pictures, 43.7 FPS, then it was left out']
         zahlen = bericht.zaehlen([(i, int(i*4e7), 40., 39., 1., 0, 5, 0) for i in range(7200)])
         self.assertEqual((re.findall('(?m)^Result     (.*)$', protokoll.als_text(s)), re.findall('(?m)^result of the trial, (.*)$', bericht.text(s, zahlen, 'world')),
                           [z[11:] for z in bericht.eckdaten(s) if z.startswith('Result')]), (soll,)*3)
@@ -1675,7 +1675,7 @@ class Benchmark(MitLauf):
         # Ohne Strahlen ist der Vergleich zu Ende, auch wenn das Spiel weiterlaeuft. Und eine zerrissene Zahl verdirbt nicht das ganze Protokoll
         s = ergebnis(tabelle(1, 'rays are switched off since the last loss, so the trial ends here', ('asis', 1, 0, 60., 1500, 0, 0, 1., 25, ''), ('noturns', 0, 0, 30., 800, 0, 0, 1., 25, ''),
                              ('calm+turns', 0, 0, 30., 700, 0, 0, 1., 20, '')).replace('in 60.0 s and', 'in 6.0.0 s and'))
-        self.assertEqual(bericht.vergleich_text(s), ['noturns (less waiting): 0 dropouts in 0.5 min and 825 pictures', 'calm+turns (every extra wait): 0 dropouts in 0.5 min and 720 pictures',
+        self.assertEqual(bericht.vergleich_text(s), ['noturns (less waiting): 0 dropouts in 0.5 min and 825 pictures, 26.7 FPS', 'calm+turns (every extra wait): 0 dropouts in 0.5 min and 720 pictures, 23.3 FPS',
                                                      'It ended early: a dropout switched ray tracing off until the next start'])
 
     def test_strom_und_waerme(self):
