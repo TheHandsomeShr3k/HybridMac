@@ -154,6 +154,7 @@ static void fn_part(WinMacAhead *a)
     if (act[2] > 0 && !seen) tm_mfx(a->picture, a->sent[2], a->from[2], a->to[2]);
     else if (act[2] > 0) fn_works(a->from[2], a->to[2]), fprintf(stderr, "GPUCLOCK g %llu %llu %llu %llu %llu 1\n", (unsigned long long)a->picture, (unsigned long long)a->sent[2], (unsigned long long)(a->from[2] * 1e9), (unsigned long long)(a->to[2] * 1e9), (unsigned long long)now_ns());
     if (shown) fr_counts(a->onto, a->picture, a->sent[2], a->from[2], a->to[2]);
+    if (shown && a->onto && act[2] > 0) fl_draws(a->from[2] - a->sent[2] * 1e-9);
     if (gpu_word) atomic_fetch_add(gpu_word, (u64)((act[1] + act[2]) * 1e9));
     if (act[0] > 0 && act[0] < 0.05) {
         os_unfair_lock_lock(&spacing_lock);

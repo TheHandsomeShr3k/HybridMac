@@ -413,6 +413,18 @@ int main(int argc, char **argv)
         IS(count(log, "AMD Redstone over the Neural Engine (10 s): ") == !hdr, "and the line of the first ten seconds");
         IS(abs(count(log, "\nGPUCLOCK g ") - made) <= 1 && count(log, "\nGPUCLOCK k ") >= made, "the launcher counts %d made ones of %d", count(log, "\nGPUCLOCK g "), made);
         IS(count(log, "\nGPUCLOCK p ") == all, "and the title's own");
+        if (fl_on() && !hdr) {                          // where the time from done to the end of the copy goes, for the title's own and the made ones. With HDR it is over before the first line
+            int real = 0, others = 0;
+            double r[8] = { 0 }, m[8] = { 0 }, draw = -1, draw_most = -1;
+            const char *const parts = strstr(log, "winmac_metal: copies in parts (5 s): ");
+            const int read = parts ? sscanf(parts, "winmac_metal: copies in parts (5 s): %d real ones: told %lf (%lf at most), window %lf (%lf), chip %lf (%lf), copy %lf, late %*d; %d made ones: told %lf (%lf at most), window %lf (%lf), chip %lf (%lf), copy %lf, late %*d; drawing a made one waited %lf (%lf)",
+                                            &real, r, r + 1, r + 2, r + 3, r + 4, r + 5, r + 6, &others, m, m + 1, m + 2, m + 3, m + 4, m + 5, m + 6, &draw, &draw_most) : 0;
+            IS(read == 18, "the copies are in the log in parts: %d of 18 numbers", read);
+            IS(real > 135 && real < 165 && others > 125 && others <= real + 1, "%d real ones and %d made ones in 5 s at 30 a second", real, others);
+            for (int i = 0; i < 6; i += 2) IS(r[i] >= 0 && r[i] <= r[i + 1] && m[i] >= 0 && m[i] <= m[i + 1], "part %d is %.1f of at most %.1f, and %.1f of %.1f", i / 2, r[i], r[i + 1], m[i], m[i + 1]);
+            IS(r[6] > .15 && r[6] < .95 && m[6] > .15 && m[6] < .95, "the copy takes %.2f and %.2f ms, and the chip is at each for 0.2 to 0.8", r[6], m[6]);
+            IS(draw >= 0 && draw <= draw_most, "the drawing waited %.1f, at most %.1f", draw, draw_most);
+        }
         done(name, from, made, late, held);
         const char *line = strstr(log, "winmac_metal: AMD Redstone over the Neural Engine");
         if (line) printf("    %.*s\n", (int)strcspn(line, "\n"), line);

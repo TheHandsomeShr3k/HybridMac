@@ -7525,10 +7525,11 @@ static NTSTATUS present(void *p)
         const u64 lets = late ? fl_lets(fg_bare) : (fl_drain(fl_turns()), 0);        // it is held up as by the window; or what went the other way comes first
         const int fg_all = late && fg_two > 1 ? fg_two + 1 : 2;     // pictures for this one, its own with them
         id<CAMetalDrawable> drawable_interp = !want_fg || !fg_two ? nil : late ? fl_next(fg_all) : [layer nextDrawable];
+        if (fl_is(drawable_interp)) ((WinMacLate *)(id)drawable_interp)->made = 1;
         NSMutableArray<id<CAMetalDrawable>> *fg_several = nil;      // the made ones that may have a row ahead of it: all of them (fg-row.h). The window itself has not that many
         if (fg_two > 0 && fl_is(drawable_interp)) {
             fg_several = [NSMutableArray arrayWithObject:drawable_interp];
-            while (fg_several && (int)fg_several.count < fg_two) { id<CAMetalDrawable> const d = fl_next(fg_all); if (d) [fg_several addObject:d]; else fg_several = nil; }
+            while (fg_several && (int)fg_several.count < fg_two) { id<CAMetalDrawable> const d = fl_next(fg_all); if (d) { ((WinMacLate *)(id)d)->made = 1; [fg_several addObject:d]; } else fg_several = nil; }
         }
         id<CAMetalDrawable> drawable = late ? fl_next(fg_all) : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
