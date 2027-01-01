@@ -17,6 +17,9 @@ mod pad_effects;
 mod prebuild;
 // The game's button symbols as PlayStation's or as keys (`WINMAC_PROMPTS`).
 mod prompts;
+// A reference that the title gives back twice (`WINMAC_REFERENCE_FIX=1`).
+#[cfg(any(windows, test))]
+mod references;
 mod replay;
 mod run;
 mod shader;

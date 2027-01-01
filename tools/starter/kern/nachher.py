@@ -10,7 +10,7 @@ import re
 import statistics
 import time
 
-from . import haengt, karte_voll, lesefehler, optionen as o, rohlog, wache
+from . import haengt, karte_voll, lesefehler, optionen as o, rohlog, wache, zweimal
 from .orte import HOLEN, NOTIZEN
 
 FARBE = re.compile(rb'\x1b\[[0-9;]*m')
@@ -235,6 +235,7 @@ def belege(protokoll, wahl):
             mehr['fehler_karte'] = bool(wache.KARTE.search(m))
             mehr['karte_voll'] = da(karte_voll.ZEILE)
             mehr['dateien'] = lesefehler.gezaehlt(m, FARBE)
+            mehr['zweimal'] = zweimal.gezaehlt(m, FARBE)
             mehr['fallen'] = len(re.findall(rb'the title goes on \(WINMAC_TRAP_RETURNS\)', m))
             mehr['absturz_programm'] = bool(re.search(rb'panicked at|OPT-FALLBACK', m))
             mehr['bytes'] = len(m)

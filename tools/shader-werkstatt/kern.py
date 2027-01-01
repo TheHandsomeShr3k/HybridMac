@@ -57,6 +57,7 @@ NUR_FAHRT = re.compile(r'WINMAC_(OFFSCREEN\w*|PROBE_FINISH|THREAD_FLOOR|KEYS|PAD
                        r'METAL_ALIAS_OWN|'             # wo die kurzlebigen Puffer des Spiels liegen
                        r'METAL_TIGHT\w*|'               # was geht, wenn der Grafikspeicher fast voll ist
                        r'METAL_VIEW_AGE|'              # wie lange eine Ansicht eines Puffers bleibt, die niemand mehr braucht
+                       r'REFERENCE_FIX|'               # ob das Spiel einen Verweis zweimal zurueckgibt
                        r'TRAP_RETURNS|'                # ob das Spiel hinter einem Aufruf weiterlaeuft, der es sonst beendet
                        r'SOUND_PICTURE|'               # nur Zeilen im Protokoll: ob Ton und Bild nach einer Pause zusammenbleiben
                        r'AMBIENT_OPEN|'                # wie viel Himmel das Ersatzlicht im Schatten draussen bekommt: eigene Programme der Bruecke, die hier nicht vorbereitet werden

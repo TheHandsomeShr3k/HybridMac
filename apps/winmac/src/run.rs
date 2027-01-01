@@ -583,6 +583,9 @@ pub fn run(
     // Two races of the title's own (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`), where the title profile knows them.
     // SAFETY: mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
+    // mac: a third one: a reference that it gives back twice (`WINMAC_REFERENCE_FIX=1`).
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { crate::references::install(image.base()) };
     // mac (`WINMAC_METAL_RT=1`): the title's calls into its ray-tracing structure
     // builder are observed.
     if winmac_hle::bvh::wanted() {

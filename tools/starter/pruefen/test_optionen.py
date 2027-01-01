@@ -590,6 +590,7 @@ class Alle(unittest.TestCase):
             self.assertEqual(e.pop('WINMAC_METAL_TIGHT'), '1', name)       # ueberall: Ist der Grafikspeicher fast voll, geht, was entbehrlich ist
             self.assertEqual(e.pop('WINMAC_METAL_VIEW_AGE'), '20', name)       # ueberall: Ansichten von Puffern, die niemand mehr braucht, gehen
             self.assertEqual(e.pop('WINMAC_TRAP_RETURNS'), '1', name)       # ueberall: Manche Aufrufe, die das Spiel sonst beenden, kehren zurueck
+            self.assertEqual(e.pop('WINMAC_REFERENCE_FIX'), '1', name)       # ueberall: Das Spiel gibt keinen Verweis mehr zweimal zurueck. Fuer die Shader zaehlt er nicht (kern.py, NUR_FAHRT)
             self.assertEqual(e.pop('LC_ALL'), 'C', name)       # ueberall: Englisch, solange der Spielstand nichts anderes sagt. Fuer die Shader zaehlen nur WINMAC_ und RAYS
             self.assertEqual([e.pop('WINMAC_HDR'+n) for n in ('', '_FG', '_LOOK', '_HINT')], ['1']*4, name)       # ueberall: HDR, wo der Schirm es zeigt
             familie, gb = MACS[name][1], MACS[name][3]
@@ -3013,7 +3014,7 @@ class Werkstatt(unittest.TestCase):
                     e['WINMAC_METAL_TARGET_EVICT'] = '1'
                     self.assertEqual((e.pop('WINMAC_SHADER_STEPS_OFF'), e.pop('WINMAC_METALFX_EXPOSURE')), (u.DAVOR[u.SCHRITTE], '1'))      # 1 sagte die Bruecke damals von selbst
                     ist.append({n: 'Ort' if v[:2] == 'Z:' or v.startswith('/') else v for n, v in e.items()
-                                if n not in ('USER', 'LOGNAME', 'LC_ALL', 'WINMAC_LOG', 'WINMAC_ANTI_LAG_EXPLICIT', 'WINMAC_TRAP_RETURNS') and not n.startswith('WINMAC_TON_')})
+                                if n not in ('USER', 'LOGNAME', 'LC_ALL', 'WINMAC_LOG', 'WINMAC_ANTI_LAG_EXPLICIT', 'WINMAC_REFERENCE_FIX', 'WINMAC_TRAP_RETURNS') and not n.startswith('WINMAC_TON_')})
                 self.assertEqual(int(hashlib.sha256(json.dumps(ist, sort_keys=True).encode()).hexdigest(), 16) % 99991, soll, name)
         kette = (HIER.parents[2]/'tools/shader-werkstatt/optimierer/kette.py').read_text(encoding='utf-8')
         schritte = {*re.findall(r"(?m)^    '(\w+)': ", re.search(r'(?s)\nSCHRITTE = \{(.*?)\n\}', kette)[1])}

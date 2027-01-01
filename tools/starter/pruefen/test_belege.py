@@ -68,7 +68,7 @@ class Belege(unittest.TestCase):
     def test_jeder_versuch_ist_echt_und_erklaert(self):
         """Was "trial", `hanglog on` und `speedlog on` umstellen und was jeder Chip anders bekommt, liest jemand im Quelltext, und docs/tuning.md sagt, was es ist. Jeder Name hat dort
         seine Zeile und steht im Beispiel darueber"""
-        text = lesen('crates', endung='.rs')+lesen('tools/macos', 'tools/metal/bridge')+lesen('tools/shader-werkstatt', endung='schritte_aus.py')
+        text = lesen('crates', 'apps', endung='.rs')+lesen('tools/macos', 'tools/metal/bridge')+lesen('tools/shader-werkstatt', endung='schritte_aus.py')
         tuning = (REPO/'docs/tuning.md').read_text(encoding='utf-8')
         schalter = sorted({*u.KARTE, *u.SPEEDLOG, u.HANGORDNER, *(n for x in u.VERSUCHE.values() for n in x[0])})
         self.assertEqual([n for n in schalter if n not in text], [])

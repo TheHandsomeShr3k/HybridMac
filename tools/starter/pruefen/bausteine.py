@@ -74,6 +74,8 @@ welt() { /usr/bin/awk -v a=$1 -v b=$2 -v n=$3 'BEGIN { for (i = a; i <= b; i++) 
   printf "GPUCLOCK %s %d %d000000 %d000000 %d000000 %d000000 1\n", (k == 1 ? "p" : "4"), i, i*35, i*35+1, i*35+30, i*35+31 }'; }
 case "$art" in
   gut|still) exit 0 ;;
+  verweis) bilder 1 1500; echo "2027-01-01T16:10:39.335000Z  WARN winmac::references: references: an entry was to be given back that was no longer there, so nothing was done (WINMAC_REFERENCE_FIX) times=1 taken=0 asked=90001"
+    echo "2027-01-01T16:10:41.335000Z  WARN winmac::references: references: an entry was to be given back that was no longer there, so nothing was done (WINMAC_REFERENCE_FIX) times=2 taken=1 asked=90107";;
   falle) bilder 1 1500; echo "WinMac: first-chance exception 0xc000001d at title.dll+0x1000 (code 0f 0b cc)"
     echo '2026-12-24T10:00:01.000001Z  WARN winmac_loader::trap_returns: the title called a function that is nothing but a trap, as `delete` calls; the call returns 0 and the title goes on (WINMAC_TRAP_RETURNS) n=1 limit=32'; exit 0 ;;
   dateien*) bilder 1 1500; w='2026-12-24T10:00:01.000001Z  WARN winmac_hle::modules::dstorage: dstorage: a'; p='path="D:/pack.rpf" offset=64'

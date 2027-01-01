@@ -23,7 +23,7 @@ from unittest import mock
 HIER = Path(__file__).resolve().parent
 sys.path[:0] = [str(HIER), str(HIER.parent)]
 from bausteine import GERAET, NAMEN, STARTER, bruecke_bauen, mac_bauen, original_bauen, redstone_legen, uebrig, werkstatt_legen      # noqa: E402
-from kern import benchmark, bericht, controller, fenster, haengt, kopie, lauf, nachher, optionen as o, popups, quelle, umgebung, umstieg, wache, zaun     # noqa: E402
+from kern import benchmark, bericht, controller, fenster, haengt, kopie, lauf, nachher, optionen as o, popups, quelle, umgebung, umstieg, wache, zaun, zweimal     # noqa: E402
 from kern.lage import Lage, laufzeit, redstone                                          # noqa: E402
 from kern.orte import AELTER, OHNE_REDSTONE, SCHUTZ, Orte                               # noqa: E402
 
@@ -819,6 +819,26 @@ class Weiter(Basis):
             self.assertIsNone(fragen())                         # nie wieder
             code, zeilen, run = self.starten(art='gut')
             self.assertEqual([z for z in self.art(zeilen, 'note') if 'does not fit' in z and 'Secret Diary (5.5 GB), Something Big (4.0 GB)' in z][1:], [])      # im Terminal steht es weiter, einmal
+
+    def test_ein_verweis_zweimal_zurueckgegeben(self):
+        """Wie oft das Programm das abfing (WINMAC_REFERENCE_FIX, sonst stuerzt das Spiel daran ab), steht im Log und in der Meldung, und sonst steht nirgends etwas davon"""
+        text = (HIER.parents[2]/'apps/winmac/src/references.rs').read_text(encoding='utf-8')
+        self.assertIn('tracing::warn!(times, taken, asked, "references: an entry was to be given back that was no longer there, so nothing was done ({SWITCH})");', text)
+        self.assertIn('if times <= 16 || times.is_power_of_two()', text)
+        code, zeilen, run = self.starten('--log', 'on', art='verweis')
+        satz = 'Caught     an error of the game itself that can end it, 2 times: two of its threads cleared the same thing away (WINMAC_REFERENCE_FIX), and 1 time it was something else by then\n'
+        self.assertEqual(code, 0, zeilen)
+        with zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']) as z:
+            self.assertIn(satz, z.read('summary.txt').decode())
+            s = json.loads(z.read('summary.json'))
+        self.assertEqual(s['given_twice'], {'times': 2, 'taken': 1})
+        self.assertIn(satz.rstrip(), bericht.eckdaten(s))
+        code, zeilen, run = self.starten('--log', 'on', art='gut')
+        with zipfile.ZipFile(next(z for z in zeilen if z['art'] == 'log')['log']['path']) as z:
+            self.assertNotIn('WINMAC_REFERENCE_FIX)', z.read('summary.txt').decode())
+            self.assertEqual(json.loads(z.read('summary.json'))['given_twice'], {})
+        self.assertEqual([zweimal.zeilen(x) for x in (None, {}, {'times': 0})], [[]]*3)
+        self.assertEqual([x.split(': two')[0].split(', ')[1] for n in (1, 16, 32) for x in zweimal.zeilen({'times': n})], ['1 time', '16 times', '32 times or more'])
 
     def test_ein_fehler_des_spiels_und_es_geht_weiter(self):
         """Kehrt das Spiel aus einem Aufruf zurueck, der es sonst beendet haette (WINMAC_TRAP_RETURNS), erfaehrt der Spieler es, und das Protokoll bleibt da, auch wenn er keins bestellt hat"""

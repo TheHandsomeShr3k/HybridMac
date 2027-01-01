@@ -20,7 +20,7 @@ import zipfile
 from bisect import bisect_right
 from pathlib import Path
 
-from . import bericht, gesetzt, karte_voll, langsam, lesefehler, menue, mitrechner, mitte, optionen as o, original, passt, privat, profile, quelle, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, wache, zeittafel
+from . import bericht, gesetzt, karte_voll, langsam, lesefehler, menue, mitrechner, mitte, optionen as o, original, passt, privat, profile, quelle, rohlog, ruckler, schirme, speicher, tonausgabe, umgebung, verloren, wache, zeittafel, zweimal
 from .kopie import SYSENV, muss
 from .nachher import FARBE
 from .orte import dieses_update, nummer
@@ -546,7 +546,7 @@ def zusammenfassung(run, orte, d, notiz):
         other_programs=ohne_namen(start.get('fremdlast')), chip_shared=mitrechner.ergebnis(tafel(run/'karte.tsv'), start.get('monotonic_ns') or 0),
         earlier=bisher(run, orte), guard=dict(confirmed=bool(p.get('schutz')), longest_gap_s=w.get('laengste_pause_s'), finished_buffers=w.get('auftraege'), dropouts_survived=w.get('weiter', 0), restarts=neustarts(start, end), without_rays=bool(w.get('ohne_strahlen')), new_queues=w.get('schlangen') or {}, at_the_end=bool(w.get('zuletzt')),
                    step=angaben.get('vorsicht'), trial=angaben.get('versuch') or '', **d.get('strahlen') or {}), set_by_hand=angaben.get('gesetzt') or {}, own_keys=angaben.get('tasten') or 0, own_controller=angaben.get('pad') or '',
-        trial_result=d.get('vergleich') or {}, went_on=p.get('fallen', 0), graphics_memory_full=bool(p.get('karte_voll')), files=p.get('dateien') or {},
+        trial_result=d.get('vergleich') or {}, went_on=p.get('fallen', 0), given_twice=p.get('zweimal') or {}, graphics_memory_full=bool(p.get('karte_voll')), files=p.get('dateien') or {},
         messages=[dict(count=n, text=t) for t, n in d['meldungen'].most_common(40)], switches=schalter)
 
 
@@ -616,6 +616,7 @@ def als_text(s):
             s['guard']['dropouts_survived'], 'the last one right before the game was quit' if s['guard'].get('at_the_end') else 'the game went on', ', from one on without ray tracing' if s['guard'].get('without_rays') else ''))
     if s.get('went_on'):
         z.append('Went on    after %d error%s of the game itself that would have ended it (WINMAC_TRAP_RETURNS)' % (s['went_on'], 's'*(s['went_on'] != 1)))
+    z += zweimal.zeilen(s.get('given_twice'))
     z += ['Queues     '+x for x in [bericht.schlangen_text(s)] if x]
     z += ['GPU errors '+x for x in [bericht.fehler_text(s)] if x]
     z += ['Full       '+x for x in [karte_voll.text(s)] if x]+lesefehler.zeilen(s.get('files'))
