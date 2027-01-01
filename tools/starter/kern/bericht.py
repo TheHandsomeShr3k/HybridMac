@@ -481,9 +481,11 @@ def vergleich_text(s):
     for w in (s.get('trial_result') or {}).get('ways') or ():
         frueh = w['first_seconds']
         n, ohne, bilder = (w[x]+frueh[x] for x in ('dropouts', 'without_error', 'pictures'))
-        aus.append('%s: %d dropout%s%s in %.1f min and %d pictures%s%s' % (
+        # Bilder je Sekunde ohne die erste Sekunde: Da rechnet die Karte oft noch an Arbeit der anderen Art. Unter einer halben Minute sagt die Zahl nichts
+        aus.append('%s: %d dropout%s%s in %.1f min and %d pictures%s%s%s' % (
             namen.get(w['way'], w['way']), n, '' if n == 1 else 's', ' (%s)' % ', '.join([*['%d without an error' % ohne]*bool(ohne), *['%d in the first second of a turn' % frueh['dropouts']]*bool(frueh['dropouts'])])
-            if ohne or frueh['dropouts'] else '', (w['seconds']+frueh['seconds'])/60, bilder, ', %.2f in 1,000 pictures' % (1000*n/bilder) if bilder >= 1000 else '', ', then it was left out' if w['out'] else ''))
+            if ohne or frueh['dropouts'] else '', (w['seconds']+frueh['seconds'])/60, bilder, ', %.2f in 1,000 pictures' % (1000*n/bilder) if bilder >= 1000 else '',
+            ', %.1f FPS' % (w['pictures']/w['seconds']) if w['seconds'] >= 30 else '', ', then it was left out' if w['out'] else ''))
     if aus and s['trial_result'].get('when', '').startswith('rays are switched off'):
         aus.append('It ended early: a dropout switched ray tracing off until the next start')
     return aus

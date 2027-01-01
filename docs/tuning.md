@@ -729,7 +729,8 @@ stays in to the end, another one is out after three losses (`WINMAC_M4_TRIAL_OUT
 
 A dropout counts for the way of the piece of work the chip stood in, also if the log only hears of it after the change. One that comes back more than 250 ms late without an error counts too and is named as
 such, and what is lost behind it is the same dropout. The first second after each change has numbers of its own, because the chip may still be busy with the other way. Structures that one way has built stay when the next one begins.
-The table comes every minute, after each dropout and at the end. `trial compare` below does all this for you. What `calm` costs, nobody has measured.
+The table comes every minute, after each dropout and at the end. The summary of the session log also says how many frames per second each way had, without the first second of its turns, once it ran for
+30 seconds or more. While you drive, one turn differs from the next by far more than a wait costs, so stand still at one place to compare speed. `trial compare` below does all this for you. What `calm` costs, nobody has measured.
 `tools/macos/tests/ray-start.sh` checks all this without the graphics chip,
 and `tools/macos/tests/option-places.sh` checks `5` with real orders.
 
