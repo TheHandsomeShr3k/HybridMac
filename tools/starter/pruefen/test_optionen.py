@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -477,6 +478,19 @@ class Alle(unittest.TestCase):
         geraet = lambda hersteller, seite, art: dict(VendorID=hersteller, PrimaryUsagePage=seite, PrimaryUsage=art)
         for liste, soll in (([], False), ([geraet(0x54c, 1, 5)], True), ([geraet(0x45e, 1, 5)], False), ([geraet(0x54c, 12, 1)], False), ([geraet(0x45e, 1, 5), geraet(0x54c, 1, 4)], True), ([{}], False)):
             self.assertEqual(kern_lage.playstation_darin(liste), soll)
+        # Seinen Namen sagt ein Geraet selbst, und macOS schreibt ihn so in die Liste. Ein Zeichen darin, das es in XML nicht gibt, hielt bis 2026-12-30-5 das ganze Fenster auf (ExpatError)
+        echt, schlecht = subprocess.run, lambda hersteller: plistlib.dumps([dict(geraet(0x45e, 1, 5), SerialNumber='EIMER'), geraet(hersteller, 1, 5)]).replace(b'EIMER', b'\x01\xff\x7f\x00')
+        with self.assertRaises(Exception) as fehler:
+            plistlib.loads(schlecht(0x54c))
+        self.assertNotIsInstance(fehler.exception, ValueError)
+        for roh, soll in ((schlecht(0x54c), True), (schlecht(0x45e), False), (b'', False), (b'<plist><array>', False), (b'bplist00', False), (b'\x01', False), (plistlib.dumps(['x', geraet(0x54c, 1, 5)]), True)):
+            sagt = lambda befehl, **mehr: subprocess.CompletedProcess(befehl, 0, roh) if 'IOHIDDevice' in befehl else echt(befehl, **mehr)
+            with mock.patch.object(kern_lage.sp, 'run', sagt), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(kern_lage.playstation_pad(), soll, roh[:40])
+                (Path(d)/'nur-lokal').mkdir()
+                (Path(d)/'nur-lokal/titel.toml').write_text(GEHOLTE+'\n[prompts]\naddress = "x"\n')
+                lage = mac(ordner=d)
+                self.assertEqual((u.knopfsymbole(o.STANDARD, lage), {x['id'] for x in fenster.aufbauen(lage, dict(o.STANDARD))['options']} >= {'console', 'output'}), ('playstation' if soll else 'xbox', True))
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d)/'winmac.exe'
             for inhalt, soll in ((b'..', (AELTER, AELTER, AELTER, '', '')), (b'WINMAC_PROMPTS', ('', AELTER, '', '', '')), (b'WINMAC_PROMPTS_FOLLOW', ('', '', '', '', ''))):

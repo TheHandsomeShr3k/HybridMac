@@ -5,13 +5,12 @@ Werte im Starter grau sind und warum."""
 import json
 import os
 import platform
-import plistlib
 import re
 import subprocess as sp
 import sys
 from pathlib import Path
 
-from . import messlauf, optionen as o, original
+from . import messlauf, optionen as o, original, plist
 from .orte import AELTER, ALT_REDSTONE, DURCHGEFALLEN_REDSTONE, HOLEN, NOTIZEN, OHNE_GROESSE_REDSTONE, OHNE_LAUFZEIT, OHNE_REDSTONE, redstone_groessen, redstone_stand
 from .profile import neu_und_ungeprueft
 
@@ -58,9 +57,10 @@ def playstation_darin(geraete):
 
 def playstation_pad():
     try:
-        return playstation_darin(plistlib.loads(sp.run(['/usr/sbin/ioreg', '-a', '-r', '-d', '1', '-c', 'IOHIDDevice'], env=SYSENV, capture_output=True, timeout=5).stdout or b'<plist><array/></plist>'))
-    except (OSError, ValueError, AttributeError, sp.SubprocessError, plistlib.InvalidFileException):
+        roh = sp.run(['/usr/sbin/ioreg', '-a', '-r', '-d', '1', '-c', 'IOHIDDevice'], env=SYSENV, capture_output=True, timeout=5).stdout
+    except (OSError, sp.SubprocessError):
         return False
+    return playstation_darin(x for x in plist.lesen(roh, []) if isinstance(x, dict))
 
 
 def selbst_nachsehen():
