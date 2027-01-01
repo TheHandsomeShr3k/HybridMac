@@ -95,7 +95,7 @@ static void fn_back(WinMacAhead *a, int act, id<MTLCommandBuffer> done)
     a->from[act] = done.GPUStartTime;
     a->to[act] = done.GPUEndTime;
     if (!well && act) {                             // the first one's are told where they always were (fg_count)
-        if (error_word) atomic_fetch_add(error_word, 1);
+        fg_extra_error(done.error);
         atomic_store(&erh_fg_anew, 1);
         atomic_store(&fn_lost, 1);
         static _Atomic int said;

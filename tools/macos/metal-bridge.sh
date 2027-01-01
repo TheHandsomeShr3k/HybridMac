@@ -1305,7 +1305,7 @@ static void hf_ende(int platz, int gut)
 }
 // For WINMAC_M4_WEITER: how many there were, the last number given out when the latest one came, and whether macOS has closed the queue for good.
 static _Atomic u64 hf_fehler_n, hf_fehler_bis;
-static _Atomic u64 hf_fehler_voll;                  // of these, lost with "out of memory": winmac.exe hears of it with entry 20 and lets go what it can (tight-memory.h). One that is only played counts too
+static _Atomic u64 hf_fehler_voll;                  // lost with "out of memory", including frame generation's other queues: entry 20 tells winmac.exe (tight-memory.h)
 static _Atomic int hf_fehler_zu;
 // WINMAC_M4_WEITER: an order that built ray tracing structures was lost. From then on a top level gets no instances, and what reads a structure (a refit, a copy) is left out.
 static _Atomic int hf_ohne_strahlen;
@@ -5414,6 +5414,16 @@ static double fg_pair(id<MTLCommandBuffer> cb, NSArray<id<CAMetalDrawable>> *mad
         here(FG_CHIP, done.status == MTLCommandBufferStatusCompleted ? done.GPUEndTime : 0, 0);
     }];
     return wait;
+}
+
+// The window copy and the later acts on the Neural Engine's path have no tm_alt handler. Tell entry 20
+// about a loss for want of memory before the error wakes WINMAC_METAL_TIGHT. The first act goes through hf_fehler.
+static void fg_extra_error(NSError *e)
+{
+#if defined(__MAC_26_0)
+    if (er_code(e) == 8) atomic_fetch_add(&hf_fehler_voll, 1);
+#endif
+    if (error_word) atomic_fetch_add(error_word, 1);
 }
 
 // A command buffer of frame generation's: its errors, and with `made` the time it took. `keep` lives as long as it does.
