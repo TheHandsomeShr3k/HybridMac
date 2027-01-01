@@ -1,4 +1,9 @@
 {"v": 1, "updates": [
+ {"id": "2027-01-01-2", "before": "e34440a89d90961717b07c46ec2a1ae173e6e458",
+  "changes": [
+   {"text": "One crash of the game itself is caught now (#185).", "chips": "all"},
+   {"text": "M1 to M4: nobody has played with this yet. Tell me if something is off.", "chips": ["M1", "M2", "M3", "M4"]}],
+  "recommended": {"chips": "all", "why": "Two threads of the game could clear the same thing away at once, and then it crashed."}},
  {"id": "2027-01-01", "before": "8c968f17b7222d54bd0366a3452b9cb2f0810c36",
   "changes": [
    {"text": "HybridMac opens even if a plugged-in device has a broken name.", "chips": "all"},
