@@ -219,7 +219,8 @@ def protokoll_lesen(quelle, ziel, sauber, grenze):
     still = collections.defaultdict(list)       # und jedes Mal: wann es zu Ende war, und wie lange
     neu, uebersetzt, geraet, fuenfer, fehlt = 0, [], 0., [], 0.       # uebersetzt: wann jeder Shader fertig war, der nicht aus dem Speicher kam
     karte, schirm, umgestellt, traege, erste, zuletzt = verloren.Verloren(), schirme.Schirme(), menue.Menue(), langsam.Langsam(), None, b''       # die Zeilen der Bruecke und des Menues haben keine Uhrzeit: Es gilt die der letzten Zeile unseres Programms davor
-    klang, wuchs = tonausgabe.Tonausgabe(), speicher.Speicher()
+    klang = tonausgabe.Tonausgabe(pcm=os.environ.get('WINMAC_LOG_CLIENT_PCM') == '1')
+    wuchs = speicher.Speicher()
     text, laenge, schwanz, bleibt, gross, ausgelassen, ab, hinten = [], 0, collections.deque(), [], [0, 0], 0, None, grenze[1]
     with quelle.open('rb') as h, ziel.open('w', encoding='utf-8') as aus:
         def seit(z):            # s seit der ersten Zeile mit einer Uhrzeit
