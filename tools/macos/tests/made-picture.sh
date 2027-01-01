@@ -501,6 +501,36 @@ int main(int argc, char **argv)
         atomic_store(&hangs, 0);
         run(10, 0.0333, 0.012);
         done(name, from, made, late, held);
+    } else if (!strcmp(name, "memory")) {
+        // Only the late copies and the acts after the first: none goes through tm_alt.
+        lay = 2;
+        run(8, 0.0333, 0.012);
+        chip_rest();
+        static _Atomic u64 errors;
+        error_word = &errors;
+        id const copies = fl_queue;
+        __block int lost = 0;
+        // On the window's serial queue change only what the completion reports, leaving the fake screen running.
+        chip_swap(ChipOrder.class, @selector(status), NO, ^MTLCommandBufferStatus(ChipOrder *o) {
+            if (o->queue == copies && o->is == MTLCommandBufferStatusCompleted && lost < 4) {
+                lost++;
+                o->is = MTLCommandBufferStatusError;
+            }
+            return o->is;
+        });
+        chip_swap(ChipOrder.class, @selector(error), NO, ^NSError *(ChipOrder *o) {
+            if (o->is != MTLCommandBufferStatusError) return nil;
+            if (o->loses == 2) return [NSError errorWithDomain:NSPOSIXErrorDomain code:8 userInfo:nil];
+            return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:8 userInfo:@{
+                NSLocalizedDescriptionKey: @"Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"}];
+        });
+        loses[0].number = begun + 12; loses[0].act = 2; loses[0].how = 1;   // act 3, out of memory
+        loses[1].number = begun + 24; loses[1].act = 1; loses[1].how = 2;   // act 2, an unrelated code 8
+        run(36, 0.0333, 0.012);
+        chip_rest();
+        IS(lost == 4 && atomic_load(&errors) == 6, "%d copies lost, %llu errors", lost, atomic_load(&errors));
+        IS(atomic_load(&hf_fehler_voll) == 5, "entry 20 heard of %llu losses", atomic_load(&hf_fehler_voll));
+        IS(!atomic_load(&hf_fehler_n), "the hang guard heard of an extra order");
     } else if (!strcmp(name, "broken")) {               // it says no; and the chip loses orders
         lay = 2;
         for (int i = 0; i < 4; i++) { loses[i].number = begun + 16 * ((unsigned)i + 1); loses[i].act = 1 + i / 2; loses[i].how = 1 + i % 2; }      // act 2 and act 3, each in both ways
@@ -686,7 +716,7 @@ TEST
 one() { LOG="$work/$1.log" "$work/check" "$@"; }
 if [ -n "${WINMAC_MADE_PICTURE:-}" ]; then WINMAC_REDSTONE_NEURAL=1 one "$WINMAC_MADE_PICTURE" "$work/text"; exit; fi
 names="planned hdr unplanned sixty late pace limited bound hangs clock broken changes" more=""
-if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long" more="four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip two-over two-chip two-sixty two-below two-full"; else        # who asks the window when is nothing that comes call for call
+if [ "${WINMAC_FG_LATE:-0}" = 1 ]; then names="$names long memory" more="four four-chip four-hdr four-long four-forty four-fast four-sixty four-none four-alone four-hangs four-lost four-turns three three-chip two-over two-chip two-sixty two-below two-full"; else        # who asks the window when is nothing that comes call for call
 one calls "$work/without"                               # each in a shell of its own: what is set ahead of a function stays set behind it
 (WINMAC_REDSTONE_NEURAL=1 one calls "$work/with")
 "$work/check" same "$work/without" "$work/with"

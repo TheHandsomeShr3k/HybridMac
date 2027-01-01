@@ -229,7 +229,7 @@ static void fl_copies(WinMacLate *l)
         [l leaves];
         if (well) tm_mfx(picture, given, from, to);
         else {
-            if (error_word) atomic_fetch_add(error_word, 1);
+            fg_extra_error(done.error);
             static _Atomic int said;
             if (atomic_fetch_add(&said, 1) < 4) fprintf(stderr, "winmac_metal: the copy of a picture for the window failed: code %ld, %s%s\n", (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?", er_whole(done.error, (char[ER_TEXT]){0}));
         }
