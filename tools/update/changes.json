@@ -1,4 +1,11 @@
 {"v": 1, "updates": [
+ {"id": "2027-01-01", "before": "8c968f17b7222d54bd0366a3452b9cb2f0810c36",
+  "changes": [
+   {"text": "HybridMac opens even if a plugged-in device has a broken name.", "chips": "all"},
+   {"text": "That was the message “HybridMac cannot read its settings”.", "chips": "all"},
+   {"text": "“Share log…” no longer fails for players called Max, Ender or Hang.", "chips": "all"},
+   {"text": "Logs you have already saved can be shared now, too.", "chips": "all"}],
+  "recommended": {"chips": "all", "why": "Two repairs: the window opens on every Mac, and everybody can share a log."}},
  {"id": "2026-12-30-5", "before": "11ccd1d77627b01403dc82c84109426268663708",
   "changes": [
    {"text": "3x and 4x no longer drop to 2x after a while.", "chips": "all"},
