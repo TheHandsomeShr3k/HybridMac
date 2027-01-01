@@ -111,7 +111,7 @@ class Log:
             takt = self.verlauf('gpu_mhz')
             aus.append('It gets slower over time: %.1f FPS at first, %.1f at the end%s.' % (
                 *v, ' (graphics clock %d to %d MHz)' % takt if takt and takt[1] < takt[0]*.95 else ''))
-        if s['thermal_max']:
+        if s.get('thermal_max'):        # bis 2026-12-30-5 fehlt es bei jemandem, der Max heisst (kern/privat.py)
             aus.append('macOS reported heat, level %d.' % s['thermal_max'])
         k = s['memory']
         if k['seconds_under_pressure'] > 30:

@@ -706,6 +706,12 @@ def als_text(s):
     return '\n'.join(z)+'\n'
 
 
+def zusammen(s, sauber):
+    """Die Zusammenfassung, fuer Programme und fuer Menschen. Was ein Name sein kann, ist in beiden schon heraus"""
+    s = sauber.angaben(s)
+    return {'summary.txt': als_text(s), 'summary.json': json.dumps(s, ensure_ascii=False, indent=1)+'\n'}
+
+
 def absturzberichte(run, start, end):
     """Berichte von macOS zu genau diesem Lauf: Grafikfehler (liegen schon im Laufordner) und Abstuerze seiner Wine-Programme."""
     gefunden = sorted(run.glob('gpuEvent*'))
@@ -754,8 +760,7 @@ def packen(run, orte, notiz=''):
             if texte:
                 s['hang_files'] = dict(files=len(texte), left_out=zu_viele)
             tafel_text = zeittafel.anfuegen(s, d['zeiten'], d['bilder'])
-            teile = {'summary.txt': als_text(s), 'summary.json': json.dumps(s, ensure_ascii=False, indent=1)+'\n',
-                     'seconds.csv': tabelle(SEKUNDEN, sekunden(run, d['bilder'], anfang, d['luecken']))}
+            teile = {**zusammen(s, sauber), 'seconds.csv': tabelle(SEKUNDEN, sekunden(run, d['bilder'], anfang, d['luecken']))}
             if tafel_text:
                 teile[zeittafel.DATEI] = tafel_text
             if mehr_als_low:
@@ -773,7 +778,7 @@ def packen(run, orte, notiz=''):
             for name in ('Wache.txt', 'Monitor.log'):
                 if (run/name).is_file() and (run/name).stat().st_size:
                     teile[{'Wache.txt': 'guard.txt', 'Monitor.log': 'wine.txt'}[name]] = (run/name).read_text(encoding='utf-8', errors='replace')[-2**20:]
-            teile = {sauber(n): (sauber.absturz if n.startswith(BERICHT) else sauber)(t) for n, t in teile.items() if not n.endswith('.csv') or t.count('\n') > 1}     # leere Tafeln nicht
+            teile = {n if n in privat.BEKANNT else sauber(n): sauber.absturz(t) if n.startswith(BERICHT) else sauber.datei(n, t) for n, t in teile.items() if not n.endswith('.csv') or t.count('\n') > 1}     # leere Tafeln nicht
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 for name, inhalt in teile.items():
                     z.writestr(name, inhalt)
@@ -799,7 +804,7 @@ def packen(run, orte, notiz=''):
 def reste(zip_datei, sauber, nur=None):
     """{Datei im Paket: was darin nicht stehen darf}. `nur`: bloss diese ansehen."""
     with zipfile.ZipFile(zip_datei) as z:
-        return {n: r for n in z.namelist() if nur is None or n in nur for r in [sauber.reste(z.read(n).decode('utf-8', 'replace')+n)] if r}
+        return {n: r for n in z.namelist() if nur is None or n in nur for r in [sauber.reste_der_datei(n, z.read(n).decode('utf-8', 'replace'))] if r}
 
 
 def nachsehen(zip_datei, sauber):
@@ -872,7 +877,7 @@ def verfallen(orte):
 
 def lesen(p):
     with zipfile.ZipFile(p) as z:
-        return json.loads(z.read('summary.json')), z.read('summary.txt').decode('utf-8'), [(i.filename, i.file_size) for i in z.infolist()]
+        return json.loads(z.read('summary.json'), object_hook=privat.Felder), z.read('summary.txt').decode('utf-8'), [(i.filename, i.file_size) for i in z.infolist()]
 
 
 def angaben(p):
@@ -913,17 +918,18 @@ def notiz_dazu(p, orte, text):
     sauber = privat.Sauber(orte)
     s, _, _ = lesen(p)
     s.update(note=sauber(text.strip()[:2000]), other_programs=ohne_namen(s['other_programs']))
-    neue = 'summary.txt', 'summary.json'
-    nur = neue if 'deleted_after_h' in s else None      # was diese Fassung gepackt hat, ist schon nachgesehen: Das dauert bei einem langen Log Sekunden
+    neue = zusammen(s, sauber)
+    nur = privat.ZUSAMMENFASSUNG if 'deleted_after_h' in s else None      # was diese Fassung gepackt hat, ist schon nachgesehen: Das dauert bei einem langen Log Sekunden
     neu, noch = p.with_name('.%s.%d' % (p.name, os.getpid())), {}
     try:
         for _ in range(2):          # beim zweiten Mal mit dem, was der zweite Blick beim ersten fand
             with zipfile.ZipFile(p) as alt, zipfile.ZipFile(neu, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-                for n, t in zip(neue, (als_text(s), json.dumps(s, ensure_ascii=False, indent=1)+'\n')):
-                    z.writestr(n, sauber(t))
+                for n, t in neue.items():
+                    z.writestr(n, sauber.datei(n, t))
                 for i in alt.infolist():
                     if i.filename in noch or nur is None and i.filename.startswith(BERICHT):
-                        z.writestr(sauber(i.filename), (sauber.absturz if i.filename.startswith(BERICHT) else sauber)(alt.read(i).decode('utf-8', 'replace')), zipfile.ZIP_DEFLATED)
+                        n, t = i.filename, alt.read(i).decode('utf-8', 'replace')
+                        z.writestr(n if n in privat.BEKANNT else sauber(n), sauber.absturz(t) if n.startswith(BERICHT) else sauber.datei(n, t), zipfile.ZIP_DEFLATED)
                     elif i.filename not in neue:
                         z.writestr(i, alt.read(i))
             noch = reste(neu, sauber, nur)

@@ -3,6 +3,7 @@
 """Was ein Protokoll nie verlassen darf: Name, Benutzerordner, Name und Nummern des Macs, Netz- und Mailadressen, GitHub-Name,
 Zugangsschluessel, der Ort des Spiels. Und weil ein Klick das Log in eine oeffentliche Meldung bringt (bericht.teilen), auch nichts aus dem Spiel: keine Namen
 seiner Dateien und Ordner, keine Titelnummer. Vor dem Packen wird es ersetzt und danach noch einmal gesucht (pruefen/test_protokoll.py)."""
+import json
 import os
 import pwd
 import re
@@ -72,6 +73,12 @@ PLATZHALTER = {w.lower() for _, ersatz in MUSTER for w in re.findall(r'<([A-Z]+)
 GERAET = re.compile(r'(?i)(?:apple[\W_]*)?i?mac[\W_]*(?:book)?[\W_]*(?:pro|air|mini|studio)?[\W_]*\d*[\W_]*(?:local)?')
 LANG = 5        # ab so vielen Zeichen steht ein Name kaum zufaellig in einem anderen Wort
 GITHUB = re.compile(r'(?i)(github\.com[/:])([\w.-]+)(?=/)')
+# Die Felder der Zusammenfassung heissen, wie dieser Quelltext sie nennt, und in diesen hier stehen auch nur Zahlen, Worte von uns und Angaben zum Geraet. Ein Name, der zufaellig genauso lautet, bleibt
+# darin stehen: Bei jemandem, der Max heisst, hiess "thermal_max" sonst "thermal_<USER>" und sein M4 Max "M4 <USER>", und "Share log..." brach ab. Nur bei den anderen Programmen kommt auch das Feld von aussen
+FELD, ANDERE = re.compile(r'[A-Za-z_]\w*'), 'other_programs'
+EIGENE_FELDER = {'format', 'app', 'level', 'version', 'launcher', 'ended', 'mac', 'profile', 'settings', 'performance', 'benchmark', 'benchmark_run', 'confirmed_by_log', 'stutters', 'guard'}
+PLATZ = re.compile('<[A-Z ]+>')
+ZUSAMMENFASSUNG = 'summary.txt', 'summary.json'
 
 
 def _aus(*befehl):
@@ -130,7 +137,7 @@ class Sauber:
             for form in dict.fromkeys((p, p.replace('/', '\\'), p.replace('/', '\\\\'), p.replace(' ', '%20'))):
                 self.wege.append((re.compile(re.escape(form)+r'(?![\w-])', re.I), ersatz))
         worte = {unicodedata.normalize(f, w): k for k, liste in self.mac.items() for w in liste for f in ('NFC', 'NFD')
-                 if w.lower() not in PLATZHALTER and not GERAET.fullmatch(w)}
+                 if w.lower() not in PLATZHALTER and not GERAET.fullmatch(w) and (len(w) > 2 or not w.isascii())}      # "ms" und "gb" sind auch Einheiten
         self.worte = [(wortmuster(w), worte[w]) for w in sorted(worte, key=len, reverse=True)]       # das laengste zuerst, sonst bliebe ein Stueck uebrig
         self.dateien = set(namen(orte.spiel))-BEKANNT if orte is not None and orte.spiel else set()
         nummer = spiel.angaben(orte.spiel) if orte is not None and orte.spiel else 0
@@ -140,14 +147,14 @@ class Sauber:
         """Ist das eine Datei des Spiels? Sie liegt in seinem Ordner, oder es ist eines seiner Archive."""
         return m[0].lower() in self.dateien or m[2].lower().endswith('pf')
 
-    def __call__(self, text):
+    def __call__(self, text, namen=True):
         for muster, ersatz in self.wege:
             text = muster.sub(lambda m: ersatz, text)
         for muster, ersatz in MUSTER:
             text = muster.sub(ersatz, text)
         text = GITHUB.sub(lambda m: m[0] if m[2].lower() in OEFFENTLICH else m[1]+'<GITHUB>', text)
         self.dateien.update({m[1].lower() for m in EIGENE.finditer(text)}-BEKANNT)
-        for muster, ersatz in (*self.worte, *self.spiel):
+        for muster, ersatz in (*self.worte*namen, *self.spiel):
             text = muster.sub(ersatz, text)
         text = GESAGT.sub(gesagt, text)
         return DATEI.sub(lambda m: '#'+m[2] if self.fremd(m) else m[0], text)
@@ -159,11 +166,43 @@ class Sauber:
             text = muster.sub(ersatz, text)
         return self(text)
 
-    def reste(self, text):
+    def angaben(self, z, tun=None):
+        """Dasselbe fuer die Zusammenfassung, solange sie noch keine Datei ist: `tun` mit jedem Text darin, der nicht von uns ist (EIGENE_FELDER)"""
+        def gehen(z, auch_felder):
+            if isinstance(z, dict):
+                return Felder((n if FELD.fullmatch(n) and not auch_felder else tun(n), gehen(w, auch_felder)) for n, w in z.items())
+            return tun(z) if isinstance(z, str) else [gehen(w, auch_felder) for w in z] if isinstance(z, (list, tuple)) else z
+        tun = tun or self
+        return Felder((n, w if n in EIGENE_FELDER else gehen(w, n == ANDERE)) for n, w in z.items())
+
+    def datei(self, name, text):
+        """Eine Datei des Pakets. Was in der Zusammenfassung ein Name sein kann, ist schon heraus (angaben), und die erste Zeile einer Tafel nennt ihre Spalten"""
+        kopf = text[:text.find('\n')+1] if name.endswith('.csv') else ''
+        return kopf+self(text[len(kopf):], namen=name not in ZUSAMMENFASSUNG)
+
+    def reste_der_datei(self, name, text):
+        """Der zweite Blick in eine Datei des Pakets, und in ihren Namen"""
+        if name not in ZUSAMMENFASSUNG:
+            return self.reste(text[text.find('\n')+1:] if name.endswith('.csv') else text+name)
+        texte = []
+        if name.endswith('.json'):
+            self.angaben(json.loads(text), lambda t: texte.append(t) or t)
+        return sorted({*self.reste(text, namen=False), *self.reste('\n'.join(texte))})
+
+    def reste(self, text, namen=True):
         """Was doch noch drin waere. Leer = darf raus."""
-        funde = {k for m, k in self.worte+self.wege if m.search(text)} | {'<FILE>' for m in DATEI.finditer(text) if self.fremd(m)}
+        funde = {k for m, k in self.worte*namen+self.wege if m.search(text)} | {'<FILE>' for m in DATEI.finditer(text) if self.fremd(m)}
         funde |= {'<FILE>' for m in GESAGT.finditer(text) if gesagt(m) != m[0]}
         return sorted(funde | {re.sub(r'\\\d', '', e) for m, e in (*MUSTER, *self.spiel) if m.search(text)})
+
+
+class Felder(dict):
+    """Die Zusammenfassung eines gespeicherten Logs. Bis 2026-12-30-5 traf der Filter auch ihre Felder (EIGENE_FELDER): Wo "thermal_max" fehlt und "thermal_<USER>" steht, ist das gemeint."""
+    def __missing__(self, feld):
+        passen = [n for n in self if PLATZ.search(n) and re.fullmatch('.+'.join(map(re.escape, PLATZ.split(n))), feld)]
+        if not passen:
+            raise KeyError(feld)
+        return self[max(passen, key=lambda n: len(PLATZ.sub('', n)))]      # "r<USER>ed" vor "<USER>", das auf alles passt
 
 
 def gesagt(m):

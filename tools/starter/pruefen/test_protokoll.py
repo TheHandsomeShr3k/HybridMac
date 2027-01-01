@@ -95,6 +95,29 @@ class Privat(unittest.TestCase):
         for text in ('Max', 'mini', 'macey', 'Pro', 'Karlas MacBook Pro', 'macbook-karla'):
             self.assertRegex(s('x '+text+' y'), '^x <(USER|MAC NAME)> y$')
 
+    def test_ein_name_trifft_kein_feld(self):
+        """Wer Max heisst, hat trotzdem ein Feld "thermal_max" und einen M4 Max. Ersetzt wird sein Name in dem, was jemand gesagt haben kann, und bei anderen Programmen auch im Feld selbst, denn das
+        nennt dort ein Programm. Zwei Buchstaben sind auch eine Einheit, zwei chinesische Zeichen ein Name"""
+        for name, ersetzt in (('Max', True), ('Ray', True), ('Hang', True), ('Apple', True), ('Ender', True), ('\u5c0f\u660e', True), ('ms', False), ('x', False)):
+            s, satz = privat.Sauber(mac={'<USER>': [name]}, haus=HAUS), 'for %s, and '+HAUS+'/x'
+            z = dict(thermal_max=0, hang=satz % name, rendered=[1280, 720], mac=dict(chip='Apple M4 Max'), settings=dict(o.STANDARD), guard=dict(without_rays=True), performance=dict(worst_ms=40.5),
+                     messages=[dict(count=2, text=satz % name)], other_programs=dict(memory={name: 1.5}), switches={'WINMAC_X': satz % name}, gpu_error_reasons={'%s, or not' % name: 1})
+            soll = satz.replace(HAUS, '~') % ('<USER>' if ersetzt else name)
+            neu = s.angaben(z)
+            self.assertEqual(neu, dict(z, hang=soll, messages=[dict(count=2, text=soll)], other_programs=dict(memory={'<USER>' if ersetzt else name: 1.5}), switches={'WINMAC_X': soll},
+                                       gpu_error_reasons={'%s, or not' % ('<USER>' if ersetzt else name): 1}), name)
+            self.assertEqual(s.angaben(neu), neu)
+            fertig = s.datei('summary.json', json.dumps(neu))
+            self.assertEqual((json.loads(fertig), s.reste_der_datei('summary.json', fertig)), (neu, []), name)
+            self.assertEqual(s.reste_der_datei('summary.json', json.dumps(dict(note='by %s' % name, thermal_max=1))), ['<USER>']*ersetzt, name)
+            tafel = 'frame,max_ms,ray,hang\n1,2,3,%s\n' % name
+            self.assertEqual((s.datei('frames.csv', tafel), s.reste_der_datei('frames.csv', tafel)), (tafel.replace(name+'\n', '<USER>\n') if ersetzt else tafel, ['<USER>']*ersetzt), name)
+        # Ein Log von frueher, in dem es die Felder schon getroffen hat
+        alt = json.loads('{"thermal_<USER>": 2, "<USER>": "", "r<MAC NAME>ed": [1], "mac": {"chip": "M4"}}', object_hook=privat.Felder)
+        self.assertEqual((alt['thermal_max'], alt['hang'], alt['rendered'], alt['mac']['chip'], alt.get('note')), (2, '', [1], 'M4', None))
+        with self.assertRaises(KeyError):
+            alt['mac']['model']
+
     def test_spielpfad_in_jeder_schreibweise(self):
         p = str(self.exe)
         for form in (p, 'Z:'+p.replace('/', '\\'), ('Z:'+p.replace('/', '\\')).replace('\\', '\\\\'), p.replace(' ', '%20'), p.upper()):
@@ -1105,6 +1128,32 @@ class Teilen(MitLauf):
         text = bericht.teilen(p, self.orte, 'Bild weg <!-- so\n```\n  ~~~~ und `x`')['text']
         self.assertTrue(text.startswith('**What happened?**\nBild weg \\<!-- so\n\\```\n  \\~~~~ und `x`\n\n**Please'), text)
         self.assertEqual([x for x in text.splitlines() if re.match(r'\s*(```|~~~)|<', x)], ['```text', '```'])
+
+    def test_wer_heisst_wie_ein_feld(self):
+        """Bei jemandem, der Max heisst, brach "Share log..." bis 2026-12-30-5 ab (KeyError: 'thermal_max'). Ein Log, das damals entstand, geht jetzt auch"""
+        def damals(s, teile):
+            alt = json.loads(privat.Sauber(self.orte)(json.dumps(s)))
+            s.clear()
+            s.update(alt)
+        run = self.lauf(bilder=9000)
+        for name in ('Max', 'Ender', 'Apple'):
+            with mock.patch.object(privat, 'dieser_mac', lambda: {'<USER>': [name], '<MAC NAME>': [name+'s MacBook Pro']}):
+                a = protokoll.packen(run, self.orte, 'Hello from %s.' % name)
+                p = Path(a['path'])
+                for frueher in (False, True):
+                    if frueher:
+                        self.zip_aendern(p, damals)
+                        self.assertNotEqual([n for n in ('thermal_max', 'hang', 'rendered', 'mac') if n in json.loads(zipfile.ZipFile(p).read('summary.json'))], ['thermal_max', 'hang', 'rendered', 'mac']
+                                            if name != 'Apple' else [])
+                    r, b = bericht.teilen(p, self.orte), bericht.machen(p, self.orte, 'world')
+                    self.assertIn('What happened?**\nHello from \\<USER>.\n', r['text'], name)
+                    for text, satz in ((r['text'], '\nHeat       level 0 at most'), (b['text'], ' thermal level 0 of macOS'), (a['summary'], '\nMac        Apple M5 Pro, ')):
+                        self.assertIn(satz, text, (name, frueher))
+                    self.assertNotIn(name.lower(), a['note'].lower())
+                    self.assertIn('FPS', self.auswerten(p))
+                    bericht.teilen(p, self.orte, 'Again, %s' % name)
+                    self.assertEqual(protokoll.lesen(p)[0]['note'], 'Again, <USER>')
+                    protokoll.notiz_dazu(p, self.orte, 'Hello from %s.' % name)
 
     BRUECKE = (
         '[winmac-hang] order of submission 161340 (main queue, kind 4) ended with error 1, inner 3, hang: it began on the GPU 4.28 ms after it was handed over and ended 122.59 ms later; reported 2.47 ms after that',
