@@ -26,6 +26,8 @@ enum { FL_PAIRS = 6, FL_MOST = 2 * (PLAN_MOST + 1) + 2 };          // so many te
     int place;                                      // which of the textures that is, -1: it is copied, and somebody else's by now
     double at, after, shown;                        // when it is to show (0: at once), or for how long the one before it does at the least; and when it did (0: never)
     double last;                                    // until when the window has to have it, or it is left out. 0: it never is
+    double finished;                                // when the chip was through with the order that draws it
+    int made;                                       // it is a made one, for the log
     double got;                                     // when the window had something to copy it to (0: it has not been asked)
     NSMutableArray *told;                           // who wants to hear when it showed
     _Atomic int drawn;                              // 1: the order that draws it is over, -1: that was lost
@@ -54,6 +56,18 @@ static _Atomic int fl_ever;                         // a picture went this way
 static int fl_ahead;                                // the thread asks the window for the next picture as soon as it is done with one, for the title waits for that (fl_lets). Under fl_lock
 static int fl_going;                                // the usual way is on again: whose place comes free now gives its texture back. Under fl_lock
 static struct { double since, copies, waits, longest, ways, farthest; int n, lost, passed; } fl_told;       // for the log, under fl_lock
+// And where the time goes, s, for the title's own and for the made ones: `told`: from when the chip was through with the drawing until the thread asked the window; `window`: until that gave a picture; `chip`: until the chip
+// began with the copy; `copy`: the copy. `late`: how many copies waited 5 ms or more for the chip. And how long the drawing of a made one waited for the chip, from when it was handed over.
+static struct { int n, late; double told, told_most, window, window_most, chip, chip_most, copy; } fl_kinds[2];       // these under fl_lock
+static struct { int n; double waited, most; } fl_drew;
+static void fl_adds(double *all, double *most, double more) { more = fmax(0, more); *all += more; *most = fmax(*most, more); }
+static void fl_draws(double waited)
+{
+    pthread_mutex_lock(&fl_lock);
+    fl_drew.n++;
+    fl_adds(&fl_drew.waited, &fl_drew.most, waited);
+    pthread_mutex_unlock(&fl_lock);
+}
 
 @implementation WinMacLate
 - (instancetype)init { if ((self = [super init])) { place = -1; over = 1; } return self; }
@@ -151,7 +165,9 @@ static void fl_drawn_by(id<CAMetalDrawable> d, id<MTLCommandBuffer> cb)
     fl_first(cb);
     __weak WinMacLate *const drawn = (id)d;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { WM_X86_ORDER
-        [drawn isDrawn:done.status == MTLCommandBufferStatusCompleted ? 1 : -1];
+        WinMacLate *const l = drawn;
+        if (l) l->finished = done.GPUEndTime;
+        [l isDrawn:done.status == MTLCommandBufferStatusCompleted ? 1 : -1];
     }];
 }
 // What `cb` draws is to show at `time`, or without one when the picture before it has shown for `gap` (0: at once). Whichever of the two it is. Before its commit.
@@ -241,16 +257,31 @@ static void fl_copies(WinMacLate *l)
         fl_told.longest = fmax(fl_told.longest, got - asked);
         fl_told.ways += well ? to - got : 0;
         fl_told.farthest = fmax(fl_told.farthest, well ? to - got : 0);
+        if (well && to > from && l->finished > 0) {
+            typeof(*fl_kinds) *const kind = &fl_kinds[l->made != 0];
+            kind->n++;
+            kind->late += from - given * 1e-9 >= 0.005;
+            fl_adds(&kind->told, &kind->told_most, asked - l->finished);
+            fl_adds(&kind->window, &kind->window_most, got - asked);
+            fl_adds(&kind->chip, &kind->chip_most, from - given * 1e-9);
+            kind->copy += to - from;
+        }
         const double now = now_ns() * 1e-9;
         if (!fl_told.since) fl_told.since = now;
         const int say = now - fl_told.since >= 5;
         typeof(fl_told) t = fl_told;
-        if (say) { memset(&fl_told, 0, sizeof fl_told); fl_told.since = now; }
+        typeof(*fl_kinds) r = fl_kinds[0], m = fl_kinds[1];
+        const typeof(fl_drew) drew = fl_drew;
+        if (say) { memset(&fl_told, 0, sizeof fl_told); fl_told.since = now; memset(fl_kinds, 0, sizeof fl_kinds); memset(&fl_drew, 0, sizeof fl_drew); }
         pthread_mutex_unlock(&fl_lock);
         char passed[64] = "";
         if (t.passed) snprintf(passed, sizeof passed, "; %d made ones came too late and were left out", t.passed);
         if (say) fprintf(stderr, "winmac_metal: the window was asked late for %d pictures (%.0f s), %d lost; it gave one after %.1f ms, %.1f at most, and the copy was there %.2f ms later, %.1f at most (the copy itself %.2f)%s\n",
                          t.n, now - t.since, t.lost, t.waits * 1e3 / t.n, t.longest * 1e3, t.ways * 1e3 / t.n, t.farthest * 1e3, t.copies * 1e3 / t.n, passed);
+        const double of = 1e3 / MAX(1, r.n), om = 1e3 / MAX(1, m.n);
+        if (say) fprintf(stderr, "winmac_metal: copies in parts (5 s): %d real ones: told %.1f (%.1f at most), window %.1f (%.1f), chip %.1f (%.1f), copy %.2f, late %d; %d made ones: told %.1f (%.1f at most), window %.1f (%.1f), chip %.1f (%.1f), copy %.2f, late %d; drawing a made one waited %.1f (%.1f)\n",
+                         r.n, r.told * of, r.told_most * 1e3, r.window * of, r.window_most * 1e3, r.chip * of, r.chip_most * 1e3, r.copy * of, r.late,
+                         m.n, m.told * om, m.told_most * 1e3, m.window * om, m.window_most * 1e3, m.chip * om, m.chip_most * 1e3, m.copy * om, m.late, drew.waited * 1e3 / MAX(1, drew.n), drew.most * 1e3);
     }];
     [cb commit];
     // What presentDrawable: does when the order is scheduled, but on this thread: so the window hears of them one after the other whatever threads macOS has for that, and nobody can come ahead of this one afterwards (fl_drain).
