@@ -438,7 +438,7 @@ def im_format(satz, wahl):
 
 # Was bei 3× und 4× anders ist: (Satz, so heisst er dann, was darin steht)
 MEHR = {'frame_generation': ('Adds a picture between every two real ones.', 'Adds up to %s pictures between real ones.', ('two', 'three')),        # nicht laenger als sonst: Auf der Seite ist keine Zeile mehr frei
-        'frame_rate_shown': ('Half of them are real.', 'At most half of them are real, and often only %s.', ('a third', 'a quarter'))}
+        'frame_rate_shown': ('Half of them are real.', 'A %s of them are real.', ('third', 'quarter'))}
 
 
 def text(x, wahl):
@@ -743,8 +743,9 @@ def stand(name, wert, wahl, lage=None):
         neu = NIE_SO_GESPIELT if neue_groesse(wahl) else 'It was only driven with a frame rate of 30.' if wahl['frame_rate'] != '30' else ''
         return UNTESTED if neu else TESTED, ' '.join(x for x in (rat, neu) if x)
     if name == 'frame_rate_shown' and wert != 'max':
-        return UNTESTED, '%s%d of them are real%s.%s One short run with 40 so far.' % (
-            'Up to '*(vielfaches(wahl) > 2), int(wert)//2, ', so the controls react more slowly'*(int(wert) <= 40), ' Above 60 only on a screen with more than 60 Hz.'*(int(wert) > 60))
+        echt = int(wert) // vielfaches(wahl)        # real ones: the shown total divided by the multiplier (half at 2×, a third at 3×, a quarter at 4×)
+        return UNTESTED, '%d of them are real%s.%s One short run with 40 so far.' % (
+            echt, ', so the controls react more slowly'*(echt <= 20), ' Above 60 only on a screen with more than 60 Hz.'*(int(wert) > 60))
     if (name, wert) == ('hdr', 'on') and wahl['frame_generation'] == 'on':
         return UNTESTED, 'Together with Apple MetalFX frame generation it was only checked in saved pictures so far.'
     if (name, wert) == ('hdr', 'on'):

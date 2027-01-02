@@ -73,10 +73,22 @@ fn asked() -> Option<(Duration, bool)> {
 }
 
 /// The interval a value of `WINMAC_FRAME_HZ_SHOWN` asks for: so many real and made pictures a second
-/// together. One is made between every two real ones, so the title draws half of them.
-fn shown_interval(hz: Option<&str>) -> Option<Duration> {
+/// together. The frame multiplier ([`fg_pictures`]) draws one real for every `pictures` shown, so the
+/// title's own interval is `pictures` times `1 s / n`: half at 2×, a third at 3×, a quarter at 4×.
+fn shown_interval(hz: Option<&str>, pictures: u32) -> Option<Duration> {
     let hz = hz.map(str::trim)?.parse().ok()?;
-    Duration::from_secs(2).checked_div(hz).filter(|interval| !interval.is_zero())
+    Duration::from_secs(pictures.into()).checked_div(hz).filter(|interval| !interval.is_zero())
+}
+
+/// `WINMAC_FG_PICTURES`: the frame multiplier — how many shown pictures per real one at most, 2 unless
+/// set to 3 or 4 (only AMD Redstone makes more than two). The Metal bridge reads the same variable.
+fn fg_pictures() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| match std::env::var("WINMAC_FG_PICTURES").ok().as_deref() {
+        Some("3") => 3,
+        Some("4") => 4,
+        _ => 2,
+    })
 }
 
 /// `WINMAC_FRAME_HZ_SHOWN=<n>`: while frame generation is on and the world on the screen, no more than
@@ -84,7 +96,7 @@ fn shown_interval(hz: Option<&str>) -> Option<Duration> {
 /// `WINMAC_FRAME_HZ` or the title itself allows still counts. Unset, there is no such limit.
 fn shown() -> Option<Duration> {
     static SHOWN: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
-    *SHOWN.get_or_init(|| shown_interval(std::env::var("WINMAC_FRAME_HZ_SHOWN").ok().as_deref()))
+    *SHOWN.get_or_init(|| shown_interval(std::env::var("WINMAC_FRAME_HZ_SHOWN").ok().as_deref(), fg_pictures()))
 }
 
 /// `interval`, or the longer one that the limit of `shown` pictures needs while some are `made`.
@@ -538,19 +550,22 @@ mod tests {
     fn real_and_made_pictures_share_a_limit_while_some_are_made() {
         let us = Duration::from_micros;
         let (title, sixty) = (us(33_333), us(16_667));
-        // 80 are 40 real ones and 40 made ones.
-        assert_eq!(shown_interval(Some(" 80 ")), Some(Duration::from_millis(25)));
-        assert_eq!(together(sixty, shown_interval(Some("80")), true), Duration::from_millis(25));
+        // 2×: 80 are 40 real ones and 40 made ones.
+        assert_eq!(shown_interval(Some(" 80 "), 2), Some(Duration::from_millis(25)));
+        assert_eq!(together(sixty, shown_interval(Some("80"), 2), true), Duration::from_millis(25));
+        // 3×: the title draws a third, so 60 shown are 20 real ones; 4×: a quarter, 15 real ones.
+        assert_eq!(shown_interval(Some("60"), 3), Some(Duration::from_millis(50)));
+        assert_eq!(shown_interval(Some("60"), 4).unwrap().as_micros(), 66_666);
         // No more than the title or the other limit allows.
-        assert_eq!(together(title, shown_interval(Some("80")), true), title);
+        assert_eq!(together(title, shown_interval(Some("80"), 2), true), title);
         // Less than the title's own rate counts too, for a slow Mac.
-        assert_eq!(together(title, shown_interval(Some("50")), true), Duration::from_millis(40));
-        assert_eq!(together(title, shown_interval(Some("30")), true).as_micros(), 66_666);
+        assert_eq!(together(title, shown_interval(Some("50"), 2), true), Duration::from_millis(40));
+        assert_eq!(together(title, shown_interval(Some("30"), 2), true).as_micros(), 66_666);
         // Nothing made, or no limit: as before.
-        assert_eq!(together(sixty, shown_interval(Some("30")), false), sixty);
+        assert_eq!(together(sixty, shown_interval(Some("30"), 2), false), sixty);
         assert_eq!(together(sixty, None, true), sixty);
         for no in [None, Some(""), Some("0"), Some("-60"), Some("max"), Some("60 Hz")] {
-            assert_eq!(shown_interval(no), None, "{no:?}");
+            assert_eq!(shown_interval(no, 2), None, "{no:?}");
         }
     }
 
