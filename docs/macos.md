@@ -450,7 +450,7 @@ The bridge goes by the picture that comes and not by the variable, so a 16:9 pic
 
 - There are no bars while the title starts and loads. All it shows then is in its interface, which is laid out for the shape.
 - Its movies are 16:9, and it lays each picture of one over all of that plane with a single rectangle. `winmac-gpu/src/metal/movie_place.rs` draws that one rectangle as wide as it has to be, and its sides are cut off. The log says so once: `the title's movies keep theirs, and lose their sides`.
-- The camera would hide the upper edge of the words in the middle of the map's menu. So once the world has come the interface alone is shown lower, until there are five points between the two: six points on that screen. What the picture of the world shows stays where it is. How much it is comes from what macOS says of the screen, and without a camera it is nothing.
+- The camera would hide the compass and the upper edge of the words in the middle of the map's menu. So once the world has come the top of the interface is shown lower, until there are four points between the camera and the compass: about 18 points on that screen. From 8 to 45 % of the height the interface comes closer together by about 5 % for that, and below that nothing moves: the sight stays where the shots go. What the picture of the world shows stays where it is. How much it is comes from what macOS says of the screen, and without a camera it is nothing.
 
 `WINMAC_PRESENT_MAX=1280x720` caps the host presentation pass and DXGI swap chain at 720p. Smaller pictures keep their size. The cap preserves the aspect ratio and applies after the title's rendering and upscaling.
 

@@ -3787,13 +3787,23 @@ static int picture_low(double window, double picture, double hidden)
     return hidden > 0 && rest >= hidden && rest < 2 * hidden;
 }
 
-// In the shape for the whole screen of a MacBook (20x13) the title's interface goes up beside the camera. It begins its words 3.17 % of its height from the top, in the middle too, and there the camera hides
-// the upper edge of them. So the interface alone is shown this many points lower, until there are five between the two: about six of 982 where the camera takes 32. 0: nothing is hidden.
+// In the shape for the whole screen of a MacBook (20x13) the title's interface goes up beside the camera. The round mark of its compass begins 1.87 % of the height from the top, the words of its menus 3.17 %,
+// both in the middle too, and there the camera hides them. So the top of the interface is shown this many points lower, until there are four between the camera and the mark: about 18 of 982 where the camera
+// takes 32. 0: nothing is hidden.
 static double interface_lower_points(double window, double hidden)
 {
-    return hidden > 0 ? fmin(fmax(hidden + 5 - window * 0.0317, 0), 16) : 0;
+    return hidden > 0 ? fmin(fmax(hidden + 4 - window * 0.0187, 0), window * 0.03) : 0;
 }
-// The same in pixels of the layer, for interface_rows.
+// Where a row of the interface is shown, both as shares of the height, `lower` the share it goes down at the top. As far as INTERFACE_HEAD (the compass, the bar of a menu) all goes down as it is. From there
+// to INTERFACE_STILL it comes closer together, by about 5 %. Below that nothing moves: the sight is where the shots go, and nothing is lost at the bottom.
+#define INTERFACE_HEAD 0.082
+#define INTERFACE_STILL 0.45
+static double interface_closer(double lower) { return (INTERFACE_STILL - INTERFACE_HEAD - lower) / (INTERFACE_STILL - INTERFACE_HEAD); }
+static double interface_shown(double at, double lower)
+{
+    return at <= INTERFACE_HEAD ? at + lower : at >= INTERFACE_STILL ? at : INTERFACE_STILL - (INTERFACE_STILL - at) * interface_closer(lower);
+}
+// The first in pixels of the layer, for interface_rows.
 static _Atomic int interface_lower;
 
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
@@ -7240,23 +7250,31 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
     return (MTLViewport){ floor((width - w) / 2), floor((height - h) / 2), w, h, 0, 1 };
 }
 
-// How many rows lower than v the title's interface is shown (interface_lower): once its world has come. What it shows before that are whole pictures.
+// How many rows lower than v the top of the title's interface is shown (interface_lower): once its world has come. What it shows before that are whole pictures.
 static int interface_rows(MTLViewport v)
 {
     const int rows = atomic_load_explicit(&interface_lower, memory_order_relaxed);
     return rows > 0 && rows * 8 < v.height && atomic_load_explicit(&picture_world, memory_order_relaxed) ? rows : 0;
 }
-// Draws the title's interface (`draw`) over a picture at v. Where it goes lower, the rows that get free at the top show what it has there itself: the back of a menu goes on up to the edge, and where
-// there is nothing, there is nothing. `place` sets viewport and scissor of the encoder. As many rows are lost at the bottom, where it has nothing but backs.
+// Draws the title's interface (`draw`) over a picture at v, as interface_shown says: in four parts, each with a viewport of its own, which meet without a gap. The rows that get free at the top show what it has
+// above its compass: the back of a menu goes on up to the edge, and where there is nothing, there is nothing. `place` sets viewport and scissor of the encoder.
 static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLScissorRect cut), void (^draw)(void))
 {
     const int rows = interface_rows(v);
     const NSUInteger x = v.originX, y = v.originY, w = v.width, h = v.height;
     if (!rows) { draw(); return; }
-    place(v, (MTLScissorRect){ x, y, w, rows });
-    draw();
-    place((MTLViewport){ v.originX, v.originY + rows, v.width, v.height, 0, 1 }, (MTLScissorRect){ x, y + rows, w, h - rows });
-    draw();
+    const double lower = rows / v.height, closer = interface_closer(lower);
+    const NSUInteger head = (NSUInteger)lround(interface_shown(INTERFACE_HEAD, lower) * v.height), still = (NSUInteger)lround(INTERFACE_STILL * v.height);
+    const struct { NSUInteger from, to; double origin, scale; } parts[] = {
+        { 0, (NSUInteger)rows, 0, rows / fmin(rows, v.height * 0.016) },
+        { (NSUInteger)rows, head, rows, 1 },
+        { head, still, INTERFACE_STILL * v.height * (1 - closer), closer },
+        { still, h, 0, 1 },
+    };
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; i++) {
+        place((MTLViewport){ v.originX, v.originY + parts[i].origin, v.width, v.height * parts[i].scale, 0, 1 }, (MTLScissorRect){ x, y + parts[i].from, w, parts[i].to - parts[i].from });
+        draw();
+    }
     place(v, (MTLScissorRect){ x, y, w, h });
 }
 
