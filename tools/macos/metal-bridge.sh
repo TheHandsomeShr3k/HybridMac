@@ -3723,11 +3723,15 @@ static CGFloat window_scale(void)
 }
 
 static BOOL picture_fit_enabled(void);
+static int interface_rows(MTLViewport v);
+static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLScissorRect cut), void (^draw)(void));
 // Whether a picture of the world has come yet: one that was scaled up, or many in a row with as much in them as only the world has (SHOWS_WORLD). What the
 // title shows before that, its maker's logo and the pictures while it loads, is made for 16:9, and it stretches it over all of its picture. So until then a
 // picture of another shape is shown in 16:9, with bars, and that is right again. So is one while it loads later (SHOWS_LOADING).
 static _Atomic int picture_world;
-// The picture is shown in 16:9, the shape of all the title's own sizes. In another one (WINMAC_PICTURE_ASPECT=16x10 or 21x9, off unless set; winmac-loader's
+// In the shape for the whole screen of a MacBook (20x13) there are no bars then either: all the title shows then is in its interface, which is laid out for the shape,
+// and winmac.exe sees to its movies (winmac-gpu's metal/movie_place.rs).
+// The picture is shown in 16:9, the shape of all the title's own sizes. In another one (WINMAC_PICTURE_ASPECT=16x10, 21x9 or 20x13, off unless set; winmac-loader's
 // shape.rs) it is shown as wide and high as the title's picture is, for as long as that has the shape asked for. That goes by the picture and not by the
 // switch: where winmac.exe has left the shape out, all is shown as without it. 0: 16:9, else across << 16 | down.
 static _Atomic uint32_t picture_has;
@@ -3736,6 +3740,12 @@ static struct picture_form picture_form(void)
 {
     const uint32_t has = atomic_load_explicit(&picture_has, memory_order_relaxed);
     return has ? (struct picture_form){ (int)(has >> 16), (int)(has & 0xffff) } : (struct picture_form){ 16, 9 };
+}
+// Whether the picture takes all of a window of w by h though their shapes are a little apart: one made for the whole screen of a MacBook (20:13), which is up to 0.6 % wider, and a bar of a few pixels would be left.
+static int picture_covers(double w, double h)
+{
+    const struct picture_form form = picture_form();
+    return form.across * 13 == form.down * 20 && fabs(w * form.down - h * form.across) <= h * form.across * 0.01;
 }
 // In which steps the window's screen changes its picture, and how soon it can do it again (ns; 0 steps: an Adaptive-Sync screen, or not known yet).
 static _Atomic u64 screen_step_ns, screen_least_ns;
@@ -3777,6 +3787,27 @@ static int picture_low(double window, double picture, double hidden)
     return hidden > 0 && rest >= hidden && rest < 2 * hidden;
 }
 
+// In the shape for the whole screen of a MacBook (20x13) the title's interface goes up beside the camera. The round mark of its compass begins 1.87 % of the height from the top, the words of its menus 3.17 %,
+// both in the middle too, and there the camera hides them. So the top of the interface is shown this many points lower, until there are four between the camera and the mark: about 18 of 982 where the camera
+// takes 32. 0: nothing is hidden.
+static double interface_lower_points(double window, double hidden)
+{
+    return hidden > 0 ? fmin(fmax(hidden + 4 - window * 0.0187, 0), window * 0.03) : 0;
+}
+// Where a row of the interface is shown, both as shares of the height, `lower` the share it goes down at the top. As far as INTERFACE_HEAD (the compass, the bar of a menu) all goes down as it is. From there
+// to INTERFACE_STILL it comes closer together, by about 5 %. Below that nothing moves: the sight is where the shots go, and nothing is lost at the bottom.
+#define INTERFACE_HEAD 0.082
+#define INTERFACE_STILL 0.45
+static double interface_closer(double lower) { return (INTERFACE_STILL - INTERFACE_HEAD - lower) / (INTERFACE_STILL - INTERFACE_HEAD); }
+static double interface_shown(double at, double lower)
+{
+    return at <= INTERFACE_HEAD ? at + lower : at >= INTERFACE_STILL ? at : INTERFACE_STILL - (INTERFACE_STILL - at) * interface_closer(lower);
+}
+// The first in pixels of the layer, for interface_rows.
+static _Atomic int interface_lower;
+// Eight points in pixels of the layer: the frame counter keeps that far from the edges in that shape, or the round corner of the screen would cut it. 0: another shape.
+static _Atomic int counter_clear;
+
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
 static CGSize fit_layer_main(void)
 {
@@ -3806,7 +3837,9 @@ static CGSize fit_layer_main(void)
         double orig_h = floor(pixels.height + 0.5);
         const struct picture_form form = picture_form();
         const double across = form.across, down = form.down;
-        if (pixels.width * down > pixels.height * across + 0.5) {
+        if (picture_covers(pixels.width, pixels.height)) {
+            // all of the window
+        } else if (pixels.width * down > pixels.height * across + 0.5) {
             pixels.width = fmax(1.0, floor(pixels.height * across / down));
             if ((((long long)orig_w - (long long)pixels.width) & 1LL) && pixels.width >= 2.0)
                 pixels.width -= 1.0;
@@ -3824,6 +3857,9 @@ static CGSize fit_layer_main(void)
         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     }
 #endif
+    const int whole = picture_fit_enabled() && points.height >= 1 && picture_covers(pixels.width, pixels.height);
+    atomic_store_explicit(&interface_lower, whole ? (int)lround(interface_lower_points(points.height, beside_camera_main()) * pixels.height / points.height) : 0, memory_order_relaxed);
+    atomic_store_explicit(&counter_clear, whole ? (int)lround(8 * pixels.height / points.height) : 0, memory_order_relaxed);
     if (pixels.width >= 1 && pixels.height >= 1 && !CGSizeEqualToSize(pixels, layer.drawableSize))
         layer.drawableSize = pixels;
     return layer.drawableSize;
@@ -4809,7 +4845,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
     // Padding 5 x 3 glyph pixels; rows 10 apart; the bar ends at 41.
     float box_w = (text_w + 10.0f) * sc;
     float box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
-    float margin = 6.0f * sc;
+    float margin = fmaxf(6.0f * sc, (float)atomic_load_explicit(&counter_clear, memory_order_relaxed));
     hud->rect[0] = margin;
     hud->rect[1] = margin;
     hud->rect[2] = box_w;
@@ -6863,7 +6899,7 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             (overlay.usage & MTLTextureUsageShaderRead) != 0) {
             ov_sparse_ok = 1;
         }
-        if (pipe && (!overlay || ov_sparse_ok) && !legend && hin_w < 0 && m4_present_direct_env() &&
+        if (pipe && (!overlay || (ov_sparse_ok && !interface_rows(viewport))) && !legend && hin_w < 0 && m4_present_direct_env() &&
             !atomic_load(&fx_direct_failed) && !m4_use_queue_barrier() &&
             (!fit || (viewport.originX == 0.0 && viewport.originY == 0.0 &&
                       (NSUInteger)viewport.width == target.width && (NSUInteger)viewport.height == target.height)) &&
@@ -6983,7 +7019,8 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             if (overlay && overlay_pipeline) {
                 [re setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [pres_arg_f setTexture:overlay.gpuResourceID atIndex:0];
-                [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                interface_draw(viewport, ^(MTLViewport view, MTLScissorRect cut) { [re setViewport:view]; [re setScissorRect:cut]; },
+                               ^{ [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; });
             }
         }
         if (legend) ig_draw4(re, pres_arg_f, viewport, legend);
@@ -7203,6 +7240,7 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
 {
     const struct picture_form form = picture_form();
     const int across = form.across, down = form.down;
+    if (fit && picture_covers(width, height)) return (MTLViewport){ 0, 0, (double)width, (double)height, 0, 1 };
 #if defined(__MAC_26_0)
     // Less than two lines off: the drawable was cut to this shape (fit_layer_main), or as good as has it.
     if (fit && m4_present_direct_16_9_on() &&
@@ -7215,8 +7253,36 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
     return (MTLViewport){ floor((width - w) / 2), floor((height - h) / 2), w, h, 0, 1 };
 }
 
+// How many rows lower than v the top of the title's interface is shown (interface_lower): once its world has come. What it shows before that are whole pictures.
+static int interface_rows(MTLViewport v)
+{
+    const int rows = atomic_load_explicit(&interface_lower, memory_order_relaxed);
+    return rows > 0 && rows * 8 < v.height && atomic_load_explicit(&picture_world, memory_order_relaxed) ? rows : 0;
+}
+// Draws the title's interface (`draw`) over a picture at v, as interface_shown says: in four parts, each with a viewport of its own, which meet without a gap. The rows that get free at the top show what it has
+// above its compass: the back of a menu goes on up to the edge, and where there is nothing, there is nothing. `place` sets viewport and scissor of the encoder.
+static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLScissorRect cut), void (^draw)(void))
+{
+    const int rows = interface_rows(v);
+    const NSUInteger x = v.originX, y = v.originY, w = v.width, h = v.height;
+    if (!rows) { draw(); return; }
+    const double lower = rows / v.height, closer = interface_closer(lower);
+    const NSUInteger head = (NSUInteger)lround(interface_shown(INTERFACE_HEAD, lower) * v.height), still = (NSUInteger)lround(INTERFACE_STILL * v.height);
+    const struct { NSUInteger from, to; double origin, scale; } parts[] = {
+        { 0, (NSUInteger)rows, 0, rows / fmin(rows, v.height * 0.016) },
+        { (NSUInteger)rows, head, rows, 1 },
+        { head, still, INTERFACE_STILL * v.height * (1 - closer), closer },
+        { still, h, 0, 1 },
+    };
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; i++) {
+        place((MTLViewport){ v.originX, v.originY + parts[i].origin, v.width, v.height * parts[i].scale, 0, 1 }, (MTLScissorRect){ x, y + parts[i].from, w, parts[i].to - parts[i].from });
+        draw();
+    }
+    place(v, (MTLScissorRect){ x, y, w, h });
+}
+
 // The shape asked for: 0 none, else as in shape_forms.
-static const struct { const char *name; int across, down; } shape_forms[] = { { "16x9", 16, 9 }, { "16x10", 16, 10 }, { "21x9", 43, 18 } };
+static const struct { const char *name; int across, down; } shape_forms[] = { { "16x9", 16, 9 }, { "16x10", 16, 10 }, { "21x9", 43, 18 }, { "20x13", 20, 13 } };
 static int shape_asked(void)
 {
     static int asked = -1;
@@ -7257,7 +7323,8 @@ static void picture_follow(id<MTLTexture> plane, id<MTLTexture> overlay, u64 sho
     const NSUInteger now[5] = { plane.width, plane.height, overlay.width, overlay.height, world };
     if (memcmp(seen, now, sizeof now) == 0) return;
     memcpy(seen, now, sizeof now);
-    const uint32_t is = world ? picture_form_of(now[0], now[1]) : 0;
+    const uint32_t of = picture_form_of(now[0], now[1]);
+    const uint32_t is = world || shape_forms[shape_asked()].across == 20 ? of : 0;
     if (atomic_exchange_explicit(&picture_has, is, memory_order_relaxed) != is) fit_layer();     // its size goes by the shape too
     if (said++ < 40)
         fprintf(stderr, "winmac_metal: picture shape: picture %lux%lu, interface %lux%lu, shown in %d:%d%s\n",
@@ -7446,11 +7513,13 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
     }
     if (overlay && overlay_pipeline) {
         atomic_store_explicit(&fg_layer, 1, memory_order_relaxed);
-        if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {
-            [ienc setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
-            [ienc setFragmentTexture:overlay atIndex:0];
-            [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        }
+        interface_draw(iviewport, ^(MTLViewport view, MTLScissorRect cut) { [ienc setViewport:view]; [ienc setScissorRect:cut]; }, ^{
+            if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {
+                [ienc setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
+                [ienc setFragmentTexture:overlay atIndex:0];
+                [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+        });
     }
     // The frame-rate overlay as the last real frame had it (its samples are the real frames').
     if (fps_overlay_enabled() && fps_hud_pipeline && fg_hud_saved) {
@@ -7982,7 +8051,8 @@ static NTSTATUS present(void *p)
             if (a->overlay && overlay_pipeline) {
                 [encoder setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [encoder setFragmentTexture:OBJ(a->overlay) atIndex:0];
-                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                interface_draw(viewport, ^(MTLViewport view, MTLScissorRect cut) { [encoder setViewport:view]; [encoder setScissorRect:cut]; },
+                               ^{ [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; });
             }
         }
         if (fps_overlay_enabled() && fps_hud_pipeline) {

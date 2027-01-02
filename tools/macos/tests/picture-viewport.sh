@@ -9,7 +9,7 @@ trap 'rm -f "$tmp/check.m" "$tmp/check" "$tmp/said" "$tmp/want"; rmdir "$tmp"' E
     printf '%s\n' '#import <Metal/Metal.h>' '#import <QuartzCore/QuartzCore.h>' '#include <assert.h>' '#include <math.h>' '#include <stdatomic.h>' \
         'typedef uint64_t u64;' 'static CAMetalLayer *layer;' 'static int fits;' 'static CGSize fit_layer(void) { fits++; return CGSizeZero; }'
     # The Objective-C source is embedded in the bridge's build script.
-    sed -n '/^static _Atomic int picture_world;$/p; /^static _Atomic uint32_t picture_has;$/,/^}/p
+    sed -n '/^static _Atomic int picture_world;$/p; /^static _Atomic uint32_t picture_has;$/,/^}/p; /^static int picture_covers(/,/^}/p
         /^static int m4_present_direct_16_9_on(void)$/,/^}/p; /^static BOOL picture_fit_enabled(void)$/,/^}/p
         /^static int picture_low(/,/^}/p; /^static MTLViewport picture_viewport(/,/^}/p; /^static const struct { const char \*name; int across, down; } shape_forms/,/^}/p
         /^static uint32_t picture_form_of(/,/^}/p; /^enum { SHOWS_WORLD = /p; /^static void picture_follow(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
@@ -107,13 +107,14 @@ static id<MTLTexture> sized(NSUInteger w, NSUInteger h)
 }
 
 // What the title puts out in another shape, and what it renders at behind that (crates/winmac-loader/src/shape.rs).
-static const NSUInteger outputs[6][2] = { { 1920, 1200 }, { 2560, 1600 }, { 3456, 2160 }, { 2560, 1080 }, { 3440, 1440 }, { 3840, 1600 } };
-static const uint64_t renders[14][2] = { { 960, 600 }, { 992, 620 }, { 1120, 700 }, { 1280, 800 }, { 1472, 920 }, { 1664, 1040 }, { 1920, 1200 },
-                                         { 1296, 544 }, { 1344, 560 }, { 1488, 624 }, { 1712, 720 }, { 1984, 828 }, { 2240, 936 }, { 2560, 1080 } };
+static const NSUInteger outputs[9][2] = { { 1920, 1200 }, { 2560, 1600 }, { 3456, 2160 }, { 2560, 1080 }, { 3440, 1440 }, { 3840, 1600 }, { 1920, 1248 }, { 2560, 1664 }, { 3200, 2080 } };
+static const uint64_t renders[21][2] = { { 960, 600 }, { 992, 620 }, { 1120, 700 }, { 1280, 800 }, { 1472, 920 }, { 1664, 1040 }, { 1920, 1200 },
+                                         { 1296, 544 }, { 1344, 560 }, { 1488, 624 }, { 1712, 720 }, { 1984, 828 }, { 2240, 936 }, { 2560, 1080 },
+                                         { 960, 624 }, { 992, 644 }, { 1120, 728 }, { 1280, 828 }, { 1472, 956 }, { 1664, 1080 }, { 1920, 1248 } };
 // The clouds of a picture have their own motion if they are of its shape (cloud-motion.h): half as wide or less, in whole tiles of eight.
 static void clouds_fit(void)
 {
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < 21; i++) {
         const uint64_t w = renders[i][0], h = renders[i][1];
         for (uint64_t tiles = 16; tiles <= 64; tiles *= 2) assert(cloud_shape((w + tiles - 1) / tiles * 8, (h + tiles - 1) / tiles * 8, w, h));
         assert(!cloud_shape(w / 2, w / 2 * 9 / 16, w, h));
@@ -130,11 +131,11 @@ int main(int argc, char **argv)
         setenv(is ? "WINMAC_M4_PRESENT_DIRECT_16_9" : "WINMAC_PICTURE_ASPECT", is ? "1" : argv[i], 1);
     }
     const int asked = shape_asked(), direct = m4_present_direct_16_9_on();
-    assert(asked == (strcmp(shape, "16x10") == 0 ? 1 : strcmp(shape, "21x9") == 0 ? 2 : 0));
+    assert(asked == (strcmp(shape, "16x10") == 0 ? 1 : strcmp(shape, "21x9") == 0 ? 2 : strcmp(shape, "20x13") == 0 ? 3 : 0));
     all_as_before();
     if (!asked) {                                       // no picture brings another shape without the switch, whether of the world or not
         atomic_store(&picture_world, 1);
-        for (int i = 0; i < 6; i++) { follow(sized(outputs[i][0], outputs[i][1]), sized(3840, 2400)); assert(picture_has == 0); }
+        for (int i = 0; i < 9; i++) { follow(sized(outputs[i][0], outputs[i][1]), sized(3840, 2400)); assert(picture_has == 0); }
         assert(fits == 0);
         all_as_before();
         clouds_fit();
@@ -142,7 +143,13 @@ int main(int argc, char **argv)
     if (asked) {
         // The logo and the loading pictures come first. The title stretches them over a picture of any shape, so in 16:9 they are right: with bars, and the
         // window's own size as without the switch.
-        for (int i = 0; i < 6; i++) { follow(sized(outputs[i][0], outputs[i][1]), sized(3840, 2400)); assert(picture_has == 0 && fits == 0); }
+        // Not in the shape of a MacBook's whole screen: there they take all of it.
+        for (int i = 0; i < 9; i++) {
+            const int all = asked == 3 && i >= 6;
+            follow(sized(outputs[i][0], outputs[i][1]), sized(3840, 2400));
+            assert((picture_has != 0) == all && fits == all);
+        }
+        if (asked == 3) { follow(sized(1920, 1080), sized(3840, 2400)); assert(picture_has == 0 && fits == 2); fits = 0; }
         all_as_before();
         check(1920, 1200, YES, (MTLViewport){0, 60, 1920, 1080, 0, 1});
         check(3440, 1440, YES, (MTLViewport){440, 0, 2560, 1440, 0, 1});
@@ -210,7 +217,41 @@ int main(int argc, char **argv)
         assert(picture_has == 0 && fits == 4);
         all_as_before();
     }
-    if (asked) {
+    if (asked == 3) {
+        // The whole screen of a MacBook, beside its camera too, without a bar of a few pixels: MacBook Pro 14 and 16, MacBook Air 13 and 15.
+        static const NSUInteger screens[][2] = { { 3024, 1964 }, { 3456, 2234 }, { 2560, 1664 }, { 2940, 1912 }, { 2880, 1864 }, { 3420, 2224 }, { 3600, 2338 } };
+        follow(sized(1920, 1248), sized(3840, 2496));
+        assert(picture_form().across == 20 && picture_form().down == 13 && fits == 1);
+        for (int i = 0; i < 7; i++) {
+            const double w = screens[i][0], h = screens[i][1];
+            check(screens[i][0], screens[i][1], YES, (MTLViewport){0, 0, w, h, 0, 1});
+            if (direct) check_drawable(w, h, w, h);
+            if (direct) assert(!goes_low(w, h, 32));
+        }
+        check(3024, 1890, YES, (MTLViewport){58, 0, 2907, 1890, 0, 1});     // a window below the camera has another shape, and bars again
+        check(3840, 2160, YES, (MTLViewport){258, 0, 3323, 2160, 0, 1});
+        follow(sized(2560, 1664), sized(3840, 2496));
+        follow(sized(3200, 2080), sized(3840, 2496));
+        assert(picture_form().across == 20 && picture_form().down == 13 && fits == 1);
+        follow(sized(1920, 1200), sized(3840, 2400));
+        assert(picture_has == 0 && fits == 2);
+        all_as_before();
+    }
+    if (asked == 3) {
+        // The start, the world, loading, and the world again: always all of the screen.
+        id<MTLTexture> const plane = sized(1920, 1248), interface = sized(3840, 2400);
+        atomic_store(&picture_world, 0);
+        fits = 0;
+        for (int i = 0; i < 4; i++) {
+            shows = i == 2 ? SHOWS_LOADING : 0;
+            if (i == 1) atomic_store(&picture_world, 1);
+            for (int k = 0; k < 2; k++) follow(plane, interface);
+            assert(picture_has == (20 << 16 | 13) && fits == 1);
+            const MTLViewport v = picture_viewport(3024, 1964, YES);
+            assert(v.originX == 0 && v.originY == 0 && v.width == 3024 && v.height == 1964);
+        }
+        shows = 0;
+    } else if (asked) {
         // As in the title: the picture keeps its size when the world comes, and that alone gives it its shape.
         const NSUInteger *const of = outputs[3 * asked - 3];
         id<MTLTexture> const plane = sized(of[0], of[1]), interface = sized(3840, 2400);
@@ -252,7 +293,7 @@ int main(int argc, char **argv)
         shows = 0;
     }
     // Wherever a picture of any shape is shown, it is whole, in its own proportions to a line, in the middle, and touches two edges.
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 9; i++) {
         const uint32_t has = picture_form_of(outputs[i][0], outputs[i][1]);
         assert((has != 0) == (asked && i / 3 == asked - 1));
         if (!has) continue;
@@ -262,6 +303,7 @@ int main(int argc, char **argv)
             assert(v.originX >= 0 && v.originY >= 0 && v.originX + v.width <= w && v.originY + v.height <= h);
             assert((v.width == w || v.height == h) && fabs(w - v.width - 2 * v.originX) <= 1 && fabs(h - v.height - 2 * v.originY) <= 1);
             const int whole = v.width == w && v.height == h && direct;      // less than two lines off is not worth a bar there
+            if (v.width == w && v.height == h && picture_covers(w, h)) continue;
             assert(fabs(v.width * outputs[i][1] / outputs[i][0] - v.height) <= (whole ? 2 : 1.0));
         }
     }
@@ -292,11 +334,14 @@ for how in "" direct 16x9 16:10 1; do
     ! grep -v 'shown in 16:9$' "$tmp/said"
 done
 said() { printf 'winmac_metal: picture shape: picture %s, interface %s, shown in %s\n' "$@"; }
-for shape in 16x10 21x9; do
+for shape in 16x10 21x9 20x13; do
     for how in "" direct; do
         # shellcheck disable=SC2086
         "$tmp/check" $how "$shape" 2> "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
         for first in 1920x1200 2560x1600 3456x2160 2560x1080 3440x1440 3840x1600; do said $first 3840x2400 '16:9 until the world comes'; done > "$tmp/want"
+        case $shape in 20x13) is=20:13 ;; *) is=16:9 ;; esac
+        for first in 1920x1248 2560x1664 3200x2080; do said $first 3840x2400 "$is until the world comes"; done >> "$tmp/want"
+        [ $shape != 20x13 ] || said 1920x1080 3840x2400 '16:9 until the world comes' >> "$tmp/want"
         said 3840x2160 0x0 16:9 >> "$tmp/want"
         case $shape in
             16x10) said 1920x1200 3840x2400 8:5 2560x1600 3840x2400 8:5 3456x2160 3840x2400 8:5 3440x1440 3840x2400 16:9 1920x1080 3840x2400 16:9 \
@@ -307,6 +352,9 @@ for shape in 16x10 21x9; do
                 2560x1080 3840x2400 '16:9 until the world comes' 2560x1080 3840x2400 64:27 \
                 2560x1080 3840x2400 '16:9 until the world comes' 2560x1080 3840x2400 64:27 \
                 2560x1080 3840x2400 '16:9 while the title loads' 2560x1080 3840x2400 64:27 2560x1080 3840x2400 '16:9 until the world comes' ;;
+            20x13) said 1920x1248 3840x2496 20:13 2560x1664 3840x2496 20:13 3200x2080 3840x2496 20:13 1920x1200 3840x2400 16:9 \
+                1920x1248 3840x2400 '20:13 until the world comes' 1920x1248 3840x2400 20:13 \
+                1920x1248 3840x2400 '20:13 while the title loads' 1920x1248 3840x2400 20:13 ;;
         esac >> "$tmp/want"
         cmp "$tmp/want" "$tmp/said"
     done

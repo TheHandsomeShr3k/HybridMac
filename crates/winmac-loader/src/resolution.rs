@@ -1148,7 +1148,7 @@ mod tests {
             assert!(both_planes(own, crate::shape::own(out.size, None).0, PLANE_SIZE) <= room, "{out:?}");
             assert!(plausible(1, out.plane), "the title comes there again and finds it");
         }
-        assert_eq!(outputs.iter().map(|out| both_planes(own, out.size, out.plane) >> 20).collect::<Vec<_>>(), [98, 122, 162, 122, 154, 162]);
+        assert_eq!(outputs.iter().map(|out| both_planes(own, out.size, out.plane) >> 20).collect::<Vec<_>>(), [98, 122, 162, 122, 154, 162, 106, 122, 154]);
         // Blocks at the edges count whole, and a title with less of its own gets what both take all the same.
         assert_eq!(in_blocks((3440, 1440)), 2 * 27 * 12 * (64 << 10));
         for out in &outputs {

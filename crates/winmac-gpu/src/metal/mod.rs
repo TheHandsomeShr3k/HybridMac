@@ -40,6 +40,9 @@ pub(crate) mod texture;
 #[cfg(windows)]
 pub(crate) mod wire_overlay;
 pub(crate) mod world;
+// `WINMAC_PICTURE_ASPECT=20x13`: the title's 16:9 movies in a higher plane.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod movie_place;
 #[cfg(test)]
 mod tests;
 

@@ -13,7 +13,7 @@ trap 'rm -f "$tmp/check.m" "$tmp/check"; rmdir "$tmp"' EXIT
         /^#define OVERLAY_SUM /,/"}\\n"$/p; /^static NSString \*const PRESENT_SOURCE = /,/;$/p
         /^static id<MTLRenderPipelineState> make_present_pipeline(void)$/,/^}/p; /^static BOOL picture_fit_enabled(void)$/,/^}/p
         /^static _Atomic uint32_t picture_has;$/,/^}/p
-        /^static MTLViewport picture_viewport(/,/^}/p; /^static int present_shrinks(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
+        /^static int picture_covers(/,/^}/p; /^static MTLViewport picture_viewport(/,/^}/p; /^static int present_shrinks(/,/^}/p' "$root/tools/macos/metal-bridge.sh"
     cat <<'OBJC'
 static int wrong;
 #define CHECK(what, ...) do { if (!(what)) { wrong++; printf("wrong: " __VA_ARGS__); printf(" (%s)\n", #what); } } while (0)

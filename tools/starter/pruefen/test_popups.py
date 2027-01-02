@@ -429,7 +429,7 @@ class ZweiAmTag(unittest.TestCase):
 
     def mac(self, *wer):
         lage = Lage(Orte(dict(hybrid=dict(wine='/w')), self.d), dict(geraet=to.von_chip(*wer), optionen={}))
-        lage.merker.update(bildformate={'16x10', '21x9'}, groessen_klein='')
+        lage.merker.update(bildformate={'16x10', '21x9', '20x13'}, groessen_klein='')
         return lage
 
     def test_alles_auf_einmal(self):
@@ -1626,7 +1626,7 @@ class Bildformat(unittest.TestCase):
                     self.assertEqual(kurz.startswith('Fills'), bool(fuellt) and (k != '16x9' or not balken), (da, k))
                     if len(da) == 1 and balken:          # wo sie sind: Ist der Schirm breiter als das Bild, links und rechts
                         schirm = dict(macbook=1.6, high=1.6, square=1.34, wide=2.37, ultra=3.56, flat=16/9)[da[0]]
-                        self.assertIn('left and right' if schirm > {'16x9': 16/9, '16x10': 1.6, '21x9': 64/27}[k] else 'above and below', satz, (da, k))
+                        self.assertIn('left and right' if schirm > {'16x9': 16/9, '16x10': 1.6, '21x9': 64/27, '20x13': 20/13}[k] else 'above and below', satz, (da, k))
                     self.assertEqual('larger' in satz, k == '16x10' and bool({*da} & {'macbook', 'high', 'square'}), (da, k))      # auf einem mit 16:9 wird nichts groesser
                     for a in fuellt:
                         self.assertNotIn(namen[a], satz, (da, k))
