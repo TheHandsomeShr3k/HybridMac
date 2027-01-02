@@ -46,6 +46,8 @@ use winmac_shader::native::RootType;
 pub(crate) mod bind;
 #[path = "lean.rs"]
 pub(crate) mod lean;
+#[path = "movie_place.rs"]
+mod movie_place;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
@@ -3877,6 +3879,12 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
         let Some(kind) = primitive(r.topology).or(geometry.map(|_| 3)) else {
             return;
         };
+        // A movie laid over all of the plane goes to a place of its own, and the title's is back for the next draw.
+        let movie = (crate::metal::movie_place::may(r.topology, vertices, instances, first)).then(|| r.movie_viewport()).flatten();
+        let titles = movie.map(|place| {
+            r.pass_vp_dirty = true;
+            std::mem::replace(&mut r.viewports[0], place)
+        });
         if let Some(p) = r.bind_draw() {
             match geometry {
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
@@ -3886,6 +3894,10 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
                     r.draw_touched(p, &emit);
                 }
             }
+        }
+        if let Some(titles) = titles {
+            r.viewports[0] = titles;
+            r.pass_vp_dirty = true;
         }
     });
 }
