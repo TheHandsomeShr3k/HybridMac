@@ -5200,7 +5200,7 @@ static int fg_plan_two(u64 now, int *bare)
         const char *e = getenv("WINMAC_FRAME_HZ"), *s = getenv("WINMAC_FRAME_HZ_SHOWN");
         const double most = e && e[0] ? atof(e) : 30, shown = s ? atof(s) : 0;
         limit = most > 0 ? 1 / most : 0;        // "max": none
-        if (shown > 0) limit = fmax(limit, 2 / shown);          // real and made ones together: every other one is the title's
+        if (shown > 0) limit = fmax(limit, fg_pictures() / shown); // the title draws one real of every fg_pictures shown (2x: every other one; 3x: a third; 4x: a quarter)
         cap = shown > 0 ? 1 / shown : 0;        // and where the title is slower than that there are no more of them than it allows
     }
     os_unfair_lock_lock(&spacing_lock);

@@ -1331,9 +1331,9 @@ class Regeln(unittest.TestCase):
         fg, grenze = o.NACH_ID['frame_generation'], o.NACH_ID['frame_rate_shown']
         self.assertEqual([o.text(fg, w).partition(' between')[0] for w in amd.values()], ['Adds a picture', 'Adds up to two pictures', 'Adds up to three pictures'])
         self.assertEqual([re.search('together. (.+?[.]) The', o.text(grenze, w))[1] for w in (*amd.values(), dict(amd['4'], frame_generation='on'))],
-                         ['Half of them are real.', 'At most half of them are real, and often only a third.', 'At most half of them are real, and often only a quarter.', 'Half of them are real.'])
+                         ['Half of them are real.', 'A third of them are real.', 'A quarter of them are real.', 'Half of them are real.'])
         self.assertEqual([o.sperre('frame_rate_shown', '120', w) for w in amd.values()], ['A frame rate of 30 gives 60 at most.', 'A frame rate of 30 gives 90 at most.', ''])
-        self.assertTrue(o.stand('frame_rate_shown', '80', amd['3'], lage)[1].startswith('Up to 40 of them are real.'))
+        self.assertTrue(o.stand('frame_rate_shown', '80', amd['3'], lage)[1].startswith('26 of them are real.'))
         self.assertEqual([o.stand('frame_multiplier', mal, w, lage)[0] for mal, w in amd.items()], [o.TESTED, o.UNTESTED, o.UNTESTED])
         self.assertEqual([o.stand('frame_generation', 'redstone', w, lage) for w in amd.values()], [(o.TESTED, ''), *((o.UNTESTED, '%s× ran for a few minutes only so far.' % m) for m in '34')])
         for name in ('M1 16', 'M4 Max 48'):        # hier steht schon der Rat, dass es ohne schneller ist, und fuer mehr ist in einem kleinen Fenster kein Platz
