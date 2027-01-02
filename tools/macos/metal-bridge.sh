@@ -3971,6 +3971,32 @@ static void set_mouse_captured_main(int on)
     }
 }
 
+// Hide the arrow after WINMAC_CURSOR_IDLE_HIDE seconds with no mouse movement, so a controller or a quiet moment does
+// not leave it sitting on top of the game. setHiddenUntilMouseMoves lets the window server bring it back by itself on
+// the first move, so it can never get stuck hidden, and a mouse in use keeps it up. Off unless the switch is set; the
+// window's "Hide the mouse when idle" sets it. Only while our window is key and active and the mouse is not captured
+// (mouse-look hides it anyway), so it does not take the pointer from a menu on another window.
+static double cursor_idle_seconds(void)
+{
+    const char *s = getenv("WINMAC_CURSOR_IDLE_HIDE");
+    double v = s && s[0] ? atof(s) : 0;
+    return v > 0 ? v : 0;
+}
+static int cursor_idle_running;
+static void cursor_idle_tick_main(void)
+{
+    double secs = cursor_idle_seconds();
+    if (secs <= 0) { cursor_idle_running = 0; return; }         // switched off: let the chain end
+    if (!mouse_captured && mouse_window.isKeyWindow && NSApp.isActive) [NSCursor setHiddenUntilMouseMoves:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(secs * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WM_X86_ORDER cursor_idle_tick_main(); });
+}
+static void cursor_idle_start_main(void)        // on the main thread, once the window is there; a no-op while switched off
+{
+    if (cursor_idle_running || cursor_idle_seconds() <= 0) return;
+    cursor_idle_running = 1;
+    cursor_idle_tick_main();
+}
+
 // The window lost the focus. Wine hears of no release until it is back, and its window remembers Shift, Control and
 // Command as held, whose next press would be none to it: it is told that they are up (gameinput_mac.rs does the keys).
 // So is the application's delegate, or it would give the window the old state again with the focus (windowDidBecomeKey:).
@@ -4315,6 +4341,7 @@ static NTSTATUS make_layer(void *p)
                 const char *ds = getenv("WINMAC_METAL_DISPLAY_SYNC");
                 if (ds && strcmp(ds, "0") == 0) layer.displaySyncEnabled = NO;
                 install_mouse_monitor_main();
+                cursor_idle_start_main();        // hide the arrow when idle (WINMAC_CURSOR_IDLE_HIDE), also for controller play
                 install_refit_observers_main();
             });
         } else if (event_refit_on()) {

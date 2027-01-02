@@ -80,6 +80,8 @@ Letters are the places of a US keyboard, by scan code: a French Z is W here, a G
 
 Click the window to capture the mouse for the camera; F8 or Option+Esc gives the cursor back. So does a change to another app, until the window has the focus again; keys held at that moment are let go. The left and right buttons are the right and left triggers, each a full press.
 
+With **Hide the mouse when idle** on (`WINMAC_CURSOR_IDLE_HIDE`, the idle seconds; off unless set), the pointer disappears after that many seconds without a move while the window is in front and the mouse is not captured, so it does not sit on the picture during controller play. The first move brings it back, so it can never get stuck, and the window menu asks for three seconds.
+
 The title knows no mouse, only a stick, and turns its camera by how far the stick is pushed: near the middle hardly at all, all the way out about 140 degrees
 a second to the side and 0.6 times that up and down. Measured on foot, with the title's own settings as they come, at 8 to 25 frames per second, so roughly. In
 between it goes with the third power of the way. `gameinput_look.rs` goes the way back: from how fast the hand moves to the place of the stick where the camera

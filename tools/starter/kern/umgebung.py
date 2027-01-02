@@ -799,6 +799,8 @@ def bauen(wahl, lage, lauf=None, gesetzt=None):
     if wahl['frame_rate_shown'] != 'max':   # auch ohne Zwischenbilder: F10 kann sie im Spiel einschalten
         e['WINMAC_FRAME_HZ_SHOWN'] = wahl['frame_rate_shown']
         e['WINMAC_LOG'] += LOG_TAKT*(wahl['frame_rate'] == '30')
+    if wahl['cursor_idle_hide'] == 'on':    # den Mauszeiger nach ein paar Sekunden ohne Bewegung ausblenden; ohne das steht kein Schalter da (Grundwert aus)
+        e['WINMAC_CURSOR_IDLE_HIDE'] = '3'
     if wahl['hdr'] == 'on':                 # ohne das steht kein Schalter da: Die Umgebung bleibt, wie sie war. Auf einem Schirm ohne HDR laesst es die Bruecke weg
         e.update(WINMAC_HDR='1', WINMAC_HDR_FG='1', WINMAC_HDR_LOOK='1')        # auch mit Zwischenbildern, und dunkle Toene wie im gewohnten Bild
         if not umstieg.hdr_gesehen(lage.orte).exists():
