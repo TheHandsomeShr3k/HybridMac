@@ -3731,7 +3731,7 @@ static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLSci
 static _Atomic int picture_world;
 // In the shape for the whole screen of a MacBook (20x13) there are no bars then either: all the title shows then is in its interface, which is laid out for the shape,
 // and winmac.exe sees to its movies (winmac-gpu's metal/movie_place.rs).
-// The picture is shown in 16:9, the shape of all the title's own sizes. In another one (WINMAC_PICTURE_ASPECT=16x10 or 21x9, off unless set; winmac-loader's
+// The picture is shown in 16:9, the shape of all the title's own sizes. In another one (WINMAC_PICTURE_ASPECT=16x10, 21x9 or 20x13, off unless set; winmac-loader's
 // shape.rs) it is shown as wide and high as the title's picture is, for as long as that has the shape asked for. That goes by the picture and not by the
 // switch: where winmac.exe has left the shape out, all is shown as without it. 0: 16:9, else across << 16 | down.
 static _Atomic uint32_t picture_has;
