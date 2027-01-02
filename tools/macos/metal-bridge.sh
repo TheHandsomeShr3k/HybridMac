@@ -3805,6 +3805,8 @@ static double interface_shown(double at, double lower)
 }
 // The first in pixels of the layer, for interface_rows.
 static _Atomic int interface_lower;
+// Eight points in pixels of the layer: the frame counter keeps that far from the edges in that shape, or the round corner of the screen would cut it. 0: another shape.
+static _Atomic int counter_clear;
 
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
 static CGSize fit_layer_main(void)
@@ -3857,6 +3859,7 @@ static CGSize fit_layer_main(void)
 #endif
     const int whole = picture_fit_enabled() && points.height >= 1 && picture_covers(pixels.width, pixels.height);
     atomic_store_explicit(&interface_lower, whole ? (int)lround(interface_lower_points(points.height, beside_camera_main()) * pixels.height / points.height) : 0, memory_order_relaxed);
+    atomic_store_explicit(&counter_clear, whole ? (int)lround(8 * pixels.height / points.height) : 0, memory_order_relaxed);
     if (pixels.width >= 1 && pixels.height >= 1 && !CGSizeEqualToSize(pixels, layer.drawableSize))
         layer.drawableSize = pixels;
     return layer.drawableSize;
@@ -4842,7 +4845,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
     // Padding 5 x 3 glyph pixels; rows 10 apart; the bar ends at 41.
     float box_w = (text_w + 10.0f) * sc;
     float box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
-    float margin = 6.0f * sc;
+    float margin = fmaxf(6.0f * sc, (float)atomic_load_explicit(&counter_clear, memory_order_relaxed));
     hud->rect[0] = margin;
     hud->rect[1] = margin;
     hud->rect[2] = box_w;

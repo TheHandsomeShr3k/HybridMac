@@ -446,11 +446,12 @@ The maker's logo and the pictures while the title starts are made for 16:9, and 
 
 The bridge goes by the picture that comes and not by the variable, so a 16:9 picture is shown in 16:9 also when a shape was asked for. On a screen of another shape there are bars at two sides, as always. Marks in pictures made in between are looked for in as many rows as the plane has.
 
-`20x13` is for the whole screen of a MacBook, the strip beside the camera too; 16:10 fills the part below it. Those screens are 1.538 to 1.547 wide per 1 high and the picture is 1.538, so the bridge lets it reach the edges when the window is within 1 % of it, instead of leaving a bar of a few pixels. Seen in the title on 2 January 2027, on a 14-inch MacBook Pro with M5 and only there, as a Series S at 1920x1248 from 1120x728. Three things are different from the other shapes:
+`20x13` is for the whole screen of a MacBook, the strip beside the camera too; 16:10 fills the part below it. Those screens are 1.538 to 1.547 wide per 1 high and the picture is 1.538, so the bridge lets it reach the edges when the window is within 1 % of it, instead of leaving a bar of a few pixels. Seen in the title on 2 January 2027, on a 14-inch MacBook Pro with M5 and only there, as a Series S at 1920x1248 from 1120x728. Four things are different from the other shapes:
 
 - There are no bars while the title starts and loads. All it shows then is in its interface, which is laid out for the shape.
 - Its movies are 16:9, and it lays each picture of one over all of that plane with a single rectangle. `winmac-gpu/src/metal/movie_place.rs` draws that one rectangle as wide as it has to be, and its sides are cut off. The log says so once: `the title's movies keep theirs, and lose their sides`.
 - The camera would hide the compass and the upper edge of the words in the middle of the map's menu. So once the world has come the top of the interface is shown lower, until there are four points between the camera and the compass: about 18 points on that screen. From 8 to 45 % of the height the interface comes closer together by about 5 % for that, and below that nothing moves: the sight stays where the shots go. What the picture of the world shows stays where it is. How much it is comes from what macOS says of the screen, and without a camera it is nothing.
+- The frame counter stands at least eight points from the edges, or the round corner of the screen would cut it.
 
 `WINMAC_PRESENT_MAX=1280x720` caps the host presentation pass and DXGI swap chain at 720p. Smaller pictures keep their size. The cap preserves the aspect ratio and applies after the title's rendering and upscaling.
 

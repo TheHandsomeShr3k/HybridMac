@@ -20,7 +20,7 @@ typedef unsigned long long u64;
 static u64 clock_ns = 1000000000ull;
 static u64 now_ns(void) { return clock_ns; }
 C
-    sed -n '/^struct fps_hud_uniform {/,/^};/p; /^static uint8_t hud_char_code/,/^}/p; /^static u64 fg_shown_ts/,/^}/p; /^static _Atomic u64 hud_pipes_left/p; /^static float hud_scale/,/^}/p; /^static void fill_fps_hud/,/^}/p' "$bridge"
+    sed -n '/^struct fps_hud_uniform {/,/^};/p; /^static uint8_t hud_char_code/,/^}/p; /^static u64 fg_shown_ts/,/^}/p; /^static _Atomic u64 hud_pipes_left/p; /^static float hud_scale/,/^}/p; /^static _Atomic int counter_clear;/p; /^static void fill_fps_hud/,/^}/p' "$bridge"
     cat <<'C'
 // A row as somebody reads it, from the glyphs the shader gets. `chip`: what stands on frame generation's chip.
 static char row[33], chip[33];
@@ -87,6 +87,12 @@ int main(int argc, char **argv)
         assert(set > 2 || h.rect[0] + h.rect[2] <= screens[i].w);
         if (!set) printf("%s: letters %g pixels high\n", screens[i].what, 7 * h.inv_target[2]);
     }
+    // In the shape for a MacBook's whole screen it keeps clear of the round corner: 16 pixels are 8 points there. Elsewhere it is where it was.
+    fill_fps_hud(&h, 3024, 1964, 1);
+    const float usual = h.rect[0];
+    atomic_store(&counter_clear, 16);
+    fill_fps_hud(&h, 3024, 1964, 1);
+    assert(usual == 6 * h.inv_target[2] && h.rect[0] == fmaxf(usual, 16) && h.rect[1] == h.rect[0]);
     puts("the counter: every text and size as expected");
     return 0;
 }
