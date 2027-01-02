@@ -5,10 +5,10 @@
 // Included twice by tools/macos/metal-bridge.sh: with FG_MARKS_LINES as the lines of the program it makes for frame generation, then as code. hdr-fg.h takes the lines once more for what is drawn, and
 // leaves the search out with FG_MARKS_DRAWS.
 #ifdef FG_MARKS_LINES
-// The plane is looked at in tiles, at most 120 across and as many down as it is high: 68 in 16:9, 75 in 16:10, 50 in 21:9. A mark is what stands alone: tiles that
+// The plane is looked at in tiles, at most 120 across and as many down as it is high: 68 in 16:9, 75 in 16:10, 78 in 20:13, 50 in 21:9. A mark is what stands alone: tiles that
 // touch each other and nothing else, less than 12 down and less than 32 across. That wide, for a mark is also a button with some words beside it, at the thing it
 // belongs to. Reading all of a 4K plane is what this costs, so most of it is only glanced at.
-@"constant int MK_ACROSS = 120, MK_MOST = 64, MK_WIDE = 32, MK_WIDER = 48, MK_HIGH = 12, MK_PIECES = 128, MK_HOLES = 9216;\n"
+@"constant int MK_ACROSS = 120, MK_MOST = 64, MK_WIDE = 32, MK_WIDER = 48, MK_HIGH = 12, MK_PIECES = 128, MK_HOLES = 9472;\n"
 // `size`: the plane's; `motion`: its pixels for one of the motion's; `view`: the size of the motion's picture; `side`: a tile's; `part`: how far back a mark
 // goes, of the way it came; `anew`: the picture before is not known; `down`: how many rows of tiles there are; `more`: with the search (6 and 7).
 // `inside`: the title draws its displays into its picture. `plane` is that then, `under` the world as it was before them, and what is there is what the two differ in, as
@@ -633,7 +633,7 @@
 #endif
 #else
 struct mk_ask { float size[2], motion[2], view[2], side, part; uint32_t anew, inside; int32_t down; uint32_t more; };
-enum { MK_ACROSS = 120, MK_DOWN = 75 /* at most */, MK_TILES = MK_ACROSS * MK_DOWN, MK_MOST = 64, MK_PIECES = 128, MK_TEAM = 512, MK_HOLES = 9216, MK_FLIGHT = 3, MK_STEPS = 5, MK_ALL = 8 };
+enum { MK_ACROSS = 120, MK_DOWN = 78 /* at most */, MK_TILES = MK_ACROSS * MK_DOWN, MK_MOST = 64, MK_PIECES = 128, MK_TEAM = 512, MK_HOLES = 9472 /* at least MK_TILES */, MK_FLIGHT = 3, MK_STEPS = 5, MK_ALL = 8 };
 static id<MTLComputePipelineState> mk_run[MK_ALL];    // its steps, then those of the search, and what draws; there when fg_snap_made is 2
 static id<MTLFunction> mk_draws[6];                   // the rest, a mark's corners, a mark; then the same for displays that are in the picture itself
 // `goes` and `going` are what a made picture is drawn by. Over the Neural Engine (fg-neural.h) that may still be under way when the next one is looked for, so they take turns.
@@ -675,7 +675,7 @@ static int marks_find(id<MTLCommandBuffer> cb, id<MTLTexture> plane, id<MTLTextu
 {
     const int more = marks_more();
     if (!marks_on() || mk.refused || !mk_run[(more ? MK_ALL : MK_STEPS) - 1] || (under && (!more || under.width != plane.width || under.height != plane.height)) || !motion || !view_w || !view_h || motion.width < view_w || motion.height < view_h) return 0;
-    // An even number of pixels: 32 in 16:9 and 16:10, 44 in 21:9. Each look at a mark is where four pixels meet, two pixels from the next. So all of them count, and
+    // An even number of pixels: 32 in 16:9, 16:10 and 20:13, 44 in 21:9. Each look at a mark is where four pixels meet, two pixels from the next. So all of them count, and
     // once, wherever the mark stands. In tiles of 42.7 some counted more than others, and a text that moved seemed to have changed.
     const NSUInteger side = (plane.width + 2 * MK_ACROSS - 1) / (2 * MK_ACROSS) * 2, down = side ? (plane.height + side - 1) / side : 0;
     if (side < 8 || !down || down > MK_DOWN || !(plane.usage & MTLTextureUsageShaderRead)) return 0;
