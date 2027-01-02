@@ -36,6 +36,7 @@ static int pointer_free = 1, cursor_hidden;
 @implementation TestCursor
 + (void)hide { cursor_hidden = 1; }
 + (void)unhide { cursor_hidden = 0; }
++ (void)setHiddenUntilMouseMoves:(BOOL)flag { cursor_hidden = flag; }
 @end
 #define NSCursor TestCursor
 @interface TestApp : NSObject
@@ -296,6 +297,23 @@ int main(void)
         buttons_down = 0;
         assert(!captured_after(NSApplicationDidResignActiveNotification));
         assert(!captured_after(NSApplicationDidBecomeActiveNotification) && pointer_free);
+
+        // The arrow hides itself after an idle spell, but only with the switch on and our window in front. It is set to
+        // come back by itself on the next move, so it can never get stuck, and a menu on another window keeps its pointer.
+        window.key = YES;
+        app.active = YES;
+        set_mouse_captured_main(0);
+        cursor_hidden = 0;
+        cursor_idle_start_main();
+        assert(!cursor_hidden && !cursor_idle_running);      // off by default: nothing starts, the arrow stays
+        setenv("WINMAC_CURSOR_IDLE_HIDE", "3", 1);
+        cursor_idle_start_main();
+        assert(cursor_hidden && cursor_idle_running);        // on, our window in front, idle: hidden until it moves
+        cursor_hidden = 0;
+        window.key = NO;
+        cursor_idle_tick_main();
+        assert(!cursor_hidden);                              // our window is not in front: left alone
+        unsetenv("WINMAC_CURSOR_IDLE_HIDE");
 
         steam();
     }

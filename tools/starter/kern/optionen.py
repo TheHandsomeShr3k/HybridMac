@@ -142,6 +142,9 @@ OPTIONEN = (
     Option('input_guide', 'Button guide in the game', 'controls', AN_AUS,
            "A small strip in the game: which of your keys, or which sign on a DualSense, is which of the game's eight buttons. F9 hides or shows it.",
            (Beleg('WINMAC_INPUT_GUIDE', 'crates/winmac-hle/src/modules/gameinput_guide.rs', 'fn from_env'),)),
+    Option('cursor_idle_hide', 'Hide the mouse when idle', 'controls', AN_AUS,
+           'The mouse pointer disappears after a few idle seconds while this window is in front and you are not looking around with the mouse, so it does not sit on the picture during controller play. Move the mouse and it is back at once. Off unless you turn it on.',
+           (Beleg('WINMAC_CURSOR_IDLE_HIDE', BRUECKE, 'getenv("WINMAC_CURSOR_IDLE_HIDE")'),)),
     Option('button_symbols', 'Button symbols', 'controls',
            (Wert('auto', 'Automatic'), Wert('playstation', 'PlayStation'), Wert('nintendo', 'Nintendo'), Wert('keyboard', 'Keyboard'), Wert('xbox', 'Xbox')),
            "What the game's own hints show. Automatic goes by what you used last: keys for keyboard and mouse, or the signs of your controller.",
@@ -307,7 +310,7 @@ FRUEHERE_OPTIONEN = {'frame_generation_cleanup': Option('frame_generation_cleanu
 
 # So lief der Hybrid am 24.12.2026 ab 11:27, auch die Aufzeichnung lief dort mit. Bis zum 26.12.2026 war sie hier trotzdem aus. Jetzt ist sie an: Geht etwas
 # schief, gibt es das Log schon, und niemand muss den Fehler noch einmal herbeispielen. Wer eine Fassung von vorher hat, kommt einmal darauf (umstieg.py)
-STANDARD = dict(version='hybrid', console='x', controller='dualsense', mouse='on', mouse_speed=1.0, mouse_updown=1.0, mouse_aim=1.0, input_guide='off', button_symbols='auto', first_person='off', display='gamemode', aspect=NORMAL, output='1080p', inner='1280x720',
+STANDARD = dict(version='hybrid', console='x', controller='dualsense', mouse='on', mouse_speed=1.0, mouse_updown=1.0, mouse_aim=1.0, input_guide='off', cursor_idle_hide='off', button_symbols='auto', first_person='off', display='gamemode', aspect=NORMAL, output='1080p', inner='1280x720',
                 fsr4='on', metalfx_direct='off', sharpness='game', texture_filter='auto', heat_haze='on', distance_blur='on', depth_of_field='on', vignette=100, frame_rate='30', frame_generation='off', redstone_neural='on', frame_multiplier='2', frame_rate_shown='max', anti_lag='on', hdr='on', raytracing='on', draw_distance=0.7, pedestrians=0.5,
                 traffic=0.5, prewarmed='on', m5_shaders='off', hud='apple', log='on', log_level='medium')
 
@@ -606,7 +609,7 @@ def moeglich(name, wahl, lage=None):
 
 
 # Was von was abhaengt: zuerst die Fassung und die Konsole, dann das Bildformat, die Ausgabe und die innere Groesse
-REIHE = ('version', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_multiplier', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'button_symbols',
+REIHE = ('version', 'console', 'aspect', 'output', 'inner', 'fsr4', 'metalfx_direct', 'frame_rate', 'frame_generation', 'redstone_neural', 'frame_multiplier', 'frame_rate_shown', 'anti_lag', 'hdr', 'raytracing', 'sharpness', 'texture_filter', *WEICH, 'vignette', 'controller', 'mouse', *MAUS, 'input_guide', 'cursor_idle_hide', 'button_symbols',
          'first_person', 'display', 'prewarmed', 'm5_shaders', 'draw_distance', 'pedestrians', 'traffic', 'hud', 'log', 'log_level')
 
 
@@ -780,4 +783,6 @@ def stand(name, wert, wahl, lage=None):
         return UNTESTED, 'Runs without recording were on 22 Dec 2026, none with this build.'
     if name == 'log_level' and wert == 'low':
         return UNTESTED, 'The test drives recorded with Medium or High.'
+    if name == 'cursor_idle_hide' and wert == 'on':
+        return UNTESTED, 'The pointer returns as soon as the mouse moves. Used in short test runs so far.'
     return TESTED, ''
