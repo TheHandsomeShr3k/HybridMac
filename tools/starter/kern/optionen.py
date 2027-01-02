@@ -32,7 +32,9 @@ FORMATE = {
     '16x10': Format('16:10', {'1080p': ('1200p', (1920, 1200)), '1440p': ('1600p', (2560, 1600)), '4k': ('4K', (3456, 2160))},
                     dict(zip(INNEN, ((960, 600), (992, 620), (1120, 700), (1280, 800), (1472, 920), (1664, 1040), (1920, 1200))))),
     '21x9': Format('21:9', {'1080p': ('1080p', (2560, 1080)), '1440p': ('1440p', (3440, 1440)), '4k': ('4K', (3840, 1600))},
-                   dict(zip(INNEN, ((1296, 544), (1344, 560), (1488, 624), (1712, 720), (1984, 828), (2240, 936), (2560, 1080)))))}
+                   dict(zip(INNEN, ((1296, 544), (1344, 560), (1488, 624), (1712, 720), (1984, 828), (2240, 936), (2560, 1080))))),
+    '20x13': Format('Whole screen', {'1080p': ('1248p', (1920, 1248)), '1440p': ('1664p', (2560, 1664)), '4k': ('4K', (3200, 2080))},
+                    dict(zip(INNEN, ((960, 624), (992, 644), (1120, 728), (1280, 828), (1472, 956), (1664, 1080), (1920, 1248)))))}
 # Was es nur bei 16:9 gibt, und die Stufe, die in einem anderen Format dafuer gilt. In 16:10 waere die groesste ein Vielfaches von 64 hoch, in 21:9 dauerte sie zu lange. Und die Groesse
 # des Spiels, zwei Drittel der Ausgabe, passt dort nicht zu seinen Kacheln: Darum nennt der Starter sie ihm immer (umgebung.py, bild)
 NUR_16_9 = {'2560x1440': '1920x1080', 'game': '1280x720'}
@@ -160,7 +162,7 @@ OPTIONEN = (
             Beleg('', 'tools/starter/kern/orte.py', 'def programm'))),
     # Zu sehen erst, wenn winmac.exe und die Bruecke den Schalter kennen (lage.py, bietet). Liest ihn das Programm, gehoert seine Stelle hierher
     Option('aspect', 'Aspect ratio', 'picture', tuple(Wert(k, f.name) for k, f in FORMATE.items()),
-           "The shape of the picture. 16:9 is the game's own. 16:10 fills the screen of a MacBook, 21:9 a wide one. Black bars stay where the screen has another shape.",
+           "The shape of the picture. 16:9 is the game's own. 16:10 fills the screen of a MacBook below its camera, Whole screen the strip beside the camera too, 21:9 a wide one. Black bars stay where the screen has another shape.",
            (Beleg('', 'tools/starter/kern/umgebung.py', 'WINMAC_PICTURE_ASPECT'),)),
     Option('output', 'Output', 'picture',
            (Wert('1080p', '1080p'), Wert('1440p', '1440p'), Wert('4k', '4K', 'Only a 4K screen shows all of it. Every frame takes longer.')),

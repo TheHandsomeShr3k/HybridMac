@@ -3727,6 +3727,8 @@ static BOOL picture_fit_enabled(void);
 // title shows before that, its maker's logo and the pictures while it loads, is made for 16:9, and it stretches it over all of its picture. So until then a
 // picture of another shape is shown in 16:9, with bars, and that is right again. So is one while it loads later (SHOWS_LOADING).
 static _Atomic int picture_world;
+// In the shape for the whole screen of a MacBook (20x13) there are no bars then either: all the title shows then is in its interface, which is laid out for the shape,
+// and winmac.exe sees to its movies (winmac-gpu's metal/movie_place.rs).
 // The picture is shown in 16:9, the shape of all the title's own sizes. In another one (WINMAC_PICTURE_ASPECT=16x10 or 21x9, off unless set; winmac-loader's
 // shape.rs) it is shown as wide and high as the title's picture is, for as long as that has the shape asked for. That goes by the picture and not by the
 // switch: where winmac.exe has left the shape out, all is shown as without it. 0: 16:9, else across << 16 | down.
@@ -3736,6 +3738,12 @@ static struct picture_form picture_form(void)
 {
     const uint32_t has = atomic_load_explicit(&picture_has, memory_order_relaxed);
     return has ? (struct picture_form){ (int)(has >> 16), (int)(has & 0xffff) } : (struct picture_form){ 16, 9 };
+}
+// Whether the picture takes all of a window of w by h though their shapes are a little apart: one made for the whole screen of a MacBook (20:13), which is up to 0.6 % wider, and a bar of a few pixels would be left.
+static int picture_covers(double w, double h)
+{
+    const struct picture_form form = picture_form();
+    return form.across * 13 == form.down * 20 && fabs(w * form.down - h * form.across) <= h * form.across * 0.01;
 }
 // In which steps the window's screen changes its picture, and how soon it can do it again (ns; 0 steps: an Adaptive-Sync screen, or not known yet).
 static _Atomic u64 screen_step_ns, screen_least_ns;
@@ -3806,7 +3814,9 @@ static CGSize fit_layer_main(void)
         double orig_h = floor(pixels.height + 0.5);
         const struct picture_form form = picture_form();
         const double across = form.across, down = form.down;
-        if (pixels.width * down > pixels.height * across + 0.5) {
+        if (picture_covers(pixels.width, pixels.height)) {
+            // all of the window
+        } else if (pixels.width * down > pixels.height * across + 0.5) {
             pixels.width = fmax(1.0, floor(pixels.height * across / down));
             if ((((long long)orig_w - (long long)pixels.width) & 1LL) && pixels.width >= 2.0)
                 pixels.width -= 1.0;
@@ -7203,6 +7213,7 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
 {
     const struct picture_form form = picture_form();
     const int across = form.across, down = form.down;
+    if (fit && picture_covers(width, height)) return (MTLViewport){ 0, 0, (double)width, (double)height, 0, 1 };
 #if defined(__MAC_26_0)
     // Less than two lines off: the drawable was cut to this shape (fit_layer_main), or as good as has it.
     if (fit && m4_present_direct_16_9_on() &&
@@ -7216,7 +7227,7 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
 }
 
 // The shape asked for: 0 none, else as in shape_forms.
-static const struct { const char *name; int across, down; } shape_forms[] = { { "16x9", 16, 9 }, { "16x10", 16, 10 }, { "21x9", 43, 18 } };
+static const struct { const char *name; int across, down; } shape_forms[] = { { "16x9", 16, 9 }, { "16x10", 16, 10 }, { "21x9", 43, 18 }, { "20x13", 20, 13 } };
 static int shape_asked(void)
 {
     static int asked = -1;
@@ -7257,7 +7268,8 @@ static void picture_follow(id<MTLTexture> plane, id<MTLTexture> overlay, u64 sho
     const NSUInteger now[5] = { plane.width, plane.height, overlay.width, overlay.height, world };
     if (memcmp(seen, now, sizeof now) == 0) return;
     memcpy(seen, now, sizeof now);
-    const uint32_t is = world ? picture_form_of(now[0], now[1]) : 0;
+    const uint32_t of = picture_form_of(now[0], now[1]);
+    const uint32_t is = world || shape_forms[shape_asked()].across == 20 ? of : 0;
     if (atomic_exchange_explicit(&picture_has, is, memory_order_relaxed) != is) fit_layer();     // its size goes by the shape too
     if (said++ < 40)
         fprintf(stderr, "winmac_metal: picture shape: picture %lux%lu, interface %lux%lu, shown in %d:%d%s\n",

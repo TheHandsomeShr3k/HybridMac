@@ -150,7 +150,7 @@ def mit_formaten():
     """Was den Reiter Picture lang macht, in jedem Bildformat: mit einem Programm, das sie kann, und einem breiten Schirm neben dem MacBook"""
     def zeigen(name, ort, **mehr):
         lage = mac(name, ordner=ort)
-        lage.merker['bildformate'] = {'16x10', '21x9'}
+        lage.merker['bildformate'] = {'16x10', '21x9', '20x13'}
         return [json.dumps(fenster.aufbauen(lage, dict(STANDARD, aspect=k, **mehr))) for k in FORMATE]
     with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {SCHIRME: 'built-in 1512x982;external 3440x1440'}):
         ort = redstone_ordner(Path(d).resolve())

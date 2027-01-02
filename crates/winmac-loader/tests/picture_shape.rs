@@ -19,7 +19,7 @@ fn cases() -> Vec<String> {
             }
         }
     }
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 18);
     cases
 }
 

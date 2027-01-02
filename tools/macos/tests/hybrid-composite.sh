@@ -50,6 +50,7 @@ OBJC
             /^static NSString \*const HI_PROGRAMM =$/,/^    @"}\\n";$/p
             /^static _Atomic uint32_t picture_has;$/,/^}$/p
             /^static BOOL picture_fit_enabled(void)$/,/^}$/p
+            /^static int picture_covers(/,/^}$/p
             /^static MTLViewport picture_viewport(/,/^}$/p
             /^static void set_picture_viewport(/,/^}$/p' "$bridge"
     cat <<'OBJC'

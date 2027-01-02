@@ -53,7 +53,7 @@ pub static OWN: Shape = Shape {
 };
 
 /// The others.
-pub static SHAPES: [Shape; 2] = [
+pub static SHAPES: [Shape; 3] = [
     Shape {
         name: "16x10",
         said: "picture shape 16x10",
@@ -67,6 +67,15 @@ pub static SHAPES: [Shape; 2] = [
         form: (43, 18),
         outputs: [output(2560, 1080, 5120, 2160), output(3440, 1440, 5160, 2160), output(3840, 1600, 5184, 2160)],
         renders: &[(1296, 544), (1344, 560), (1488, 624), (1712, 720), (1984, 828), (2240, 936), (2560, 1080)],
+    },
+    // The whole screen of a MacBook with a camera in it, the strip beside the camera too. Those screens are 1.538 to 1.547 wide
+    // for 1 high, and the bridge lets this picture reach their edges.
+    Shape {
+        name: "20x13",
+        said: "picture shape 20x13",
+        form: (20, 13),
+        outputs: [output(1920, 1248, 3840, 2496), output(2560, 1664, 3840, 2496), output(3200, 2080, 3840, 2496)],
+        renders: &[(960, 624), (992, 644), (1120, 728), (1280, 828), (1472, 956), (1664, 1080), (1920, 1248)],
     },
 ];
 
@@ -189,14 +198,15 @@ mod tests {
                 }
             }
             for (&render, &of) in shape.renders.iter().zip(OWN.renders) {
-                let height = if shape.form == (16, 10) { render.0 == of.0 } else { render.1 == of.1 };
-                assert!(height, "{render:?} is the step of {of:?}: as wide in 16:10, as high in 21:9");
+                let height = if shape.form.0 * 9 < shape.form.1 * 16 { render.0 == of.0 } else { render.1 == of.1 };
+                assert!(height, "{render:?} is the step of {of:?}: as wide in 16:10 and 20:13, as high in 21:9");
             }
         }
         let pairs = |shape: &Shape, i: usize| shape.renders.iter().filter(|&&at| goes(shape.outputs[i].size, at)).count();
         assert_eq!([0, 1, 2].map(|i| pairs(&OWN, i)), [7, 8, 4]);
         assert_eq!([0, 1, 2].map(|i| pairs(&SHAPES[0], i)), [7, 7, 4]);
         assert_eq!([0, 1, 2].map(|i| pairs(&SHAPES[1], i)), [7, 7, 7]);
+        assert_eq!([0, 1, 2].map(|i| pairs(&SHAPES[2], i)), [7, 7, 5]);
     }
 
     fn text((w, h): Size) -> String {
@@ -234,7 +244,7 @@ mod tests {
         }
         assert!(ask(" 16x10 ", " 1920x1200 ", " 1280X800 ").unwrap().is_some());
         for value in ["16:10", "1", "16x100", "on", "21x10"] {
-            assert!(ask(value, "1920x1200", "1280x800").unwrap_err().ends_with("only 16x10 and 21x9"), "{value}");
+            assert!(ask(value, "1920x1200", "1280x800").unwrap_err().ends_with("only 16x10 and 21x9 and 20x13"), "{value}");
         }
     }
 

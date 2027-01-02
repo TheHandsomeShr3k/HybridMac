@@ -13,12 +13,13 @@ from . import optionen as o
 SCHIRME = 'WINMAC_HYBRID_SCREENS'
 BREIT, HOCH = 2.2, 1.69         # Breite durch Hoehe: Ab hier fuellt 21:9 mehr als 16:9 (2,37 gegen 1,78), und darunter 16:10 (1,6). Ein MacBook hat mit dem Rand neben der Kamera 1,54
 SEHR_BREIT = 2.6                # ab hier (32:9 hat 3,56) bleiben auch bei 21:9 Balken links und rechts
+MIT_KAMERA = 1.58               # so hoch ist nur der Schirm eines MacBooks mit Kamera darin (1,54 bis 1,55). Ohne sie hat er 1,6, und dort fuellt ihn 16:10 schon ganz
 SEHR_HOCH = 1.55                # darunter (3:2, 4:3, 5:4, so auch ein iPad neben dem Mac) bleiben auch bei 16:10 Balken oben und unten, aber kleinere als bei 16:9
 FRAGE, SPAETER = 'How should the game fill your screen?', 'You can change this later on the tab Picture.'
 WENIGER = 'It is less work for the graphics chip.'
 # Was ein Bild auf einem M5 Pro laenger dauert, gerechnet und noch nicht gemessen: 8,7 ms je Million Punkte, die das Spiel mehr zeichnet, und etwa so viele ms fuer die groessere Anzeige und
 # den Skalierer. Mit den Groessen ab Werk, 1280 x 800 und 1712 x 720, sind es rund 1 und rund 3
-JE_MILLION, DAZU = 8.7, {'16x10': .25, '21x9': .6}
+JE_MILLION, DAZU = 8.7, {'16x10': .25, '21x9': .6, '20x13': .35}
 SPEICHER = '%s more memory. Your %d GB can run out.'       # wie viel: karte_voll.leichter. Auf einem Mac mit 16 GB hat noch niemand so gespielt
 
 
@@ -58,14 +59,19 @@ def breit(umgebung):
     return bool({'wide', 'ultra'} & {*arten(umgebung)})
 
 
+def mit_kamera(umgebung):
+    """Ist der eingebaute Schirm einer mit Kamera darin, neben der ein Streifen liegt?"""
+    return any(s.eingebaut and s.form < MIT_KAMERA for s in schirme(umgebung))
+
+
 def angebot(umgebung, kann):
     """16:9 gibt es immer, die anderen, wenn das Programm sie kann (`kann`), und 21:9 nur mit einem breiten Schirm. In dieser Reihenfolge stehen sie im Fenster, vom hoechsten Bild
     zum breitesten."""
-    return [k for k in ('16x10', '16x9', '21x9') if k == o.NORMAL or k in kann and (k != '21x9' or breit(umgebung))]
+    return [k for k in ('20x13', '16x10', '16x9', '21x9') if k == o.NORMAL or k in kann and (k != '21x9' or breit(umgebung)) and (k != '20x13' or mit_kamera(umgebung))]
 
 
 NAMEN = dict(macbook='the MacBook', high='the taller screen', square='the squarer screen', wide='the wide screen', ultra='the very wide screen', flat='the other screen')
-FUELLT = {'16x10': ('macbook', 'high'), '16x9': ('flat',), '21x9': ('wide',)}
+FUELLT = {'20x13': ('macbook',), '16x10': ('macbook', 'high'), '16x9': ('flat',), '21x9': ('wide',)}
 HOEHER = {'macbook', 'high', 'square'}          # hoeher als 16:9: Auf diesen Schirmen wird in 16:10 alles groesser
 
 
@@ -83,7 +89,7 @@ def saetze(kennung, da, weniger=True):
     Gemessen im Spiel am 29.12.2026, dieselbe Stelle in allen dreien: Nach oben und unten zeigt es immer genauso viel wie in 16:9, in 16:10 an den Seiten ein Zehntel weniger und in
     21:9 ein Drittel mehr. Wo die Breite des Schirms das Bild begrenzt, ist in 16:10 alles ein Neuntel groesser, auf einem mit 16:9 aber nicht: Dort ist es nur schmaler."""
     voll, balken = [a for a in da if a in FUELLT[kennung]], [a for a in da if a not in FUELLT[kennung]]
-    allein = 'left and right' if da[0] in ('wide', 'ultra') or kennung == '16x10' and da[0] == 'flat' else 'above and below'
+    allein = 'left and right' if da[0] in ('wide', 'ultra') or kennung == '16x10' and da[0] == 'flat' or kennung == '20x13' and da[0] != 'square' else 'above and below'
     if kennung == o.NORMAL:
         arbeit = ' '+WENIGER if weniger else ''
         if not balken:
@@ -94,9 +100,9 @@ def saetze(kennung, da, weniger=True):
             wo = allein if len(da) == 1 else 'on both screens' if len(da) == 2 else 'on all screens'
         return "The game's own shape", 'Black bars stay %s.%s' % (wo, arbeit)
     groesser = kennung == '16x10' and HOEHER & {*da}
-    sicht = 'A third more at the sides.' if kennung == '21x9' else 'A ninth larger, with a tenth less at the sides.' if groesser else 'You see a tenth less at the sides.'
+    sicht = 'A third more at the sides.' if kennung == '21x9' else 'You see a seventh less at the sides.' if kennung == '20x13' else 'A ninth larger, with a tenth less at the sides.' if groesser else 'You see a tenth less at the sides.'
     if not balken:
-        return 'Fills the whole screen' if len(da) == 1 else 'Fills both screens', sicht
+        return 'Fills the camera strip too' if kennung == '20x13' else 'Fills the whole screen' if len(da) == 1 else 'Fills both screens', sicht
     # Neben 16:10 sind sie auf einem Schirm mit 16:9 duenn, je 5 % der Breite, und auf einem mit 4:3 kleiner als bei 16:9 (je 8 statt 13 % der Hoehe)
     dick = kennung == '21x9' or bool({'wide', 'ultra'} & {*balken})
     wie = 'thick ' if dick else 'smaller ' if balken == ['square'] else '' if 'square' in balken else 'thin '

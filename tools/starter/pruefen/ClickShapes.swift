@@ -192,7 +192,7 @@ extension Click {
         let long = Message(text: "The log of the last session is saved.\nmacOS checks for malware at 14:20 at the latest, even in the middle of a game.")
         let due = try JSONDecoder().decode(Shaders.self, from: Data("{\"ok\": true, \"done\": false, \"running\": false, \"ready\": 9, \"total\": 12, \"text\": \"Shaders are not prepared for this graphics chip yet.\"}".utf8))
         let macs = try String(contentsOf: URL(filePath: CommandLine.arguments[8]), encoding: .utf8).split(separator: "\n").map { try JSONDecoder().decode(Status.self, from: Data($0.utf8)) }
-        check("in every shape", macs.count == 15 && Set(macs.compactMap { option($0)?.shown }) == ["16:9", "16:10", "21:9"])
+        check("in every shape", macs.count == 20 && Set(macs.compactMap { option($0)?.shown }) == ["16:9", "16:10", "21:9", "Whole screen"])
         for status in macs {
             let page = Starter(status: status.but(start: .init(ok: true, reason: ""), blocked: ""), shaders: due, messages: [long, long])
             page.page = .picture

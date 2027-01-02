@@ -13,7 +13,8 @@ from collections import namedtuple
 
 # Was gezeigt wird, zuerst 16:9. Nur hier steht es: Der Plan nennt der Bruecke, wofuer er Schritte hat. Die erste Ausgabe und die innere Groesse gelten, solange der Uebersetzer
 # nichts anderes hoert, und nur fuer sie gibt es unseren eigenen letzten Schritt.
-DISPLAYS = ((1920, 1080), (2560, 1440), (3840, 2160), (1920, 1200), (2560, 1600), (3456, 2160), (2560, 1080), (3440, 1440), (3840, 1600))
+DISPLAYS = ((1920, 1080), (2560, 1440), (3840, 2160), (1920, 1200), (2560, 1600), (3456, 2160), (2560, 1080), (3440, 1440), (3840, 1600),
+            (1920, 1248), (2560, 1664), (3200, 2080))
 RENDER = (1280, 720)
 SCRATCH = 58397248
 
