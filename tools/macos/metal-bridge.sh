@@ -3723,6 +3723,8 @@ static CGFloat window_scale(void)
 }
 
 static BOOL picture_fit_enabled(void);
+static int interface_rows(MTLViewport v);
+static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLScissorRect cut), void (^draw)(void));
 // Whether a picture of the world has come yet: one that was scaled up, or many in a row with as much in them as only the world has (SHOWS_WORLD). What the
 // title shows before that, its maker's logo and the pictures while it loads, is made for 16:9, and it stretches it over all of its picture. So until then a
 // picture of another shape is shown in 16:9, with bars, and that is right again. So is one while it loads later (SHOWS_LOADING).
@@ -3785,6 +3787,15 @@ static int picture_low(double window, double picture, double hidden)
     return hidden > 0 && rest >= hidden && rest < 2 * hidden;
 }
 
+// In the shape for the whole screen of a MacBook (20x13) the title's interface goes up beside the camera. It begins its words 3.17 % of its height from the top, in the middle too, and there the camera hides
+// the upper edge of them. So the interface alone is shown this many points lower, until there are five between the two: about six of 982 where the camera takes 32. 0: nothing is hidden.
+static double interface_lower_points(double window, double hidden)
+{
+    return hidden > 0 ? fmin(fmax(hidden + 5 - window * 0.0317, 0), 16) : 0;
+}
+// The same in pixels of the layer, for interface_rows.
+static _Atomic int interface_lower;
+
 // The layer's size in pixels from its bounds and its window's scale (must run on the main thread).
 static CGSize fit_layer_main(void)
 {
@@ -3834,6 +3845,8 @@ static CGSize fit_layer_main(void)
         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     }
 #endif
+    const int whole = picture_fit_enabled() && points.height >= 1 && picture_covers(pixels.width, pixels.height);
+    atomic_store_explicit(&interface_lower, whole ? (int)lround(interface_lower_points(points.height, beside_camera_main()) * pixels.height / points.height) : 0, memory_order_relaxed);
     if (pixels.width >= 1 && pixels.height >= 1 && !CGSizeEqualToSize(pixels, layer.drawableSize))
         layer.drawableSize = pixels;
     return layer.drawableSize;
@@ -6873,7 +6886,7 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             (overlay.usage & MTLTextureUsageShaderRead) != 0) {
             ov_sparse_ok = 1;
         }
-        if (pipe && (!overlay || ov_sparse_ok) && !legend && hin_w < 0 && m4_present_direct_env() &&
+        if (pipe && (!overlay || (ov_sparse_ok && !interface_rows(viewport))) && !legend && hin_w < 0 && m4_present_direct_env() &&
             !atomic_load(&fx_direct_failed) && !m4_use_queue_barrier() &&
             (!fit || (viewport.originX == 0.0 && viewport.originY == 0.0 &&
                       (NSUInteger)viewport.width == target.width && (NSUInteger)viewport.height == target.height)) &&
@@ -6993,7 +7006,8 @@ static int m4_present_native_impl(id<MTLTexture> target, id<MTLTexture> plane, i
             if (overlay && overlay_pipeline) {
                 [re setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [pres_arg_f setTexture:overlay.gpuResourceID atIndex:0];
-                [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                interface_draw(viewport, ^(MTLViewport view, MTLScissorRect cut) { [re setViewport:view]; [re setScissorRect:cut]; },
+                               ^{ [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; });
             }
         }
         if (legend) ig_draw4(re, pres_arg_f, viewport, legend);
@@ -7224,6 +7238,26 @@ static MTLViewport picture_viewport(NSUInteger width, NSUInteger height, BOOL fi
     if (fit && width * down > height * across) w = fmax(1, floor(h * across / down));
     if (fit && width * down < height * across) h = fmax(1, floor(w * down / across));
     return (MTLViewport){ floor((width - w) / 2), floor((height - h) / 2), w, h, 0, 1 };
+}
+
+// How many rows lower than v the title's interface is shown (interface_lower): once its world has come. What it shows before that are whole pictures.
+static int interface_rows(MTLViewport v)
+{
+    const int rows = atomic_load_explicit(&interface_lower, memory_order_relaxed);
+    return rows > 0 && rows * 8 < v.height && atomic_load_explicit(&picture_world, memory_order_relaxed) ? rows : 0;
+}
+// Draws the title's interface (`draw`) over a picture at v. Where it goes lower, the rows that get free at the top show what it has there itself: the back of a menu goes on up to the edge, and where
+// there is nothing, there is nothing. `place` sets viewport and scissor of the encoder. As many rows are lost at the bottom, where it has nothing but backs.
+static void interface_draw(MTLViewport v, void (^place)(MTLViewport view, MTLScissorRect cut), void (^draw)(void))
+{
+    const int rows = interface_rows(v);
+    const NSUInteger x = v.originX, y = v.originY, w = v.width, h = v.height;
+    if (!rows) { draw(); return; }
+    place(v, (MTLScissorRect){ x, y, w, rows });
+    draw();
+    place((MTLViewport){ v.originX, v.originY + rows, v.width, v.height, 0, 1 }, (MTLScissorRect){ x, y + rows, w, h - rows });
+    draw();
+    place(v, (MTLScissorRect){ x, y, w, h });
 }
 
 // The shape asked for: 0 none, else as in shape_forms.
@@ -7458,11 +7492,13 @@ static hdr_after fg_draw(id<MTLCommandBuffer> cb, const struct fg_sheet *s, NSMu
     }
     if (overlay && overlay_pipeline) {
         atomic_store_explicit(&fg_layer, 1, memory_order_relaxed);
-        if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {
-            [ienc setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
-            [ienc setFragmentTexture:overlay atIndex:0];
-            [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        }
+        interface_draw(iviewport, ^(MTLViewport view, MTLScissorRect cut) { [ienc setViewport:view]; [ienc setScissorRect:cut]; }, ^{
+            if (!marks || !marks_draw(ienc, overlay, itarget.pixelFormat, 1 - s->t)) {
+                [ienc setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
+                [ienc setFragmentTexture:overlay atIndex:0];
+                [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+        });
     }
     // The frame-rate overlay as the last real frame had it (its samples are the real frames').
     if (fps_overlay_enabled() && fps_hud_pipeline && fg_hud_saved) {
@@ -7994,7 +8030,8 @@ static NTSTATUS present(void *p)
             if (a->overlay && overlay_pipeline) {
                 [encoder setRenderPipelineState:hdr_or(overlay_pipeline, HDR_OVERLAY)];
                 [encoder setFragmentTexture:OBJ(a->overlay) atIndex:0];
-                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                interface_draw(viewport, ^(MTLViewport view, MTLScissorRect cut) { [encoder setViewport:view]; [encoder setScissorRect:cut]; },
+                               ^{ [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; });
             }
         }
         if (fps_overlay_enabled() && fps_hud_pipeline) {
